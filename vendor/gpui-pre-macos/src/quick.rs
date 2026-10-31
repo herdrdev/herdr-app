@@ -4,7 +4,7 @@
 // makeKey re-enters GPUI.
 
 use objc2::{class, msg_send, runtime::{AnyObject, Bool}, sel};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize};
 use raw_window_handle as rwh;
 use std::{cell::Cell, ffi::c_void, ptr::null_mut};
 
@@ -225,8 +225,8 @@ unsafe fn slide(window: Id, to: NSRect) {
     }
 }
 
-/// The screen the pointer is on: all of it, or the part the menu bar and the
-/// Dock leave.
+/// The screen the pointer is on: all of it (below the camera's notch), or the
+/// part the menu bar and the Dock leave.
 unsafe fn screen_under_pointer(full: bool) -> NSRect {
     unsafe {
         let at: NSPoint = msg_send![class!(NSEvent), mouseLocation];
@@ -240,10 +240,26 @@ unsafe fn screen_under_pointer(full: bool) -> NSRect {
                 && at.y >= f.origin.y
                 && at.y <= f.origin.y + f.size.height;
             if inside {
-                return if full { f } else { msg_send![screen, visibleFrame] };
+                return area(screen, full);
             }
         }
         let main: Id = msg_send![class!(NSScreen), mainScreen];
-        if full { msg_send![main, frame] } else { msg_send![main, visibleFrame] }
+        area(main, full)
+    }
+}
+
+unsafe fn area(screen: Id, full: bool) -> NSRect {
+    unsafe {
+        if !full {
+            return msg_send![screen, visibleFrame];
+        }
+        let mut f: NSRect = msg_send![screen, frame];
+        // A MacBook's notch hides the top row; only it has a top safe area (macOS 12+).
+        let knows: Bool = msg_send![screen, respondsToSelector: sel!(safeAreaInsets)];
+        if knows.as_bool() {
+            let insets: NSEdgeInsets = msg_send![screen, safeAreaInsets];
+            f.size.height -= insets.top;
+        }
+        f
     }
 }
