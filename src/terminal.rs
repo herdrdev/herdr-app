@@ -4,6 +4,7 @@
 mod drag_paths;
 
 use crate::hc::{Core, Stream};
+use crate::smooth_scroll::{SmoothScroll, ScrollOwner, scroll_owner};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
 use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
@@ -181,6 +182,8 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
+    history_scroll: Option<HistoryScroll>,
+    scroll_offset: f32,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -291,7 +294,77 @@ pub fn initial_display(window: &Window) -> serde_json::Value {
     display_update(&mut None, &vt::theme(), device_cell(cell_size(window), window.scale_factor())).unwrap()
 }
 
+struct HistoryScroll {
+    controller: SmoothScroll,
+    epoch: Instant,
+    metrics: (u32, u32),
+}
+
 impl Grid {
+    fn cancel_smooth_scroll(&mut self) {
+        self.history_scroll = None;
+        self.origin.y -= px(self.scroll_offset);
+        self.scroll_offset = 0.0;
+    }
+
+    /// Follow Ghostty's real viewport when output, keys or other actions move
+    /// it. While reading history, output moves the live bottom, not the text
+    /// under the reader. No child input or terminal resize is involved.
+    fn sync_smooth_scroll(&mut self) -> bool {
+        if !crate::settings::get().smooth_scrolling
+            || scroll_owner(self.vt.mouse_tracking(), self.vt.alt_screen()) != ScrollOwner::NativeHistory
+            || self.vt.render_held() || self.vt.has_image_placements() {
+            self.cancel_smooth_scroll();
+            return false;
+        }
+        let metrics = self.vt.scroll_metrics();
+        if let Some(history) = &mut self.history_scroll {
+            if history.metrics != metrics {
+                if metrics.0 >= history.metrics.0 && metrics.1 >= history.metrics.1 {
+                    history.controller.output_appended(metrics.0, metrics.1 - history.metrics.1);
+                } else {
+                    history.controller.set_extent(metrics.0);
+                    history.controller.jump_to(metrics.1 as f64);
+                }
+                history.metrics = metrics;
+            }
+        } else {
+            let mut controller = SmoothScroll::new(metrics.0, true);
+            controller.jump_to(metrics.1 as f64);
+            self.history_scroll = Some(HistoryScroll { controller, epoch: Instant::now(), metrics });
+        }
+        true
+    }
+
+    fn stop_scroll_animation(&mut self) {
+        let Some(history) = &mut self.history_scroll else { return };
+        let metrics = self.vt.scroll_metrics();
+        let shown = metrics.1 as f64 + self.scroll_offset as f64 / f32::from(self.cell.height) as f64;
+        history.controller.jump_to(shown);
+        history.metrics = metrics;
+    }
+
+    // Advance before publishing scroll state and resolving hovered links.
+    fn advance_history(&mut self, window: &Window, cx: &App) {
+        if self.history_scroll.is_none() || !self.sync_smooth_scroll() { return; }
+        let history = self.history_scroll.as_mut().unwrap();
+        history.controller.set_animate_wheel(!cx.reduce_motion());
+        let active = history.controller.advance(history.epoch.elapsed());
+        if active { window.request_animation_frame(); }
+        let Some(p) = history.controller.presentation(f32::from(self.cell.height) as f64) else { return };
+        if p.anchor_rows_above_bottom != history.metrics.1 {
+            self.vt.scroll_to_position(p.anchor_rows_above_bottom);
+            history.metrics = self.vt.scroll_metrics();
+        }
+        if !active && !p.needs_bottom_guard_row {
+            self.cancel_smooth_scroll();
+            return;
+        }
+        self.origin.y -= px(self.scroll_offset);
+        self.scroll_offset = p.translate_y_px as f32;
+        self.origin.y += px(self.scroll_offset);
+    }
+
     fn ready_to_attach(&mut self) {
         self.attach_ready = true;
         if let Some(ready) = self.fit_ready.take() {
@@ -338,6 +411,7 @@ impl Grid {
         self.ready_to_attach();
         if self.size_control {
             if dev != self.vt_cell {
+                self.cancel_smooth_scroll();
                 self.vt.set_cell_size(dev.0, dev.1);
                 self.vt_cell = dev;
             }
@@ -355,6 +429,7 @@ impl Grid {
             return false;
         }
         self.vt_cell = dev;
+        self.cancel_smooth_scroll();
         self.vt.resize(cols, rows, dev.0, dev.1);
         true
     }
@@ -438,6 +513,8 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
+                history_scroll: None,
+                scroll_offset: 0.0,
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -492,6 +569,7 @@ impl TerminalView {
             let (cols, rows) = g.fitted;
             // The core repaints the whole screen (and history) on attach.
             let cell = device_cell(g.cell, g.scale);
+            g.cancel_smooth_scroll();
             g.vt = Vt::new(cols, rows);
             g.vt.resize(cols, rows, cell.0, cell.1);
             if self.search_open {
@@ -845,6 +923,7 @@ impl TerminalView {
         if let Some(ch) = g.channel
             && !bytes.is_empty()
         {
+            g.cancel_smooth_scroll();
             g.vt.scroll_to_bottom();
             g.core.input(ch, bytes);
         }
@@ -1057,6 +1136,7 @@ impl TerminalView {
 
     pub fn selection_command(&mut self, name: &str, args: &serde_json::Value, cx: &mut Context<Self>) -> Result<(), String> {
         let mut grid = self.grid.borrow_mut();
+        grid.cancel_smooth_scroll();
         match name {
             "terminal.select" => {
                 let at = match args.get("at") {
@@ -1106,6 +1186,7 @@ impl TerminalView {
     /// Opens the find bar inside this terminal view. Keeping the input entity
     /// here means its query and selection survive tab switches independently.
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid.borrow_mut().cancel_smooth_scroll();
         let reopening = !self.search_open;
         let input = if let Some(input) = self.search_input.clone() {
             input
@@ -1166,6 +1247,7 @@ impl TerminalView {
         }
         if self.grid.borrow().vt.search_progress().complete {
             self.pending_search_nav = None;
+            self.grid.borrow_mut().cancel_smooth_scroll();
             if self.grid.borrow_mut().vt.search_navigate(previous) {
                 self.publish_scroll_if_changed(cx);
                 cx.notify();
@@ -1197,6 +1279,7 @@ impl TerminalView {
                 if grid.vt.search_progress().complete
                     && let Some(previous) = this.pending_search_nav.take()
                 {
+                    grid.cancel_smooth_scroll();
                     changed |= grid.vt.search_navigate(previous);
                 }
                 let busy = !grid.vt.search_progress().complete || this.pending_search_nav.is_some();
@@ -1254,6 +1337,29 @@ impl TerminalView {
     fn scroll(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let mut g = self.grid.borrow_mut();
+        if g.sync_smooth_scroll() {
+            let height = f32::from(g.cell.height) as f64;
+            let speed = crate::settings::get().terminal_scroll_speed as f64;
+            // X11 reports high-resolution valuators as fractional Lines too.
+            // Preserve that distance instead of quantizing it through scroll_steps.
+            let wheel = match ev.delta {
+                ScrollDelta::Lines(p) if cfg!(target_os = "macos") && speed == 1.0 => macos_wheel_steps(p.y) as f64,
+                ScrollDelta::Lines(p) if cfg!(target_os = "macos") => macos_wheel_rows(p.y) as f64,
+                ScrollDelta::Lines(p) if ev.touch_phase == TouchPhase::Moved => p.y as f64,
+                _ => 0.0,
+            };
+            let history = g.history_scroll.as_mut().unwrap();
+            history.controller.set_animate_wheel(!cx.reduce_motion());
+            match (ev.delta, ev.touch_phase) {
+                (ScrollDelta::Pixels(p), TouchPhase::Moved) => history.controller.touchpad_pixels(f32::from(p.y) as f64 * speed, height),
+                (ScrollDelta::Pixels(_), TouchPhase::Started) => history.controller.touchpad_pixels(0.0, height),
+                (ScrollDelta::Lines(_), _) => history.controller.wheel_rows(wheel * speed, history.epoch.elapsed()),
+                _ => {},
+            }
+            drop(g);
+            cx.notify();
+            return;
+        }
         let steps = scroll_delta_steps(&mut self.scrolled, ev.delta, ev.touch_phase, g.cell, g.vt.cols, g.vt.rows, crate::settings::get().terminal_scroll_speed);
         let n = steps.y.unsigned_abs() as usize;
         if steps.x == 0 && n == 0 {
@@ -1283,6 +1389,7 @@ impl TerminalView {
 
     pub fn scroll_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
         let mut g = self.grid.borrow_mut();
+        g.cancel_smooth_scroll();
         let rows = g.vt.rows;
 
         match target {
@@ -1470,6 +1577,9 @@ impl TerminalView {
     fn link_at_with(&self, pos: Point<Pixels>, mut resolve: impl FnMut(&str) -> Option<links::Resolved>) -> Option<(LinkTarget, vt::Spans)> {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
+        if g.scroll_offset != 0.0 && !(0.0..f32::from(g.cell.height) * f32::from(g.vt.rows)).contains(&(y + g.scroll_offset)) {
+            return None;
+        }
         let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
         // The link is in logical columns, the pointer in visual ones.
         if crate::settings::get().terminal_rtl
@@ -1515,6 +1625,7 @@ impl TerminalView {
     /// Starts a mouse selection. With `extend` (a single Shift+click) and a selection on
     /// screen, the press moves that selection's end instead, as in Terminal.app.
     fn start_selection(&mut self, pos: Point<Pixels>, extend: bool, cx: &mut Context<Self>) {
+        self.grid.borrow_mut().stop_scroll_animation();
         self.selecting = true;
         self.selection_pointer = pos;
         self.extending = extend && self.selection().is_some();
@@ -1533,9 +1644,10 @@ impl TerminalView {
                         return false;
                     }
                     let mut g = this.grid.borrow_mut();
-                    let y = f32::from(this.selection_pointer.y - g.origin.y);
+                    let y = f32::from(this.selection_pointer.y - g.origin.y) + g.scroll_offset;
                     let lines = selection_scroll_lines(y, f32::from(g.cell.height), g.vt.rows);
                     if lines != 0 {
+                        g.cancel_smooth_scroll();
                         g.vt.scroll_viewport(lines);
                         drop(g);
                         this.select(Select::Drag, this.selection_pointer, cx);
@@ -1570,13 +1682,17 @@ impl TerminalView {
         let mut g = self.grid.borrow_mut();
         let (x, y) = local(&g, pos);
         let (cw, ch) = (f32::from(g.cell.width), f32::from(g.cell.height));
-        let row = (y / ch) as u16;
-        let height = ch * g.vt.rows as f32;
+        let row = g.history_scroll.as_ref()
+            .and_then(|h| h.controller.presentation(ch as f64))
+            .and_then(|p| p.displayed_row_at((y + g.scroll_offset) as f64, ch as f64))
+            .map_or((y / ch) as u16, |r| r.min(u16::MAX as u32) as u16);
+        let height = ch * (g.vt.rows as f32 + if g.scroll_offset != 0.0 { 1.0 } else { 0.0 });
+
         // A right-to-left row shows its cells reordered: the pointer is over a visual
         // column, the selection wants the logical cell shown there. The row is read
         // from the screen now, as the autoscroll tick has just moved it.
         let x = if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1)))
+            && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1) + u16::from(g.scroll_offset != 0.0)))
         {
             bidi_shift_x(&cells, x, cw, true)
         } else {
@@ -1659,12 +1775,16 @@ fn selection_scroll_lines(y: f32, cell_height: f32, rows: u16) -> isize {
 /// from its top. None when nothing scrolls; `min` keeps a huge scrollback
 /// grabbable. The proportions are Herdr's scrollbar's.
 fn scrollbar_thumb(total: u64, offset: u64, len: u64, track: f32, min: f32) -> Option<(f32, f32)> {
+    scrollbar_thumb_at(total, offset as f64, len, track, min)
+}
+
+fn scrollbar_thumb_at(total: u64, offset: f64, len: u64, track: f32, min: f32) -> Option<(f32, f32)> {
     if total <= len || len == 0 || track <= 0.0 {
         return None;
     }
     let thumb = (track * len as f32 / total as f32).clamp(min.min(track), track);
     let travel = track - thumb;
-    let top = if travel <= 0.0 { 0.0 } else { offset.min(total - len) as f32 / (total - len) as f32 * travel };
+    let top = if travel <= 0.0 { 0.0 } else { (offset.clamp(0.0, (total - len) as f64) / (total - len) as f64) as f32 * travel };
     Some((top, thumb))
 }
 
@@ -1871,7 +1991,7 @@ fn scroll_delta_steps(scrolled: &mut Point<f32>, delta: ScrollDelta, phase: Touc
             if speed == 1.0 {
                 return point(macos_wheel_steps(p.x) / 3, macos_wheel_steps(p.y));
             }
-            let y = if p.y == 0.0 { 0.0 } else { p.y.signum() * p.y.abs().max(1.0) * 3.0 * speed };
+            let y = macos_wheel_rows(p.y) * speed;
             return point(macos_wheel_steps(p.x) / 3, scroll_steps(&mut scrolled.y, phase, y, rows as f32));
         },
         ScrollDelta::Lines(p) => p,
@@ -1920,10 +2040,11 @@ fn scroll_steps(scrolled: &mut f32, phase: TouchPhase, lines: f32, rows: f32) ->
 /// fraction dropped.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn macos_wheel_steps(ticks: f32) -> i32 {
-    if ticks == 0.0 {
-        return 0;
-    }
-    (ticks.signum() * ticks.abs().max(1.0) * 3.0).trunc() as i32
+    macos_wheel_rows(ticks).trunc() as i32
+}
+
+fn macos_wheel_rows(ticks: f32) -> f32 {
+    if ticks == 0.0 { 0.0 } else { ticks.signum() * ticks.abs().max(1.0) * 3.0 }
 }
 
 /// A pointer position and the grid for mouse reports, in device pixels
@@ -2903,12 +3024,18 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     // Rows rarely fill the height exactly: split what's left above and below.
     let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
-    let frame = frame.unwrap_or_else(|| g.vt.frame());
+    let guard = g.scroll_offset != 0.0;
+    let frame = if guard { g.vt.frame_with_overscan(true) } else { frame.unwrap_or_else(|| g.vt.frame()) };
+    if guard && frame.rows.len() <= usize::from(g.vt.rows) { g.cancel_smooth_scroll(); }
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
-    let origin = point(snap(origin.x), snap(origin.y));
+    let base_origin = point(snap(origin.x), snap(origin.y));
+    let origin = base_origin + point(px(0.0), px(g.scroll_offset));
     g.origin = origin;
+    let mask = (g.scroll_offset != 0.0).then(|| ContentMask {
+        bounds: Bounds::new(base_origin, size(cell.width * f32::from(g.vt.cols), cell.height * f32::from(g.vt.rows))),
+    });
     let held = g.vt.render_hold_deadline().is_some();
     let placements = g.vt.placements_for_paint().to_vec();
     let mut images = Vec::new();
@@ -2950,6 +3077,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
         Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
     };
+    // Clip only the shifted cells. The scrollbar lives in the unshifted pane padding.
+    window.with_content_mask(mask, |window| {
     let paint_images = |layer: ImageLayer, window: &mut Window| {
         for (image_layer, b, img) in &images {
             if *image_layer == layer {
@@ -3187,6 +3316,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     {
         let mut g = grid.borrow_mut();
         g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(at(visual_column(x, y), y as usize), cell));
+    }
+    });
+    {
+        let mut g = grid.borrow_mut();
         // As in Herdr, hide on the alternate screen and below five columns.
         g.thumb = None;
         g.track = None;
@@ -3195,15 +3328,17 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         if crate::settings::get().pane_scrollbars
             && !g.vt.alt_screen()
             && g.vt.cols > 4
-            && let Some((top, len)) = scrollbar_thumb(sb.total, sb.offset, sb.len, track, f32::from(cell.height))
+            && let Some((top, len)) = scrollbar_thumb_at(sb.total,
+                sb.offset as f64 - g.scroll_offset as f64 / f32::from(cell.height) as f64,
+                sb.len, track, f32::from(cell.height))
         {
-            let lane = scrollbar_lane(bounds, origin, cell.width * f32::from(g.vt.cols), px(track));
+            let lane = scrollbar_lane(bounds, base_origin, cell.width * f32::from(g.vt.cols), px(track));
             let w = px(4.0);
             let x = lane.origin.x + lane.size.width - w - px(2.0);
             let color = crate::settings::color("muted");
-            let rail = Bounds::new(point(x + w / 2.0 - px(0.5), origin.y), size(px(1.0), px(track)));
+            let rail = Bounds::new(point(x + w / 2.0 - px(0.5), base_origin.y), size(px(1.0), px(track)));
             window.paint_quad(fill(snap_box(rail), color.opacity(0.35)));
-            let thumb = Bounds::new(point(x, origin.y + px(top)), size(w, px(len)));
+            let thumb = Bounds::new(point(x, base_origin.y + px(top)), size(w, px(len)));
             window.paint_quad(fill(snap_box(thumb), color).corner_radii(w / 2.0));
             g.thumb = Some(Bounds::new(point(lane.origin.x, thumb.origin.y), size(lane.size.width, thumb.size.height)));
             g.track = Some(lane);
@@ -3261,6 +3396,7 @@ impl EntityInputHandler for TerminalView {
         if self.find_field_focused(window, cx) {
             return;
         }
+        self.grid.borrow_mut().stop_scroll_animation();
         self.grid.borrow_mut().marked = (!text.is_empty()).then(|| text.to_owned());
         cx.notify();
     }
@@ -3278,6 +3414,7 @@ impl EntityInputHandler for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.grid.borrow_mut().advance_history(window, cx);
         self.publish_scroll_if_changed(cx);
         crate::bench::count(&crate::bench::TERMINAL);
         let terminal_focused = self.focus.is_focused(window);
@@ -3386,6 +3523,7 @@ impl Render for TerminalView {
                     && track.contains(&ev.position)
                 {
                     let grab = scrollbar_grab_at(f32::from(thumb.origin.y), f32::from(thumb.size.height), f32::from(ev.position.y));
+                    g.cancel_smooth_scroll();
                     this.scrollbar_grab = Some(grab);
                     if !thumb.contains(&ev.position) {
                         let sb = g.vt.scrollbar();
@@ -3481,6 +3619,7 @@ impl Render for TerminalView {
                                             return;
                                         }
                                         let mut g = this.grid.borrow_mut();
+                                        g.cancel_smooth_scroll();
                                         let sb = g.vt.scrollbar();
                                         let (track, min) = (f32::from(g.cell.height) * f32::from(g.vt.rows), f32::from(g.cell.height));
                                         let top = f32::from(ev.position.y - g.origin.y) - this.scrollbar_grab.unwrap_or(0.0);
@@ -4725,6 +4864,117 @@ mod tests {
         assert!(!cache.request(Some(second)));
         assert!(cache.request(None));
         assert!(cache.resolved.is_none());
+    }
+
+    #[gpui::test]
+    fn smooth_scrolling_paints_subrow_input_and_yields_to_mouse_apps(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.smooth_scrolling = true;
+        settings.pane_scrollbars = true;
+        settings.terminal_scroll_speed = 0.5;
+        crate::settings::set(settings);
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        cx.run_until_parked();
+        terminal.update(cx, |terminal, cx| {
+            let mut g = terminal.grid.borrow_mut();
+            for n in 0..1000 { g.vt.write(format!("row {n}\r\n").as_bytes()); }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (position, height) = terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            (g.origin + point(px(10.), px(10.)), f32::from(g.cell.height))
+        });
+        let delta = height / 2.0;
+        cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(delta))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, ..Default::default() });
+        cx.run_until_parked();
+        terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            assert_eq!(g.vt.scroll_metrics().1, 1);
+            assert!((g.scroll_offset + height * 0.75).abs() < 0.001);
+            let (track, thumb) = (g.track.unwrap(), g.thumb.unwrap());
+            assert!((f32::from(track.origin.y + px(g.scroll_offset) - g.origin.y)).abs() < 0.001);
+            let sb = g.vt.scrollbar();
+            let travel = f32::from(track.size.height - thumb.size.height);
+            let expected = ((sb.total - sb.len) as f64 - 0.25) / (sb.total - sb.len) as f64 * travel as f64;
+            assert!((f32::from(thumb.origin.y - track.origin.y) as f64 - expected).abs() < 0.001);
+        });
+        if !cfg!(target_os = "macos") {
+            cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Lines(point(0.0, 0.5)), modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, ..Default::default() });
+            terminal.update(cx, |terminal, cx| {
+                let mut g = terminal.grid.borrow_mut();
+                let history = g.history_scroll.as_mut().unwrap();
+                history.controller.advance(history.epoch.elapsed() + Duration::from_millis(160));
+                let p = history.controller.presentation(height as f64).unwrap();
+                assert!((p.translate_y_px + height as f64 * 0.5).abs() < 0.001);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        terminal.update(cx, |terminal, cx| {
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1000h");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            assert!(g.history_scroll.is_none());
+            assert_eq!(g.scroll_offset, 0.0);
+        });
+        crate::settings::set((*original).clone());
+    }
+
+    #[gpui::test]
+    fn direct_history_actions_and_thumb_drag_cancel_smooth_motion(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.smooth_scrolling = true;
+        settings.pane_scrollbars = true;
+        crate::settings::set(settings);
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        terminal.update(cx, |terminal, cx| {
+            for n in 0..1000 { terminal.grid.borrow_mut().vt.write(format!("row {n}\r\n").as_bytes()); }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (position, height) = terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            (g.origin + point(px(10.), px(10.)), g.cell.height)
+        });
+        let fractional = ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), height / 4.0)), modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, ..Default::default() };
+        cx.simulate_event(fractional.clone());
+        cx.run_until_parked();
+        terminal.update(cx, |terminal, cx| terminal.scroll_history(ScrollTarget::Bottom, cx));
+        cx.run_until_parked();
+        terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            assert_eq!(g.vt.scroll_metrics().1, 0);
+            assert_eq!(g.scroll_offset, 0.0);
+        });
+
+        cx.simulate_event(fractional);
+        cx.run_until_parked();
+        let (thumb, track) = terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            (g.thumb.unwrap().center(), g.track.unwrap())
+        });
+        cx.simulate_mouse_down(thumb, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(thumb.x, track.top()), Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(point(thumb.x, track.top()), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            let (maximum, position) = g.vt.scroll_metrics();
+            assert_eq!(position, maximum);
+            assert_eq!(g.scroll_offset, 0.0);
+            assert!(terminal.scrollbar_grab.is_none());
+        });
+        crate::settings::set((*original).clone());
     }
 
     #[gpui::test]
