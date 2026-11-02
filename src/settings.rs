@@ -399,7 +399,7 @@ pub struct Person {
     pub terminal_cell_width: f32,
     /// Wheel and trackpad scroll multiplier, 0.1..5.
     pub terminal_scroll_speed: f32,
-    /// Pixel-continuous terminal-owned scrollback; disabled for application-owned scrolling.
+    /// Scroll history by pixels and animate recognizable application scroll regions.
     pub smooth_scrolling: bool,
     /// The panels' font (their sizes follow zoom).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -552,7 +552,7 @@ pub struct Settings {
     pub terminal_cell_width: f32,
     /// Wheel and trackpad scroll multiplier, 0.1..5.
     pub terminal_scroll_speed: f32,
-    /// Pixel-continuous terminal-owned scrollback; disabled for application-owned scrolling.
+    /// Scroll history by pixels and animate recognizable application scroll regions.
     pub smooth_scrolling: bool,
     pub ui_font_family: String,
     pub ui_font_size: f32,

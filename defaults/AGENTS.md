@@ -982,9 +982,12 @@ What's about the user, never a look:
   layout leaves them unset.
 - `smooth_scrolling` (default `false`): set to `true` in settings.json to scroll
   terminal history by pixels. Trackpad motion follows your fingers. Wheel steps
-  ease over 160 ms unless reduced motion is on. Both use `terminal_scroll_speed`.
-  Mouse-reporting apps, alternate screens and terminals with Kitty image
-  placements keep their usual scrolling. Changes apply immediately.
+  ease over 160 ms. Both use `terminal_scroll_speed`.
+  Apps such as Codex and Claude Code still receive the same wheel events.
+  When their output shows a clear shift, only the moving rows animate, keeping
+  headers and input fields in place. Ambiguous redraws, image placements and
+  scroll regions containing the cursor update immediately. Typing or selecting
+  text stops the animation. Reduced motion disables easing. Changes apply live.
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
   the layout doesn't set its own. Herdr (main) leaves these unset. Bigger panels: `zoom`.
 - `font_ligatures`: programming ligatures are off by default; set `true` to

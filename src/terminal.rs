@@ -3,6 +3,7 @@
 
 mod drag_paths;
 
+use crate::application_scroll::ApplicationScroll;
 use crate::hc::{Core, Stream};
 use crate::smooth_scroll::{SmoothScroll, ScrollOwner, scroll_owner};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
@@ -182,6 +183,9 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
+    application_scroll: ApplicationScroll<ApplicationRow>,
+    application_rows: Vec<ApplicationRow>,
+    application_epoch: Instant,
     history_scroll: Option<HistoryScroll>,
     scroll_offset: f32,
     /// The scroll thumb's grabbable lane from the last paint, in window
@@ -292,6 +296,40 @@ fn display_update(told: &mut Option<DisplayFacts>, theme: &vt::Theme, cell: (u32
 
 pub fn initial_display(window: &Window) -> serde_json::Value {
     display_update(&mut None, &vt::theme(), device_cell(cell_size(window), window.scale_factor())).unwrap()
+}
+
+#[derive(Clone)]
+struct ApplicationRow(Rc<Vec<vt::Cell>>);
+
+fn blank_application_cell(c: &vt::Cell) -> bool {
+    c.underline.is_none() && !c.strike && c.text.chars().all(char::is_whitespace)
+}
+
+fn same_application_cell(a: &vt::Cell, b: &vt::Cell) -> bool {
+    a.painted_bg() == b.painted_bg() && ((blank_application_cell(a) && blank_application_cell(b)) || a == b)
+}
+
+impl PartialEq for ApplicationRow {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || (self.0.len() == other.0.len()
+            && self.0.iter().zip(other.0.iter()).all(|(a, b)| same_application_cell(a, b)))
+    }
+}
+
+fn application_overlay_row(base: &ApplicationRow, current: &ApplicationRow) -> bool {
+    base.0.len() == current.0.len() && base.0.iter().zip(current.0.iter())
+        .all(|(old, new)| same_application_cell(old, new) || (new.bg.is_some() && new.bg != old.bg))
+}
+
+fn application_row_anchor(row: &ApplicationRow) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let row = &row.0;
+    if !row.iter().any(|c| c.text.chars().any(|ch| !ch.is_whitespace())) { return None; }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for cell in row.iter() {
+        if blank_application_cell(cell) { "".hash(&mut hasher); } else { cell.text.hash(&mut hasher); }
+    }
+    Some(hasher.finish())
 }
 
 struct HistoryScroll {
@@ -412,6 +450,7 @@ impl Grid {
         if self.size_control {
             if dev != self.vt_cell {
                 self.cancel_smooth_scroll();
+                self.application_scroll.reset();
                 self.vt.set_cell_size(dev.0, dev.1);
                 self.vt_cell = dev;
             }
@@ -430,6 +469,7 @@ impl Grid {
         }
         self.vt_cell = dev;
         self.cancel_smooth_scroll();
+        self.application_scroll.reset();
         self.vt.resize(cols, rows, dev.0, dev.1);
         true
     }
@@ -513,6 +553,9 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
+                application_scroll: ApplicationScroll::default(),
+                application_rows: Vec::new(),
+                application_epoch: Instant::now(),
                 history_scroll: None,
                 scroll_offset: 0.0,
                 thumb: None,
@@ -570,6 +613,7 @@ impl TerminalView {
             // The core repaints the whole screen (and history) on attach.
             let cell = device_cell(g.cell, g.scale);
             g.cancel_smooth_scroll();
+            g.application_scroll.reset();
             g.vt = Vt::new(cols, rows);
             g.vt.resize(cols, rows, cell.0, cell.1);
             if self.search_open {
@@ -924,6 +968,7 @@ impl TerminalView {
             && !bytes.is_empty()
         {
             g.cancel_smooth_scroll();
+            g.application_scroll.finish();
             g.vt.scroll_to_bottom();
             g.core.input(ch, bytes);
         }
@@ -1106,6 +1151,7 @@ impl TerminalView {
     /// Returns whether anything was copied. Does not clear the selection: mouse
     /// copy-on-select uses this and keeps the highlight.
     pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.grid.borrow_mut().application_scroll.finish() { cx.notify(); }
         let Some(text) = self.grid.borrow().vt.selection_text() else {
             return false;
         };
@@ -1137,6 +1183,7 @@ impl TerminalView {
     pub fn selection_command(&mut self, name: &str, args: &serde_json::Value, cx: &mut Context<Self>) -> Result<(), String> {
         let mut grid = self.grid.borrow_mut();
         grid.cancel_smooth_scroll();
+        grid.application_scroll.finish();
         match name {
             "terminal.select" => {
                 let at = match args.get("at") {
@@ -1178,6 +1225,7 @@ impl TerminalView {
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.grid.borrow_mut().application_scroll.finish();
         self.grid.borrow_mut().vt.clear_selection();
         self.selection_changed(cx);
         cx.notify();
@@ -1187,6 +1235,7 @@ impl TerminalView {
     /// here means its query and selection survive tab switches independently.
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.grid.borrow_mut().cancel_smooth_scroll();
+        self.grid.borrow_mut().application_scroll.finish();
         let reopening = !self.search_open;
         let input = if let Some(input) = self.search_input.clone() {
             input
@@ -1248,6 +1297,7 @@ impl TerminalView {
         if self.grid.borrow().vt.search_progress().complete {
             self.pending_search_nav = None;
             self.grid.borrow_mut().cancel_smooth_scroll();
+            self.grid.borrow_mut().application_scroll.finish();
             if self.grid.borrow_mut().vt.search_navigate(previous) {
                 self.publish_scroll_if_changed(cx);
                 cx.notify();
@@ -1280,6 +1330,7 @@ impl TerminalView {
                     && let Some(previous) = this.pending_search_nav.take()
                 {
                     grid.cancel_smooth_scroll();
+                    grid.application_scroll.finish();
                     changed |= grid.vt.search_navigate(previous);
                 }
                 let busy = !grid.vt.search_progress().complete || this.pending_search_nav.is_some();
@@ -1321,6 +1372,7 @@ impl TerminalView {
     }
 
     fn send_key_event(&mut self, ev: &KeyDownEvent, force_alt: bool, cx: &mut Context<Self>) -> bool {
+        if self.grid.borrow_mut().application_scroll.finish() { cx.notify(); }
         let k = &ev.keystroke;
         // Typing clears a selection, as in Herdr.
         if !k.key.starts_with("shift") && !k.key.starts_with("control") && !k.key.starts_with("alt") {
@@ -1366,6 +1418,11 @@ impl TerminalView {
             return;
         }
         let up = steps.y > 0;
+        if crate::settings::get().smooth_scrolling && !cx.reduce_motion() && !self.selecting
+            && (g.vt.mouse_tracking() || g.vt.alt_screen()) && !g.vt.has_image_placements() {
+            let now = g.application_epoch.elapsed();
+            g.application_scroll.wheel(steps.y, now);
+        }
         if g.vt.mouse_tracking() {
             let ((x, y), size) = mouse_at(&g, ev.position);
             let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
@@ -1390,6 +1447,7 @@ impl TerminalView {
     pub fn scroll_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
         let mut g = self.grid.borrow_mut();
         g.cancel_smooth_scroll();
+        g.application_scroll.finish();
         let rows = g.vt.rows;
 
         match target {
@@ -1626,6 +1684,7 @@ impl TerminalView {
     /// screen, the press moves that selection's end instead, as in Terminal.app.
     fn start_selection(&mut self, pos: Point<Pixels>, extend: bool, cx: &mut Context<Self>) {
         self.grid.borrow_mut().stop_scroll_animation();
+        self.grid.borrow_mut().application_scroll.finish();
         self.selecting = true;
         self.selection_pointer = pos;
         self.extending = extend && self.selection().is_some();
@@ -3037,6 +3096,31 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         bounds: Bounds::new(base_origin, size(cell.width * f32::from(g.vt.cols), cell.height * f32::from(g.vt.rows))),
     });
     let held = g.vt.render_hold_deadline().is_some();
+    let viewport_cols = g.vt.cols;
+    let now = g.application_epoch.elapsed();
+    let application_enabled = crate::settings::get().smooth_scrolling
+        && (g.vt.mouse_tracking() || g.vt.alt_screen()) && !cx.reduce_motion()
+        && !link_mods(&window.modifiers()) && g.marked.is_none() && !g.vt.has_image_placements()
+        && frame.search_spans.is_empty() && g.vt.selection_positions().is_none();
+    let mut application_layer = if application_enabled {
+        if !g.vt.render_held() {
+            let mut rows = std::mem::take(&mut g.application_rows);
+            rows.clear();
+            rows.extend(frame.rows.iter().cloned().map(ApplicationRow));
+            g.application_scroll.update_with_overlays(&rows, now, application_row_anchor, application_overlay_row);
+            g.application_rows = rows;
+        }
+        g.application_scroll.layer(now)
+    } else {
+        g.application_scroll.reset();
+        g.application_rows.clear();
+        None
+    };
+    if application_layer.as_ref().is_some_and(|layer| frame.cursor_cell.is_some_and(|(_, y)| layer.region.contains(&(y as usize)))) {
+        g.application_scroll.finish();
+        application_layer = None;
+    }
+    if application_layer.is_some() { window.request_animation_frame(); }
     let placements = g.vt.placements_for_paint().to_vec();
     let mut images = Vec::new();
     let mut keep = std::collections::HashSet::new();
@@ -3131,10 +3215,29 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     if grid.borrow().painted_with != with {
         last.clear();
     }
-    let painted = keep_rows(last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, window));
+    // Feed outgoing rows through the same cache so a row leaving the viewport
+    // keeps its shaped text, decorations and bidi order throughout the motion.
+    let mut extra = Vec::new();
+    let mut indices = Vec::new();
+    if let Some(layer) = &application_layer {
+        extra.extend_from_slice(&frame.rows);
+        for (i, row) in layer.rows.iter().enumerate() {
+            let y = (layer.first_row + i as isize) as usize;
+            if layer.region.contains(&y) && Rc::ptr_eq(&frame.rows[y], &row.0) {
+                indices.push(y);
+            } else {
+                indices.push(extra.len());
+                extra.push(row.0.clone());
+            }
+        }
+    }
+    let rows = if extra.is_empty() { &frame.rows } else { &extra };
+    let painted = keep_rows(last, rows, cursor, |row, column| row_ops(row, cell, column, window));
+    let fixed = |y: usize| !application_layer.as_ref().is_some_and(|layer| layer.region.contains(&y));
+    let stationary = || painted.iter().take(frame.rows.len()).enumerate().filter(|(y, _)| fixed(*y));
 
     let mut selection = Vec::new();
-    for (y, row) in painted.iter().enumerate() {
+    for (y, row) in stationary() {
         for op in row.ops.iter() {
             if let RowOp::Bg { from, to, color, selected } = op {
                 let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
@@ -3176,20 +3279,25 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
         }
     }
-    for (y, row) in painted.iter().enumerate() {
+    let paint_row = |row: &PaintedRow, pos: Point<Pixels>, background: bool, window: &mut Window, cx: &mut App| {
+        let at = |x: usize| pos + point(cell.width * x as f32, px(0.0));
         for op in row.ops.iter() {
             match op {
+                RowOp::Bg { from, to, color, .. } if background => {
+                    let b = Bounds::new(at(*from), size(cell.width * (to - from) as f32, cell.height));
+                    window.paint_quad(fill(snap_box(b), *color));
+                }
                 RowOp::Bg { .. } => {}
-                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
+                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x), cell), *color, window),
                 RowOp::Icon { x, offset, font, glyph, size, color } => {
-                    let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
+                    let _ = window.paint_glyph(at(*x) + *offset, *font, *glyph, *size, *color);
                 }
                 RowOp::Text { x, line } => {
-                    paint_cell_text(line, at(*x, y), metrics, window, cx);
+                    paint_cell_text(line, at(*x), metrics, window, cx);
                 }
                 RowOp::Decoration { from, to, underline, strike } => {
                     let width = cell.width * (to - from) as f32;
-                    let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
+                    let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from) + point(px(0.0), offset), size(width, thickness)));
                     let (top, thick) = (metrics.underline, metrics.underline_thickness);
                     match *underline {
                         None => {}
@@ -3204,7 +3312,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                             // GPUI's wave is three thicknesses tall, around its middle.
                             let offset = (top - thick).min(cell.height - thick * 3.0);
                             let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
-                            window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
+                            window.paint_underline(at(*from) + point(px(0.0), offset), width, &style);
                         }
                         Some((vt::Underline::Dotted, color)) => {
                             // Dots wider than the line and about a dot apart, at least one a cell, as Ghostty draws them.
@@ -3213,7 +3321,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                             let (step, dot) = (cell.width / count, px(2.0 * radius / scale));
                             let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
                             for i in 0..(to - from) * count as usize {
-                                let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
+                                let b = Bounds::new(at(*from) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
                                 window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
                             }
                         }
@@ -3223,7 +3331,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                             let dash = (width / 3.0).floor() + 1.0;
                             for x in *from..*to {
                                 for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
-                                    let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
+                                    let b = Bounds::new(at(x) + point(px(start / scale), top), size(px(len / scale), thick));
                                     window.paint_quad(fill(snap_box(b), color));
                                 }
                             }
@@ -3232,6 +3340,41 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                     if let Some(color) = *strike {
                         window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
                     }
+                }
+            }
+        }
+    };
+    for (y, row) in stationary() {
+        paint_row(row, at(0, y), false, window, cx);
+    }
+    if let Some(layer) = &application_layer {
+        let clip = Bounds::new(at(0, layer.region.start), size(cell.width * viewport_cols as f32, cell.height * layer.region.len() as f32));
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            for (i, &index) in indices.iter().enumerate() {
+                let shown = (layer.first_row + i as isize) as f32 + layer.offset_rows as f32;
+                if shown + 1.0 <= layer.region.start as f32 || shown >= layer.region.end as f32 { continue; }
+                paint_row(&painted[index], origin + point(px(0.0), cell.height * shown), true, window, cx);
+            }
+        });
+        // UI overlays such as a jump-to-bottom button can arrive one frame
+        // after the scroll itself. Draw only their changed cells without
+        // shifting the overlay or snapping the moving transcript.
+        for y in layer.region.clone() {
+            let base = &layer.rows[(y as isize - layer.first_row) as usize].0;
+            let row = &frame.rows[y];
+            if Rc::ptr_eq(base, row) { continue; }
+            let visual = visual_row(y);
+            let mut x = 0;
+            while x < row.len() {
+                if same_application_cell(&base[x], &row[x]) { x += 1; continue; }
+                let from = x;
+                while x < row.len() && !same_application_cell(&base[x], &row[x]) { x += 1; }
+                let runs = visual.as_ref().map(|v| bidi_visual_runs(&v.map, from, x - 1));
+                for &(left, right) in runs.as_deref().unwrap_or(&[(from, x - 1)]) {
+                    let clip = Bounds::new(at(left, y), size(cell.width * (right + 1 - left) as f32, cell.height));
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        paint_row(&painted[y], at(0, y), true, window, cx);
+                    });
                 }
             }
         }
@@ -3397,6 +3540,7 @@ impl EntityInputHandler for TerminalView {
             return;
         }
         self.grid.borrow_mut().stop_scroll_animation();
+        self.grid.borrow_mut().application_scroll.finish();
         self.grid.borrow_mut().marked = (!text.is_empty()).then(|| text.to_owned());
         cx.notify();
     }
@@ -3517,6 +3661,7 @@ impl Render for TerminalView {
                 this.focus.focus(window, cx);
                 this.grid.borrow().request_fit();
                 cx.notify();
+                this.grid.borrow_mut().application_scroll.finish();
                 if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
                 let mut g = this.grid.borrow_mut();
                 if let (Some(track), Some(thumb)) = (g.track, g.thumb)
@@ -3549,6 +3694,7 @@ impl Render for TerminalView {
             // (agent TUIs do, and then a pane had no menu at all), unless the pane
             // sends right-clicks to its program.
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                if this.grid.borrow_mut().application_scroll.finish() { cx.notify(); }
                 cx.stop_propagation();
                 if this.right_click_to_program && this.takes_mouse(ev.modifiers) {
                     this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers);
@@ -3557,6 +3703,7 @@ impl Render for TerminalView {
                 }
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, _, _cx| {
+                if this.grid.borrow_mut().application_scroll.finish() { _cx.notify(); }
                 if !this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
                     // macOS has no PRIMARY selection, so an unclaimed middle-click does nothing.
                     #[cfg(target_os = "linux")]
@@ -3569,6 +3716,7 @@ impl Render for TerminalView {
                 }
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.grid.borrow_mut().application_scroll.finish() { cx.notify(); }
                 this.grid.borrow_mut().hover = Some(ev.position);
                 if link_mods(&ev.modifiers) || this.link.is_some() {
                     cx.notify();
@@ -4864,6 +5012,67 @@ mod tests {
         assert!(!cache.request(Some(second)));
         assert!(cache.request(None));
         assert!(cache.resolved.is_none());
+    }
+
+    #[test]
+    fn application_scroll_compares_visible_cells_without_blank_foreground_noise() {
+        use super::*;
+        let cell = vt::Cell { text: String::new(), fg: vt::Rgb(255, 0, 0), bold: true, ..Default::default() };
+        let a = ApplicationRow(Rc::new(vec![cell.clone()]));
+        let b = ApplicationRow(Rc::new(vec![vt::Cell { text: " ".into(), fg: vt::Rgb(0, 0, 255), ..Default::default() }]));
+        assert!(a == b);
+        let background = ApplicationRow(Rc::new(vec![vt::Cell { bg: Some(vt::Rgb(50, 50, 50)), ..cell.clone() }]));
+        assert!(a != background);
+        let underline = ApplicationRow(Rc::new(vec![vt::Cell { text: " ".into(), underline: Some(vt::Underline::Single), ..cell.clone() }]));
+        assert!(a != underline);
+        let text = ApplicationRow(Rc::new(vec![vt::Cell { text: "x".into(), ..cell }]));
+        assert!(a != text);
+        let a = ApplicationRow(Rc::new(vec![text.0[0].clone(), a.0[0].clone()]));
+        let b = ApplicationRow(Rc::new(vec![text.0[0].clone(), b.0[0].clone()]));
+        assert!(a == b);
+        assert_eq!(application_row_anchor(&a), application_row_anchor(&b));
+    }
+
+    #[test]
+    fn application_overlay_requires_a_visible_background_for_changed_cells() {
+        use super::*;
+        let cell = vt::Cell { text: "a".into(), fg: vt::Rgb(200, 200, 200), ..Default::default() };
+        let base = ApplicationRow(Rc::new(vec![cell.clone()]));
+        let text = ApplicationRow(Rc::new(vec![vt::Cell { text: "b".into(), ..cell.clone() }]));
+        let button = ApplicationRow(Rc::new(vec![vt::Cell { text: "b".into(), bg: Some(vt::Rgb(50, 50, 50)), ..cell }]));
+        assert!(!application_overlay_row(&base, &text));
+        assert!(application_overlay_row(&base, &button));
+        // Editing text in an existing colored code block is content, not a HUD.
+        let colored = ApplicationRow(Rc::new(vec![vt::Cell { text: "a".into(), ..button.0[0].clone() }]));
+        assert!(!application_overlay_row(&colored, &button));
+    }
+
+    fn redraw_chat(vt: &mut super::vt::Vt, first: usize) {
+        let mut bytes = String::from("\x1b[?2026h\x1b[1;1Hheader\x1b[K");
+        for i in 0..12 { bytes.push_str(&format!("\x1b[{};1Hchat row {}\x1b[K", i+2, first+i)); }
+        bytes.push_str("\x1b[14;1Hseparator\x1b[K\x1b[15;1Hcomposer\x1b[K\x1b[16;1Hstatus\x1b[K\x1b[15;10H\x1b[?2026l");
+        vt.write(bytes.as_bytes());
+    }
+
+    #[test]
+    fn application_scroll_uses_real_ghostty_rows_and_preserves_mouse_encoding() {
+        use super::*;
+        let mut vt = Vt::new(60, 16);
+        vt.write(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l");
+        redraw_chat(&mut vt, 100);
+        let mut motion = ApplicationScroll::default();
+        motion.update(&vt.frame().rows.into_iter().map(ApplicationRow).collect::<Vec<_>>(), Duration::ZERO, application_row_anchor);
+        motion.wheel(3, Duration::from_millis(1));
+        let encoded = scroll_mouse_bytes(&mut vt, point(0, 3), Modifiers::default(), 15.0, 25.0, (60, 16, 10.0, 20.0));
+        assert_eq!(encoded, b"\x1b[<64;2;2M".repeat(3));
+        redraw_chat(&mut vt, 97);
+        let frame = vt.frame();
+        motion.update(&frame.rows.iter().cloned().map(ApplicationRow).collect::<Vec<_>>(), Duration::from_millis(2), application_row_anchor);
+        let layer = motion.layer(Duration::from_millis(2)).unwrap();
+        assert_eq!(layer.region, 1..13);
+        assert_eq!(layer.offset_rows, -3.0);
+        assert!(!layer.region.contains(&(frame.cursor_cell.unwrap().1 as usize)));
+        assert!(vt.mouse_tracking() && vt.alt_screen());
     }
 
     #[gpui::test]
