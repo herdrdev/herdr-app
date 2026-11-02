@@ -169,6 +169,9 @@ those files or the generated guide. The app rewrites them on start.
 - Settings > Alerts chooses In-app or System delivery for app and agent
   notifications (`notifications` in settings.json). Use
   `herdr-app do app.test_notification` to send a test system notification.
+- `hotkey` in settings.json (`true` or a key; off by default) shows or hides
+  Herdr from any app on macOS and Windows. It runs `app.toggle`, which also
+  works as `herdr-app do app.toggle`.
 - `terminal_line_height` (default 1, 0.8..2) adjusts terminal rows;
   `terminal_cell_width` (default 1, 0.8..2) adjusts terminal columns;
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad
