@@ -9,7 +9,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 fn reply_timeout(cmd: &Value) -> Duration {
@@ -31,17 +32,45 @@ fn socket() -> PathBuf {
     mods::app_dir().join("herdr-app.sock")
 }
 
+/// The longest socket path (`sun_path` less its NUL: 103 bytes on macOS, 107 on Linux and Windows).
+const MAX_SOCKET_PATH: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+
+/// A home too deep for its socket, in words that say what to change.
+fn too_long(path: &Path) -> Option<String> {
+    let len = path.as_os_str().len();
+    let why = || format!("the socket path {} is too long ({len} bytes; this system allows {MAX_SOCKET_PATH}): use a shorter HERDR_APP_HOME", path.display());
+    (len > MAX_SOCKET_PATH).then(why)
+}
+
+static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
+
+/// Why this window can't be driven from a shell, for a toast once it opens.
+pub fn take_problem() -> Option<String> {
+    PROBLEM.lock().unwrap().take()
+}
+
+fn problem(message: String) {
+    tracing::warn!("{message}");
+    *PROBLEM.lock().unwrap() = Some(message);
+}
+
 /// Serves the socket for this window. A live socket means another window owns this home.
 pub fn listen(tx: async_channel::Sender<Request>) {
-    let path = socket();
-    if UnixStream::connect(&path).is_ok() {
+    listen_at(&socket(), tx)
+}
+
+fn listen_at(path: &Path, tx: async_channel::Sender<Request>) {
+    if let Some(why) = too_long(path) {
+        return problem(why);
+    }
+    if UnixStream::connect(path).is_ok() {
         tracing::warn!("another Herdr is serving {}; `herdr-app do` goes there", path.display());
         return;
     }
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
+    let _ = std::fs::remove_file(path);
+    let listener = match UnixListener::bind(path) {
         Ok(l) => l,
-        Err(e) => return tracing::warn!("cannot serve {}: {e}", path.display()),
+        Err(e) => return problem(format!("cannot serve {}: {e}", path.display())),
     };
     let _ = std::thread::Builder::new().name("herdr-app-control".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -111,7 +140,8 @@ pub fn client(args: &[String]) -> i32 {
         },
         _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]"),
     };
-    let mut stream = match UnixStream::connect(socket()) {
+    let path = socket();
+    let mut stream = match UnixStream::connect(&path) {
         Ok(s) => s,
         Err(_) if args.first().is_some_and(|v| v == "feedback") => {
             let body = crate::feedback::draft(&args[1], "", 0, "agent", "other");
@@ -119,7 +149,7 @@ pub fn client(args: &[String]) -> i32 {
             eprintln!("Herdr must be open to review and send this feedback. Nothing was sent; core version and layout will reflect the open window.");
             return 1;
         }
-        Err(e) => return fail(&format!("no Herdr window at {}: {e}", socket().display())),
+        Err(e) => return fail(&unreachable(&path, &e)),
     };
     let _ = stream.set_read_timeout(Some(reply_timeout(&cmd) + Duration::from_secs(5)));
     let mut line = String::new();
@@ -191,6 +221,10 @@ pub fn save_shot<C: gpui::AppContext>(
     result
 }
 
+fn unreachable(path: &Path, e: &std::io::Error) -> String {
+    too_long(path).unwrap_or_else(|| format!("no Herdr window at {}: {e}", path.display()))
+}
+
 fn fail(message: &str) -> i32 {
     eprintln!("herdr-app: {message}");
     2
@@ -224,6 +258,29 @@ mod tests {
         });
         assert!(raise_running_at(&path));
         assert_eq!(asked.join().unwrap(), json!({ "raise": true }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_home_too_deep_for_its_socket_says_so() {
+        // A short base, so the paths below can reach the limit whatever TMPDIR is.
+        // A new folder of its own, since it is removed at the end.
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = Path::new("/tmp").join(format!("herdr-app-deep-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let at = |len: usize| dir.join("s".repeat(len - dir.as_os_str().len() - 1));
+        // The longest path the system takes still serves.
+        let longest = at(MAX_SOCKET_PATH);
+        assert!(UnixListener::bind(&longest).is_ok());
+        assert_eq!(too_long(&longest), None);
+        // One byte more can't: the window and the shell say why.
+        let deep = at(MAX_SOCKET_PATH + 1);
+        let refused = UnixStream::connect(&deep).unwrap_err();
+        let (tx, _rx) = async_channel::unbounded();
+        listen_at(&deep, tx);
+        for said in [take_problem().unwrap_or_default(), unreachable(&deep, &refused)] {
+            assert!(said.contains("too long") && said.contains("HERDR_APP_HOME"), "{said}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -758,6 +758,10 @@ impl AppWindow {
         w.publish(cx);
         w.publish_layout_options();
         w.show_layout_notes(window, cx);
+        if let Some(why) = crate::control::take_problem() {
+            let note = json!({ "title": "herdr-app do can't reach this window", "body": why, "level": "error" });
+            w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
+        }
         if let Some((n, gone)) = missing {
             let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Herdr instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
