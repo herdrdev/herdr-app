@@ -170,6 +170,10 @@ the highlighted line shows where it will land.
   When the shown space is on another machine, the peek's Keep button uses the
   nearest ancestor's space on the terminal's machine, or the first space there
   if no ancestor has a pane there. Keep is hidden if that machine has no space.
+  What a program runs inside its own process (Claude Code's subagents and
+  background shells) has no terminal: it arrives as `records` on that program's
+  terminal (`terminals()[i].records`: id to `{app, state, title}`), and the
+  `agents` mod lists each one under its agent; clicking it goes to the agent.
   Ctrl-click (Cmd-click on macOS) a live terminal address in terminal text to
   peek at it. Bare addresses refer to the machine of the terminal showing them;
   use `machine/address` for another machine. Names and non-live addresses aren't links.
