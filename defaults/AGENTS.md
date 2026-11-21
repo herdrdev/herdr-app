@@ -1167,6 +1167,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every
   mod showing it, including images that were missing or invalid on first load.
+  For live frames (a stream, a preview), don't write files: `setImage(path,
+  bytes, options?)` shows PNG/JPEG bytes or raw RGB/RGBA pixels from memory
+  wherever the mod's `image(path)` names that path in its own folder; call
+  `cx.notify()` once it resolves `true`, and reuse one path per stream.
 - Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
   as examples of sidebar, tab and pane header mods.
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
