@@ -226,8 +226,7 @@ impl Cover {
             return;
         }
         for corner in tiles {
-            let layer = mask_bounds(corner.tile, scale);
-            window.paint_layer(layer, |window| {
+            window.paint_layer(|window| {
                 for frame in &paint.frames {
                     let clip = corner.frame_clip(frame, bounds, scale);
                     if !clip.is_empty() {
@@ -241,7 +240,7 @@ impl Cover {
                     }
                 }
             });
-            window.paint_layer(layer, |window| {
+            window.paint_layer(|window| {
                 corner.paint(
                     window,
                     corner.tile,

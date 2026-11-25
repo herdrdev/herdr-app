@@ -1103,7 +1103,7 @@ impl AppWindow {
         }
         let k_time = mtime(&crate::keys::path());
         if k_time.is_none() || k_time != self.watched.keys {
-            match crate::keys::load() {
+            match crate::keys::load(cx) {
                 Ok(bindings) => {
                     crate::keys::install(bindings, cx);
                     let _ = std::fs::remove_file(file("keys.error"));
@@ -5311,7 +5311,7 @@ impl AppWindow {
                 .when(!fit_toast, |d| d.flex())
                 .occlude()
                 // The dialog may sit between a card and the stack's scroll area.
-                .when(o.kind == OverlayKind::Toast, |d| d.on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                .when(o.kind == OverlayKind::Toast, |d| d.on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                     let delta = event.delta.pixel_delta(window.line_height());
                     let dy = if delta.y.is_zero() { delta.x } else { delta.y };
                     let scroll = &this.toast_scroll;
@@ -5392,7 +5392,7 @@ impl AppWindow {
                 .when(!toasts.is_empty(), |layer| layer.child(
                     div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
                         .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
-                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .flex().flex_col().items_end().gap(gap)
                         .children(toasts.into_iter().rev()),
                 ))
@@ -5452,11 +5452,6 @@ impl OverlaySlot {
             None => draw(window),
         });
     }
-}
-
-impl IntoElement for OverlaySlot {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
 }
 
 impl Element for OverlaySlot {
@@ -8961,25 +8956,31 @@ export default class Probe extends View {
                 window.painted_quads()
             })
         };
-        let covers = |cx: &mut gpui::VisualTestContext, color| {
-            let mut masks = painted(cx).iter()
-                .filter(|quad| quad.border_color == super::c(color))
-                .map(|quad| quad.content_mask.bounds)
-                .collect::<Vec<_>>();
+        let corner_masks = |quads: &[gpui::Quad], color, rounded| {
+            let mut groups: Vec<(gpui::Bounds<gpui::ScaledPixels>, gpui::Bounds<gpui::ScaledPixels>)> = Vec::new();
+            for quad in quads {
+                if quad.border_color != color || (rounded && quad.corner_radii == Default::default()) {
+                    continue;
+                }
+                if let Some((_, mask)) = groups.iter_mut().find(|(bounds, _)| *bounds == quad.bounds) {
+                    *mask = mask.union(&quad.content_mask.bounds);
+                } else {
+                    groups.push((quad.bounds, quad.content_mask.bounds));
+                }
+            }
+            let mut masks = groups.into_iter().map(|(_, mask)| mask).collect::<Vec<_>>();
             masks.sort_by(|a, b| {
                 a.origin.y.0.total_cmp(&b.origin.y.0)
                     .then_with(|| a.origin.x.0.total_cmp(&b.origin.x.0))
             });
             masks
         };
+        let covers = |cx: &mut gpui::VisualTestContext, color| corner_masks(&painted(cx), super::c(color), false);
         let corners_with_border_arcs = |cx: &mut gpui::VisualTestContext| {
             let quads = painted(cx);
-            quads.iter().filter(|cover| {
-                cover.border_color == super::c(desk) && quads.iter().any(|line| {
-                    line.border_color == super::c(border)
-                        && line.corner_radii != Default::default()
-                        && cover.content_mask.bounds.intersect(&line.content_mask.bounds) == line.content_mask.bounds
-                })
+            let arcs = corner_masks(&quads, super::c(border), true);
+            corner_masks(&quads, super::c(desk), false).iter().filter(|cover| {
+                arcs.iter().any(|line| cover.intersect(line) == *line)
             }).count()
         };
         assert!(covers(cx, desk).is_empty(), "no tab");
@@ -9228,7 +9229,7 @@ export default class Fixture extends View {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position,
             delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-120.0))),
             ..Default::default()
@@ -9471,7 +9472,7 @@ export default class Probe extends View { render() { return div().child("probe")
             assert_eq!(mounted.len(), 3, "block, float and popup: {mounted:?}");
         });
         for (section, kind, value) in [("mod:zz-probe.off", "mod", name), ("layout:my.copy", "layout", "my.copy")] {
-            let bindings = crate::keys::parse(&json!({ (section): { "f6": "app.help" }, "global": { "f7": "app.help" } }).to_string()).unwrap();
+            let bindings = cx.read(|app| crate::keys::parse(&json!({ (section): { "f6": "app.help" }, "global": { "f7": "app.help" } }).to_string(), app)).unwrap();
             assert_eq!(bindings.len(), 2);
             let predicate = gpui::KeyBindingContextPredicate::Equal(kind.into(), value.into());
             assert!(bindings.iter().any(|binding| binding.predicate().as_deref() == Some(&predicate)));
