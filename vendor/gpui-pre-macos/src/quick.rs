@@ -4,7 +4,7 @@
 // makeKey re-enters GPUI.
 
 use objc2::{class, msg_send, runtime::{AnyObject, Bool}, sel};
-use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSEdgeInsets, NSInteger, NSOperatingSystemVersion, NSPoint, NSRect, NSSize};
 use raw_window_handle as rwh;
 use std::{cell::Cell, ffi::c_void, ptr::null_mut};
 
@@ -130,6 +130,22 @@ impl QuickPanel {
             let () = msg_send![self.window, setHidesOnDeactivate: Bool::NO];
             let () = msg_send![self.window, setMovable: Bool::NO];
             let _: Bool = msg_send![self.window, makeFirstResponder: self.view];
+        }
+    }
+
+    /// How far, in px, the window server blurs the desktop behind a blurred
+    /// window (macOS 26 and later; earlier, the system's blur view stays).
+    pub fn blur(self, radius: i64) {
+        if !crate::window::is_macos_version_at_least(NSOperatingSystemVersion {
+            majorVersion: 26,
+            minorVersion: 0,
+            patchVersion: 0,
+        }) {
+            return;
+        }
+        unsafe {
+            let number: NSInteger = msg_send![self.window, windowNumber];
+            CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), number, radius);
         }
     }
 
@@ -262,4 +278,10 @@ unsafe fn area(screen: Id, full: bool) -> NSRect {
         }
         f
     }
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSMainConnectionID() -> *mut c_void;
+    fn CGSSetWindowBackgroundBlurRadius(connection_id: *mut c_void, window_id: NSInteger, radius: i64) -> i32;
 }
