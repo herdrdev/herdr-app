@@ -233,6 +233,18 @@ Show the previous tab.
 
 No arguments.
 
+## `tab.back`
+
+Show the tab you were on before, like a browser's back (any space).
+
+No arguments.
+
+## `tab.forward`
+
+Undo tab.back, like a browser's forward.
+
+No arguments.
+
 ## `pane.zoom`
 
 Show only this pane of its tab, or all again.

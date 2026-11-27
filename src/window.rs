@@ -10,6 +10,7 @@ mod floats;
 mod movable;
 mod pane_drag;
 mod pane_size;
+mod tab_history;
 mod titlebar;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
@@ -544,6 +545,8 @@ pub struct AppWindow {
     /// Whether the last sync showed the tab, to hand it the keyboard back when a stack shows it again.
     tab_shown: bool,
     pane_history: Vec<String>,
+    /// Tabs shown so far, for `tab.back` and `tab.forward`.
+    tab_history: tab_history::TabHistory,
     window_active: bool,
     /// The system's appearance; a layout with a light and a dark theme follows it.
     system_dark: bool,
@@ -662,6 +665,7 @@ impl AppWindow {
             window_terminal: None,
             tab_shown: true,
             pane_history: Vec::new(),
+            tab_history: Default::default(),
             window_active: true,
             system_dark: is_dark(window.appearance()),
             file_events,
@@ -1829,6 +1833,8 @@ impl AppWindow {
         if let Some(id) = self.focused_block.as_ref().or(model_pane.as_ref()) {
             remember_pane(&mut self.pane_history, id);
         }
+        let model = &self.model;
+        self.tab_history.observe(model.active_tab().map(|t| t.id.as_str()), |id| model.tab(id).is_some());
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
         let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
@@ -3467,6 +3473,14 @@ impl AppWindow {
                     if let Some(id) = (1..n).map(|k| &p.tabs[step(k)]).find(|c| c.settled.is_none()).map(|c| c.id.clone()) {
                         self.model.select_tab(&id);
                     }
+                }
+            }
+            "tab.back" | "tab.forward" => {
+                let model = &self.model;
+                let exists = |id: &str| model.tab(id).is_some();
+                let id = if name == "tab.back" { self.tab_history.back(exists) } else { self.tab_history.forward(exists) };
+                if let Some(id) = id {
+                    self.model.select_tab(&id);
                 }
             }
             // ---- panes
@@ -6137,7 +6151,17 @@ impl Render for AppWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                this.pointer = ev.position;
+                // The side buttons go back and forward through the tabs, over a terminal too.
+                let command = match ev.button {
+                    MouseButton::Navigate(NavigationDirection::Back) => "tab.back",
+                    MouseButton::Navigate(NavigationDirection::Forward) => "tab.forward",
+                    _ => return,
+                };
+                this.dispatch(command, &json!({}), true, window, cx);
+                cx.stop_propagation();
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -8321,6 +8345,44 @@ export default class TestSettings extends Settings {
         let shown_now = new_tab(json!({ "space": "s2", "mod": "board" }), cx);
         let tab = shown_now["tab"].as_str().unwrap().to_owned();
         assert_eq!(shown(cx), ("s2".into(), tab));
+    }
+
+    #[test]
+    fn side_buttons_go_back_and_forward_through_tabs() {
+        in_own_process("side_buttons_tabs");
+    }
+
+    #[gpui::test]
+    fn side_buttons_tabs(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("side_buttons_tabs") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "c", "pc", "t3"));
+            this.model.select_tab("a");
+            this.sync(window, cx);
+        }));
+        let shown = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| this.model.active_tab().map(|c| c.id.clone()).unwrap_or_default()));
+        for id in ["b", "c"] {
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                this.dispatch("tab.select", &json!({"id": id}), true, window, cx);
+                this.sync(window, cx);
+            }));
+        }
+        let at = gpui::point(gpui::px(300.), gpui::px(300.));
+        let back = gpui::MouseButton::Navigate(gpui::NavigationDirection::Back);
+        let forward = gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward);
+        for (button, want) in [(back, "b"), (back, "a"), (forward, "b")] {
+            cx.simulate_mouse_down(at, button, gpui::Modifiers::default());
+            cx.simulate_mouse_up(at, button, gpui::Modifiers::default());
+            assert_eq!(shown(cx), want);
+        }
     }
 
     #[test]

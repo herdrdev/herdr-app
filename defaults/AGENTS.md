@@ -787,6 +787,8 @@ The main ones:
   closes its space and asks first unless confirmed),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
+  `tab.back`, `tab.forward` (through the tabs shown so far in any space, like a browser; the
+  mouse side buttons do the same),
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
 - New spaces and tabs are shown at once. `focus: false` on `space.new` or
