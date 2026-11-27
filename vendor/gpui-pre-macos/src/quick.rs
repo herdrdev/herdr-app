@@ -107,6 +107,94 @@ pub fn set_hotkey(key: Option<(u32, u32)>, on_press: fn()) -> Result<(), String>
     }
 }
 
+/// What `listen` reports from every app: the modifier flags after a modifier went down or up, or that a key was pressed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    Modifiers(u64),
+    Key,
+}
+
+type CGEventTapCallBack = extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> *mut c_void;
+
+const KEY_DOWN: u32 = 10;
+const FLAGS_CHANGED: u32 = 12;
+const TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+const TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, callback: CGEventTapCallBack, user_info: *mut c_void) -> *mut c_void;
+    fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGEventGetFlags(event: *mut c_void) -> u64;
+    fn CGRequestListenEventAccess() -> bool;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFRunLoopCommonModes: *const c_void;
+    fn CFMachPortCreateRunLoopSource(allocator: *const c_void, port: *mut c_void, order: isize) -> *mut c_void;
+    fn CFMachPortInvalidate(port: *mut c_void);
+    fn CFRunLoopGetMain() -> *mut c_void;
+    fn CFRunLoopAddSource(run_loop: *mut c_void, source: *mut c_void, mode: *const c_void);
+    fn CFRunLoopRemoveSource(run_loop: *mut c_void, source: *mut c_void, mode: *const c_void);
+    fn CFRelease(cf: *const c_void);
+}
+
+thread_local! {
+    static TAP: Cell<(*mut c_void, *mut c_void)> = const { Cell::new((null_mut(), null_mut())) };
+    static ON_INPUT: Cell<Option<fn(Input)>> = const { Cell::new(None) };
+}
+
+extern "C" fn tapped(_: *mut c_void, kind: u32, event: *mut c_void, _: *mut c_void) -> *mut c_void {
+    let input = match kind {
+        FLAGS_CHANGED => Input::Modifiers(unsafe { CGEventGetFlags(event) }),
+        KEY_DOWN => Input::Key,
+        // macOS switches a slow tap off; switch it back on.
+        TAP_DISABLED_BY_TIMEOUT | TAP_DISABLED_BY_USER_INPUT => {
+            let (tap, _) = TAP.get();
+            if !tap.is_null() {
+                unsafe { CGEventTapEnable(tap, true) };
+            }
+            return event;
+        }
+        _ => return event,
+    };
+    if let Some(on_input) = ON_INPUT.get() {
+        on_input(input);
+    }
+    event
+}
+
+/// Watches modifier and key presses in every app, without changing them, on the main run loop; `None` stops.
+/// Seeing other apps' keys takes the Input Monitoring permission: without it this asks macOS to list Herdr there.
+pub fn listen(on_input: Option<fn(Input)>) -> Result<(), String> {
+    unsafe {
+        let (tap, source) = TAP.replace((null_mut(), null_mut()));
+        if !tap.is_null() {
+            CGEventTapEnable(tap, false);
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+            CFMachPortInvalidate(tap);
+            CFRelease(source);
+            CFRelease(tap);
+        }
+        ON_INPUT.set(on_input);
+        if on_input.is_none() {
+            return Ok(());
+        }
+        // The session tap, at its head, listening only.
+        let mask = (1 << KEY_DOWN) | (1 << FLAGS_CHANGED);
+        let tap = CGEventTapCreate(1, 0, 1, mask, tapped, null_mut());
+        if tap.is_null() {
+            CGRequestListenEventAccess();
+            return Err("allow Herdr in System Settings > Privacy & Security > Input Monitoring, then reopen Herdr".into());
+        }
+        let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        TAP.set((tap, source));
+        Ok(())
+    }
+}
+
 /// The window as a drop-down: opened as a `WindowKind::PopUp`, a nonactivating
 /// NSPanel on every Space, also over full screen apps.
 #[derive(Clone, Copy)]

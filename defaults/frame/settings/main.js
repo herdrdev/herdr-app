@@ -610,7 +610,7 @@ export default class Settings extends View {
 
   quickKeyAbout(t) {
     if (this.keyError) return div().text_color(t.blocked).child(this.keyError);
-    if (this.recording) return "Escape stops recording.";
+    if (this.recording) return "Escape stops recording. Tap Shift, Control, Option or Command twice for a double-tap key.";
     return "From any app: brings Herdr to the front, or drops it down in the Drop-down layout. Other apps no longer get this key.";
   }
 
@@ -618,6 +618,8 @@ export default class Settings extends View {
 
   // A key in keys.json's spelling ("cmd-shift-.") in words ("Shift + Command + ."): a lone ⇧ sign reads as no modifier at this size.
   keyLabel(key) {
+    const twice = MAC_MODIFIERS.find(([m]) => key === `${m}-${m}`);
+    if (twice) return `Double-tap ${twice[1]}`;
     const parts = key.split(/-(?=.)/);
     const name = parts.pop();
     const mods = MAC_MODIFIERS.filter(([m]) => parts.includes(m)).map(([, word]) => word);
@@ -638,8 +640,25 @@ export default class Settings extends View {
     return { key: e.keystroke };
   }
 
+  // A modifier change while recording: the double-tap key ("shift-shift") once one modifier went down alone, up, and down again soon after, else null.
+  tapped(modifiers, now = Date.now()) {
+    const held = [["shift", "shift"], ["control", "ctrl"], ["alt", "alt"], ["platform", "cmd"]].filter(([m]) => modifiers[m]).map(([, name]) => name);
+    const tap = this.tap;
+    if (held.length === 0) {
+      this.tap = tap?.down != null && now - tap.down <= 400 ? { name: tap.name, up: now } : null;
+      return null;
+    }
+    if (held.length > 1 || !tap || tap.spoiled || tap.down != null) {
+      this.tap = held.length === 1 && !tap ? { name: held[0], down: now } : { spoiled: true };
+      return null;
+    }
+    this.tap = { spoiled: true };
+    return tap.name === held[0] && now - tap.up <= 400 ? `${tap.name}-${tap.name}` : null;
+  }
+
   // While recording, every key press is the new key's (Escape alone stops).
   record(e, cx) {
+    this.tap = { spoiled: true };
     const m = e.modifiers;
     if (e.key === "escape" && !m.shift && !m.control && !m.alt && !m.platform) {
       this.recording = false;
@@ -677,6 +696,7 @@ export default class Settings extends View {
       .on_click((_e, cx) => {
         this.recording = !recording;
         this.keyError = null;
+        this.tap = null;
         this.handle.focus();
         cx.notify();
       })
@@ -1077,6 +1097,14 @@ export default class Settings extends View {
       .h(620)
       .min_h(0)
       .items_start()
+      .on_modifiers_changed((e, cx) => {
+        const key = this.recording ? this.tapped(e.modifiers) : null;
+        if (!key) return;
+        this.recording = false;
+        this.keyError = null;
+        this.change((p) => { p.quick_terminal = { ...(p.quick_terminal ?? {}), key }; }, cx);
+        cx.notify();
+      })
       .on_key_down((e, cx) => {
         const k = e.key;
         if (this.recording) {

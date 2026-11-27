@@ -172,21 +172,110 @@ pub fn set_key(key: Option<&str>) -> Result<(), String> {
         {
             return result.clone();
         }
-        let result = register(key.and_then(keycode));
+        let result = register(key);
         *k = Some((key.map(str::to_owned), result.clone()));
         result
     })
 }
 
 #[cfg(target_os = "macos")]
-fn register(key: Option<(u32, u32)>) -> Result<(), String> {
-    gpui_macos::set_hotkey(key, || crate::mods::request(crate::mods::Request::Run { name: "app.toggle".into(), args: serde_json::Value::Null }))
-        .map_err(|e| format!("quick_terminal.key: {e}"))
+fn toggle_from_anywhere() {
+    crate::mods::request(crate::mods::Request::Run { name: "app.toggle".into(), args: serde_json::Value::Null });
+}
+
+#[cfg(target_os = "macos")]
+fn register(key: Option<&str>) -> Result<(), String> {
+    let tap = key.and_then(double_tap);
+    TAPS.with(|t| t.set(Taps::new(tap.unwrap_or(0))));
+    let listening = gpui_macos::listen(tap.map(|_| heard as fn(gpui_macos::Input)));
+    let hot_key = gpui_macos::set_hotkey(key.and_then(keycode), toggle_from_anywhere);
+    listening.and(hot_key).map_err(|e| format!("quick_terminal.key: {e}"))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn register(_: Option<(u32, u32)>) -> Result<(), String> {
+fn register(_: Option<&str>) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static TAPS: std::cell::Cell<Taps> = const { std::cell::Cell::new(Taps::new(0)) };
+}
+
+#[cfg(target_os = "macos")]
+fn heard(input: gpui_macos::Input) {
+    let input = match input {
+        gpui_macos::Input::Modifiers(flags) => Some(flags),
+        gpui_macos::Input::Key => None,
+    };
+    let fired = TAPS.with(|t| {
+        let mut taps = t.get();
+        let fired = taps.step(input, std::time::Instant::now());
+        t.set(taps);
+        fired
+    });
+    if fired {
+        toggle_from_anywhere();
+    }
+}
+
+/// CGEventFlags' bits for the four modifiers, by keys.json's names.
+const MODIFIER_FLAGS: &[(&str, u64)] = &[("shift", 1 << 17), ("ctrl", 1 << 18), ("alt", 1 << 19), ("cmd", 1 << 20)];
+
+/// A modifier tapped twice (`shift-shift`), as the CGEventFlags bit it sets.
+pub fn double_tap(key: &str) -> Option<u64> {
+    let (a, b) = key.split_once('-')?;
+    MODIFIER_FLAGS.iter().find(|(name, _)| *name == a && a == b).map(|(_, flag)| *flag)
+}
+
+/// Watches for one modifier pressed and let go twice in quick succession with nothing else in between, the way iTerm2's double-tap hotkey does.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct Taps {
+    want: u64,
+    /// When the modifier went down alone, while it's held.
+    down: Option<std::time::Instant>,
+    /// When a quick first tap ended.
+    first: Option<std::time::Instant>,
+    /// Another key or modifier joined in: nothing counts until every modifier is up.
+    spoiled: bool,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Taps {
+    /// The longest a tap may be held, and the longest gap between the two.
+    const QUICK: std::time::Duration = std::time::Duration::from_millis(300);
+
+    const fn new(want: u64) -> Self {
+        Taps { want, down: None, first: None, spoiled: false }
+    }
+
+    /// One modifier change (its flags) or key press (`None`); whether that completed a double tap.
+    fn step(&mut self, input: Option<u64>, now: std::time::Instant) -> bool {
+        let all: u64 = MODIFIER_FLAGS.iter().map(|(_, flag)| flag).sum();
+        let Some(flags) = input else {
+            *self = Taps { spoiled: self.down.is_some(), ..Taps::new(self.want) };
+            return false;
+        };
+        let held = flags & all;
+        if held == 0 {
+            let tap = self.down.take().filter(|at| !self.spoiled && now - *at <= Self::QUICK);
+            self.first = tap.map(|_| now);
+            self.spoiled = false;
+            return false;
+        }
+        if held != self.want || self.spoiled || self.down.is_some() {
+            *self = Taps { spoiled: true, ..Taps::new(self.want) };
+            return false;
+        }
+        if self.first.take().is_some_and(|at| now - at <= Self::QUICK) {
+            // The second press fires; its release must not start the next pair.
+            self.spoiled = true;
+            return true;
+        }
+        self.down = Some(now);
+        false
+    }
 }
 
 /// A key as keys.json writes it (`cmd-.`), as macOS registers it: the
@@ -238,6 +327,39 @@ const KEYS: &[(&str, u32)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_modifier_tapped_twice_quickly_with_nothing_between_fires_once() {
+        use std::time::{Duration, Instant};
+        let shift = 1 << 17;
+        let cmd = 1 << 20;
+        let start = Instant::now();
+        // Each step: milliseconds in, modifier flags (None: a key press), whether it fires.
+        let run = |steps: &[(u64, Option<u64>, bool)]| {
+            let mut taps = Taps::new(shift);
+            for (i, (ms, input, fires)) in steps.iter().enumerate() {
+                assert_eq!(taps.step(*input, start + Duration::from_millis(*ms)), *fires, "step {i}");
+            }
+        };
+        run(&[(0, Some(shift), false), (80, Some(0), false), (200, Some(shift), true), (260, Some(0), false), (330, Some(shift), false)]);
+        // Typing capitals: a key between the taps.
+        run(&[(0, Some(shift), false), (40, None, false), (80, Some(0), false), (150, Some(shift), false)]);
+        // Too slow: held too long, or too long a gap.
+        run(&[(0, Some(shift), false), (400, Some(0), false), (450, Some(shift), false)]);
+        run(&[(0, Some(shift), false), (50, Some(0), false), (500, Some(shift), false)]);
+        // Shift with Command is a chord, not a tap.
+        run(&[(0, Some(shift), false), (20, Some(shift | cmd), false), (40, Some(0), false), (100, Some(shift), false), (150, Some(0), false), (200, Some(shift), true)]);
+        // Some other modifier tapped first.
+        run(&[(0, Some(cmd), false), (50, Some(0), false), (100, Some(shift), false)]);
+        // Device bits (left or right shift) beside the modifier bit don't matter.
+        run(&[(0, Some(shift | 0x102), false), (50, Some(0x100), false), (100, Some(shift | 0x104), true)]);
+        assert_eq!(double_tap("shift-shift"), Some(shift));
+        assert_eq!(double_tap("cmd-cmd"), Some(cmd));
+        assert_eq!(double_tap("shift-cmd"), None);
+        assert_eq!(double_tap("shift"), None);
+        assert_eq!(double_tap("fn-fn"), None);
+        assert_eq!(keycode("shift-shift"), None);
+    }
 
     #[test]
     fn keys_turn_into_macos_codes_and_modifiers() {

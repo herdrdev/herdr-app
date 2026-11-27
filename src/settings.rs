@@ -739,8 +739,8 @@ impl Settings {
         }
         // Off macOS it's ignored, like option_as_alt: a settings.json shared with a Mac stays quiet here.
         if let Some(q) = self.quick_terminal.as_ref().filter(|_| cfg!(target_os = "macos")) {
-            if let Some(key) = q.key.as_deref().filter(|k| crate::quick::keycode(k).is_none()) {
-                out.push(format!("quick_terminal.key: {key:?} can't be taken from every app: use Command, Control or Option with a key (\"ctrl-alt-space\"), Esc or an F key"));
+            if let Some(key) = q.key.as_deref().filter(|k| crate::quick::keycode(k).is_none() && crate::quick::double_tap(k).is_none()) {
+                out.push(format!("quick_terminal.key: {key:?} can't be taken from every app: use Command, Control or Option with a key (\"ctrl-alt-space\"), Esc, an F key, or a modifier tapped twice (\"shift-shift\")"));
             }
             if !(0.1..=1.0).contains(&q.height) {
                 out.push(format!("quick_terminal.height {} is outside 0.1..1", q.height));
@@ -1177,7 +1177,7 @@ mod tests {
         // Off macOS quick_terminal is ignored, so a settings.json shared with a Mac reports nothing there.
         let on_mac = |problems: usize| if cfg!(target_os = "macos") { problems } else { 0 };
         assert_eq!(settings.problems().len(), 0);
-        for (key, height, problems) in [("cmd+.", 0.5, 1), ("ctrl-alt-space", 0.05, 1), ("f13", 1.0, 0), ("fn-q", 2.0, 2)] {
+        for (key, height, problems) in [("cmd+.", 0.5, 1), ("ctrl-alt-space", 0.05, 1), ("f13", 1.0, 0), ("fn-q", 2.0, 2), ("shift-shift", 0.5, 0), ("shift-alt", 0.5, 1)] {
             let q = QuickTerminal { key: Some(key.into()), height, ..QuickTerminal::default() };
             let settings = Settings { quick_terminal: Some(q), ..Settings::default() };
             assert_eq!(settings.problems().len(), on_mac(problems), "{key} {height}");

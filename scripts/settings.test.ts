@@ -98,6 +98,24 @@ test("quick terminal keys read in words, modifiers in macOS's order", () => {
   expect(view.keyLabel("cmd-ctrl-alt-space")).toBe("Control + Option + Command + Space");
   expect(view.keyLabel("cmd--")).toBe("Command + -");
   expect(view.keyLabel("f13")).toBe("F13");
+  expect(view.keyLabel("shift-shift")).toBe("Double-tap Shift");
+  expect(view.keyLabel("cmd-cmd")).toBe("Double-tap Command");
+});
+
+test("tapping one modifier twice records a double-tap key; chords, slow taps and mixed modifiers don't", () => {
+  const view = new Settings();
+  const none = { shift: false, control: false, alt: false, platform: false };
+  const shift = { ...none, shift: true };
+  const taps = (steps: [number, object][]) => {
+    view.tap = null;
+    return steps.map(([ms, mods]) => view.tapped(mods, ms));
+  };
+  expect(taps([[0, shift], [80, none], [200, shift]])).toEqual([null, null, "shift-shift"]);
+  expect(taps([[0, { ...none, platform: true }], [50, none], [120, { ...none, platform: true }]])).toEqual([null, null, "cmd-cmd"]);
+  expect(taps([[0, shift], [80, none], [900, shift]])).toEqual([null, null, null]);
+  expect(taps([[0, shift], [900, none], [950, shift]])).toEqual([null, null, null]);
+  expect(taps([[0, shift], [80, none], [150, { ...none, alt: true }]])).toEqual([null, null, null]);
+  expect(taps([[0, shift], [20, { ...shift, platform: true }], [40, none], [100, shift]])).toEqual([null, null, null, null]);
 });
 
 test("quick terminal steppers move in whole steps and stop at their ends", () => {
