@@ -3647,7 +3647,16 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase.capture() && event.pressed_button != Some(MouseButton::Left) {
             if let Some(state) = mouse_move_state.upgrade() {
-                state.update(cx, |state, cx| state.end(cx));
+                state.update(cx, |state, cx| {
+                    // HERDR: a selection left over after a swallowed button-up
+                    // (e.g. a native window resize) has no gesture behind it.
+                    // End it here, and do not keep it prepared for a later
+                    // click. A touch drag is its own gesture, not a leftover.
+                    if state.is_selecting && state.touch.drag.is_none() {
+                        state.mouse_down_prepared = false;
+                    }
+                    state.end(cx);
+                });
             }
             return;
         }
@@ -6229,6 +6238,60 @@ mod tests {
         press_at(text, 5, 1, false, cx);
         assert_eq!(drag_to(text, 9, cx), "wo t");
         release(1, cx);
+    }
+
+    #[gpui::test]
+    fn swallowed_button_up_ends_stale_selection_on_buttonless_move(cx: &mut TestAppContext) {
+        let (_view, cx) = cx.add_window_view(|_, cx| DoubleSelectionElementView {
+            selection: TextSelectionHandle::new("text", cx),
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.simulate_mouse_down(
+            point(px(1.), px(1.)),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(8.), px(1.)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.update(|window, cx| {
+            let state = live_text_selection_state(window, cx).unwrap();
+            assert!(state.read(cx).is_selecting());
+            assert!(state.read(cx).mouse_down_prepared);
+        });
+        let selected_before = cx.update(|window, cx| TextSelection::selected_text(window, cx));
+        // The matching button-up is swallowed: no mouse_up is delivered.
+        cx.simulate_mouse_move(point(px(80.), px(1.)), None, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            let state = live_text_selection_state(window, cx).unwrap();
+            assert!(!state.read(cx).is_selecting());
+            assert!(!state.read(cx).mouse_down_prepared);
+            let selected_after = TextSelection::selected_text(window, cx);
+            assert_eq!(selected_after, selected_before);
+        });
+        // A fresh, complete gesture still selects text.
+        cx.simulate_mouse_down(
+            point(px(1.), px(1.)),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(8.), px(1.)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(8.), px(1.)),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.update(|window, cx| {
+            assert!(TextSelection::has_selection(window, cx));
+        });
     }
 }
 
