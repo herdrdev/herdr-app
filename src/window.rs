@@ -6153,15 +6153,25 @@ impl Render for AppWindow {
             }))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 this.pointer = ev.position;
-                // The side buttons go back and forward through the tabs, over a terminal too.
+                // The side buttons go back and forward through the tabs, over a terminal too;
+                // not under an open dialog or during a drag.
                 let command = match ev.button {
                     MouseButton::Navigate(NavigationDirection::Back) => "tab.back",
                     MouseButton::Navigate(NavigationDirection::Forward) => "tab.forward",
                     _ => return,
                 };
-                this.dispatch(command, &json!({}), true, window, cx);
+                if this.drag.is_some() || this.pane_drag.is_some() || this.overlays.iter().any(|o| o.kind.modal_keys()) {
+                    return;
+                }
+                this.run(command, json!({}), window, cx);
                 cx.stop_propagation();
             }))
+            // Their release never reaches a terminal either: it had no press.
+            .capture_any_mouse_up(|ev: &MouseUpEvent, _, cx| {
+                if matches!(ev.button, MouseButton::Navigate(_)) {
+                    cx.stop_propagation();
+                }
+            })
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {

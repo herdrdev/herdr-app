@@ -40,7 +40,8 @@ impl TabHistory {
     }
 
     fn step(from: &mut Vec<String>, to: &mut Vec<String>, current: &mut Option<String>, exists: impl Fn(&str) -> bool) -> Option<String> {
-        let target = std::iter::from_fn(|| from.pop()).find(|id| exists(id))?;
+        // The shown tab can be in the list when the one before it closed: skip it too.
+        let target = std::iter::from_fn(|| from.pop()).find(|id| exists(id) && current.as_deref() != Some(id))?;
         if let Some(cur) = current.replace(target.clone()) {
             to.push(cur);
         }
@@ -97,6 +98,16 @@ mod tests {
         let mut h = visited(&["a", "b", "c"]);
         assert_eq!(h.back(|id| id != "b").as_deref(), Some("a"));
         assert_eq!(h.forward(|id| id != "b").as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn closing_the_shown_tab_does_not_waste_a_step() {
+        // a, b, c; c closes and the app falls back to b: back goes to a, not b again.
+        let mut h = visited(&["a", "b", "c"]);
+        h.observe(Some("b"), |id| id != "c");
+        assert_eq!(h.back(|id| id != "c").as_deref(), Some("a"));
+        assert_eq!(h.forward(|id| id != "c").as_deref(), Some("b"));
+        assert_eq!(h.forward(|id| id != "c"), None);
     }
 
     #[test]
