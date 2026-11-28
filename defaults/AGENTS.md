@@ -361,6 +361,10 @@ layout's look and a block can differ:
 - `terminal_cell_width`: column width multiplier (default 1, clamped to 0.8..2),
   like Ghostty's `adjust-cell-width` as a percentage (`-5%` is 0.95). Glyphs
   are placed in their cells as Ghostty places them.
+- `terminal_padding`: space around the terminal grid, in pixels at zoom 1.
+  In tab panes with a square frame, full-screen programs on the alternate
+  screen extend each edge cell's background through the adjoining padding.
+  A terminal also displayed in an agent block keeps its existing padding colors.
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.
 - `font` / `font_size`: the terminals', the Files preview's and the Changes

@@ -1931,6 +1931,7 @@ impl AppWindow {
 
     /// Tells mods what changed (they re-render only if something did).
     fn publish(&mut self, cx: &mut Context<Self>) {
+        self.sync_terminal_padding(cx);
         let m = &self.model;
         let home = home();
         let spaces: Vec<Value> = m
@@ -4591,6 +4592,23 @@ impl AppWindow {
         pane_size::TabFrame::new(frame, ctx.root.panes().len(), ctx.shown())
     }
 
+    fn sync_terminal_padding(&self, cx: &mut App) {
+        let agent = self.agent_block().and_then(|block| self.agent_view(&block, &self.shown_agent()?));
+        // An agent block can show the same terminal with different framing.
+        if let Some(agent) = agent {
+            TerminalView::set_padding_extension(&agent.view, false, cx);
+        }
+        let Some(tab) = self.model.active_tab().filter(|_| self.shows_tab()) else { return };
+        let square_frame = self.pane_frame().is_some_and(|frame| frame.style.radius.unwrap_or(0.) == 0.);
+        for pane in tab.shown().visible_blocks().into_iter().filter(|pane| pane.terminal().is_some()) {
+            if let Some(terminal) = self.pane_term(&pane.id) {
+                let extend = square_frame && pane.radius.unwrap_or(0.) == 0.
+                    && !agent.is_some_and(|agent| agent.view == terminal.view);
+                TerminalView::set_padding_extension(&terminal.view, extend, cx);
+            }
+        }
+    }
+
     /// A pane in its frame: the look, and the header mod above or below it
     /// (on hover: drawn over the terminal, so it never resizes).
     fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, cx: &mut Context<Self>) -> AnyElement {
@@ -5693,6 +5711,10 @@ impl Render for AppWindow {
         // On macOS is_window_hovered reports keyboard focus.
         self.divider_window_hovered = !cfg!(any(target_os = "linux", target_os = "windows", target_os = "freebsd"))
             || window.is_window_hovered();
+        // Mods can reorder agents without a window command.
+        if self.shows_agent() {
+            self.sync_terminal_padding(cx);
+        }
         let focused = self.focused_path(window, cx);
         let mut rendered_dividers = HashSet::new();
         let tree = self.render_node(&self.chrome, &focused, None, &mut rendered_dividers, cx);
