@@ -846,6 +846,7 @@ impl AppWindow {
                 event_lines = lines;
                 known_machines = machine_names;
                 let (seen, resynced) = event_lines.take_seen();
+                let held = listed.is_some().then(|| event_lines.held());
                 if this.update_in(cx, |this, window, cx| {
                     if generation != this.core_generation { return; }
                     // Our seen writes the core has applied (or, after a fresh
@@ -859,7 +860,7 @@ impl AppWindow {
                     if watching { this.documents.entry(String::new()).or_default().connection(true, None, None); }
                     let changed = this.documents_updated(machines, vec![], window, cx);
                     match listed {
-                        Some(v) => this.terminals_listed(v, window, cx),
+                        Some(v) => this.terminals_listed(v, held.unwrap_or_default(), window, cx),
                         None => this.tend_terminals(false, window, cx),
                     }
                     if changed { this.sync(window, cx); }
@@ -2482,7 +2483,8 @@ impl AppWindow {
         });
     }
 
-    fn terminals_listed(&mut self, v: Value, window: &mut Window, cx: &mut Context<Self>) {
+    /// `held`: every terminal the core still has, live or finished.
+    fn terminals_listed(&mut self, v: Value, held: HashSet<String>, window: &mut Window, cx: &mut Context<Self>) {
         let mut list = v.get("terminals").cloned().unwrap_or(Value::Array(vec![]));
         let mut live = HashMap::new();
         for t in list.as_array_mut().into_iter().flatten() {
@@ -2502,6 +2504,7 @@ impl AppWindow {
             obj.remove(crate::hc::AGENT_SINCE);
         }
         self.live = live;
+        let forgot = self.forget_gone(&held);
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
@@ -2509,6 +2512,58 @@ impl AppWindow {
         if terminals_changed {
             self.refresh_snapshot_mods(cx);
         }
+        // A listing that only removed terminals changes nothing else that saves.
+        if forgot {
+            self.save();
+        }
+    }
+
+    /// Forgets the seen state of terminals that are gone. Only while
+    /// subscribed (else the list may be stale) and while everything the window
+    /// shows is known. A machine counts once its document is loaded, so its
+    /// tabs are known. This core's list is complete even when empty. A remote
+    /// machine's is complete once the core holds some of its terminals: a
+    /// machine shows as connected before its list arrives, so an empty one
+    /// could still be on its way.
+    fn forget_gone(&mut self, held: &HashSet<String>) -> bool {
+        if !self.documents_watching {
+            return false;
+        }
+        let Some(shown) = self.shown_addresses() else { return false };
+        let remote: HashSet<&str> = held.iter().filter_map(|a| a.split_once('/').map(|(m, _)| m)).collect();
+        let loaded: HashSet<&str> = self.documents.iter().filter(|(_, s)| s.document.is_some()).map(|(m, _)| m.as_str()).collect();
+        self.model.forget_gone_agents(
+            |a| held.contains(a) || shown.contains(a),
+            |m| loaded.contains(m.unwrap_or("")) && m.is_none_or(|m| remote.contains(m)),
+        )
+    }
+
+    /// Every terminal the window shows or can show: in tabs, layout blocks,
+    /// floats, overlays (a peek), panes showing another terminal, the agent
+    /// block, and every terminal drawn now. None: the layout file didn't
+    /// load, so what it would show isn't known.
+    fn shown_addresses(&self) -> Option<HashSet<String>> {
+        if !self.layout_file_ok {
+            return None;
+        }
+        let roots = std::iter::once(&self.chrome)
+            .chain(self.model.tabs().map(|t| &t.root))
+            .chain(self.overlays.iter().filter_map(|o| o.layout.as_ref()));
+        let mut out: HashSet<String> = roots
+            .flat_map(|root| root.walk())
+            .flat_map(|n| {
+                n.terminal().into_iter().chain(n.floating.iter().filter_map(|f| match &f.content {
+                    Content::Terminal { terminal } => Some(terminal.as_str()),
+                    _ => None,
+                }))
+            })
+            .map(str::to_owned)
+            .collect();
+        out.extend(self.swapped.values().cloned());
+        out.extend(self.terms.values().map(|t| t.address.clone()));
+        out.extend(self.visible().0.into_iter().map(|(_, address)| address));
+        out.extend(self.agent.clone());
+        Some(out)
     }
 
     /// Every tick, with or without news from the core: where the terminals go
@@ -8089,6 +8144,70 @@ export default class TestSettings extends Settings {
                 assert_eq!(this.model.focused_pane().as_deref(), Some("p1"), "invalid index {index} leaves focus alone");
             }
         }));
+    }
+
+    #[test]
+    fn gone_terminals_leave_view_json() {
+        in_own_process("gone_terminals_leave_view_json_window");
+    }
+
+    #[gpui::test]
+    fn gone_terminals_leave_view_json_window(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::collections::HashSet;
+        if !running_alone("gone_terminals_leave_view_json_window") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "blank", r#"
+            import { View, div } from "gpui-kit";
+            export default class Blank extends View { render() { return div(); } }
+        "#, json!({ "id": "root", "type": "block", "content": { "mod": "blank" } }));
+        let saved = || {
+            let view: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(super::file("view.json")).unwrap()).unwrap();
+            let mut seen: Vec<String> = view["attention"].as_object().unwrap().keys().cloned().collect();
+            seen.sort();
+            seen
+        };
+        let loaded = |this: &mut super::AppWindow, machine: &str| {
+            this.documents.entry(machine.to_owned()).or_default().document = Some(crate::mirror::Document::default());
+        };
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model = crate::model::Model::default();
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+            for a in ["t1", "t2", "t3", "t5", "t6", "box/t1"] {
+                this.model.set_word(a, Some("done".into()), None, false);
+            }
+            loaded(this, "");
+            this.documents_watching = true;
+            // t5 is peeked at and t6 shown in p1's place: no pane of their own.
+            this.peek_terminal("t5", window, cx);
+            this.swapped.insert("p1".into(), "t6".into());
+            // t2 finished and the core still has it; t3 was removed. The core
+            // has some of box, but box's document isn't loaded yet.
+            let held = HashSet::from(["t2".to_owned(), "box/t9".to_owned()]);
+            this.terminals_listed(json!({ "terminals": [] }), held, window, cx);
+        }));
+        assert_eq!(saved(), ["box/t1", "t1", "t2", "t5", "t6"]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            // box's document arrives; the last terminal here went: an empty
+            // list from this core still counts.
+            loaded(this, "box");
+            // A sync drops a swap whose terminal isn't running: keep this one shown.
+            this.swapped.insert("p1".into(), "t6".into());
+            this.terminals_listed(json!({ "terminals": [] }), HashSet::from(["box/t9".to_owned()]), window, cx);
+        }));
+        assert_eq!(saved(), ["t1", "t5", "t6"]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.swapped.clear();
+            this.close_overlay("terminal-peek", window, cx);
+            // A layout file that didn't load: what it shows isn't known.
+            this.layout_file_ok = false;
+            this.terminals_listed(json!({ "terminals": [] }), HashSet::new(), window, cx);
+            assert!(this.model.agents.contains_key("t5") && this.model.agents.contains_key("t6"));
+            this.layout_file_ok = true;
+            this.terminals_listed(json!({ "terminals": [] }), HashSet::new(), window, cx);
+        }));
+        assert_eq!(saved(), ["t1"]);
     }
 
     #[test]
