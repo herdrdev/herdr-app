@@ -1367,6 +1367,14 @@ fn queue_component_app_effect(
     true
 }
 
+/// The share of the memory limit past which a collection always comes
+/// next (see [`ShellRuntime::keep_collecting`]).
+const GC_CEILING_SHARE: f64 = 0.875;
+/// How far past a heap above the ceiling the next collection comes.
+const GC_STEP: usize = 8 * 1024 * 1024;
+/// How close to the memory limit the next collection may come at most.
+const GC_MARGIN: usize = 4 * 1024 * 1024;
+
 pub struct ShellRuntime {
     /// Declared first because fields drop in declaration order and every
     /// `Persistent` handle must be released while the context still exists.
@@ -1442,6 +1450,13 @@ pub struct ShellRuntime {
     /// that frame returns, so nothing can read it after the borrow it names has
     /// ended.
     active_context: Cell<Option<std::ptr::NonNull<rquickjs::qjs::JSContext>>>,
+    /// The heap's size after the last collection [`Self::keep_collecting`] ran
+    /// itself, or less once the heap was smaller: it runs one again only after
+    /// the heap grew.
+    forced_gc_at: Cell<usize>,
+    /// The GC threshold [`Self::keep_collecting`] last left: while QuickJS's is
+    /// still that, no collection ran since and there's nothing to do.
+    gc_threshold_seen: Cell<usize>,
     // Cached exports must drop before the context, without retaining a copy's policy.
     code_cache: RefCell<BTreeMap<[u8; 32], Vec<Rc<code_cache::CachedCode>>>>,
     source_revision: RefCell<Option<Box<dyn Fn(&Path) -> Option<u64>>>>,
@@ -1873,6 +1888,8 @@ impl ShellRuntime {
             next_nested_view_token: Cell::new(0),
             panel_scripts: RefCell::new(HashMap::new()),
             active_context: Cell::new(None),
+            forced_gc_at: Cell::new(0),
+            gc_threshold_seen: Cell::new(0),
             code_cache: RefCell::new(BTreeMap::new()),
             source_revision: RefCell::new(None),
             terminal_job_error: RefCell::new(None),
@@ -2163,6 +2180,72 @@ impl ShellRuntime {
     pub fn memory_share(&self) -> f64 {
         let used = self.js_runtime.memory_usage().malloc_size.max(0) as f64;
         used / sandbox::memory_limit_bytes() as f64
+    }
+
+    /// Keeps QuickJS collecting reference cycles before the memory limit.
+    ///
+    /// Reference counting frees most values at once; values in a reference cycle
+    /// wait for a collection, which QuickJS starts when an object allocation
+    /// takes the heap past its threshold. After each collection it sets the next
+    /// threshold at 1.5 times the heap then, regardless of the memory limit, and
+    /// an allocation over the limit fails without collecting. So once a
+    /// collection runs with more than two thirds of the limit live, the next
+    /// threshold lies past the limit, no collection runs again, and cyclic
+    /// garbage stays until the app restarts: scripts run out of memory with most
+    /// of the heap garbage.
+    ///
+    /// Called after every drain, this lowers a threshold above
+    /// [`GC_CEILING_SHARE`] of the limit to that share, or to [`GC_STEP`] past
+    /// the heap when more is live, never closer to the limit than [`GC_MARGIN`]
+    /// unless the heap already is. It never raises the threshold.
+    ///
+    /// Near the limit QuickJS collects at most once a turn: it then sets its next
+    /// threshold at 1.5 times the heap, past the limit, until the next drain. So
+    /// with the heap within [`GC_MARGIN`] of the limit, this collects itself,
+    /// letting the next turn start from its live data. Both that and the
+    /// threshold it leaves (at least [`GC_STEP`] / 8 past the heap) wait for that
+    /// much growth, so a heap that is full of live data isn't collected again
+    /// and again.
+    ///
+    /// The threshold is read first (cheap); the heap's size, which walks every
+    /// object, only when the threshold is above the ceiling and isn't the one
+    /// this left: a threshold that changed means QuickJS collected.
+    pub(crate) fn keep_collecting(&self) {
+        // A quarantined runtime runs no more jobs; a collection would queue some.
+        if self.terminal_job_error.borrow().is_some() {
+            return;
+        }
+        let limit = sandbox::memory_limit_bytes();
+        let ceiling = (limit as f64 * GC_CEILING_SHARE) as usize;
+        let threshold = self.gc_threshold();
+        if threshold <= ceiling || threshold == self.gc_threshold_seen.get() {
+            return;
+        }
+        let room = limit.saturating_sub(GC_MARGIN);
+        let mut used = self.js_runtime.memory_usage().malloc_size.max(0) as usize;
+        let forced_at = self.forced_gc_at.get().min(used);
+        self.forced_gc_at.set(forced_at);
+        if used > room && used >= forced_at + GC_STEP / 8 {
+            self.js_runtime.run_gc();
+            used = self.js_runtime.memory_usage().malloc_size.max(0) as usize;
+            self.forced_gc_at.set(used);
+        }
+        let cap = ceiling.max((used + GC_STEP).min(room.max(used + GC_STEP / 8)));
+        let left = threshold.min(cap);
+        if left < threshold {
+            self.js_runtime.set_gc_threshold(left);
+        }
+        self.gc_threshold_seen.set(left);
+    }
+
+    /// The heap size at which QuickJS's next object allocation collects.
+    /// Outside any other `Context::with`.
+    pub(crate) fn gc_threshold(&self) -> usize {
+        // SAFETY: the context's runtime is this runtime, alive for `self`; reading
+        // its threshold has no other effect.
+        self.context.with(|ctx| unsafe {
+            rquickjs::qjs::JS_GetGCThreshold(rquickjs::qjs::JS_GetRuntime(ctx.as_raw().as_ptr()))
+        }) as usize
     }
 
     pub(crate) fn global(cx: &App) -> Option<Rc<Self>> {
