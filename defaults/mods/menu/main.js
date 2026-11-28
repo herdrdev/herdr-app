@@ -5,7 +5,10 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, settings } from "herdr";
+
+// Interface language (settings.json `language`): `tr` picks the wording.
+const tr = (en, ru) => (typeof settings === "function" && settings()?.language === "ru" ? ru : en);
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -38,44 +41,44 @@ function items(p, git) {
       return [
         ...(inTab
           ? [
-              ["Rename", "pane.rename", { pane: tg.pane }],
-              ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
-              ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
-              ["Zoom", "pane.zoom", { pane: tg.pane }],
+              [tr("Rename", "Переименовать"), "pane.rename", { pane: tg.pane }],
+              [tr("Split right", "Разделить вправо"), "pane.split", { direction: "right", pane: tg.pane }],
+              [tr("Split down", "Разделить вниз"), "pane.split", { direction: "down", pane: tg.pane }],
+              [tr("Zoom", "Развернуть"), "pane.zoom", { pane: tg.pane }],
             ]
           : []),
         ...(term
           ? [
               toProgram
-                ? ["Use Herdr right-click menu", "terminal.right_click", { terminal: term.address, to: "menu" }]
-                : ["Send right-clicks to pane", "terminal.right_click", { terminal: term.address, to: "program" }],
+                ? [tr("Use Herdr right-click menu", "Меню Herdr по правой кнопке"), "terminal.right_click", { terminal: term.address, to: "menu" }]
+                : [tr("Send right-clicks to pane", "Отправлять правые клики в панель"), "terminal.right_click", { terminal: term.address, to: "program" }],
             ]
           : []),
-        ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
-        ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
+        ...(parent ? [[tr(`Send back to ${parent.name || parent.address}`, `Вернуть в ${parent.name || parent.address}`), "terminal.park", { terminal: term.address }]] : []),
+        ...(inTab ? [[tr("Close pane", "Закрыть панель"), "pane.close", { pane: tg.pane }]] : []),
       ];
     }
     case "tab":
       return [
-        ["Rename", "tab.rename", { id: tg.id }],
-        ["New tab", "tab.new", { space: tg.space }],
-        ["Close", "tab.close", { id: tg.id }],
+        [tr("Rename", "Переименовать"), "tab.rename", { id: tg.id }],
+        [tr("New tab", "Новая вкладка"), "tab.new", { space: tg.space }],
+        [tr("Close", "Закрыть"), "tab.close", { id: tg.id }],
       ];
     case "space":
       return [
-        ["Rename", "space.rename", { id: tg.id }],
-        ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
-        ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
-        ["Close", "space.close", { id: tg.id }],
+        [tr("Rename", "Переименовать"), "space.rename", { id: tg.id }],
+        ...(git ? [[tr("New worktree", "Новый worktree"), "worktree", { space: tg.id, action: "new" }], [tr("Open worktree", "Открыть worktree"), "worktree", { space: tg.id, action: "open" }]] : []),
+        ...(git === "linked" ? [[tr("Remove worktree", "Удалить worktree"), "worktree", { space: tg.id, action: "remove" }]] : []),
+        [tr("Close", "Закрыть"), "space.close", { id: tg.id }],
       ];
     default:
       return [
-        ["New space", "space.new", {}],
-        ["Keybinds", "app.help", {}],
-        ["Theme: graphite", "app.theme", { name: "graphite" }],
-        ["Theme: ink", "app.theme", { name: "ink" }],
-        ["Theme: moss", "app.theme", { name: "moss" }],
-        ["Theme: atom one dark", "app.theme", { name: "atom-one-dark" }],
+        [tr("New space", "Новое пространство"), "space.new", {}],
+        [tr("Keybinds", "Горячие клавиши"), "app.help", {}],
+        [tr("Theme: graphite", "Тема: graphite"), "app.theme", { name: "graphite" }],
+        [tr("Theme: ink", "Тема: ink"), "app.theme", { name: "ink" }],
+        [tr("Theme: moss", "Тема: moss"), "app.theme", { name: "moss" }],
+        [tr("Theme: atom one dark", "Тема: atom one dark"), "app.theme", { name: "atom-one-dark" }],
       ];
   }
 }

@@ -21,6 +21,20 @@ const APPEARANCES = [
   ["light", "Light"],
   ["dark", "Dark"],
 ];
+const LANGUAGES = [
+  ["en", "English"],
+  ["ru", "Русский"],
+];
+
+// The interface language (settings.json `language`); `tr` picks between the
+// English and Russian wording of a string.
+const tr = (en, ru) => (typeof settings === "function" && settings()?.language === "ru" ? ru : en);
+
+// Display copies for values that double as ids/keys (those stay English):
+// settings sections, appearance options, machine states.
+const SECTION_RU = { look: "Вид", keyboard: "Клавиатура", machines: "Компьютеры", alerts: "Оповещения", updates: "Обновления", privacy: "Приватность" };
+const APPEARANCE_RU = { System: "Системная", Light: "Светлая", Dark: "Тёмная" };
+const STATE_RU = { connected: "подключён", online: "онлайн", connecting: "подключается", reconnecting: "переподключается", offline: "не в сети", needs_login: "нужен вход", unknown: "неизвестно" };
 
 // What the app uses when settings.json names no font (settings.rs).
 const DEFAULT_FONT = "JetBrains Mono";
@@ -32,7 +46,7 @@ export default class Settings extends View {
     this.section = SECTIONS.some((s) => s.id === asked) ? asked : "look";
     this.picking = null; // "font" | "ui_font" while its list is open
     this.filter = "";
-    this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
+    this.fontInput = InputState.new({ placeholder: tr("Type to search fonts", "Поиск шрифтов") });
     this.fontInput.on("change", (_e, cx) => { this.filter = this.fontInput.value(); cx.notify(); });
     this.renameInput = InputState.new();
     this.renameInput.on("focus", (_e, cx) => { this.renameFocused = true; cx.notify(); });
@@ -130,11 +144,11 @@ export default class Settings extends View {
       let next;
       try {
         await this.load();
-        if (this.broken) return { title: "settings.json has errors: fix it first" };
+        if (this.broken) return { title: tr("settings.json has errors: fix it first", "В settings.json есть ошибки — сначала исправьте их") };
         next = JSON.parse(JSON.stringify(this.person));
         edit(next);
       } catch (e) {
-        return { title: "Cannot read settings.json", body: String(e?.message ?? e) };
+        return { title: tr("Cannot read settings.json", "Не удалось прочитать settings.json"), body: String(e?.message ?? e) };
       }
       try {
         await writeTextFile(this.file(), JSON.stringify(next, null, 2) + "\n", this.raw);
@@ -144,7 +158,7 @@ export default class Settings extends View {
         error = e;
       }
     }
-    return { title: "Not saved to settings.json", body: String(error?.message ?? error) };
+    return { title: tr("Not saved to settings.json", "Не сохранено в settings.json"), body: String(error?.message ?? error) };
   }
 
   close() {
@@ -346,6 +360,37 @@ export default class Settings extends View {
                 else p.appearance = value;
               }, cx),
             )
+            .child(tr(label, APPEARANCE_RU[label] ?? label)),
+        ),
+      );
+  }
+
+  languagePicker(t, cx) {
+    const now = this.person.language ?? "en";
+    return h_flex()
+      .p(2)
+      .gap(2)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.background)
+      .children(
+        LANGUAGES.map(([value, label]) =>
+          div()
+            .id(`st-lang-${value}`)
+            .px(12)
+            .py(4)
+            .rounded(6)
+            .text_size(13)
+            .cursor_pointer()
+            .when(now === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
+            .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+            .on_click((_e, cx) =>
+              this.change((p) => {
+                if (value === "en") delete p.language;
+                else p.language = value;
+              }, cx),
+            )
             .child(label),
         ),
       );
@@ -484,7 +529,7 @@ export default class Settings extends View {
           .h(200)
           .p(4)
           .overflow_y_scrollbar()
-          .when(!q, (el) => el.child(item(`st-fd-${which}`, `Default (${def})`, def, (_e, cx) => choose(null, cx))))
+          .when(!q, (el) => el.child(item(`st-fd-${which}`, tr(`Default (${def})`, `По умолчанию (${def})`), def, (_e, cx) => choose(null, cx))))
           .children(matches.map((f, i) => item(`st-fi-${which}-${i}`, f, f, (_e, cx) => choose(f, cx)))),
       );
   }
@@ -504,7 +549,7 @@ export default class Settings extends View {
           this.row(
             t,
             title,
-            own(which, family, def) ? "This layout sets its own; yours shows in the others." : null,
+            own(which, family, def) ? tr("This layout sets its own; yours shows in the others.", "У этой раскладки своё значение; ваш — в остальных.") : null,
             h_flex()
               .gap(8)
               .items_center()
@@ -515,66 +560,67 @@ export default class Settings extends View {
         );
     return v_flex()
       .w_full()
-      .child(this.heading(t, "Layout"))
+      .child(this.heading(t, tr("Layout", "Раскладка")))
       .child(this.layoutPicker(t, cx))
       .child(div().h(18))
-      .child(this.heading(t, "Theme"))
-      .child(this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)))
-      .child(div().pt(12).pb(8).text_size(12.5).text_color(t.dim).child("For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(div().pb(6).text_size(12.5).font_medium().text_color(t.muted).child("Dark"))
+      .child(this.heading(t, tr("Theme", "Тема")))
+      .child(this.row(t, tr("Appearance", "Оформление"), tr("Light or dark, or as your system is now.", "Светлая, тёмная или как в системе."), this.appearancePicker(t, cx)))
+      .child(this.row(t, tr("Language", "Язык"), tr("Interface language.", "Язык интерфейса."), this.languagePicker(t, cx)))
+      .child(div().pt(12).pb(8).text_size(12.5).text_color(t.dim).child(tr("For the layout you're in: each layout keeps its own light and dark theme.", "Для текущей раскладки: у каждой раскладки свои светлая и тёмная темы.")))
+      .child(div().pb(6).text_size(12.5).font_medium().text_color(t.muted).child(tr("Dark", "Тёмная")))
       .child(this.themePicker(t, false))
-      .child(div().pt(10).pb(6).text_size(12.5).font_medium().text_color(t.muted).child("Light"))
+      .child(div().pt(10).pb(6).text_size(12.5).font_medium().text_color(t.muted).child(tr("Light", "Светлая")))
       .child(this.themePicker(t, true))
       .child(div().h(18))
-      .child(this.heading(t, "Size and fonts"))
+      .child(this.heading(t, tr("Size and fonts", "Размер и шрифты")))
       .child(
         this.row(
           t,
-          "Zoom",
-          "Everything: terminals, panels, text.",
+          tr("Zoom", "Масштаб"),
+          tr("Everything: terminals, panels, text.", "Всё: терминалы, панели, текст."),
           h_flex()
             .gap(8)
             .items_center()
             .child(this.stepper(t, "st-zoom", `${Math.round(s.zoom * 100)}%`, () => run("app.zoom_out"), () => run("app.zoom_in")))
-            .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"))),
+            .child(this.button(t, "st-zoom-reset", tr("Reset", "Сбросить"), () => run("app.zoom_reset"))),
         ),
       )
-      .child(fontRow("font", "font_size", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size))
+      .child(fontRow("font", "font_size", tr("Terminal font", "Шрифт терминала"), s.font_family, DEFAULT_FONT, s.font_size))
       .child(
         this.row(
           t,
-          "Terminal font weight",
-          own("font_weight", s.font_weight, 500) ? "This layout sets its own; yours shows in the others." : `Bold text is ${s.font_weight_bold ?? 700} (font_weight_bold in settings.json).`,
+          tr("Terminal font weight", "Жирность шрифта терминала"),
+          own("font_weight", s.font_weight, 500) ? tr("This layout sets its own; yours shows in the others.", "У этой раскладки своё значение; ваш — в остальных.") : tr(`Bold text is ${s.font_weight_bold ?? 700} (font_weight_bold in settings.json).`, `Жирный текст — ${s.font_weight_bold ?? 700} (font_weight_bold в settings.json).`),
           this.stepper(t, "st-font_weight", `${s.font_weight}`, (_e, cx) => step("font_weight", s.font_weight, -100, 100, 900, cx), (_e, cx) => step("font_weight", s.font_weight, 100, 100, 900, cx)),
         ),
       )
       .children([
-        ["terminal_line_height", "Terminal line height", 0.8, 2, 0.1],
-        ["terminal_cell_width", "Terminal cell width", 0.8, 2, 0.05],
-        ["terminal_scroll_speed", "Terminal scroll speed", 0.1, 5, 0.1],
+        ["terminal_line_height", tr("Terminal line height", "Межстрочный интервал терминала"), 0.8, 2, 0.1],
+        ["terminal_cell_width", tr("Terminal cell width", "Ширина ячейки терминала"), 0.8, 2, 0.05],
+        ["terminal_scroll_speed", tr("Terminal scroll speed", "Скорость прокрутки терминала"), 0.1, 5, 0.1],
       ].map(([key, title, min, max, step]) => {
         const by = (d) => (_e, cx) => this.change((q) => (q[key] = Math.max(min, Math.min(max, Math.round(Math.round(((q[key] ?? s[key]) + d) / step) * step * 100) / 100))), cx);
         return this.row(
           t, title,
-          own(key, s[key], 1) ? "This layout sets its own; yours shows in the others." : null,
+          own(key, s[key], 1) ? tr("This layout sets its own; yours shows in the others.", "У этой раскладки своё значение; ваш — в остальных.") : null,
           this.stepper(t, `st-${key}`, `${Math.round(s[key] * 100)}%`, by(-step), by(step)),
         );
       }))
-      .child(fontRow("ui_font", null, "Interface font", s.ui_font_family, DEFAULT_UI_FONT));
+      .child(fontRow("ui_font", null, tr("Interface font", "Шрифт интерфейса"), s.ui_font_family, DEFAULT_UI_FONT));
   }
 
   keyboard(t) {
     const choices = [
-      ["auto", "Automatic (Alt on US keyboards)"],
+      ["auto", tr("Automatic (Alt on US keyboards)", "Автоматически (Alt на US-клавиатурах)")],
       ["on", "Alt"],
-      ["off", "Types characters"],
-      ["left", "Left Option is Alt"],
-      ["right", "Right Option is Alt"],
+      ["off", tr("Types characters", "Вводит символы")],
+      ["left", tr("Left Option is Alt", "Левый Option — это Alt")],
+      ["right", tr("Right Option is Alt", "Правый Option — это Alt")],
     ];
     return v_flex()
       .w_full()
-      .child(this.heading(t, "Option key"))
-      .child(div().pb(12).text_size(13).text_color(t.dim).child("Use Option for terminal shortcuts or to type accents and special characters."))
+      .child(this.heading(t, tr("Option key", "Клавиша Option")))
+      .child(div().pb(12).text_size(13).text_color(t.dim).child(tr("Use Option for terminal shortcuts or to type accents and special characters.", "Использовать Option для горячих клавиш терминала или для ввода диакритики и специальных символов.")))
       .children(choices.map(([value, label]) => {
         const on = (this.person.option_as_alt ?? "auto") === value;
         return h_flex()
@@ -599,9 +645,9 @@ export default class Settings extends View {
     this.machineLoading = true;
     try {
       const r = await hc(["machine", "ls", "--json"]);
-      if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Couldn't read machines.");
+      if (r.code !== 0) throw new Error(r.stderr || r.stdout || tr("Couldn't read machines.", "Не удалось получить список компьютеров."));
       const list = JSON.parse(r.stdout).machines;
-      if (!Array.isArray(list)) throw new Error("Couldn't read machines.");
+      if (!Array.isArray(list)) throw new Error(tr("Couldn't read machines.", "Не удалось получить список компьютеров."));
       this.machineList = list.filter((m) => !m.temporary);
       this.machineError = null;
     } catch (e) {
@@ -626,10 +672,10 @@ export default class Settings extends View {
         const r = await hc(args);
         let payload = null;
         try { payload = JSON.parse(r.stdout || r.stderr); } catch {}
-        if (r.code !== 0) throw new Error(payload?.error?.message || (r.stderr || r.stdout || "It didn't work.").trim());
+        if (r.code !== 0) throw new Error(payload?.error?.message || (r.stderr || r.stdout || tr("It didn't work.", "Не получилось.")).trim());
         const message = action === "update"
-          ? `Updated ${machine}${payload?.version ? ` to hc ${payload.version}` : ""}; its terminals kept running.`
-          : action === "rename" ? `Renamed ${machine} to ${name.trim()}.` : `Removed ${machine}; its terminals keep running there.`;
+          ? tr(`Updated ${machine}${payload?.version ? ` to hc ${payload.version}` : ""}; its terminals kept running.`, `Обновлён ${machine}${payload?.version ? ` до hc ${payload.version}` : ""}; его терминалы не останавливались.`)
+          : action === "rename" ? tr(`Renamed ${machine} to ${name.trim()}.`, `Переименован ${machine} в ${name.trim()}.`) : tr(`Removed ${machine}; its terminals keep running there.`, `Удалён ${machine}; его терминалы продолжают работать там.`);
         if (action === "update") this.machineResults[machine] = { message, ok: true };
         else this.machineNotice = message;
       } catch (e) {
@@ -663,14 +709,15 @@ export default class Settings extends View {
   machineRow(t, m, localVersion) {
     const busy = this.machineBusy[m.name];
     const edit = this.machineEdit?.machine === m.name ? this.machineEdit : null;
-    const state = String(m.state ?? "unknown").replace(/[_-]/g, " ");
+    const rawState = String(m.state ?? "unknown");
+    const state = tr(rawState.replace(/[_-]/g, " "), STATE_RU[rawState] ?? rawState.replace(/[_-]/g, " "));
     const color = ["connected", "online"].includes(m.state) ? t.ansi2 : ["connecting", "reconnecting"].includes(m.state) ? t.working : t.blocked;
     const result = this.machineResults[m.name];
     const controls = h_flex().gap(6).items_center();
-    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
+    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(busy === "update" ? tr("Updating…", "Обновление…") : busy === "rename" ? tr("Renaming…", "Переименование…") : tr("Removing…", "Удаление…")));
     else {
-      if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx)));
-      for (const [action, label] of [["rename", "Rename"], ["rm", "Remove"]]) {
+      if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, tr("Update", "Обновить"), (_e, cx) => this.machineAction(m.name, "update", cx)));
+      for (const [action, label] of [["rename", tr("Rename", "Переименовать")], ["rm", tr("Remove", "Удалить")]]) {
         controls.child(this.button(t, `st-m-${action}-${m.name}`, label, (_e, cx) => {
           this.machineEdit = { machine: m.name, action, name: m.name };
           if (action === "rename") {
@@ -688,34 +735,34 @@ export default class Settings extends View {
         .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
         .child(v_flex().flex_1().min_w(0).gap(3)
           .child(div().text_size(14).text_color(t.foreground).child(m.name))
-          .child(div().text_size(12.5).text_color(t.dim).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
+          .child(div().text_size(12.5).text_color(t.dim).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : tr("hc version unknown", "версия hc неизвестна")}`)))
         .when(m.keeps_running_after_logout === false, el => el.child(div().id(`st-m-logout-${m.name}`)
-          .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
+          .text_color(t.blocked).cursor_pointer().tooltip(tr("Agents stop when you disconnect. Click for the fix.", "Агенты останавливаются при отключении. Нажмите, чтобы исправить."))
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
         .child(controls.flex_none()));
     if (m.state === "needs_login") {
       const command = `hc machine login ${m.name}`;
       row.child(v_flex().gap(5)
-        .child(div().text_size(12.5).text_color(t.blocked).child("needs a login: run"))
+        .child(div().text_size(12.5).text_color(t.blocked).child(tr("needs a login: run", "нужен вход — выполните команду")))
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(command))
-          .child(this.button(t, `st-m-login-copy-${m.name}`, this.copiedLogin === command ? "Copied" : "Copy", (_e, cx) => {
+          .child(this.button(t, `st-m-login-copy-${m.name}`, this.copiedLogin === command ? tr("Copied", "Скопировано") : tr("Copy", "Копировать"), (_e, cx) => {
             cx.write_to_clipboard(command);
             this.copiedLogin = command;
             cx.notify();
           }))));
     }
-    if (busy === "update") row.child(div().text_size(12.5).text_color(t.dim).child("Copying this computer's herdr-core. Its terminals keep running."));
+    if (busy === "update") row.child(div().text_size(12.5).text_color(t.dim).child(tr("Copying this computer's herdr-core. Its terminals keep running.", "Копируется herdr-core с этого компьютера. Терминалы продолжают работать.")));
     if (edit && !busy) {
-      const cancel = this.button(t, `st-m-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
+      const cancel = this.button(t, `st-m-cancel-${m.name}`, tr("Cancel", "Отмена"), (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
       if (edit.action === "rm") row.child(v_flex().gap(8)
-        .child(div().text_size(12.5).text_color(t.muted).child(`Remove ${m.name}? Its terminals keep running there.`))
-        .child(h_flex().gap(6).child(cancel).child(this.button(t, `st-m-confirm-${m.name}`, "Remove machine", (_e, cx) => this.machineAction(m.name, "rm", cx)))));
+        .child(div().text_size(12.5).text_color(t.muted).child(tr(`Remove ${m.name}? Its terminals keep running there.`, `Удалить ${m.name}? Его терминалы продолжают работать там.`)))
+        .child(h_flex().gap(6).child(cancel).child(this.button(t, `st-m-confirm-${m.name}`, tr("Remove machine", "Удалить компьютер"), (_e, cx) => this.machineAction(m.name, "rm", cx)))));
       else row.child(v_flex().gap(6)
-        .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
+        .child(div().text_size(12).text_color(t.dim).child(tr("New name (addresses using the old name stop working)", "Новое имя (обращения по старому имени перестанут работать)")))
         .child(h_flex().gap(6).items_center()
           .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
-          .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
+          .child(cancel).child(this.button(t, `st-m-save-${m.name}`, tr("Save", "Сохранить"), (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
     if (result) row.child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
     return row;
@@ -724,15 +771,15 @@ export default class Settings extends View {
   machines(t) {
     const version = updates().core.version;
     return v_flex().w_full()
-      .child(this.heading(t, "Machines"))
-      .child(div().pb(8).text_size(12.5).line_height("18px").text_color(t.dim).child("Your computers, reached over ssh. Their terminals keep running when you disconnect."))
-      .child(this.row(t, "This computer", `Connected · ${version ? `hc ${version}` : "hc version unknown"}`, div().w(7).h(7).rounded(4).bg(t.ansi2)))
+      .child(this.heading(t, tr("Machines", "Компьютеры")))
+      .child(div().pb(8).text_size(12.5).line_height("18px").text_color(t.dim).child(tr("Your computers, reached over ssh. Their terminals keep running when you disconnect.", "Ваши компьютеры — по ssh. Их терминалы продолжают работать после отключения.")))
+      .child(this.row(t, tr("This computer", "Этот компьютер"), tr(`Connected · ${version ? `hc ${version}` : "hc version unknown"}`, `Подключён · ${version ? `hc ${version}` : "версия hc неизвестна"}`), div().w(7).h(7).rounded(4).bg(t.ansi2)))
       .children((this.machineList ?? []).map((m) => this.machineRow(t, m, version)))
-      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().py(14).gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12.5).text_color(t.dim).child("Reading machines…"))))
-      .when(this.machineList?.length === 0, (el) => el.child(div().py(14).text_size(12.5).text_color(t.dim).child("No other machines yet.")))
+      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().py(14).gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12.5).text_color(t.dim).child(tr("Reading machines…", "Получаем список компьютеров…")))))
+      .when(this.machineList?.length === 0, (el) => el.child(div().py(14).text_size(12.5).text_color(t.dim).child(tr("No other machines yet.", "Других компьютеров пока нет."))))
       .when(Boolean(this.machineError), (el) => el.child(div().py(10).text_size(12.5).text_color(t.blocked).child(this.machineError)))
       .when(Boolean(this.machineNotice), (el) => el.child(div().py(10).text_size(12.5).text_color(t.ansi2).child(this.machineNotice)))
-      .child(h_flex().pt(16).child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
+      .child(h_flex().pt(16).child(this.button(t, "st-m-add", tr("Add a machine", "Добавить компьютер"), () => run("mod.open", { name: "machine-add" }))));
   }
 
   // Alerts ---------------------------------------------------------------
@@ -740,21 +787,21 @@ export default class Settings extends View {
   alerts(t) {
     const sounds = this.person.sounds ?? {};
     const on = sounds.enabled !== false;
-    const file = (f) => (f ? f.split(/[\\/]/).pop() : "Herdr's sound");
+    const file = (f) => (f ? f.split(/[\\/]/).pop() : tr("Herdr's sound", "Стандартный звук Herdr"));
     return v_flex()
       .w_full()
-      .child(this.heading(t, "Sounds"))
+      .child(this.heading(t, tr("Sounds", "Звуки")))
       .child(
         this.row(
           t,
-          "Play sounds",
-          "When an agent needs you, and when one finishes while you're not looking. A note shows in the corner either way.",
+          tr("Play sounds", "Проигрывать звуки"),
+          tr("When an agent needs you, and when one finishes while you're not looking. A note shows in the corner either way.", "Когда агенту нужна ваша помощь и когда агент закончил, пока вы не смотрите. Уведомление в углу появится в любом случае."),
           this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx)),
         ),
       )
-      .child(this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))))
-      .child(this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))))
-      .child(div().pt(12).text_size(12.5).line_height("18px").text_color(t.dim).child("Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3."));
+      .child(this.row(t, tr("An agent needs you", "Агент ждёт вас"), file(sounds.blocked), this.button(t, "st-play-blocked", tr("Play", "Прослушать"), () => playSound("blocked"))))
+      .child(this.row(t, tr("An agent finished", "Агент закончил работу"), file(sounds.done), this.button(t, "st-play-done", tr("Play", "Прослушать"), () => playSound("done"))))
+      .child(div().pt(12).text_size(12.5).line_height("18px").text_color(t.dim).child(tr("Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3.", "Нужны свои звуки? Попросите агента прописать в settings.json пути к MP3 в sounds.done и sounds.blocked.")));
   }
 
   // Updates --------------------------------------------------------------
@@ -765,10 +812,10 @@ export default class Settings extends View {
       const d = new Date(secs * 1000);
       return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     };
-    const checked = u.checked ? ` Checked at ${at(u.checked)}.` : "";
-    const result = u.checking ? "Checking\u2026" : u.checked
-      ? `Up to date.${checked}`
-      : "No successful check. Check your connection and try again.";
+    const checked = u.checked ? tr(` Checked at ${at(u.checked)}.`, ` Проверено в ${at(u.checked)}.`) : "";
+    const result = u.checking ? tr("Checking\u2026", "Проверка\u2026") : u.checked
+      ? tr(`Up to date.${checked}`, `Актуальная версия.${checked}`)
+      : tr("No successful check. Check your connection and try again.", "Проверка не прошла. Проверьте соединение и попробуйте снова.");
     // Pressed: "Checking\u2026" while it looks, then "Up to date" for a moment
     // (a find changes the row instead). One per row: an element shows once.
     const asked = this.asked && Date.now() - this.asked < 3000;
@@ -776,10 +823,10 @@ export default class Settings extends View {
       !u.checks
         ? null
         : u.checking && this.asked
-          ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking\u2026")
+          ? div().px(12).py(5).text_size(13).text_color(t.dim).child(tr("Checking\u2026", "Проверка\u2026"))
           : asked && u.checked && !u.checking
-            ? div().px(12).py(5).text_size(13).text_color(t.ansi2).child("\u2713 Up to date")
-            : this.button(t, id, "Check now", (_e, cx) => {
+            ? div().px(12).py(5).text_size(13).text_color(t.ansi2).child(tr("\u2713 Up to date", "\u2713 Актуальная версия"))
+            : this.button(t, id, tr("Check now", "Проверить сейчас"), (_e, cx) => {
                 this.asked = Date.now();
                 run("app.check_updates");
                 cx.notify();
@@ -787,32 +834,32 @@ export default class Settings extends View {
     const primary = (id, label, f) =>
       div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
     const app = !u.app.updates
-      ? ["A build from source: it updates with git, not here.", null]
+      ? [tr("A build from source: it updates with git, not here.", "Сборка из исходников: обновляется через git, не здесь."), null]
       : u.app.ready
-        ? [`${u.app.ready} is ready. Restart to switch now; it also switches when you quit.`, primary("st-app-update", "Restart to update", () => run("app.update"))]
+        ? [tr(`${u.app.ready} is ready. Restart to switch now; it also switches when you quit.`, `Готова версия ${u.app.ready}. Перезапустите, чтобы перейти сейчас; иначе перейдёт при выходе.`), primary("st-app-update", tr("Restart to update", "Перезапустить и обновить"), () => run("app.update"))]
         : [result, check("st-check-app")];
     const c = u.core;
     const core = c.managed
-      ? [`Managed by ${c.managed}: update it there.${c.ready ? ` ${c.ready} is available.` : ""}`, u.checks ? check("st-check-core") : null]
+      ? [tr(`Managed by ${c.managed}: update it there.${c.ready ? ` ${c.ready} is available.` : ""}`, `Управляется через ${c.managed}: обновляйте там.${c.ready ? ` Доступна ${c.ready}.` : ""}`), u.checks ? check("st-check-core") : null]
       : c.updating
-        ? ["Updating\u2026 your terminals keep running.", null]
+        ? [tr("Updating\u2026 your terminals keep running.", "Обновление… ваши терминалы продолжают работать."), null]
         : c.error
-          ? [`The update failed: ${c.error}`, primary("st-core-retry", "Try again", () => run("app.update_core"))]
+          ? [tr(`The update failed: ${c.error}`, `Не удалось обновить: ${c.error}`), primary("st-core-retry", tr("Try again", "Повторить"), () => run("app.update_core"))]
           : c.ready
-            ? [`${c.ready} is ready. Your terminals keep running through it.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
+            ? [tr(`${c.ready} is ready. Your terminals keep running through it.`, `Готова версия ${c.ready}. Терминалы продолжат работать во время обновления.`), primary("st-core-update", tr("Update herdr-core", "Обновить herdr-core"), () => run("app.update_core"))]
             : u.checks
               ? [result, check("st-check-core")]
-              : ["Not checked: a build from source looks for no updates.", null];
+              : [tr("Not checked: a build from source looks for no updates.", "Не проверяется: сборка из исходников не ищет обновлений."), null];
     return v_flex()
       .w_full()
       .child(this.heading(t, "Herdr"))
       .child(this.row(t, `Herdr ${u.app.version}`, app[0], h_flex().gap(8).flex_none()
-        .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
+        .child(this.button(t, "st-whats-new", tr("What's new", "Что нового"), () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
         .when(Boolean(app[1]), (el) => el.child(app[1]))))
       .child(div().h(18))
       .child(this.heading(t, "herdr-core"))
       .child(this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()))
-      .child(div().pt(12).text_size(12.5).line_height("18px").text_color(t.dim).child("Herdr looks for both every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."));
+      .child(div().pt(12).text_size(12.5).line_height("18px").text_color(t.dim).child(tr("Herdr looks for both every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates.", "Herdr проверяет обе части каждый час и сообщает в углу. herdr-core запускает ваши терминалы, поэтому они продолжают работать во время его обновлений.")));
   }
 
 
@@ -845,15 +892,15 @@ export default class Settings extends View {
     const s = telemetry();
     const on = s ? s.setting : this.person.telemetry !== false;
     const at = (secs) => new Date(secs * 1000).toLocaleString();
-    const why = s?.off_because ? `Off for now: ${s.off_because} is set where Herdr started.` : null;
+    const why = s?.off_because ? tr(`Off for now: ${s.off_because} is set where Herdr started.`, `Пока выключено: ${s.off_because} задан там, откуда запущен Herdr.`) : null;
     const body = v_flex()
       .w_full()
-      .child(this.heading(t, "Usage data"))
+      .child(this.heading(t, tr("Usage data", "Данные об использовании")))
       .child(
         this.row(
           t,
-          "Share anonymous usage data",
-          why ?? "Once a day: which agents and features you use, how many spaces and tabs, your system and Herdr's version. Never what's in your terminals, never names of files, folders or projects.",
+          tr("Share anonymous usage data", "Отправлять анонимные данные об использовании"),
+          why ?? tr("Once a day: which agents and features you use, how many spaces and tabs, your system and Herdr's version. Never what's in your terminals, never names of files, folders or projects.", "Раз в день: какими агентами и функциями вы пользуетесь, сколько пространств и вкладок открыто, ваша система и версия Herdr. Никогда — то, что в ваших терминалах, и имена файлов, папок или проектов."),
           this.toggle(t, "st-telemetry", on, (_e, cx) =>
             this.change((p) => {
               if (on) p.telemetry = false;
@@ -865,20 +912,20 @@ export default class Settings extends View {
       .child(
         this.row(
           t,
-          "What we send",
-          s && !s.sends ? "This build never sends: it's built from source. You can still see what a release would send." : "Exactly what leaves your computer, word for word.",
-          this.button(t, "st-telemetry-show", this.showData ? "Hide" : "Show", (_e, cx) => {
+          tr("What we send", "Что отправляется"),
+          s && !s.sends ? tr("This build never sends: it's built from source. You can still see what a release would send.", "Эта сборка ничего не отправляет: она собрана из исходников. Можно посмотреть, что отправляла бы релизная версия.") : tr("Exactly what leaves your computer, word for word.", "Ровно то, что покидает ваш компьютер, слово в слово."),
+          this.button(t, "st-telemetry-show", this.showData ? tr("Hide", "Скрыть") : tr("Show", "Показать"), (_e, cx) => {
             this.showData = !this.showData;
             cx.notify();
           }),
         ),
       );
     if (!this.showData) return body;
-    if (!s?.enabled) return body.child(div().pt(14).text_size(13).text_color(t.dim).child("Nothing is collected or sent while it's off."));
+    if (!s?.enabled) return body.child(div().pt(14).text_size(13).text_color(t.dim).child(tr("Nothing is collected or sent while it's off.", "Пока выключено, ничего не собирается и не отправляется.")));
     return body
-      .children(s.queued.map((r, i) => this.report(t, `st-tq-${i}`, `Waiting to send: ${r.day}`, "Sent as is, soon.", r)))
-      .when(Boolean(s.draft), (el) => el.child(this.report(t, "st-td", "Today so far", "A draft: it changes until the day ends (UTC), then goes out once.", s.draft)))
-      .when(Boolean(s.last_sent), (el) => el.child(this.report(t, "st-tl", `Last sent: ${s.last_sent.report.day}`, `Sent ${at(s.last_sent.at)}.`, s.last_sent.report)));
+      .children(s.queued.map((r, i) => this.report(t, `st-tq-${i}`, tr(`Waiting to send: ${r.day}`, `Ожидает отправки: ${r.day}`), tr("Sent as is, soon.", "Уйдёт как есть, скоро."), r)))
+      .when(Boolean(s.draft), (el) => el.child(this.report(t, "st-td", tr("Today so far", "Сегодняшние данные"), tr("A draft: it changes until the day ends (UTC), then goes out once.", "Черновик: меняется до конца дня (UTC), затем уходит один раз."), s.draft)))
+      .when(Boolean(s.last_sent), (el) => el.child(this.report(t, "st-tl", tr(`Last sent: ${s.last_sent.report.day}`, `Отправлено в последний раз: ${s.last_sent.report.day}`), tr(`Sent ${at(s.last_sent.at)}.`, `Отправлено ${at(s.last_sent.at)}.`), s.last_sent.report)));
   }
 
   // ----------------------------------------------------------------------
@@ -894,7 +941,7 @@ export default class Settings extends View {
       .gap(2)
       .border_r(1)
       .border_color(t.border)
-      .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child("Settings"))
+      .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child(tr("Settings", "Настройки")))
       .children(
         SECTIONS.map((s) => {
           const on = s.id === this.section;
@@ -917,7 +964,7 @@ export default class Settings extends View {
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
-            .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(s.title))
+            .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(tr(s.title, SECTION_RU[s.id] ?? s.title)))
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
         }),
       );
@@ -952,7 +999,7 @@ export default class Settings extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(nav.h_full().child(div().flex_1()).child(this.button(t, "st-feedback", "Send feedback", () => { closeOverlay(props()?.overlay); run("app.feedback"); })))
+      .child(nav.h_full().child(div().flex_1()).child(this.button(t, "st-feedback", tr("Send feedback", "Отправить отзыв"), () => { closeOverlay(props()?.overlay); run("app.feedback"); })))
       .child(
         // A bar that always shows: the pages are taller than the dialog and
         // people should see that they scroll.
