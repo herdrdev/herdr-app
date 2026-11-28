@@ -1150,6 +1150,9 @@ struct WindowSelectionState {
     finish_frame_scheduled: Cell<bool>,
     refresh_held_cursor: bool,
     mouse_down_prepared: bool,
+    /// HERDR: the click count and place of a double or triple click whose
+    /// button is still down: dragging grows its selection by that unit.
+    unit_press: Option<(usize, Point<Pixels>)>,
     auto_scroll: AutoScroll,
     /// Where the anchor's text was when the last synthetic wheel went out,
     /// and how many went out without moving it. A container at its end
@@ -1989,6 +1992,62 @@ impl WindowSelectionState {
         self.is_selecting = false;
         participant.update(cx, |state, cx| state.focus(window, cx));
         self.publish_snapshots(cx);
+    }
+
+    /// HERDR: a drag after a double or triple click selects whole words or
+    /// lines: from the clicked unit's far edge to the edge of the unit under
+    /// the pointer, as browsers and terminals do. Only within the text that
+    /// was clicked; anywhere else the clicked unit stays selected.
+    fn extend_by_unit(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut App) -> Vec<ClearHandler> {
+        let Some((click_count, press)) = self.unit_press else {
+            return Vec::new();
+        };
+        let hit = self.endpoint(press, Some(window), cx);
+        let Some(participant) = hit.participant.and_then(|participant| participant.upgrade()) else {
+            return Vec::new();
+        };
+        let (clicked, under) = {
+            let runs = participant.read(cx).runs.borrow();
+            let Some(clicked) = points_for_multi_click(&runs, press, click_count) else {
+                return Vec::new();
+            };
+            (clicked, points_for_multi_click(&runs, position, click_count).unwrap_or((position, position)))
+        };
+        // Text order: by row, then along it.
+        let before = |a: Point<Pixels>, b: Point<Pixels>| (a.y, a.x) < (b.y, b.x);
+        let (anchor, cursor) = if before(under.0, clicked.0) {
+            (clicked.1, under.0)
+        } else if before(clicked.1, under.1) {
+            (clicked.0, under.1)
+        } else {
+            clicked
+        };
+        // The renderer drew the clicked unit itself; hand it to the window selection.
+        let handlers = if self.anchor.is_none() {
+            participant.update(cx, |state, cx| state.clear_state(cx)).into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        let Some(registration) = self.participants.borrow().get(&participant.entity_id()).cloned() else {
+            return handlers;
+        };
+        let content_key_resolver = participant.read(cx).content_key_resolver.clone();
+        let to_endpoint = |point: Point<Pixels>| {
+            let content_point = point - registration.registration.bounds.origin - registration.registration.scroll_offset;
+            SelectionEndpoint {
+                participant: Some(participant.downgrade()),
+                point: content_point,
+                inside: true,
+                inside_text: true,
+                content_key: None,
+                content_key_resolver: content_key_resolver.clone().map(|resolver| (resolver, content_point)),
+            }
+        };
+        self.anchor = Some(to_endpoint(anchor));
+        self.cursor = Some(to_endpoint(cursor));
+        self.did_hit_text = true;
+        self.publish_snapshots(cx);
+        handlers
     }
 
     #[cfg(test)]
@@ -2950,6 +3009,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
                     return Vec::new();
                 }
                 state.mouse_down_prepared = true;
+                state.unit_press = None;
                 state.prepare_for_mouse_down(event.click_count == 1 && event.modifiers.shift, cx)
             });
             dispatch_clear_handlers(handlers, cx);
@@ -2965,6 +3025,10 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
             });
             WindowSelectionState::resolve_content_keys(&state, cx);
         } else if event.click_count >= 2 {
+            // HERDR: remembered even when a renderer selects the unit itself.
+            if !GlobalState::is_touch_press(cx) {
+                state.update(cx, |state, _| state.unit_press = Some((event.click_count.min(3), event.position)));
+            }
             if GlobalState::is_text_selection_suppressed(cx) {
                 return;
             }
@@ -3087,6 +3151,20 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
         }
     });
 
+    let unit_state = state.downgrade();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase.bubble()
+            && event.pressed_button == Some(MouseButton::Left)
+            && let Some(state) = unit_state.upgrade()
+            && state.read(cx).unit_press.is_some()
+            && !state.read(cx).is_selecting
+        {
+            let handlers = state.update(cx, |state, cx| state.extend_by_unit(event.position, window, cx));
+            dispatch_clear_handlers(handlers, cx);
+            WindowSelectionState::resolve_content_keys(&state, cx);
+        }
+    });
+
     let mouse_move_state = state.downgrade();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase.bubble()
@@ -3114,6 +3192,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
         {
             state.update(cx, |state, cx| {
                 state.mouse_down_prepared = false;
+                state.unit_press = None;
                 state.end(cx)
             });
         }

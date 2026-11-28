@@ -3319,6 +3319,63 @@ mod tests {
         assert_eq!(selected_text.trim(), "quick");
     }
 
+    /// HERDR: a drag after a double click grows by whole words, and after a
+    /// triple click by whole paragraphs, as browsers and terminals do (#1552).
+    fn drag_after_clicks(cx: &mut TestAppContext, text: &str, clicks: usize, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>) -> String {
+        struct Root {
+            text_view: Entity<TextViewState>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(300.)).child(crate::TextSelectionLayer).child(TextView::new(&self.text_view).selectable(true))
+            }
+        }
+        cx.update(crate::init);
+        let text = text.to_owned();
+        let (view, cx) = cx.add_window_view(|_, cx| Root { text_view: cx.new(|cx| TextViewState::markdown(&text, cx)) });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| { let _ = window.draw(cx); });
+        draw(cx);
+        let modifiers = Modifiers::default();
+        for click_count in 1..=clicks {
+            cx.simulate_event(MouseDownEvent { position: from, modifiers, button: MouseButton::Left, click_count, first_mouse: false });
+            draw(cx);
+            if click_count < clicks {
+                cx.simulate_event(MouseUpEvent { position: from, modifiers, button: MouseButton::Left, click_count });
+                draw(cx);
+            }
+        }
+        cx.simulate_event(gpui::MouseMoveEvent { position: to, modifiers, pressed_button: Some(MouseButton::Left) });
+        draw(cx);
+        cx.simulate_event(MouseUpEvent { position: to, modifiers, button: MouseButton::Left, click_count: clicks });
+        draw(cx);
+        view.read_with(cx, |root, cx| root.text_view.read(cx).selected_text()).trim().to_string()
+    }
+
+    #[gpui::test]
+    fn a_drag_after_a_double_click_grows_by_words(cx: &mut TestAppContext) {
+        // From inside "quick" to inside "select": both whole words.
+        assert_eq!(drag_after_clicks(cx, "quick select value", 2, point(px(10.), px(16.)), point(px(70.), px(16.))), "quick select");
+    }
+
+    #[gpui::test]
+    fn a_drag_back_after_a_double_click_keeps_the_clicked_word(cx: &mut TestAppContext) {
+        // From inside "select" back into "quick": the whole of both.
+        assert_eq!(drag_after_clicks(cx, "quick select value", 2, point(px(70.), px(16.)), point(px(10.), px(16.))), "quick select");
+    }
+
+    #[gpui::test]
+    fn a_drag_within_the_double_clicked_word_keeps_it(cx: &mut TestAppContext) {
+        assert_eq!(drag_after_clicks(cx, "quick select value", 2, point(px(60.), px(16.)), point(px(75.), px(16.))), "select");
+    }
+
+    #[gpui::test]
+    fn a_drag_after_a_triple_click_grows_by_paragraphs(cx: &mut TestAppContext) {
+        let selected = drag_after_clicks(cx, "first one here\n\nsecond one there", 3, point(px(60.), px(16.)), point(px(20.), px(60.)));
+        assert!(selected.starts_with("first one here") && selected.ends_with("second one there"), "{selected:?}");
+    }
+
     #[gpui::test]
     fn long_press_selects_word_then_drag_extends_selection(cx: &mut TestAppContext) {
         struct TouchRoot {
