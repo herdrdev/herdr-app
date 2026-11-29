@@ -415,6 +415,10 @@ pub struct Person {
     /// Light or dark: the system's, or one always.
     #[serde(skip_serializing_if = "Appearance::is_system")]
     pub appearance: Appearance,
+    /// Interface language (frame screens and shipped mods read it as
+    /// `settings().language`). English unless Russian.
+    #[serde(skip_serializing_if = "Language::is_en")]
+    pub language: Language,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<crate::layout::ThemeChoice>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -453,6 +457,21 @@ impl OptionAsAlt {
     }
 }
 
+/// Interface language of the app's own screens and shipped mods.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    En,
+    Ru,
+}
+
+impl Language {
+    fn is_en(&self) -> bool {
+        *self == Language::En
+    }
+}
+
 fn is_true(b: &bool) -> bool {
     *b
 }
@@ -479,6 +498,7 @@ impl Default for Person {
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
             appearance: Appearance::System,
+            language: Language::En,
             theme: None,
             colors: BTreeMap::new(),
         }
@@ -527,6 +547,9 @@ pub struct Settings {
     pub minimum_contrast: f32,
     pub option_as_alt: OptionAsAlt,
     pub sounds: Sounds,
+    /// Interface language (frame screens and shipped mods read it as
+    /// `settings().language`). English unless Russian.
+    pub language: Language,
 }
 
 /// Attention sounds: when an agent needs you, and when one finished while you
@@ -575,6 +598,7 @@ impl Default for Settings {
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
             sounds: Sounds::default(),
+            language: Language::En,
         }
     }
 }
@@ -619,6 +643,7 @@ impl Settings {
             copy_on_select: person.copy_on_select,
             minimum_contrast: person.minimum_contrast,
             option_as_alt: person.option_as_alt,
+            language: person.language,
         }
     }
 }

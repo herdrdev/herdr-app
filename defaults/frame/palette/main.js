@@ -11,6 +11,9 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
 import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
 
+// Interface language (settings.json `language`): `tr` picks the wording.
+const tr = (en, ru) => (typeof settings === "function" && settings()?.language === "ru" ? ru : en);
+
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
 // 10 rows: with the search line it fits the popup (at most 85% of the
@@ -20,6 +23,10 @@ const ROW_H = 32;
 const HEAD_H = 26;
 const LIST_H = SHOWN * ROW_H;
 const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App"];
+// Display copies of the group names (the values themselves stay English: they
+// are compared as keys).
+const GROUP_RU = { Recent: "Недавние", Tab: "Вкладка", Pane: "Панель", Space: "Пространство", Layout: "Раскладка", Terminal: "Терминал", Agent: "Агент", Window: "Окно", Mod: "Мод", App: "Приложение" };
+const trGroup = (g) => tr(g, GROUP_RU[g] ?? g);
 
 // The palette's names for commands: [command, args, group, title, keywords].
 const NAMED = [
@@ -62,6 +69,52 @@ const NAMED = [
   ["app.zoom_reset", {}, "App", "Reset zoom", "font size"],
   ["app.quit", {}, "App", "Quit Herdr", "exit"],
 ];
+
+// Russian display titles for the named commands (the English titles above
+// stay the data; search keywords are untouched, so English still matches).
+const DIR_RU = { left: "слева", right: "справа", up: "сверху", down: "снизу" };
+const NAMED_RU = {
+  "New tab": "Новая вкладка",
+  "Go to space or tab…": "Перейти к пространству или вкладке…",
+  "Rename tab": "Переименовать вкладку",
+  "Close tab": "Закрыть вкладку",
+  "Next tab": "Следующая вкладка",
+  "Previous tab": "Предыдущая вкладка",
+  "Split right": "Разделить вправо",
+  "Split down": "Разделить вниз",
+  "Close pane": "Закрыть панель",
+  "Zoom pane": "Развернуть панель",
+  "New space": "Новое пространство",
+  "Rename space": "Переименовать пространство",
+  "Close space": "Закрыть пространство",
+  "Next space": "Следующее пространство",
+  "Previous space": "Предыдущее пространство",
+  "Next layout": "Следующая раскладка",
+  "Reset layout": "Сбросить раскладку",
+  "Duplicate layout": "Дублировать раскладку",
+  "Duplicate mod": "Дублировать мод",
+  "New terminal": "Новый терминал",
+  "Copy": "Копировать",
+  "Paste": "Вставить",
+  "Next agent": "Следующий агент",
+  "Previous agent": "Предыдущий агент",
+  "Minimize window": "Свернуть окно",
+  "Maximize window": "Развернуть окно",
+  "Close window": "Закрыть окно",
+  "Settings": "Настройки",
+  "Keys": "Горячие клавиши",
+  "Welcome": "Приветствие",
+  "What's new": "Что нового",
+  "Reset to the default screen": "Вернуть экран по умолчанию",
+  "Zoom in": "Увеличить",
+  "Zoom out": "Уменьшить",
+  "Reset zoom": "Сбросить масштаб",
+  "Quit Herdr": "Выйти из Herdr",
+};
+const titleRu = (name, args, title) =>
+  name === "pane.go" ? `Перейти на панель ${DIR_RU[args.direction] ?? args.direction}`
+    : name === "pane.swap" ? `Поменять с панелью ${DIR_RU[args.direction] ?? args.direction}`
+      : NAMED_RU[title] ?? title;
 
 // Commands that act on something you point at (ids, terminals): not for a list.
 const HIDDEN = new Set([
@@ -150,11 +203,11 @@ function entries(mods = []) {
   const mac = win()?.platform === "macos";
   const list = NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
-    .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
+    .map(([name, args, group, title, words]) => ({ name, args, group, title: tr(title, titleRu(name, args, title)), words }));
   const shown = layouts();
   for (const l of shown) {
     const t = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
-    list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: `Layout: ${t}`, words: `look ${l}` });
+    list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: tr(`Layout: ${t}`, `Раскладка: ${t}`), words: `look ${l}` });
   }
   // `app.theme` sets the half of its theme's lightness, so only the themes
   // that can show now are offered: dark ones in a dark window, light ones in a
@@ -162,7 +215,7 @@ function entries(mods = []) {
   const dark = Boolean(settings().dark);
   for (const { name, light } of themes()) {
     if (Boolean(light) === dark || (name !== shared("layout") && shown.includes(name))) continue;
-    list.push({ name: "app.theme", args: { name }, group: "App", title: `Theme: ${name.replace(/-/g, " ")}`, words: "colors look" });
+    list.push({ name: "app.theme", args: { name }, group: "App", title: tr(`Theme: ${name.replace(/-/g, " ")}`, `Тема: ${name.replace(/-/g, " ")}`), words: "colors look" });
   }
   // Anything new in the app shows up too, until it gets a better name here.
   const named = new Set(NAMED.map(([n]) => n));
@@ -235,7 +288,7 @@ function fuzzy(q, text) {
 export default class Palette extends View {
   init(_props, cx) {
     this.query = "";
-    this.input = InputState.new({ placeholder: "Type a command…" });
+    this.input = InputState.new({ placeholder: tr("Type a command…", "Введите команду…") });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
     this.input.on("submit", () => this.go(this.rows()[this.at]?.e));
     this.input.focus();
@@ -265,7 +318,7 @@ export default class Palette extends View {
     this.close();
     if (e.name === "mod.clone" && !e.args.name) {
       openOverlay({ mod: "prompt", kind: "dialog", width: 380, props: {
-        title: "Duplicate mod", hint: "Mod to copy; creates <name>-copy",
+        title: tr("Duplicate mod", "Дублировать мод"), hint: tr("Mod to copy; creates <name>-copy", "Мод для копирования; создаст <name>-copy"),
         command: { name: "mod.clone", args: {} },
       } });
     } else {
@@ -352,7 +405,7 @@ export default class Palette extends View {
     const list = [];
     rows.forEach((r, i) => {
       const { head, title, row } = tops[i];
-      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(14).pb(4).items_end().text_size(11).font_semibold().text_color(t.dim).child(r.head));
+      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(14).pb(4).items_end().text_size(11).font_semibold().text_color(t.dim).child(trGroup(r.head)));
       if (!visible(row, row + ROW_H)) return;
       const on = i === this.at;
       const k = keyOf(r.e, bound);
@@ -370,7 +423,7 @@ export default class Palette extends View {
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.go(r.e))
           .child(div().flex_1().min_w(0).child(this.title(t, r.e.title, r.hits, on)))
-          .when(Boolean(this.query), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(r.e.group)))
+          .when(Boolean(this.query), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(trGroup(r.e.group))))
           .when(Boolean(k), (el) => el.child(key(k))),
       );
     });
@@ -426,7 +479,7 @@ export default class Palette extends View {
                 cx.notify();
               })
               .children(fixed ? list : [v_flex().children(list)])
-          : div().px(16).py(14).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Places are in the picker.`),
+          : div().px(16).py(14).text_size(13).text_color(t.dim).child(tr(`Nothing matches "${this.query}". Places are in the picker.`, `По запросу «${this.query}» ничего нет. Пространства и вкладки — в переключателе.`)),
       );
   }
 }

@@ -802,6 +802,9 @@ What's about the user, never a look:
   precedence as fonts.
 - `appearance`: `"light"` or `"dark"` always; absent, the system's. A layout
   with a light and a dark theme shows the matching one.
+- `language`: `"en"` or `"ru"`; default `"en"`. The language of the app's own
+  screens (Settings, welcome, palette) and the shipped mods' texts. They read
+  it live as `settings().language`; `"ru"` shows the Russian wording.
 - Updates: an installed app downloads them by itself and offers Restart and
   What changed. If the app crashes or is killed with a verified newer update
   waiting, the next launch installs it before opening a window. The first
