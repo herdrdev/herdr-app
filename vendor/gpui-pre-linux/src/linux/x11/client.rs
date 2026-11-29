@@ -1038,12 +1038,17 @@ impl X11Client {
                     .log_err();
                 let mut state = self.0.borrow_mut();
                 if state.keyboard_focused_window == Some(event.window)
-                    && let Some(handler) = state.xim_handler.as_mut()
+                    && let X11ClientState {
+                        ximc: Some(ximc),
+                        xim_handler: Some(handler),
+                        ..
+                    } = &mut *state
+                    && handler.connected
+                    && let Some((x, y)) = handler.last_spot
                 {
-                    // XIM servers may cache root coordinates even when the local spot is unchanged.
-                    handler.last_spot = None;
-                    drop(state);
-                    window.refresh_ime_position();
+                    // The IM server needs a new root position even if the caret did not move.
+                    ximc.set_spot_location(handler.im_id, handler.ic_id, xim::Point { x, y })
+                        .log_err();
                 }
             }
             Event::PropertyNotify(event) => {
