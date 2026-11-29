@@ -964,6 +964,7 @@ impl AppWindow {
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
+            self.sync_terminal_padding(cx);
             mods::apply_theme(cx);
             self.refresh_mods(cx);
             window.refresh();
@@ -1319,7 +1320,7 @@ impl AppWindow {
         if self.shows_tab()
             && let Some(c) = self.model.active_tab()
         {
-            let header = self.pane_frame().and_then(|f| f.header.as_ref()).and_then(|h| match &h.content {
+            let header = self.pane_frame().and_then(|f| f.style.header.as_ref()).and_then(|h| match &h.content {
                 HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
                 HeaderContent::Builtin(_) => None,
             });
@@ -1622,6 +1623,7 @@ impl AppWindow {
         let gone: Vec<String> = self.terms.keys().filter(|id| !want_terms.contains(*id)).cloned().collect();
         for id in gone {
             if let Some(t) = self.terms.remove(&id) {
+                mods::untrack_pane_view(&id);
                 t.view.read(cx).detach();
                 self.publish_selection(&t.address, window, cx);
             }
@@ -1903,20 +1905,26 @@ impl AppWindow {
     }
 
     fn refresh_mods(&self, cx: &mut Context<Self>) {
-        self.refresh_mods_matching(|_| true, cx);
+        self.refresh_mods_matching(|_| true, None, cx);
     }
 
     fn refresh_snapshot_mods(&self, cx: &mut Context<Self>) {
-        self.refresh_mods_matching(mods::snapshot_changed, cx);
+        self.refresh_mods_matching(mods::snapshot_changed, None, cx);
     }
 
-    fn refresh_mods_matching(&self, changed: impl Fn(u64) -> bool, cx: &mut Context<Self>) {
+    fn refresh_mods_matching(&self, changed: impl Fn(u64) -> bool, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         if let Some(runtime) = &self.runtime {
             for c in self.copies.values() {
                 if let Some(root) = &c.root
                     && changed(c.id)
                 {
                     let _ = runtime.refresh(root, cx);
+                    if let Some(window) = window.as_deref_mut() {
+                        let view = root.read(cx).content().entity_id();
+                        window.refresh_view_in_prepaint(view);
+                        // A mod earlier in the frame may already have used the prior value.
+                        cx.defer(move |cx| cx.notify(view));
+                    }
                 }
             }
         }
@@ -1930,6 +1938,7 @@ impl AppWindow {
 
     /// Tells mods what changed (they re-render only if something did).
     fn publish(&mut self, cx: &mut Context<Self>) {
+        self.sync_terminal_padding(cx);
         let m = &self.model;
         let home = home();
         let spaces: Vec<Value> = m
@@ -1976,6 +1985,7 @@ impl AppWindow {
                         "tab": ctx.id, "tab_index": ci + 1, "tab_name": Model::tab_name(pr, ctx), "pane_name": p.title,
                         "status": status, "app": a.and_then(|a| a.app.clone()), "program": self.program(addr), "title": title.unwrap_or_default(),
                         "seq": a.map(|a| a.seq).unwrap_or(0),
+                        "since": self.live.get(addr).and_then(crate::hc::agent_since),
                         "pinned": self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.pinned")).and_then(Value::as_str).is_some_and(|v| !v.is_empty()),
                         "focused": m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str()),
                     }));
@@ -2163,7 +2173,11 @@ impl AppWindow {
                     (d, v, replace, conflict)
                 }
                 Outcome::Written(d, v) => (d, v, false, false),
-                Outcome::Conflict(d, v) => (d, v, true, true),
+                Outcome::Conflict(d, v) => {
+                    let projection = crate::mirror::Document::capture(&self.model, (!machine.is_empty()).then_some(machine.as_str()));
+                    let conflict = projection != d;
+                    (d, v, true, conflict)
+                }
                 error @ (Outcome::Unavailable(_) | Outcome::Undecodable(_) | Outcome::Blocked(_)) => {
                     let blocked = !matches!(&error, Outcome::Unavailable(_));
                     let error = match error {
@@ -2304,7 +2318,7 @@ impl AppWindow {
         for t in list.as_array_mut().into_iter().flatten() {
             let Some(obj) = t.as_object_mut() else { continue };
             let report = obj.remove("status").unwrap_or(Value::Null);
-            let word = report.get("state").cloned().unwrap_or_else(|| if report.is_string() { report.clone() } else { Value::Null });
+            let word = crate::hc::status_word(&report).clone();
             obj.insert("status".into(), word);
             obj.insert("program".into(), program_of(&report, running_argv(obj)));
             obj.insert("report".into(), report);
@@ -2315,6 +2329,7 @@ impl AppWindow {
             if let Some(a) = obj.get("address").and_then(Value::as_str) {
                 live.insert(a.to_owned(), Value::Object(obj.clone()));
             }
+            obj.remove(crate::hc::AGENT_SINCE);
         }
         self.live = live;
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
@@ -2478,45 +2493,15 @@ impl AppWindow {
     /// shown. A space or tab the app doesn't know is made under the label's
     /// id, unnamed (called Herdr's way).
     fn adopt(&mut self, addr: &str, space: &str, ctx: Option<&str>) {
-        let machine = addr.split_once('/').map(|(m, _)| m.to_owned());
-        let pane = self.model.fresh_id_on("p", machine.as_deref());
-        let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
-        // Found by its labels: no names, so they're called Herdr's way.
-        let new_ctx = Tab::new(&ctx_id, "", &pane, addr);
-        if self.model.space(space).is_none() {
+        adopt_layout(&mut self.model, addr, space, ctx, || {
             // Its live folder may not be read yet: the core's record has it.
             let rec = self.live.get(addr);
-            let folder = self
-                .cwds
+            self.cwds
                 .get(addr)
                 .cloned()
                 .or_else(|| rec.and_then(|r| r.get("foreground").and_then(|f| f.get("cwd")).or_else(|| r.get("cwd"))).and_then(Value::as_str).map(str::to_owned))
-                .unwrap_or_else(|| mods::home().to_string_lossy().into_owned());
-            let active = self.model.active.clone();
-            self.model.add_space(space, "", &folder, new_ctx);
-            self.model.space_mut(space).unwrap().machine = machine;
-            self.model.active = active.or(Some(space.to_owned()));
-            return;
-        }
-        let target = self.model.tab(&ctx_id).and_then(|c| c.root.panes().last().map(|p| p.id.clone()));
-        if let Some(target) = target {
-            let tab = self.model.tab_of(&target).unwrap();
-            let focused = tab.focused.clone();
-            let before = tab.before.clone();
-            let zoomed = tab.zoomed.clone();
-            let id = tab.id.clone();
-            self.model.split(&target, Axis::Row, &pane, addr);
-            let tab = self.model.tab_mut(&id).unwrap();
-            tab.focused = focused;
-            tab.before = before;
-            tab.zoomed = zoomed;
-            return;
-        }
-        let keep = self.model.space(space).and_then(|p| p.active.clone());
-        self.model.add_tab(space, new_ctx);
-        if let Some(p) = self.model.space_mut(space) {
-            p.active = keep;
-        }
+                .unwrap_or_else(|| mods::home().to_string_lossy().into_owned())
+        });
     }
 
     /// Reads each terminal's live folder, and its repo and branch for mods.
@@ -3497,6 +3482,17 @@ impl AppWindow {
                     }
                     self.focused_pane = None;
                 }
+            }
+            "terminal.send_key" => {
+                let Some(keys) = Self::arg(a, "keys") else { return self.fail("terminal.send_key keys must be a string") };
+                let view = match Self::arg(a, "terminal") {
+                    Some(address) => self.shown_terminal_view(address, window, cx),
+                    None => self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or_else(|| "no focused terminal to send a key to".into()),
+                };
+                if let Err(error) = view.and_then(|view| view.update(cx, |view, cx| view.send_key(keys, cx))) {
+                    self.fail(error);
+                }
+                return;
             }
             "terminal.search" => {
                 let Some(t) = self.focused_terminal(window, cx) else { return self.fail("no focused terminal to search") };
@@ -4568,19 +4564,54 @@ impl AppWindow {
 
     /// The shown tab block's pane frame, if its panes are framed now: when
     /// the tab is split, or always with `lone`.
-    fn pane_frame(&self) -> Option<&PaneFrame> {
+    fn pane_frame(&self) -> Option<pane_size::TabFrame<'_>> {
         let frame = self.chrome.visible_blocks().into_iter().find_map(|n| match n.content() {
             Some(Content::Context { pane, .. }) => pane.as_ref(),
             _ => None,
         })?;
         let ctx = self.model.active_tab()?;
-        (frame.lone || ctx.root.panes().len() > 1).then_some(frame)
+        pane_size::TabFrame::new(frame, ctx.root.panes().len(), ctx.shown())
+    }
+
+    fn sync_terminal_padding(&self, cx: &mut Context<Self>) {
+        let agent = self.agent_block().and_then(|block| self.agent_view(&block, &self.shown_agent()?));
+        // An agent block can show the same terminal with different framing.
+        if let Some(agent) = agent {
+            TerminalView::set_padding_extension(&agent.view, false, cx);
+        }
+        let mut backgrounds = HashMap::new();
+        if let Some(tab) = self.model.active_tab().filter(|_| self.shows_tab()) {
+            let frame = self.pane_frame();
+            let square_frame = frame.is_some_and(|frame| frame.style.radius.unwrap_or(0.) == 0.);
+            let paints_header = frame.and_then(|frame| frame.style.header.as_ref()).is_some_and(|header| header.program_background);
+            for pane in tab.shown().visible_blocks().into_iter().filter(|pane| pane.terminal().is_some()) {
+                if let Some(terminal) = self.pane_term(&pane.id) {
+                    let extend = square_frame && pane.radius.unwrap_or(0.) == 0.
+                        && !agent.is_some_and(|agent| agent.view == terminal.view);
+                    let color = TerminalView::set_padding_extension(&terminal.view, extend, cx);
+                    if paints_header && let Some(color) = color {
+                        backgrounds.insert(pane.id.clone(), Self::veiled_program_background(color, self.veil(frame.and_then(|f| f.style.veil), &pane.id)));
+                    }
+                }
+            }
+        }
+        if mods::publish_program_backgrounds(backgrounds) {
+            self.refresh_snapshot_mods(cx);
+        }
+    }
+
+    fn veiled_program_background(color: crate::vt::Rgb, veil: Option<f32>) -> crate::vt::Rgb {
+        let Some(veil) = veil else { return color };
+        let theme = crate::vt::theme().bg;
+        let tint = |base, theme| (f32::from(base) * (1. - veil) + f32::from(theme) * veil).round() as u8;
+        crate::vt::Rgb(tint(color.0, theme.0), tint(color.1, theme.1), tint(color.2, theme.2))
     }
 
     /// A pane in its frame: the look, and the header mod above or below it
     /// (on hover: drawn over the terminal, so it never resizes).
-    fn frame_pane(&self, n: &Node, f: &PaneFrame, on: bool, inner: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let line = pane_size::frame_border(f, on);
+    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let line = frame.border(on);
+        let f = frame.style;
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
@@ -4594,15 +4625,50 @@ impl AppWindow {
         }
         el = shadow(el, f.shadow.as_deref());
         let mut body = div().flex_1().min_h_0().flex().relative().child(inner);
+        let veil = self.veil(f.veil, &n.id);
         // No listeners, so no hitbox: clicks still reach the terminal below.
-        if let Some(v) = self.veil(f.veil, &n.id) {
-            // The terminal's own background, solid as the terminal paints it: a
-            // glass layout's transparent `background` would make the veil vanish.
-            body = body.child(div().absolute().inset_0().bg(crate::terminal::hsla(crate::vt::theme().bg).opacity(v)));
+        // Use the terminal's opaque theme color even for transparent layouts.
+        let veil_layer = |v| div().absolute().inset_0().bg(crate::terminal::hsla(crate::vt::theme().bg).opacity(v));
+        if let Some(v) = veil {
+            body = body.child(veil_layer(v));
         }
         let Some(h) = &f.header else { return el.child(body).into_any_element() };
-        let head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex()
-            .child(self.render_slot(&format!("{}#frame", n.id), cx));
+        let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
+        if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
+            && let Some(term) = self.pane_term(&n.id)
+        {
+            let terminal = term.view.clone();
+            let app = cx.entity().downgrade();
+            let pane = n.id.clone();
+            let body_view = terminal.clone();
+            body = body.on_children_prepainted(move |_, window, cx| {
+                let color = body_view.read(cx).program_background().map(|color| Self::veiled_program_background(color, veil));
+                if mods::publish_pane_program_background(&pane, color) {
+                    let _ = app.update(cx, |this, cx| this.refresh_mods_matching(mods::snapshot_changed, Some(window), cx));
+                }
+            });
+            head = head.relative().child(canvas(
+                move |_, _, cx| terminal.read(cx).program_background(),
+                move |bounds, color, window, _| {
+                    if let Some(color) = color {
+                        use crate::terminal::hsla;
+                        window.paint_quad(gpui::fill(bounds, hsla(color)));
+                        if let Some(v) = veil {
+                            window.paint_quad(gpui::fill(bounds, hsla(crate::vt::theme().bg).opacity(v)));
+                        }
+                    }
+                },
+            ).absolute().inset_0());
+            if !h.bottom() && !h.hover() {
+                // Only the prepaint order changes: the body sizes its terminal
+                // before the header needs the background for that frame.
+                let image = matches!(f.background, Some(Paint::Image { .. }));
+                el = el.with_dynamic_prepaint_order(move |_, _| {
+                    if image { smallvec::smallvec![0, 2, 1] } else { smallvec::smallvec![1, 0] }
+                });
+            }
+        }
+        let head = head.child(self.render_slot(&format!("{}#frame", n.id), cx));
         if h.hover() {
             let head = head.absolute().left_0().right_0().opacity(0.).group_hover(group, |s| s.opacity(1.));
             let head = if h.bottom() { head.bottom_0() } else { head.top_0() };
@@ -4620,7 +4686,7 @@ impl AppWindow {
     }
 
     /// `frame`: how panes are wrapped here (inside a framed tab), else None.
-    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<&PaneFrame>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         let mut el = div().relative().overflow_hidden().size_full().flex();
         let bounds_map = self.bounds.clone();
         let id = n.id.clone();
@@ -4641,7 +4707,7 @@ impl AppWindow {
                 let axis = n.axis().unwrap();
                 el = if axis == Axis::Row { el.flex_row() } else { el.flex_col() };
                 let shown: Vec<&Node> = children.iter().filter(|c| !c.hidden).collect();
-                let gap = pane_size::gap(n, frame);
+                let gap = pane_size::gap(n, frame.map(|f| f.style));
                 // Weights are shares of what the fixed-size siblings leave, so they always fill it.
                 let total: f32 = shown
                     .iter()
@@ -4681,7 +4747,7 @@ impl AppWindow {
                 }
             }
         };
-        let row = frame.and_then(|f| f.header.as_ref()).filter(|h| !h.bottom() && !h.hover()).map(pane_size::header_height);
+        let row = frame.and_then(|f| f.style.header.as_ref()).filter(|h| !h.bottom() && !h.hover()).map(pane_size::header_height);
         el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx)).into_any_element()
     }
 
@@ -5573,6 +5639,42 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
 
+// Automatic adoption must produce the same document on every screen.
+fn adoption_id(model: &Model, prefix: &str, address: &str) -> String {
+    let machine = address.split_once('/').map(|(m, _)| m);
+    let terminal = crate::mirror::local(address, machine);
+    let base = crate::mirror::qualify(&format!("adopt:{prefix}:{terminal}"), machine);
+    let occupied = |id: &str| {
+        model.space(id).is_some() || model.tab(id).is_some()
+            || model.tabs().any(|tab| tab.root.find(id).is_some())
+    };
+    let mut id = base.clone();
+    let mut suffix = 1;
+    while occupied(&id) {
+        id = format!("{base}:{suffix}");
+        suffix += 1;
+    }
+    id
+}
+
+fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, folder: impl FnOnce() -> String) {
+    if model.pane_of(addr).is_some() { return; }
+
+    let pane = adoption_id(model, "p", addr);
+    let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| adoption_id(model, "tb", addr));
+    if model.space(space).is_none() {
+        let active = model.active.clone();
+        model.add_space(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
+        model.space_mut(space).unwrap().machine = addr.split_once('/').map(|(m, _)| m.to_owned());
+        model.active = active.or_else(|| Some(space.to_owned()));
+    } else if let Some(target) = model.tab(&ctx_id).and_then(|tab| tab.root.panes().last().map(|pane| pane.id.clone())) {
+        let container = adoption_id(model, "s", addr);
+        model.tab_mut(&ctx_id).unwrap().root.split(&target, Axis::Row, model::pane(&pane, addr), container);
+    } else {
+        model.add_tab_unselected(space, Tab::new(&ctx_id, "", &pane, addr));
+    }
+}
+
 /// Whether the core's record still puts a terminal in this space and tab and
 /// it still runs. A listing taken just before it ended still shows it running,
 /// and labels outlive the program: putting it back would show a dead pane.
@@ -5678,6 +5780,10 @@ impl Render for AppWindow {
         // On macOS is_window_hovered reports keyboard focus.
         self.divider_window_hovered = !cfg!(any(target_os = "linux", target_os = "windows", target_os = "freebsd"))
             || window.is_window_hovered();
+        // Mods can reorder agents without a window command.
+        if self.shows_agent() {
+            self.sync_terminal_padding(cx);
+        }
         let focused = self.focused_path(window, cx);
         let mut rendered_dividers = HashSet::new();
         let tree = self.render_node(&self.chrome, &focused, None, &mut rendered_dividers, cx);
@@ -7222,7 +7328,7 @@ mod tests {
             assert!(this.model.focus_pane("pa"));
             this.sync(window, cx);
             let veils = |this: &super::AppWindow| {
-                let v = this.pane_frame().and_then(|f| f.veil);
+                let v = this.pane_frame().and_then(|f| f.style.veil);
                 (this.veil(v, "pa"), this.veil(v, "pb"))
             };
             assert_eq!(veils(this), (None, Some(0.5)));
@@ -7456,6 +7562,125 @@ export default class Probe extends View {
         });
     }
 
+    #[test]
+    fn pane_background_tracks_the_drawable_alternate_screen() {
+        in_own_process("pane_background");
+    }
+
+    #[gpui::test]
+    fn pane_background(cx: &mut gpui::TestAppContext) {
+        use crate::layout::{Content, Kind};
+        use serde_json::json;
+        if !running_alone("pane_background") {
+            return;
+        }
+        let probe = r#"
+import { View, div } from "gpui-kit";
+import { panes, props, setShared } from "herdr";
+export default class Probe extends View {
+  render() {
+    setShared("probe.color", panes().find(p => p.pane === props().pane).program_background);
+    return div().size_full();
+  }
+}
+"#;
+        let (view, cx) = open_window(cx, "probe", probe, json!({
+            "id": "main", "type": "block", "content": {
+                "tab": "active",
+                "pane": {"lone": true, "radius": 0, "header": {
+                    "content": {"mod": "probe"}, "program_background": true
+                }}
+            }
+        }));
+        let term = cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.live.insert("t1".into(), json!({"address": "t1"}));
+            this.sync(window, cx);
+            this.terms["pa"].view.clone()
+        }));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
+
+        let fill = |rows, rgb| (1..=rows).map(|row| format!("\x1b[{row};1H\x1b[48;2;{rgb}m\x1b[2K")).collect::<String>();
+        let output = |cx: &mut gpui::VisualTestContext, bytes: &[u8]| {
+            term.update(cx, |t, cx| t.ingest_test_output(bytes, cx));
+            cx.executor().advance_clock(std::time::Duration::from_millis(34));
+            draw(cx);
+        };
+        let rows = term.update(cx, |t, _| t.dimensions().1);
+        let blue = fill(rows, "24;87;149");
+        let red = fill(rows, "173;55;79");
+        output(cx, format!("\x1b[?1049h{blue}\x1b[?2026h{red}").as_bytes());
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#185795")));
+        output(cx, b"\x1b[?2026l");
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#ad374f")));
+        output(cx, b"\x1b[?2026h\x1b[?1049l");
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#ad374f")));
+        output(cx, b"\x1b[?2026l");
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
+
+        term.update(cx, |t, cx| {
+            t.ingest_test_output(format!("\x1b[?1049h{blue}").as_bytes(), cx);
+            t.ingest_test_output(b"\x1b[?1049l", cx);
+        });
+        draw(cx);
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
+
+        // A picker covers most cells but leaves the surrounding program visible.
+        output(cx, format!("\x1b[?1049h{blue}").as_bytes());
+        let (cols, rows) = term.update(cx, |t, _| t.dimensions());
+        let fill_popup = " ".repeat(usize::from(cols - 4));
+        let popup: String = (3..rows - 1).map(|row| format!("\x1b[{row};3H\x1b[48;2;173;55;79m{fill_popup}")).collect();
+        output(cx, popup.as_bytes());
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#185795")));
+
+        // Shrinking truncates the blue part of this screen without any program output.
+        let red_strip = " ".repeat(10);
+        let strip: String = (1..=rows).map(|row| format!("\x1b[{row};1H\x1b[48;2;173;55;79m{red_strip}")).collect();
+        output(cx, format!("{blue}{strip}").as_bytes());
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#185795")));
+        let height = cx.update(|window, _| window.viewport_size().height);
+        cx.simulate_resize(gpui::size(gpui::px(88.), height));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(term.update(cx, |t, _| t.dimensions().0) <= 10);
+        assert_eq!(term.update(cx, |t, _| t.program_background()), Some(crate::vt::Rgb(173, 55, 79)));
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#ad374f")));
+
+        // Ghostty releases the hold during resize. The first resized draw is normal.
+        output(cx, b"\x1b[?2026h\x1b[?1049l");
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#ad374f")));
+        cx.simulate_resize(gpui::size(gpui::px(184.), height));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(term.update(cx, |t, _| t.program_background()), None);
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
+
+        let rows = term.update(cx, |t, _| t.dimensions().1);
+        let mixed: String = (1..=rows).map(|row| {
+            let rgb = if row <= rows * 3 / 5 { "173;55;79" } else { "24;87;149" };
+            format!("\x1b[{row};1H\x1b[48;2;{rgb}m\x1b[2K")
+        }).collect();
+        output(cx, format!("\x1b[?1049h\x1b]11;#234567\x07{mixed}").as_bytes());
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
+        output(cx, b"\x1b[49m\x1b[2J");
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#234567")));
+        output(cx, mixed.as_bytes());
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
+        output(cx, b"\x1b]111\x07");
+        output(cx, format!("\x1b[?1049h{}", fill(rows, "24;87;149")).as_bytes());
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!("#185795")));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let Kind::Block { content: Content::Context { pane: Some(frame), .. } } = &mut this.chrome.kind else { panic!("expected a pane frame") };
+            frame.header.as_mut().unwrap().program_background = false;
+            this.sync(window, cx);
+        }));
+        draw(cx);
+        assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
+    }
+
     /// Mods see window().active follow the focus, losing it too: a probe mod
     /// notes every value it renders with while the window is focused and
     /// blurred, and the poll that checks the focus runs in between.
@@ -7607,6 +7832,137 @@ export default class Probe extends View {
             let focused = crate::mods::shared("probe.focused").unwrap();
             assert_eq!(focused["selection"]["end"], json!({"row": 0, "col": col}), "{slot}: {focused}");
         }
+    }
+
+    #[test]
+    fn terminal_rows_reads_the_current_view_without_reacting_to_output() {
+        in_own_process("terminal_rows_host_bridge");
+    }
+
+    #[gpui::test]
+    fn terminal_rows_host_bridge(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("terminal_rows_host_bridge") {
+            return;
+        }
+        let probe = r#"import { View, div } from "gpui-kit";
+import { nextCommand, setShared, terminalRows } from "herdr";
+
+export default class Probe extends View {
+  init(_, cx) {
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "read") {
+          setShared("probe.rows", terminalRows("t1", 0, 1));
+        } else if (command === "validate") {
+          const rejected = [[-1, 1], [0.5, 1], [0, -1], [0, 0.5]].map(([from, count]) => {
+            try { terminalRows("t1", from, count); } catch (_) { return true; }
+            return false;
+          });
+          setShared("probe.rejected", rejected);
+        } else if (command === "remember") {
+          this.before = this.renders;
+        } else if (command === "compare") {
+          setShared("probe.stable", this.before > 0 && this.renders === this.before);
+        }
+      }
+    });
+  }
+  render() {
+    this.renders = (this.renders ?? 0) + 1;
+    terminalRows("t1", 0, 1);
+    return div();
+  }
+}
+"#;
+        let (view, cx) = open_window(cx, "row-probe", probe, json!({
+            "id": "root", "type": "row", "children": [
+                {"id": "main", "type": "block", "content": {"tab": "active"}},
+                {"id": "probe", "type": "block", "content": {"mod": "row-probe"}}
+            ],
+            "floating": [{"id": "float", "content": {"terminal": "t1"}}]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.select_tab("a");
+            for address in ["t1", "t2"] {
+                this.live.insert(address.into(), json!({"address": address}));
+            }
+            this.sync(window, cx);
+        }));
+        cx.run_until_parked();
+        let (pane, float) = view.update(cx, |this, _| {
+            (this.terms["pa"].view.clone(), this.terms["float:float"].view.clone())
+        });
+        cx.update(|window, cx| {
+            pane.update(cx, |term, cx| {
+                term.ingest_test_output(format!("界{}", "\r\nhistory".repeat(60)).as_bytes(), cx);
+                term.focus_handle().focus(window, cx);
+            });
+            float.update(cx, |term, cx| term.ingest_test_output(b"float", cx));
+            view.update(cx, |this, cx| this.scroll_terminal(&json!({"terminal": "t1", "to": "top"}), window, cx).unwrap());
+        });
+        cx.run_until_parked();
+
+        let command = |cx: &mut gpui::VisualTestContext, command| {
+            assert!(crate::mods::send_command("row-probe", command));
+            cx.run_until_parked();
+        };
+        let read = |cx: &mut gpui::VisualTestContext| {
+            command(cx, "read");
+            crate::mods::shared("probe.rows").unwrap()
+        };
+        let rows = read(cx);
+        assert_eq!(rows["rows"][0]["cells"][0], json!({"text": "界", "wide": true}));
+        assert_eq!(rows["rows"][0]["wrapped"], false);
+        assert!(rows["total"].as_u64().unwrap() >= 61);
+        command(cx, "validate");
+        assert_eq!(crate::mods::shared("probe.rejected"), Some(json!([true, true, true, true])));
+
+        let from_bottom = pane.update(cx, |term, _| term.scroll_metrics().unwrap().from_bottom);
+        command(cx, "remember");
+        pane.update(cx, |term, cx| term.ingest_test_output(b"\r\nmore", cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(40));
+        cx.run_until_parked();
+        assert!(pane.update(cx, |term, _| term.scroll_metrics().unwrap().from_bottom) > from_bottom);
+        command(cx, "compare");
+        assert_eq!(crate::mods::shared("probe.stable"), Some(json!(true)), "output repainted the terminal without refreshing a row reader");
+
+        cx.update(|window, cx| float.update(cx, |term, cx| term.focus_handle().focus(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(read(cx)["rows"][0]["cells"][0]["text"], "f", "prefer the view with keyboard focus");
+        cx.update(|window, cx| view.update(cx, |this, cx| this.focus.focus(window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            for term in [&pane, &float] {
+                assert!(term.read(cx).on_screen_this_frame());
+                assert!(!term.read(cx).owns_keyboard_focus(window, cx));
+            }
+        });
+        assert_eq!(read(cx)["rows"][0]["cells"][0]["text"], "界", "prefer the owning pane when both views are equally visible");
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.select_tab("b");
+            this.sync(window, cx);
+            this.terms["pb"].focus.focus(window, cx);
+        }));
+        cx.run_until_parked();
+        assert_eq!(read(cx)["rows"][0]["cells"][0]["text"], "f", "prefer the visible view to the hidden owning pane");
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.chrome.floating.clear();
+            this.sync(window, cx);
+        }));
+        cx.run_until_parked();
+        assert_eq!(read(cx)["rows"][0]["cells"][0]["text"], "界");
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.remove_tab("a");
+            this.sync(window, cx);
+        }));
+        cx.run_until_parked();
+        assert_eq!(read(cx), serde_json::Value::Null);
+        drop((pane, float)); // Detached views still exist when the mod receives null.
     }
 
     #[test]
@@ -8329,6 +8685,96 @@ export default class Probe extends View { render() { return div().child("probe")
         let terminals = super::default_layout("terminals");
         assert!(terminals.find("tabs").is_some());
         assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
+    }
+
+    #[test]
+    fn automatic_adoption_matches_across_screens_and_machine_names() {
+        use crate::{mirror::Document, model::Model};
+        for tab in [None, Some("tab")] {
+            let mut local = Model::default();
+            let mut remote = Model::default();
+            super::adopt_layout(&mut local, "t1", "space", tab, || "/work".into());
+            super::adopt_layout(&mut remote, "server/t1", "server/space", tab.map(|_| "server/tab"), || "/work".into());
+            super::adopt_layout(&mut local, "t2", "space", tab, || "/work".into());
+            super::adopt_layout(&mut remote, "server/t2", "server/space", tab.map(|_| "server/tab"), || "/work".into());
+            let expected = Document::capture(&local, None);
+            assert_eq!(expected, Document::capture(&remote, Some("server")));
+            super::adopt_layout(&mut local, "t2", "space", tab, || "/work".into());
+            assert_eq!(expected, Document::capture(&local, None));
+        }
+    }
+
+    #[test]
+    fn adoption_preserves_private_tab_choices_and_shared_container_ids() {
+        use crate::{layout::{Axis, Node}, mirror::Document, model::{self, Model, Tab}};
+        let mut models = [Model::default(), Model::default()];
+        for model in &mut models {
+            let mut tab = Tab::new("tab", "", "p1", "t1");
+            tab.root = Node::container("tab", Axis::Column, vec![model::pane("p1", "t1")]);
+            model.add_space("space", "", "/work", tab);
+        }
+        models[0].tab_mut("tab").unwrap().zoomed = Some("p1".into());
+        models[0].tab_mut("tab").unwrap().before = vec!["previous".into()];
+        for model in &mut models {
+            super::adopt_layout(model, "t2", "space", Some("tab"), || "/work".into());
+        }
+        assert_eq!(Document::capture(&models[0], None), Document::capture(&models[1], None));
+        let tab = models[0].tab("tab").unwrap();
+        assert_eq!(tab.focused.as_deref(), Some("p1"));
+        assert_eq!(tab.zoomed.as_deref(), Some("p1"));
+        assert_eq!(tab.before, ["previous"]);
+    }
+
+    #[test]
+    fn readoption_does_not_reuse_a_surviving_container_id() {
+        use crate::{layout::{Axis, Node}, model::{self, Model, Tab}};
+        let mut model = Model::default();
+        let mut tab = Tab::new("tab", "", "p1", "t1");
+        tab.root = Node::container("tab", Axis::Column, vec![model::pane("p1", "t1")]);
+        model.add_space("space", "", "/work", tab);
+        super::adopt_layout(&mut model, "t2", "space", Some("tab"), || "/work".into());
+        let container = super::adoption_id(&Model::default(), "s", "t2");
+        assert!(model.tab("tab").unwrap().root.find(&container).is_some());
+        super::adopt_layout(&mut model, "t3", "space", Some("tab"), || "/work".into());
+        let pane = model.pane_of("t2").unwrap();
+        model.remove_pane(&pane);
+        assert!(model.tab("tab").unwrap().root.find(&container).is_some());
+        let mut tab = Tab::new("other", "", "p4", "t4");
+        tab.root = Node::container("other", Axis::Column, vec![model::pane("p4", "t4")]);
+        model.add_tab("space", tab);
+        super::adopt_layout(&mut model, "t2", "space", Some("other"), || "/work".into());
+        assert!(model.tab("tab").unwrap().root.find(&container).is_some());
+        assert!(model.tab("other").unwrap().root.find(&format!("{container}:1")).is_some());
+        let expected = crate::mirror::Document::capture(&model, None);
+        super::adopt_layout(&mut model, "t2", "space", Some("other"), || "/work".into());
+        assert_eq!(expected, crate::mirror::Document::capture(&model, None));
+    }
+
+    #[test]
+    fn automatic_tabs_append_regardless_of_the_selected_tab() {
+        use crate::{mirror::Document, model::{Model, Tab}};
+        for label in [None, Some("unknown-tab")] {
+            let mut first = Model::default();
+            first.add_space("space", "", "/work", Tab::new("one", "", "p1", "t1"));
+            first.add_tab_unselected("space", Tab::new("two", "", "p2", "t2"));
+            first.add_tab_unselected("space", Tab::new("three", "", "p3", "t3"));
+
+            let mut last = Model::default();
+            Document::capture(&first, None).replace(&mut last, None);
+            assert!(last.select_tab("three"));
+
+            for model in [&mut first, &mut last] {
+                super::adopt_layout(model, "t4", "space", label, || "/work".into());
+                let space = model.space("space").unwrap();
+                let tabs = space.tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
+                assert_eq!(tabs, ["one", "two", "three", label.unwrap_or("adopt:tb:t4")]);
+                assert_eq!(space.tabs[3].root.terminals()[0].terminal(), Some("t4"));
+            }
+
+            assert_eq!(first.space("space").unwrap().active.as_deref(), Some("one"));
+            assert_eq!(last.space("space").unwrap().active.as_deref(), Some("three"));
+            assert_eq!(Document::capture(&first, None), Document::capture(&last, None));
+        }
     }
 
     #[test]

@@ -267,6 +267,9 @@ pub struct Header {
     /// `top` (default) or `bottom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<String>,
+    /// Paint the program's background under the header when one is resolved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_background: bool,
 }
 
 impl Header {
@@ -295,6 +298,9 @@ pub struct PaneFrame {
     /// The border while the pane has focus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<Line>,
+    /// Whether to draw the focus line when the tab has one pane or is zoomed (default: true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_lone: Option<bool>,
     /// How much a pane fades while another pane of its tab is selected, 0 to
     /// 1: the terminal's background colour painted over it at that opacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
