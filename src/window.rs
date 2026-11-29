@@ -5,6 +5,7 @@
 //! anything: keys, mods, menus and agents all run them.
 
 use crate::hc::Core;
+mod corners;
 mod floats;
 mod movable;
 mod pane_drag;
@@ -4562,15 +4563,18 @@ impl AppWindow {
         out
     }
 
+    fn pane_style(&self) -> Option<&PaneFrame> {
+        self.chrome.visible_blocks().into_iter().find_map(|n| match n.content() {
+            Some(Content::Context { pane, .. }) => pane.as_ref(),
+            _ => None,
+        })
+    }
+
     /// The shown tab block's pane frame, if its panes are framed now: when
     /// the tab is split, or always with `lone`.
     fn pane_frame(&self) -> Option<pane_size::TabFrame<'_>> {
-        let frame = self.chrome.visible_blocks().into_iter().find_map(|n| match n.content() {
-            Some(Content::Context { pane, .. }) => pane.as_ref(),
-            _ => None,
-        })?;
         let ctx = self.model.active_tab()?;
-        pane_size::TabFrame::new(frame, ctx.root.panes().len(), ctx.shown())
+        pane_size::TabFrame::new(self.pane_style()?, ctx.root.panes().len(), ctx.shown())
     }
 
     fn sync_terminal_padding(&self, cx: &mut Context<Self>) {
@@ -4609,7 +4613,7 @@ impl AppWindow {
 
     /// A pane in its frame: the look, and the header mod above or below it
     /// (on hover: drawn over the terminal, so it never resizes).
-    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, cover: Option<&Rc<corners::Cover>>, cx: &mut Context<Self>) -> AnyElement {
         let line = frame.border(on);
         let f = frame.style;
         let group = SharedString::from(format!("pane-{}", n.id));
@@ -4622,6 +4626,9 @@ impl AppWindow {
         }
         if let Some(l) = line {
             el = el.border(settings::z(l.width)).border_color(c(&l.color));
+        }
+        if let Some(cover) = cover {
+            el = cover.with_frame(el, f, line);
         }
         el = shadow(el, f.shadow.as_deref());
         let mut body = div().flex_1().min_h_0().flex().relative().child(inner);
@@ -4686,20 +4693,27 @@ impl AppWindow {
     }
 
     /// `frame`: how panes are wrapped here (inside a framed tab), else None.
-    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+        let own_cover = corners::Cover::new(n, scope);
+        let scope = own_cover.as_ref().map_or_else(|| scope.below(n), corners::Scope::Active);
         let mut el = div().relative().overflow_hidden().size_full().flex();
         let bounds_map = self.bounds.clone();
         let id = n.id.clone();
         el = el.child(canvas(move |b, _, _| { bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
         el = apply_look(el, n, focused.contains(&n.id));
+        if let Some(cover) = scope.active()
+            && corners::conflicting_look(n)
+        {
+            el = cover.with_conflict(el);
+        }
         if n.window_drag {
             el = self.window_drag(el, cx);
         }
         let el = match &n.kind {
             Kind::Block { content } => {
-                let inner = self.render_block(n, content, focused, rendered_dividers, cx);
+                let inner = self.render_block(n, content, focused, scope, rendered_dividers, cx);
                 match frame.filter(|_| n.is_pane()) {
-                    Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, cx)),
+                    Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope.active(), cx)),
                     None => el.child(inner),
                 }
             }
@@ -4721,7 +4735,7 @@ impl AppWindow {
                     // No clipping here: a child's shadow may fall outside it (the child clips itself).
                     let mut slot = div().relative().flex().min_w_0().min_h_0();
                     slot = sized(slot, child, axis, total);
-                    el = el.child(slot.child(self.render_node(child, focused, frame, rendered_dividers, cx)));
+                    el = el.child(slot.child(self.render_node(child, focused, frame, scope, rendered_dividers, cx)));
                 }
                 el
             }
@@ -4736,7 +4750,7 @@ impl AppWindow {
                     (h.bottom(), div().flex_none().h(settings::z(height)).w_full().flex().child(head))
                 });
                 let body = match n.active_child() {
-                    Some(child) => self.render_node(child, focused, frame, rendered_dividers, cx),
+                    Some(child) => self.render_node(child, focused, frame, scope, rendered_dividers, cx),
                     None => div().into_any_element(),
                 };
                 let body = div().flex_1().min_h_0().flex().child(body);
@@ -4748,10 +4762,14 @@ impl AppWindow {
             }
         };
         let row = frame.and_then(|f| f.style.header.as_ref()).filter(|h| !h.bottom() && !h.hover()).map(pane_size::header_height);
-        el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx)).into_any_element()
+        let el = el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx));
+        match own_cover {
+            Some(cover) => cover.wrap(el),
+            None => el.into_any_element(),
+        }
     }
 
-    fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
             Content::Terminal { .. } => match self.pane_term(&n.id) {
                 Some(t) => {
@@ -4791,19 +4809,29 @@ impl AppWindow {
                     .child("no agents yet. start claude, codex or pi in a terminal")
                     .into_any_element(),
             },
-            Content::Context { .. } => match self.model.active_tab() {
-                Some(c) => self.render_node(c.shown(), focused, self.pane_frame(), rendered_dividers, cx),
-                None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
-                None => {
-                    let key = crate::keys::listing().into_iter().find(|(_, _, a)| a == "space.new").map(|(_, k, _)| format!(" ({k})"));
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(c("dim"))
-                        .child(format!("No space open. Make one{}.", key.unwrap_or_default()))
-                        .into_any_element()
+            Content::Context { .. } => {
+                let body = match self.model.active_tab() {
+                    Some(c) => self.render_node(c.shown(), focused, self.pane_frame(), scope, rendered_dividers, cx),
+                    None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
+                    None => {
+                        let key = crate::keys::listing().into_iter().find(|(_, _, a)| a == "space.new").map(|(_, k, _)| format!(" ({k})"));
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(c("dim"))
+                            .child(format!("No space open. Make one{}.", key.unwrap_or_default()))
+                            .into_any_element()
+                    }
+                };
+                if let Some(cover) = scope.active()
+                    && let Some(style) = self.pane_style()
+                {
+                    // Check the tab area's content box even when no frame is drawn.
+                    cover.with_frame(div().size_full().flex().child(body), style, None).into_any_element()
+                } else {
+                    body
                 }
             },
         }
@@ -5020,7 +5048,7 @@ impl AppWindow {
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
-                Some(l) => self.render_node(l, &HashSet::new(), None, rendered_dividers, cx),
+                Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
                 None => self.render_slot(&o.slot, cx),
             };
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
@@ -5786,7 +5814,9 @@ impl Render for AppWindow {
         }
         let focused = self.focused_path(window, cx);
         let mut rendered_dividers = HashSet::new();
-        let tree = self.render_node(&self.chrome, &focused, None, &mut rendered_dividers, cx);
+        let background = c("background");
+        let scope = corners::Scope::root(self.chrome.window_blur, background);
+        let tree = self.render_node(&self.chrome, &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
@@ -5801,7 +5831,7 @@ impl Render for AppWindow {
             .key_context(key_context("Herdr", "layout", &self.layout_name))
             .size_full()
             .relative()
-            .bg(c("background"))
+            .bg(background)
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
@@ -8037,6 +8067,64 @@ export default class Probe extends View {
                 assert_eq!(order(this), ["t1", "t2", "t3"]);
             }
         });
+    }
+
+    #[test]
+    fn conflicting_pane_style_suppresses_sheet_corners() {
+        in_own_process("conflicting_tab_area");
+    }
+
+    #[gpui::test]
+    fn conflicting_tab_area(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("conflicting_tab_area") {
+            return;
+        }
+        let mut layout = json!({
+            "id": "sheet",
+            "type": "row",
+            "titlebar": "none",
+            "background": "#101010",
+            "corners": {"radii": [11, 11, 11, 11], "outside": "#d8295f"},
+            "children": [{
+                "id": "tabs",
+                "type": "block",
+                "content": {
+                    "tab": "active",
+                    "pane": {
+                        "lone": false,
+                        "focus_lone": false,
+                        "focus": {"width": 1, "color": "#00ff0080"}
+                    }
+                }
+            }]
+        });
+        let (view, cx) = open_window(cx, "unused", "", layout.clone());
+        let cover_painted = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.painted_quads().iter().any(|quad| quad.border_color == super::c("#d8295f"))
+            })
+        };
+        assert!(!cover_painted(cx), "no space");
+
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "a", "term-a"));
+            this.sync(window, cx);
+        });
+        assert!(!cover_painted(cx), "one pane");
+
+        view.update_in(cx, |this, window, cx| {
+            let tab = this.model.tab_mut("tab").unwrap();
+            tab.root.split("a", super::Axis::Row, crate::model::pane("b", "term-b"), "row".into());
+            tab.zoomed = Some("a".into());
+            this.sync(window, cx);
+        });
+        assert!(!cover_painted(cx), "zoomed split");
+
+        layout["children"][0]["content"]["pane"]["focus"]["color"] = json!("#00ff00");
+        view.update_in(cx, |this, window, cx| this.run("layout.set", json!({"layout": layout}), window, cx));
+        assert!(cover_painted(cx), "an opaque focus line allows the cover");
     }
 
     #[test]
