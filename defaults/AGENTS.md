@@ -251,6 +251,26 @@ Properties any node can have:
   the home folder), `border` (`{ "width": 1, "color": "border" }`), `radius`,
   `shadow` (`"sm" | "md" | "lg"`), `focus` (`{ "border": {...} }` when the
   focused pane is inside).
+- Rows, columns and stacks can use `"corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }`.
+  Give top-left, top-right, bottom-right and bottom-left radii in px, capped at
+  13 before zoom and half the shorter side after zoom. Supply the opaque color
+  of the desk behind the corners. Program backgrounds and the unfocused veil
+  follow the cut, as do square pane frames along a shared container edge.
+  Keep mod backgrounds square where they reach these corners so the curve
+  cuts them once. Corners stay off if the cut would touch an inset outline,
+  overlap a rounded pane frame, or overlap a descendant with its own radius,
+  visible border, visible focus border or shadow. The tab block's pane style
+  counts even with no tab or when there is no frame. Any translucent line in
+  that style needs an opaque solid frame background. Corners are ignored in
+  overlays, under a rounded ancestor, or inside another declaration in effect.
+  They are also ignored with blur or a translucent window background, an
+  unknown or translucent outside color, or the declaring container's own
+  radius, visible border, visible focus border or shadow. Zero radii,
+  zero-width lines and fully transparent lines do not count as looks.
+  A focus border still counts if its width differs from the resting border.
+  Only `sm`, `md` and `lg` count as shadows.
+  Pane-drop previews stay square. The curve can trim the scrollbar at the end
+  of its track. Hit testing stays rectangular, so leave controls inset.
 - `padding`: space inside the node's edge, px: `16` or `[vertical, horizontal]`.
 - row/column: `gap` (px between children), `divider` (`{ "width": 1, "color": "border" }`),
   `resizable` (default true: drag the boundary). This applies to that row/column only.

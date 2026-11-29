@@ -436,6 +436,63 @@ fn a_failed_store_write_parks_until_flush_explicitly_retries_it(cx: &mut TestApp
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+#[gpui::test]
+fn flush_resolves_when_store_is_already_clean(cx: &mut TestAppContext) {
+    const CLEAN_FLUSH_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class CleanFlush extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (acx) => {
+      await localStorage.flush();
+      this.state = "flushed";
+      acx.notify();
+    });
+  }
+
+  render() {
+    return v_flex().child(this.state);
+  }
+}
+"#;
+
+    let directory =
+        std::env::temp_dir().join(format!("gpui-shell-clean-flush-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("directory for clean store");
+    let file = directory.join("store.json");
+
+    cx.update(|cx| crate::init(cx));
+    crate::set_capabilities(Capabilities::new().storage(true));
+    crate::set_storage_path(file);
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let view_type = runtime
+        .load_source("clean_flush.js", CLEAN_FLUSH_PROBE)
+        .expect("load");
+
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = context
+        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+        .expect("instantiate");
+
+    draw(&mut context, &view);
+    context.run_until_parked();
+    draw(&mut context, &view);
+
+    let settled = snapshot_text(&mut context, &view);
+    assert!(
+        settled.contains("flushed"),
+        "localStorage.flush() on a clean store never resolved: {settled}"
+    );
+
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 fn draw(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
     let view = view.clone();
     context.draw(

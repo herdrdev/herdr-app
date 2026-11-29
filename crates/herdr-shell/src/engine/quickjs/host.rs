@@ -617,16 +617,24 @@ fn schedule_persist(ctx: &Ctx<'_>) {
 /// raced the automatic one through the same temporary file with nothing ordering
 /// them — so the older revision could land last and undo the newer.
 fn flush<'js>(ctx: Ctx<'js>) -> JsResult<Promise<'js>> {
-    with_local_storage(&ctx, |store| {
-        store
-            .ensure_waiter_capacity()
-            .map_err(|error| fail(&ctx, &error))
-    })?;
-    let (promise, resolve, reject) = ctx.promise()?;
-    let settle = scheduler::deferred(&ctx, "localStorage.flush()", resolve, reject)?;
-
     // `with_local_storage` also enforces the capability, so a denied flush throws here
     // rather than resolving quietly.
+    let settled = with_local_storage(&ctx, |store| {
+        store
+            .ensure_waiter_capacity()
+            .map_err(|error| fail(&ctx, &error))?;
+        Ok(store.is_settled())
+    })?;
+    let (promise, resolve, reject) = ctx.promise()?;
+    if settled {
+        // Resolve directly inside the active JS context: calling a `scheduler::deferred`
+        // setter synchronously from a host call would re-enter `window.update` while
+        // the window is already borrowed and drop the resolution.
+        resolve.call::<_, ()>(())?;
+        return Ok(promise);
+    }
+    let settle = scheduler::deferred(&ctx, "localStorage.flush()", resolve, reject)?;
+
     if let Some(settle) = with_local_storage(&ctx, |store| {
         store.wait(settle).map_err(|error| fail(&ctx, &error))
     })? {
