@@ -699,14 +699,20 @@ pub fn theme() -> Rc<Theme> {
     CURRENT.with(|c| c.borrow().1.clone())
 }
 
+const MISSING_COLOR: Hsla = gpui::hsla(0.83, 1.0, 0.5, 1.0);
+
 /// A theme color as GPUI paint (magenta if missing, so mistakes show).
 pub fn color(name: &str) -> Hsla {
-    theme().get(name).and_then(|v| parse_hex(v)).unwrap_or(gpui::hsla(0.83, 1.0, 0.5, 1.0))
+    theme().get(name).and_then(|v| parse_hex(v)).unwrap_or(MISSING_COLOR)
 }
 
 /// A theme color name, or a literal `#rrggbb[aa]`.
 pub fn color_or_literal(v: &str) -> Hsla {
-    parse_hex(v).unwrap_or_else(|| color(v))
+    try_color(v).unwrap_or(MISSING_COLOR)
+}
+
+pub(crate) fn try_color(v: &str) -> Option<Hsla> {
+    parse_hex(v).or_else(|| theme().get(v).and_then(|value| parse_hex(value)))
 }
 
 /// Reads settings.json (writing the defaults if it's missing), or says why it can't be used.
@@ -779,7 +785,7 @@ pub fn set(s: Settings) -> bool {
         if *c.borrow().0 == s && *c.borrow().1 == theme {
             return false;
         }
-        gpui_shell::set_pixel_scale(s.zoom);
+        herdr_shell::set_pixel_scale(s.zoom);
         *c.borrow_mut() = (Rc::new(s), Rc::new(theme));
         true
     })

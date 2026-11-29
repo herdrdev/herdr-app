@@ -267,6 +267,9 @@ pub struct Header {
     /// `top` (default) or `bottom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<String>,
+    /// Paint the program's background under the header when one is resolved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_background: bool,
 }
 
 impl Header {
@@ -295,6 +298,9 @@ pub struct PaneFrame {
     /// The border while the pane has focus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<Line>,
+    /// Whether to draw the focus line when the tab has one pane or is zoomed (default: true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_lone: Option<bool>,
     /// How much a pane fades while another pane of its tab is selected, 0 to
     /// 1: the terminal's background colour painted over it at that opacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,6 +359,22 @@ pub struct ClonedFrom {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContainerCorners {
+    #[serde(deserialize_with = "corner_radii")]
+    pub radii: [f32; 4],
+    pub outside: String,
+}
+
+fn corner_radii<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[f32; 4], D::Error> {
+    let radii = <[f32; 4]>::deserialize(deserializer)?;
+    if radii.iter().any(|r| !r.is_finite() || *r < 0.0) {
+        return Err(serde::de::Error::custom("corner radii must be finite and nonnegative"));
+    }
+    Ok(radii)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Node {
     #[serde(default)]
     pub id: String,
@@ -377,6 +399,8 @@ pub struct Node {
     pub border: Option<Line>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<ContainerCorners>,
     /// `sm`, `md` or `lg`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<String>,
@@ -430,6 +454,22 @@ pub struct Node {
     pub window_blur: bool,
 }
 
+impl Serialize for Node {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Node::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Node {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let node = Node::deserialize(deserializer)?;
+        if node.corners.is_some() && matches!(node.kind, Kind::Block { .. }) {
+            return Err(serde::de::Error::custom("corners require a row, column or stack"));
+        }
+        Ok(node)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
     Row,
@@ -450,6 +490,7 @@ impl Node {
             background: None,
             border: None,
             radius: None,
+            corners: None,
             shadow: None,
             padding: None,
             focus: None,
@@ -827,6 +868,29 @@ mod tests {
         assert!(matches!(&n.find("b").unwrap().background, Some(Background::Image { fit: Fit::Cover, .. })));
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
+    }
+
+    #[test]
+    fn layout_container_corners_round_trip() {
+        let json = serde_json::json!({
+            "id": "outer",
+            "type": "row",
+            "corners": { "radii": [11., 0., 5.25, 8.], "outside": "chrome" },
+            "children": []
+        });
+        let node: Node = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(node).unwrap(), json);
+
+        let mut invalid = json;
+        invalid["corners"]["radii"][0] = serde_json::json!(-1);
+        assert!(serde_json::from_value::<Node>(invalid).is_err());
+        let block = serde_json::json!({
+            "type": "block", "content": { "mod": "example" },
+            "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }
+        });
+        let error = serde_json::from_value::<Node>(block).unwrap_err();
+        assert!(error.to_string().contains("corners require a row, column or stack"));
+        assert!(serde_json::to_value(Node::new("outer", Kind::Row { children: vec![] })).unwrap().get("corners").is_none());
     }
 
     #[test]
