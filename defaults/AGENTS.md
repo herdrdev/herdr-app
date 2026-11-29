@@ -306,6 +306,7 @@ Properties any node can have:
   then show the desktop through frosted glass: make `background` and
   `canvas` transparent and give the sidebar a translucent `chrome`
   (`"#0b102466"`). Nodes with solid colors stay solid.
+- Root only: `"title"` is the name Settings shows for this layout (else its file name).
 - Root only: `"preview": "layouts/<name>.svg"` (or png): the picture the
   settings screen shows for this layout. Draw one when you make a layout;
   without it the person sees a plain frame. New layouts and `themes/*.json`
@@ -354,8 +355,8 @@ export default class MyMenu extends View {
 
 ### Layout options
 
-Add an `options` object at the root of the layout. Settings > Look shows
-these options in file order just below the picker while the layout is active.
+Add an `options` object at the root of the layout. While the layout is active,
+its options appear in file order in the layout's card at the top of Settings > Look.
 
 ```json
 {

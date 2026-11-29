@@ -44,12 +44,59 @@ const shown = {
 const element: any = new Proxy({}, {
   get: () => () => element,
 });
+type Rendered = {
+  items: (Rendered | string)[];
+  id?: string;
+  click?: (event: unknown, cx: unknown) => void;
+};
+
+function recordElement() {
+  const node: Rendered = { items: [] };
+  const proxy: any = new Proxy(node, {
+    get(target, method) {
+      if (method in target || method === "id" || method === "click") {
+        if (method === "id" && !target.id) return (id: string) => { target.id = id; return proxy; };
+        return Reflect.get(target, method);
+      }
+      if (method === "child") return (item: Rendered | string) => { node.items.push(item); return proxy; };
+      if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
+      if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
+      if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
+      return () => proxy;
+    },
+  });
+  return proxy;
+}
+
+function* renderedItems(node: Rendered | string): Iterable<Rendered | string> {
+  yield node;
+  if (typeof node !== "string") for (const child of node.items) yield* renderedItems(child);
+}
+
+function control(tree: Rendered | string, id: string) {
+  return Array.from(renderedItems(tree)).find((item): item is Rendered => typeof item !== "string" && item.id === id);
+}
+
+function activeLayout(tree: Rendered, name: string) {
+  const tile = `st-l-${name}`;
+  const section = tree.items.find((item) => control(item, tile));
+  expect(section).toBeDefined();
+  return section!;
+}
+
+let record = false;
+let otherLayouts: Record<string, { title?: string }> = {};
+const makeElement = () => record ? recordElement() : element;
 const values: Record<string, any> = {
   View: class {},
-  div: () => element,
-  h_flex: () => element,
-  v_flex: () => element,
-  layout: () => shown,
+  div: makeElement,
+  h_flex: makeElement,
+  v_flex: makeElement,
+  layout: () => otherLayouts[shown.name] ?? shown,
+  layouts: () => ["example", ...Object.keys(otherLayouts)],
+  run: (cmd: string, args: { name: string }) => {
+    if (cmd === "layout.switch") shown.name = args.name;
+  },
   layoutOptions: () => ({}),
   shared: () => shown.name,
   appHome: () => "/home",
@@ -126,6 +173,44 @@ function layoutChoice(view: InstanceType<typeof Settings>) {
   view.toggle = () => element;
   return captureChoice(view, () => view.layoutOptionRows({}));
 }
+
+test("the Layout card follows a pick and brings its options with it", () => {
+  resetDisk(null);
+  otherLayouts = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [
+    `other-${i}`, { title: `Other ${i}` },
+  ]));
+  record = true;
+  try {
+    const view = new Settings();
+    view.previews = {};
+    view.layoutTitles = Object.fromEntries(Object.entries(otherLayouts).map(([name, { title }]) => [name, title]));
+    const cx = { spawn() {}, notify() {} };
+    const first = view.layoutPicker({}, cx);
+    const firstActive = activeLayout(first, "example");
+    expect(Array.from(renderedItems(firstActive))).toContain("Zebra");
+    expect(control(firstActive, "st-opt-zebra")).toBeDefined();
+    expect(control(firstActive, "st-l-other-0")).toBeUndefined();
+    expect(Array.from(renderedItems(first))).toContain("11");
+    const next = control(first, "st-l-other-0");
+    expect(next).toBeDefined();
+    next!.click!(null, cx);
+
+    const second = view.layoutPicker({}, cx);
+    const active = activeLayout(second, "other-0");
+    expect(Array.from(renderedItems(active))).toContain("Other 0");
+    expect(Array.from(renderedItems(active))).toContain("This layout has no options.");
+    expect(control(second, "st-opt-zebra")).toBeUndefined();
+    expect(control(active, "st-l-example")).toBeUndefined();
+    expect(Array.from(renderedItems(second))).toContain("11");
+
+    otherLayouts = { "other-0": otherLayouts["other-0"], "other-1": otherLayouts["other-1"] };
+    const third = Array.from(renderedItems(view.layoutPicker({}, cx)));
+    expect(third).toContain("2");
+  } finally {
+    record = false;
+    otherLayouts = {};
+  }
+});
 
 test("an option click can save when settings.json is empty", async () => {
   resetDisk("");
