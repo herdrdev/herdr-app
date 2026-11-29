@@ -314,17 +314,8 @@ impl X11ClientStatePtr {
         if handler.last_spot == Some(spot) {
             return;
         }
-        let attributes = ximc
-            .build_ic_attributes()
-            .nested_list(AttributeName::PreeditAttributes, |b| {
-                b.push(
-                    AttributeName::SpotLocation,
-                    xim::Point { x: spot.0, y: spot.1 },
-                );
-            })
-            .build();
         if ximc
-            .set_ic_values(handler.im_id, handler.ic_id, attributes)
+            .set_spot_location(handler.im_id, handler.ic_id, xim::Point { x: spot.0, y: spot.1 })
             .log_err()
             .is_some()
         {
@@ -1045,6 +1036,15 @@ impl X11Client {
                     .set_bounds(bounds)
                     .context("X11: Failed to set window bounds")
                     .log_err();
+                let mut state = self.0.borrow_mut();
+                if state.keyboard_focused_window == Some(event.window)
+                    && let Some(handler) = state.xim_handler.as_mut()
+                {
+                    // XIM servers may cache root coordinates even when the local spot is unchanged.
+                    handler.last_spot = None;
+                    drop(state);
+                    window.refresh_ime_position();
+                }
             }
             Event::PropertyNotify(event) => {
                 let window = self.get_window(event.window)?;
