@@ -1,4 +1,26 @@
 #[test]
+fn body_rounding_stops_at_the_header_and_inside_the_border() {
+    use super::pane_size::TabFrame;
+    use crate::layout::PaneFrame;
+    let mut f: PaneFrame = serde_json::from_value(serde_json::json!({
+        "radius": 10, "lone": true, "border": {"width": 1}, "focus": {"width": 3}
+    })).unwrap();
+    let pane = crate::model::pane("a", "t1");
+    let corners = |style: &PaneFrame, focused| TabFrame::new(style, 1, &pane).unwrap().body_corners(focused);
+    assert_eq!(corners(&f, false), gpui::Corners::all(9.0));
+    f.focus_lone = Some(false);
+    assert_eq!(corners(&f, true), gpui::Corners::all(9.0));
+    f.focus_lone = Some(true);
+    for (position, reveal, top, bottom) in [("top", "always", 0., 7.), ("bottom", "always", 7., 0.), ("top", "hover", 7., 7.)] {
+        f.header = Some(serde_json::from_value(serde_json::json!({"content":{"mod":"pane"}, "position":position, "reveal":reveal})).unwrap());
+        let c = corners(&f, true);
+        assert_eq!((c.top_left, c.top_right, c.bottom_left, c.bottom_right), (top, top, bottom, bottom));
+    }
+    f.radius = Some(1.0);
+    assert_eq!(corners(&f, true), gpui::Corners::default());
+}
+
+#[test]
 fn a_pane_hidden_before_first_paint_still_attaches() {
     in_own_process("unpainted_hidden_pane");
 }

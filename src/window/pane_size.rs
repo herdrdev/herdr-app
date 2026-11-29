@@ -34,6 +34,15 @@ impl<'a> TabFrame<'a> {
             self.style.border.as_ref()
         }
     }
+
+    /// Only the ends without an in-flow header touch the terminal background.
+    pub(super) fn body_corners(self, focused: bool) -> Corners<f32> {
+        let r = (self.style.radius.unwrap_or_default() - self.border(focused).map_or(0.0, |l| l.width)).max(0.0);
+        let header = self.style.header.as_ref().filter(|h| !h.hover());
+        let top = if header.is_some_and(|h| !h.bottom()) { 0.0 } else { r };
+        let bottom = if header.is_some_and(|h| h.bottom()) { 0.0 } else { r };
+        Corners { top_left: top, top_right: top, bottom_left: bottom, bottom_right: bottom }
+    }
 }
 
 pub(super) fn header_height(header: &Header) -> f32 {
