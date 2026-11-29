@@ -260,22 +260,58 @@ fn install_layouts() {
     }
 }
 
-fn clone_layout(name: &str, to: &str) -> std::io::Result<()> {
+fn clone_destination(home: &std::path::Path, source: &str, requested: Option<String>, last_good: &Value) -> std::io::Result<String> {
+    if !mods::valid_name(source) {
+        return Err(std::io::Error::other("names use letters, digits, - or _"));
+    }
+    let saved = settings::saved_layout_names(home);
+    let reserved = |name: &str| match &saved {
+        Some(names) => names.contains(name),
+        None => last_good.get(name).is_some(),
+    };
+    if let Some(name) = requested {
+        if reserved(&name) {
+            return Err(settings::layout_options_taken(&name));
+        }
+        return Ok(name);
+    }
+    Ok(mods::available_name(&home.join("layouts"), &format!("{source}-copy"), ".json", reserved))
+}
+
+fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result<Option<settings::CopyLayoutOptionsError>> {
     if !mods::valid_name(name) || !mods::valid_name(to) {
         return Err(std::io::Error::other("names use letters, digits, - or _"));
     }
-    let mut node: Node = serde_json::from_str(&std::fs::read_to_string(layout_path(name))?)?;
+    let dir = home.join("layouts");
+    let destination = dir.join(format!("{to}.json"));
+    let clicks = dir.join(".state").join(format!("{to}.json"));
+    let previous_clicks = match std::fs::read(&clicks) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut node: Node = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.json")))?)?;
     node.cloned_from = Some(crate::layout::ClonedFrom { name: name.into(), version: env!("CARGO_PKG_VERSION").into() });
     let text = layout_sync::text_of(&node);
     use std::io::Write;
-    let mut dest = std::fs::OpenOptions::new().write(true).create_new(true).open(layout_path(to))?;
+    let dest = std::fs::OpenOptions::new().write(true).create_new(true).open(&destination)?;
     let result = (|| {
+        let mut dest = dest;
         dest.write_all(text.as_bytes())?;
-        mods::copy_layout_state(&mods::app_dir(), name, to)
+        mods::copy_layout_state(home, name, to)?;
+        match settings::copy_layout_options(home, name, to) {
+            Ok(()) => Ok(None),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Err(error.error),
+            Err(error) => Ok(Some(error)),
+        }
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(layout_path(to));
-        let _ = std::fs::remove_file(state_path(to));
+        let _ = std::fs::remove_file(destination);
+        if let Some(previous) = previous_clicks {
+            let _ = crate::persist::write_atomic(&clicks, previous);
+        } else {
+            let _ = std::fs::remove_file(clicks);
+        }
     }
     result
 }
@@ -647,8 +683,8 @@ impl AppWindow {
         });
         settings::install_themes();
         crate::programs::install_icons();
-        w.reload_config(window, cx);
         install_layouts();
+        w.reload_config(window, cx);
         let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
         // A layout whose mods are gone (Zen, T4, ADE after the update took
         // theirs) starts on Herdr's instead of a wall of "did not load".
@@ -942,10 +978,14 @@ impl AppWindow {
         let broken = settings::load_person().is_err();
         change(&mut self.person);
         if !broken {
-            if let Err(e) = settings::write_person(&self.person) {
-                tracing::warn!("cannot write settings.json: {e}");
+            match settings::write_person(&self.person) {
+                Ok(()) => {
+                    self.watched.settings = None;
+                    self.reload_config(window, cx);
+                    return;
+                }
+                Err(e) => tracing::warn!("cannot write settings.json: {e}"),
             }
-            self.watched.settings = mtime(&settings::path());
         }
         self.apply_look(window, cx);
     }
@@ -984,7 +1024,10 @@ impl AppWindow {
                 }
                 Err(e) => self.report("settings", &e),
             }
-            self.watched.settings = mtime(&settings::path());
+            self.watched.settings = s_time;
+            if self.publish_layout_options() {
+                self.refresh_snapshot_mods(cx);
+            }
             self.apply_look(window, cx);
         }
         let k_time = mtime(&crate::keys::path());
@@ -1039,7 +1082,7 @@ impl AppWindow {
                 Ok(n) => {
                     self.written_layout = text;
                     from_file = true;
-                    let _ = std::fs::remove_file(file("layout.error"));
+                    self.report_skipped_layout_options(&n);
                     n
                 }
                 Err(e) => {
@@ -1073,6 +1116,18 @@ impl AppWindow {
             self.write_state(&state);
         }
         mods::set_shared("layout".into(), json!(name));
+    }
+
+    fn report_skipped_layout_options(&self, layout: &Node) {
+        let path = file("layout.error");
+        let skipped: Vec<_> = layout.skipped_options().collect();
+        if skipped.is_empty() {
+            let _ = std::fs::remove_file(path);
+        } else {
+            let message = format!("layouts/{}.json: {}\n", self.layout_name, skipped.join("; "));
+            tracing::warn!("{}", message.trim_end());
+            let _ = std::fs::write(path, message);
+        }
     }
 
     fn report_layout(&self, message: &str) {
@@ -1153,7 +1208,7 @@ impl AppWindow {
                 self.picked_theme = state.theme.clone();
                 state.apply(&mut self.chrome);
                 self.write_state(&state);
-                let _ = std::fs::remove_file(file("layout.error"));
+                self.report_skipped_layout_options(&self.chrome);
                 self.apply_look(window, cx);
                 self.sync(window, cx);
             }
@@ -1558,6 +1613,9 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.publish_layout_options() {
+            self.refresh_snapshot_mods(cx);
+        }
         self.enroll_link_handlers();
         self.refresh_link_handlers();
         self.model.order_spaces();
@@ -1935,6 +1993,10 @@ impl AppWindow {
     fn program(&self, addr: &str) -> Value {
         let rec = self.live.get(addr).and_then(Value::as_object);
         program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(running_argv))
+    }
+
+    fn publish_layout_options(&self) -> bool {
+        mods::publish_layout_options(self.chrome.resolve_options(&self.person.layouts[&self.layout_name]))
     }
 
     /// Tells mods what changed (they re-render only if something did).
@@ -3578,11 +3640,26 @@ impl AppWindow {
             "layout.clone" => {
                 self.save();
                 let name = Self::owned(a, "name").unwrap_or_else(|| self.layout_name.clone());
-                let to = Self::owned(a, "as").unwrap_or_else(|| format!("{name}-copy"));
-                if let Err(e) = clone_layout(&name, &to) {
-                    return self.fail(format!("cannot clone layout: {e}"));
+                let home = mods::app_dir();
+                let to = match clone_destination(&home, &name, Self::owned(a, "as"), &self.person.layouts) {
+                    Ok(to) => to,
+                    Err(e) => return self.fail(format!("cannot clone layout: {e}")),
+                };
+                let had_choices = self.person.layouts[&name].as_object().is_some_and(|saved| !saved.is_empty());
+                let warning = match clone_layout(&home, &name, &to) {
+                    Ok(warning) => warning,
+                    Err(e) => return self.fail(format!("cannot clone layout: {e}")),
+                };
+                self.watched.settings = None;
+                self.reload_config(window, cx);
+                if warning.is_some() && let Some(layouts) = self.person.layouts.as_object_mut() {
+                    layouts.remove(&to);
                 }
                 self.switch_layout(Some(&to), window, cx);
+                if let Some(warning) = warning && warning.has_choices.unwrap_or(had_choices) {
+                    tracing::warn!("cannot copy layout options from {name} to {to}: {}", warning.error);
+                    self.layout_notice("Layout options weren’t copied", "The duplicate starts with default options because settings.json could not be used.", window, cx);
+                }
                 return;
             }
             "mod.clone" => {
@@ -3625,6 +3702,7 @@ impl AppWindow {
                     self.written_layout = text;
                     self.layout_file_ok = true;
                     self.reset_divider_interaction();
+                    self.report_skipped_layout_options(&n);
                     self.file_chrome = n.clone();
                     self.chrome = n;
                     self.picked_theme = None;

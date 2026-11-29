@@ -81,7 +81,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 |---|---|---|
 | `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
 | `keys.json` | what every key does | live |
-| `settings.json` | the person: zoom, sounds, fonts for every layout, worktree directory | live |
+| `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by Herdr |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
@@ -209,14 +209,19 @@ herdr-app do layout.clone '{"name":"main","as":"my-layout"}'
 herdr-app do mod.clone '{"name":"files","as":"my-files"}'
 ```
 
-The default clone name is `<name>-copy`; an existing name is refused.
-`layout.clone` switches to the clone. In the palette: Duplicate layout
-or Duplicate mod. Clones are yours and never updated. They record
-`cloned_from: {name, version}` and copy the layout and its clicks as-is,
-including its look. A cloned layout keeps its mod references:
-clone a mod too and point your layout's `content.mod` to it to change code.
-Mod clones rewrite their own `mods/<name>/` asset paths and self-opening
-overlay names to the new name.
+`layout.clone` (Duplicate layout in the palette) copies the layout, its
+clicks and its saved options, then switches to the clone. Without `as`,
+Herdr picks the next free name starting at `<name>-copy`. An explicit name
+must be free of both an existing layout and saved choices. If Herdr
+finds saved choices but cannot copy them, the duplicate starts at defaults
+and Herdr shows a notice. Automatic rescue copies also carry saved options.
+A cloned layout records `cloned_from: {name, version}` and keeps its mod
+references. Clones are yours and never updated.
+
+`mod.clone` (Duplicate mod in the palette) defaults to `<name>-copy` and
+refuses an existing destination. It rewrites its own `mods/<name>/` asset
+paths and self-opening overlay names to the new name. Point your layout's
+`content.mod` to the clone to change its code.
 
 If you edit a shipped file anyway, the next start moves it to
 `<name>-edited` (a mod folder or layout JSON; a number is added if taken),
@@ -346,6 +351,44 @@ export default class MyMenu extends View {
   }
 }
 ```
+
+### Layout options
+
+Add an `options` object at the root of the layout. Settings > Look shows
+these options in file order just below the picker while the layout is active.
+
+```json
+{
+  "options": {
+    "compact": { "kind": "switch", "label": "Compact labels", "default": false },
+    "detail": {
+      "kind": "choice",
+      "label": "Details",
+      "description": "How much detail the panel shows.",
+      "default": "short",
+      "choices": [
+        { "value": "short", "label": "Short" },
+        { "value": "full", "label": "Full" }
+      ]
+    }
+  }
+}
+```
+
+Keys match `^[a-z_][a-z0-9_]*$`. The key `__proto__` is reserved. Labels
+must be nonempty. Switch defaults are booleans. Choices need
+two to six distinct, nonempty string values, each with a label, and a
+default matching one value. Each option can have a description.
+A malformed declaration of a supported kind is a layout error. Unknown
+fields are ignored. An unknown kind is skipped and reported in
+`layout.error` while the rest of the layout loads.
+
+Mods can read `layoutOptions()` in `render` to get the active layout’s
+values. For example, `layoutOptions().compact === true` checks the switch
+above. Mods that read the values re-render when they change and keep their
+instance state. Only supported declared keys are returned. `layout().options`
+keeps the declarations in file order. A layout with no options
+returns an empty object.
 
 ### The look: on the layout, cascading
 
@@ -802,6 +845,11 @@ What's about the user, never a look:
 { "zoom": 1, "sounds": { "enabled": true } }
 ```
 
+- `layouts` holds choices made in Settings > Look, under
+  `layouts.<layout name>.<option key>`. A chosen value is saved even if it
+  equals the declared default. Unknown keys and outdated values stay in
+  the file. Missing or invalid choices use the layout’s declared defaults.
+  Updating, resetting or re-syncing the layout keeps these settings.
 - `zoom` scales the whole app: terminals, mods, the layout's px sizes
   (0.5 to 3; the zoom keys change it). Write sizes as designed at zoom 1.
 - `sounds`: `{ "enabled": true, "done": "<file>", "blocked": "<file>" }`.

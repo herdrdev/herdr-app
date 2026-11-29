@@ -419,6 +419,8 @@ pub struct Person {
     pub theme: Option<crate::layout::ThemeChoice>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    pub layouts: serde_json::Value,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -481,6 +483,7 @@ impl Default for Person {
             appearance: Appearance::System,
             theme: None,
             colors: BTreeMap::new(),
+            layouts: serde_json::Value::Null,
         }
     }
 }
@@ -722,7 +725,11 @@ pub fn load_person() -> Result<Person, String> {
         let _ = crate::persist::write_atomic(&p, serde_json::to_string_pretty(&Person::default()).unwrap() + "\n");
     }
     let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    let person: Person = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    parse_person(&text)
+}
+
+fn parse_person(text: &str) -> Result<Person, String> {
+    let person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
@@ -742,25 +749,75 @@ pub fn telemetry_setting(person: &Result<Person, String>) -> bool {
 }
 
 pub fn write_person(person: &Person) -> std::io::Result<()> {
-    let path = path();
-    let previous = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
-        Err(e) => return Err(e),
-    };
-    crate::persist::write_atomic(&path, person_text(person, &previous)?)
+    edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
 }
 
-// Zoom writes replace app-owned fields, not preferences owned by mods.
+fn layout_settings(text: &str) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+    parse_person(text).map_err(std::io::Error::other)?;
+    Ok(serde_json::from_str(text)?)
+}
+
+pub fn saved_layout_names(home: &std::path::Path) -> Option<std::collections::BTreeSet<String>> {
+    let text = crate::mod_files::read(&home.join("settings.json")).ok()??;
+    let settings = layout_settings(&text).ok()?;
+    Some(settings.get("layouts").and_then(serde_json::Value::as_object)
+        .into_iter().flat_map(|layouts| layouts.keys().cloned()).collect())
+}
+
+pub fn layout_options_taken(name: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::AlreadyExists,
+        format!("{name:?} already has layout options in settings.json. Choose another name."))
+}
+
+#[derive(Debug)]
+pub struct CopyLayoutOptionsError {
+    pub error: std::io::Error,
+    // None when settings could not be read or validated.
+    pub has_choices: Option<bool>,
+}
+
+pub fn copy_layout_options(home: &std::path::Path, from: &str, to: &str) -> Result<(), CopyLayoutOptionsError> {
+    let mut has_choices = None;
+    edit_person_file(&home.join("settings.json"), |previous| {
+        let Some(previous) = previous else { return Ok(None) };
+        let mut raw = layout_settings(previous)?;
+        let Some(layouts) = raw.get_mut("layouts").and_then(serde_json::Value::as_object_mut) else { return Ok(None) };
+        if layouts.contains_key(to) {
+            return Err(layout_options_taken(to));
+        }
+        let Some(options) = layouts.get(from).and_then(serde_json::Value::as_object) else { return Ok(None) };
+        has_choices = Some(!options.is_empty());
+        layouts.insert(to.into(), serde_json::Value::Object(options.clone()));
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    }).map_err(|error| CopyLayoutOptionsError { error, has_choices })
+}
+
+fn edit_person_file(path: &std::path::Path, mut edit: impl FnMut(Option<&str>) -> std::io::Result<Option<String>>) -> std::io::Result<()> {
+    let mut result = Ok(());
+    for _ in 0..3 {
+        let previous = crate::mod_files::read(path).map_err(std::io::Error::other)?;
+        let Some(text) = edit(previous.as_deref())? else { return Ok(()) };
+        result = crate::mod_files::write(path, &text, previous.as_deref()).map_err(std::io::Error::other);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
+// App look changes keep the latest layout options and mod preferences.
 fn person_text(person: &Person, previous: &str) -> std::io::Result<String> {
     let old: Person = serde_json::from_str(previous)?;
     let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous)?;
     if let serde_json::Value::Object(owned) = serde_json::to_value(old)? {
         for key in owned.keys() {
-            raw.remove(key);
+            if key != "layouts" {
+                raw.remove(key);
+            }
         }
     }
-    if let serde_json::Value::Object(owned) = serde_json::to_value(person)? {
+    if let serde_json::Value::Object(mut owned) = serde_json::to_value(person)? {
+        owned.remove("layouts");
         raw.extend(owned);
     }
     Ok(serde_json::to_string_pretty(&raw)? + "\n")
@@ -934,13 +991,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retrying_a_settings_edit_preserves_an_intervening_change() {
+        let root = crate::test_tmp().join(format!("herdr-settings-cas-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        std::fs::write(&path, r#"{"zoom":1}"#).unwrap();
+        let attempts = std::cell::Cell::new(0);
+        edit_person_file(&path, |raw| {
+            let mut settings: serde_json::Value = serde_json::from_str(raw.unwrap()).unwrap();
+            if attempts.replace(attempts.get() + 1) == 0 {
+                std::fs::write(&path, r#"{"zoom":1,"keep":"external edit"}"#).unwrap();
+            }
+            settings["zoom"] = serde_json::json!(1.5);
+            Ok(Some(settings.to_string()))
+        }).unwrap();
+        assert_eq!(attempts.get(), 2);
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"zoom":1.5,"keep":"external edit"}));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn zoom_writes_preserve_mod_preferences_and_clear_unset_app_fields() {
         let raw = r#"{"zoom":1,"font":"custom","telemetry":false,"worktrees":{"directory":"~/Developer/worktrees","future":true},"another_mod":{"enabled":true}}"#;
         let mut person: Person = serde_json::from_str(raw).unwrap();
         person.zoom = 1.5;
         person.font = None;
         person.telemetry = true;
-        let saved: serde_json::Value = serde_json::from_str(&person_text(&person, raw).unwrap()).unwrap();
+        let mut latest: serde_json::Value = serde_json::from_str(raw).unwrap();
+        latest["layouts"] = serde_json::json!({"example":{"compact":false,"retired":["untouched"]}});
+        let saved: serde_json::Value = serde_json::from_str(&person_text(&person, &latest.to_string()).unwrap()).unwrap();
+        assert_eq!(saved["layouts"], latest["layouts"]);
         assert_eq!(saved["zoom"], 1.5);
         assert_eq!(saved["worktrees"], serde_json::json!({"directory":"~/Developer/worktrees","future":true}));
         assert_eq!(saved["another_mod"], serde_json::json!({"enabled":true}));
@@ -1113,7 +1194,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), ..Person::default() };
+        let all = Person { core: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();

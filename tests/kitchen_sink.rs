@@ -245,6 +245,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }),
         ),
         ("layout", json!({ "kind": "terminal" })),
+        ("layoutOptions", json!({"compact": true})),
         ("layouts", json!(["main"])),
         ("commands", json!([{ "name": "space.next", "args": [], "about": "Next space" }])),
         (

@@ -305,8 +305,14 @@ export function focused(): ({ space: string; tab: string; pane: string | null; t
  *  Root `terminal_menu?: string` chooses a terminal right-click menu mod (default: "menu").
  *  Unknown names warn and fall back to "menu". This replaces the menu, not its items.
  *  Opens a pointer popup with mod.json overlay width/height (default 220×260).
- *  Root `link_handlers?: string[]` selects terminal link mods in order. */
+ *  Root `link_handlers?: string[]` selects terminal link mods in order.
+ *  Root `options` declares options for Settings > Look in file order. */
 export function layout(): unknown;
+
+/** The active layout's declared defaults with valid choices from settings.json
+ *  applied. Only declared keys of supported kinds are returned.
+ *  Live, without reloading the mod. */
+export function layoutOptions(): Record<string, boolean | string>;
 
 /** The names of every layout in layouts/ (main first). */
 export function layouts(): string[];

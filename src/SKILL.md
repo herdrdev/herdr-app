@@ -157,6 +157,10 @@ those files or the generated guide. The app rewrites them on start.
 - Layout containers can round their corners with `corners` and square pane
   frames follow the curve. See the installed guide for the four radii,
   outside color and when the corners stay square.
+- A layout can declare switches and short choices with root `options`.
+  Settings > Look shows them for the active layout. Choices live in
+  `settings.json` under `layouts.<layout name>`. Mods read the resolved
+  values with `layoutOptions()` and re-render when they change.
 - Home defaults to `~/.config/herdr-app`; `HERDR_APP_HOME` selects another.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:
