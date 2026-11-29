@@ -423,7 +423,21 @@ impl Model {
     }
 
     /// Removes a tab. Returns its terminal addresses and whether its space closed.
+    /// This reads the person's `keep_empty_spaces` itself, on the calling thread (the settings are per thread, so call it from the UI thread), so `remove_pane`, a program ending and every other caller follow it
+    /// without each passing it along. A caller that wants to say so explicitly uses `remove_tab_keeping`.
     pub fn remove_tab(&mut self, ctx: &str) -> (Vec<String>, bool) {
+        self.remove_tab_keeping(ctx, crate::settings::get().keep_empty_spaces)
+    }
+
+    /// Whether closing the tab `ctx` (a tab id) closes its space too: it is the space's last, and `keep_empty` does not let a space stay empty.
+    /// The one rule `remove_tab_keeping` and the `tab.close` command share. A pane, a space or an unknown id is not a tab, so it never closes a space.
+    pub fn closes_space_with(&self, ctx: &str, keep_empty: bool) -> bool {
+        !keep_empty && self.spaces.iter().any(|p| p.tabs.len() == 1 && p.tab(ctx).is_some())
+    }
+
+    /// `remove_tab`, where `keep_empty` leaves a space whose last tab this was open, with no tabs, instead of closing it.
+    pub fn remove_tab_keeping(&mut self, ctx: &str, keep_empty: bool) -> (Vec<String>, bool) {
+        let closed = self.closes_space_with(ctx, keep_empty);
         let Some(pi) = self.spaces.iter().position(|p| p.tab(ctx).is_some()) else { return (vec![], false) };
         let p = &mut self.spaces[pi];
         let ci = p.tabs.iter().position(|c| c.id == ctx).unwrap();
@@ -432,7 +446,6 @@ impl Model {
             // The tab that slides into the slot, or the last one.
             p.active = p.tabs.get(ci).or(p.tabs.last()).map(|c| c.id.clone());
         }
-        let closed = p.tabs.is_empty();
         if closed {
             let id = p.id.clone();
             self.remove_space(&id);
@@ -878,6 +891,60 @@ mod tests {
         // Opening it again takes it off the recent list.
         m.add_space("p4", "web", "/src/web", Tab::new("c4", "x", "x4", "t4"));
         assert!(m.recent.is_empty());
+    }
+
+    #[test]
+    fn the_last_tab_closes_its_space_unless_empty_spaces_are_kept() {
+        // (id, keep_empty, closes the space): only a tab id counts, not a pane or a space.
+        for (tab, keep, closes) in [("c1", false, true), ("c1", true, false), ("x1", false, false), ("p1", false, false), ("nope", false, false), ("nope", true, false)] {
+            let m = model_with_one();
+            assert_eq!(m.closes_space_with(tab, keep), closes, "{tab} keep {keep}");
+        }
+        // A tab with a sibling never closes the space.
+        let mut m = model_with_one();
+        m.space_mut("p1").unwrap().tabs.push(Tab::new("c2", "y", "y2", "t2"));
+        assert!(!m.closes_space_with("c1", false));
+    }
+
+    #[test]
+    fn closing_the_last_pane_follows_the_setting_through_remove_pane() {
+        // The settings are per thread, so this changes nothing for other tests. The guard puts them back even if an assertion fails.
+        struct Restore(crate::settings::Settings);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::settings::set(self.0.clone());
+            }
+        }
+        let _restore = Restore((*crate::settings::get()).clone());
+        // (keep_empty_spaces, what remove_pane returns, space still listed)
+        for (keep, returned, listed) in [(false, (true, true), false), (true, (true, false), true)] {
+            let mut s = (*crate::settings::get()).clone();
+            s.keep_empty_spaces = keep;
+            crate::settings::set(s);
+            let mut m = model_with_one();
+            assert_eq!(m.remove_pane("x1"), returned, "keep {keep}");
+            assert_eq!(m.space("p1").is_some(), listed, "keep {keep}");
+            assert!(m.tab("c1").is_none(), "the tab goes either way");
+            assert_eq!(m.active.as_deref(), listed.then_some("p1"), "keep {keep}");
+            assert_eq!(m.recent.is_empty(), listed, "a kept space is not remembered as closed");
+        }
+    }
+
+    #[test]
+    fn a_space_may_keep_no_tabs_when_asked() {
+        let mut m = model_with_one();
+        // Without the setting the last tab takes its space with it.
+        let mut closing = model_with_one();
+        assert_eq!(closing.remove_tab_keeping("c1", false).1, true);
+        assert!(closing.space("p1").is_none());
+        // With it the space stays, empty, and is still the selected one. It is not remembered as closed.
+        assert_eq!(m.remove_tab_keeping("c1", true).1, false);
+        assert!(m.space("p1").unwrap().tabs.is_empty());
+        assert_eq!(m.active.as_deref(), Some("p1"));
+        assert!(m.active_tab().is_none() && m.recent.is_empty());
+        // A tab added to it is its first, and the selected one.
+        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c2"));
     }
 
     #[test]

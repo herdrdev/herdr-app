@@ -125,7 +125,8 @@ the highlighted line shows where it will land.
   split right and down. One nobody named is called by its place (1, 2,
   ...), as in Herdr; `tab.rename` names it ("fix login"). A space
   has one or more; closing the last one closes the space (it stays in
-  `recent`).
+  `recent`), unless `keep_empty_spaces` is on: then it stays with no tabs,
+  and only `space.close` ends it.
   The + menu opens agents in unnamed tabs. The tab bar follows the
   agent and shows the shell again after exit. Double-click a tab to set its name.
 - A tab can be **settled** (`tab.settle`): put away on this screen, still running;
@@ -501,6 +502,11 @@ layout's look and a block can differ:
 - `font_weight` (100..900): the terminals' text weight. Default 500
   (Medium); 400 is Regular, 300 Light, using the family's nearest face.
 - `font_weight_bold` (100..900): bold terminal weight (default 700), using the nearest face.
+- `keep_empty_spaces` in settings.json (default `false`): when a space's last tab
+  closes, by any path (the close key, `tab.close`, the last program exiting), the
+  space stays open with no tabs and the tab block says so. `space.close` is then the
+  only way to close a space, and `spaces()[i].tabs` is `[]`. New tabs and `tab.new`
+  work in it as in any space.
 - `pane_scrollbars` in settings.json (default `true`): show terminal scrollback
   with a slim thumb and track. Drag the thumb or click the track to jump there.
   With little or no terminal padding, the hit lane overlays the last 8px;
@@ -772,7 +778,8 @@ The main ones:
   toast with its exit code and last output lines. Or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
   in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
-  closes its space and asks first unless confirmed),
+  closes its space and asks first unless confirmed, unless `keep_empty_spaces` is on: then the
+  space stays, with no tabs),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
@@ -1024,6 +1031,8 @@ What's about the user, never a look:
   pastes clipboard text. Middle-click pastes the clipboard on Windows and does
   nothing on macOS. Programs that capture the mouse still receive middle-clicks.
   Hold Shift while dragging in programs that capture the mouse.
+- `keep_empty_spaces`: `true` keeps a space open when its last tab closes (default
+  `false`: the last tab takes its space with it).
 - `pane_scrollbars`: `false` hides the scroll position thumb at a terminal
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and
