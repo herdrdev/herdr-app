@@ -20,4 +20,6 @@ See [build from source](README.md#build-from-source) for setup. Run `just build`
 
 Keep OS-specific code only where the OS really differs. Keep small quirks near their use; put larger differences behind one small module per concern. Test Windows and macOS changes on those systems.
 
+The mod API (`gpui-kit.d.ts` and `defaults/herdr.d.ts`) is locked in `api/` and `api/released/`. After adding to it, run `just api-update` so the additions appear in your PR diff; breaking changes fail CI and need Can's OK (`just api-bless`).
+
 When dependencies or bundled assets change, update their licenses and run `just notices`. See [licenses](licenses/README.md).
