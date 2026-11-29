@@ -598,19 +598,35 @@ impl Drop for Core {
 /// fails at once, and it never reports the loss (so nothing reconnects).
 #[cfg(test)]
 pub fn offline() -> Arc<Core> {
-    let (writer, frames) = mpsc::channel();
+    let (core, frames) = recording();
     std::mem::forget(frames);
+    core
+}
+
+/// Like `offline`, with the frames the app sends kept to read: (kind, payload) per frame.
+/// `channel` is one the core marked as taking automatic input.
+#[cfg(test)]
+pub fn recorded(channel: u32) -> (Arc<Core>, impl FnMut() -> Vec<(u8, Vec<u8>)>) {
+    let (core, frames) = recording();
+    core.routes.lock().unwrap().automatic_input.insert(channel);
+    (core, move || frames.try_iter().map(|frame| (frame[4], frame[HEADER..].to_vec())).collect())
+}
+
+#[cfg(test)]
+fn recording() -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
+    let (writer, frames) = mpsc::channel();
     let (lost_tx, lost) = async_channel::bounded(1);
     std::mem::forget(lost_tx);
     let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    Arc::new(Core {
+    let core = Arc::new(Core {
         hello: Value::Null,
         writer,
         routes: Arc::new(Mutex::new(Routes { closed: true, ..Default::default() })),
         next_id: AtomicU64::new(1),
         child: Mutex::new(child),
         lost,
-    })
+    });
+    (core, frames)
 }
 
 #[cfg(test)]
@@ -877,6 +893,52 @@ mod tests {
                 break;
             }
             assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        core.call("terminal.kill", json!({"terminal": t})).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated HC_SESSION=test-* and a running hc on PATH"]
+    fn a_viewer_whose_pointer_only_hovers_does_not_take_the_size() {
+        assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
+        let core = Core::connect().unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap());
+        std::fs::create_dir_all(&root).unwrap();
+        let received = root.join("hover-received");
+        let program = format!("stty raw -echo; printf '\\033[?1003h\\033[?1006h'; cat </dev/tty > {}", received.display());
+        let result = core.call("terminal.run", json!({"argv": ["sh", "-c", program]})).unwrap();
+        let t = result["address"].as_str().unwrap();
+        let size = |what: &str| {
+            let got = core.call("terminal.get", json!({"terminal": t})).unwrap();
+            eprintln!("{what}: {}x{}", got["cols"], got["rows"]);
+            (got["cols"].as_u64().unwrap(), got["rows"].as_u64().unwrap())
+        };
+        // A pane in another window, 100 wide, and this one, 80 wide.
+        let other = core.attach(t, 100, 30, json!({})).unwrap();
+        let here = core.attach(t, 80, 24, json!({})).unwrap();
+        assert!(core.routes.lock().unwrap().automatic_input.contains(&here.channel), "the core must offer automatic input");
+        let hover = b"\x1b[<35;5;5M";
+        // The other window is the one in use.
+        core.input(other.channel, b"x");
+        assert_eq!(size("the other window typed"), (100, 30));
+        // What the app sends for a pointer that only moves over the pane.
+        core.automatic_input(here.channel, hover);
+        assert_eq!(size("hover as automatic input"), (100, 30));
+        // What it sent before: a motion report as typing takes the size.
+        core.input(here.channel, hover);
+        assert_eq!(size("hover as typing"), (80, 24));
+        // A click is use: sent as typing it takes the size back.
+        core.input(other.channel, b"\x1b[<0;5;5M");
+        assert_eq!(size("the other window clicked"), (100, 30));
+        // The program heard both hovers, whichever way they were sent.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let got = std::fs::read(&received).unwrap_or_default();
+            if got.windows(hover.len()).filter(|w| *w == hover).count() == 2 {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the program never got both hovers: {got:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
         core.call("terminal.kill", json!({"terminal": t})).unwrap();

@@ -303,6 +303,13 @@ fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: GhosttyMouseAction
     true
 }
 
+/// A pointer moving over a pane with no button down. The program still gets the report
+/// (hover effects), but it is not someone using the terminal: sent as typing, it would take
+/// a shared terminal's size from the window that is being used.
+fn is_hover(action: GhosttyMouseAction, button_down: bool) -> bool {
+    action == GHOSTTY_MOUSE_ACTION_MOTION && !button_down
+}
+
 impl TerminalView {
     /// Waits for pane layout before replay, bounded so an unpainted view still attaches.
     pub fn attach(core: Arc<Core>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
@@ -1175,7 +1182,11 @@ impl TerminalView {
         let any = !g.buttons_down.is_empty();
         let bytes = g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
         if let Some(ch) = g.channel {
-            g.core.input(ch, &bytes);
+            if is_hover(action, any) {
+                g.core.automatic_input(ch, &bytes);
+            } else {
+                g.core.input(ch, &bytes);
+            }
         }
         true
     }
@@ -3955,6 +3966,46 @@ mod tests {
         assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, left));
         assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, left));
         assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, None));
+    }
+
+    #[gpui::test]
+    fn a_hovering_pointer_reaches_the_program_without_taking_the_terminals_size(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use crate::hc::{AUTOMATIC_INPUT, DATA};
+
+        let (core, mut sent) = crate::hc::recorded(7);
+        let view = cx.new(|cx| TerminalView::attach(core, "t1".into(), (40, 5), cx));
+        view.update(cx, |view, _| {
+            {
+                let mut g = view.grid.borrow_mut();
+                g.channel = Some(7);
+                g.vt.write(b"\x1b[?1003h\x1b[?1006h");
+            }
+            let at = |x: f32| point(px(x), px(5.0));
+            let none = Modifiers::default();
+            // Moving over the pane: the program hears it, and nobody is using the terminal.
+            assert!(view.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, at(5.0), none));
+            let hover = sent();
+            assert_eq!(hover.len(), 1);
+            assert_eq!(hover[0].0, AUTOMATIC_INPUT);
+            assert!(hover[0].1.starts_with(b"\x1b[<35;"), "{:?}", hover[0].1);
+            // A click, a drag with the button down and the release are use.
+            assert!(view.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(MouseButton::Left), at(5.0), none));
+            assert!(view.mouse(GHOSTTY_MOUSE_ACTION_MOTION, Some(MouseButton::Left), at(50.0), none));
+            assert!(view.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, Some(MouseButton::Left), at(50.0), none));
+            let used = sent();
+            assert_eq!(used.len(), 3);
+            assert!(used.iter().all(|(kind, _)| *kind == DATA), "{used:?}");
+        });
+    }
+
+    #[test]
+    fn only_a_pointer_with_no_button_down_is_a_hover() {
+        use super::*;
+        assert!(is_hover(GHOSTTY_MOUSE_ACTION_MOTION, false));
+        assert!(!is_hover(GHOSTTY_MOUSE_ACTION_MOTION, true));
+        assert!(!is_hover(GHOSTTY_MOUSE_ACTION_PRESS, false));
+        assert!(!is_hover(GHOSTTY_MOUSE_ACTION_RELEASE, false));
     }
 
     #[test]
