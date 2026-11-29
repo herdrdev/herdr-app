@@ -181,6 +181,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
 }
 
 fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+    let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
         module = module.function(name, move |_| Ok(to_host(&value)));
@@ -276,7 +277,11 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             Ok(std::future::ready(result))
         });
     }
-    module.declarations(DECLARATIONS)
+    if settings_frame {
+        module.declarations(super::settings_frame_declarations())
+    } else {
+        module.declarations(DECLARATIONS)
+    }
 }
 
 #[gpui::test]
@@ -550,9 +555,12 @@ fn describe_with_values(
     cx: &mut TestAppContext,
     staged: &Staged,
     entry: &str,
-    values: BTreeMap<String, Value>,
+    mut values: BTreeMap<String, Value>,
     setup: Option<&str>,
 ) -> anyhow::Result<String> {
+    if entry == "frame/settings" {
+        values.insert("unavailableLayoutOptions".into(), json!({}));
+    }
     let calls = Rc::new(RefCell::new(Calls::default()));
     static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
     let policy = Policy::new()

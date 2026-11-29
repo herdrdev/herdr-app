@@ -391,6 +391,52 @@ instance state. Only supported declared keys are returned. `layout().options`
 keeps the declarations in file order. A layout with no options
 returns an empty object.
 
+An option can apply `set` to existing nodes by id. A switch uses `"on"`
+and may also give `"off"` an entry. A choice uses its declared values.
+Values with no entry use the layout and its saved clicks.
+
+```json
+"set": {
+  "4": {
+    "main": { "content": { "pane": { "gap": 4 } } },
+    "meter": { "hidden": true }
+  }
+}
+```
+
+A patch can change visibility, size and limits, gap, padding, divider,
+background, border, focus, shadow, radius, corners, and font and terminal
+metrics. A tab block can set look fields of its existing `content.pane`,
+including `corners`, and look fields of its existing pane header. Each
+field replaces its old value. Use `null` to clear an optional field. The
+layout reader rejects unknown or ambiguous node ids,
+undeclared values, invalid field values, theme changes, and changes to
+structure or block content.
+
+The selected value takes effect at once. Its fields win over saved clicks
+while it is selected. Show, hide, toggle, and resize commands reject
+changes to fields currently set by an option. Affected dividers cannot
+be dragged.
+Choose a value that leaves a field alone to use the saved click again.
+If several selected options set the same field, the last one in file order
+wins. Changing options writes their values to settings.json. The layout file
+and click state stay separate. `layout()` shows the layout as written
+with your clicks. Options that change the layout are not applied in it.
+Pass that tree to `layout.set` to edit it as usual. On a personal layout,
+`layout.set` writes saved clicks into the file, so a saved Show can make
+a missing mod required. Read `layoutOptions()` for the selected choices.
+
+Settings shows which positions need a missing mod. Unavailable positions
+cannot be selected. The app uses an available default or another available
+position. An optional block can stay hidden until its mod is installed,
+even if a Show click was saved. Commands to show, hide or toggle a block
+whose mod is missing report the missing mod. The saved click and option
+preference return when the mod returns. `layoutOptions()` still reports
+the preference.
+Older versions that support options but ignore `set` keep the original
+controls and show the authored fields. They still count hidden blocks
+with absent mods as missing and may fall back to the default layout.
+
 ### The look: on the layout, cascading
 
 A layout's own look wins; settings.json fills what it leaves unset.

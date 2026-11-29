@@ -625,6 +625,7 @@ thread_local! {
 pub struct Snapshot {
     pub layout: Value,
     pub layout_options: Value,
+    unavailable_layout_options: Value,
     pub spaces: Value,
     pub machines: Value,
     pub agents: Value,
@@ -642,7 +643,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
     }
 }
 
@@ -675,6 +676,9 @@ pub fn publish_layout(layout: &Node) -> bool {
 }
 pub fn publish_layout_options(v: Value) -> bool {
     publish("layoutOptions", |s| (std::mem::replace(&mut s.layout_options, v.clone()), v))
+}
+pub fn publish_unavailable_layout_options(v: Value) -> bool {
+    publish("unavailableLayoutOptions", |s| (std::mem::replace(&mut s.unavailable_layout_options, v.clone()), v))
 }
 pub fn publish_machines(v: Value) -> bool {
     publish("machines", |s| (std::mem::replace(&mut s.machines, v.clone()), v))
@@ -1213,6 +1217,10 @@ fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Opti
     }
 }
 
+fn settings_frame_declarations() -> String {
+    format!("{DECLARATIONS}\nexport function unavailableLayoutOptions(): unknown;")
+}
+
 fn module(inst: Instance, copy: u64) -> HostModule {
     let reads = Rc::new(RefCell::new(LiveReads::default()));
     LIVE_READS.with_borrow_mut(|copies| {
@@ -1221,6 +1229,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     });
     let props = inst.props.clone();
     let feedback_frame = inst.name == "frame-feedback";
+    let settings_frame = inst.name == "frame-settings";
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
@@ -1228,8 +1237,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         commands.retain(|(_, _, tx)| !tx.is_closed());
         commands.push((copy, inst.name.clone(), cmd_tx));
     });
-    HostModule::new("herdr")
-        .declarations(DECLARATIONS)
+    let module = HostModule::new("herdr")
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
@@ -1469,7 +1477,14 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
             Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
-        })
+        });
+    if settings_frame {
+        module
+            .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
+            .declarations(settings_frame_declarations())
+    } else {
+        module.declarations(DECLARATIONS)
+    }
 }
 
 /// The runtime's base layer, themed from settings.json.

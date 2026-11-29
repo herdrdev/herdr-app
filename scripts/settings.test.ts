@@ -87,6 +87,7 @@ function activeLayout(tree: Rendered, name: string) {
 let record = false;
 let otherLayouts: Record<string, { title?: string }> = {};
 const makeElement = () => record ? recordElement() : element;
+let unavailable: Record<string, unknown> = {};
 const values: Record<string, any> = {
   View: class {},
   div: makeElement,
@@ -98,6 +99,7 @@ const values: Record<string, any> = {
     if (cmd === "layout.switch") shown.name = args.name;
   },
   layoutOptions: () => ({}),
+  unavailableLayoutOptions: () => unavailable,
   shared: () => shown.name,
   appHome: () => "/home",
   notify: (n: any) => { disk.toasts.push(n); },
@@ -133,6 +135,30 @@ async function change(raw: string | null, edit: (q: Record<string, any>) => void
   await settled((cx) => view.change(edit, cx));
   return { view, toasts: disk.toasts };
 }
+
+test("unavailable positions keep their row, explain why, and cannot be clicked", () => {
+  record = true;
+  unavailable = {
+    zebra: { blocked: { off: ["usage"] }, active: "on" },
+    mode: { blocked: { hide: ["panel"] }, active: "rail" },
+  };
+  try {
+    const view = new Settings();
+    const tree = view.layoutOptionRows({});
+    const strings = [...renderedItems(tree)].filter((item) => typeof item === "string");
+    expect(strings).toContain("Zebra");
+    expect(strings).toContain("Requires mod: usage.");
+    expect(strings).toContain("Requires mod: panel.");
+    expect(control(tree, "st-opt-zebra-0")).toBeDefined();
+    expect(control(tree, "st-opt-zebra-0")?.click).toBeUndefined();
+    expect(control(tree, "st-opt-zebra-1")?.click).toBeFunction();
+    expect(control(tree, "st-opt-mode-0")?.click).toBeFunction();
+    expect(control(tree, "st-opt-mode-1")?.click).toBeUndefined();
+  } finally {
+    record = false;
+    unavailable = {};
+  }
+});
 
 test("a change writes settings.json, keeping what else it holds", async () => {
   const { view, toasts } = await change('{"font_size": 15}', (q) => (q.dock_bounce = true));

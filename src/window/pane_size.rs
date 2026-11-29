@@ -281,7 +281,7 @@ impl AppWindow {
 
     /// The block tabs show in, and the area it was last drawn with.
     fn context_area(&self) -> Option<(&Node, Size<Pixels>)> {
-        let context = self.chrome.visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })))?;
+        let context = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })))?;
         let size = self.bounds.borrow().get(&context.id)?.size;
         (size.width > px(0.0) && size.height > px(0.0)).then_some((context, size))
     }

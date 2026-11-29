@@ -242,7 +242,21 @@ fn missing_mods(name: &str) -> Vec<String> {
             _ => {}
         }
     }
-    let Some(layout) = std::fs::read_to_string(layout_path(name)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return vec![] };
+    let Ok(text) = std::fs::read_to_string(layout_path(name)) else { return vec![] };
+    let Ok(layout) = serde_json::from_str::<Value>(&text) else { return vec![] };
+    if layout["options"].as_object().is_some_and(|options| options.values().any(|option| {
+        matches!(option["kind"].as_str(), Some("switch" | "choice")) && option.get("set").is_some()
+    })) {
+        // Let the layout reader report an invalid set before checking its mods.
+        let Ok(parsed) = serde_json::from_str::<Node>(&text) else { return vec![] };
+        if parsed.has_option_sets() {
+            let dir = mods::mods_dir();
+            let missing: BTreeSet<_> = parsed.required_option_mods()
+                .filter(|name| !name.starts_with("frame-") && !dir.join(name).is_dir())
+                .map(str::to_owned).collect();
+            return missing.into_iter().collect();
+        }
+    }
     let mut used = Vec::new();
     walk(&layout, &mut used);
     used.sort();
@@ -401,6 +415,12 @@ struct Overlay {
     frame: bool,
 }
 
+enum DividerResize {
+    Before,
+    After,
+    Both,
+}
+
 struct Drag {
     container: String,
     index: usize,
@@ -468,6 +488,9 @@ pub struct AppWindow {
     /// The shown layout as its file has it; `chrome` is this plus the clicks
     /// (layout_sync.rs).
     file_chrome: Node,
+    // The authored tree with clicks is kept in chrome. Only the projection is rendered.
+    option_projection: Option<crate::layout::Projection>,
+    option_projection_dirty: bool,
     written_state: String,
     picked_theme: Option<crate::layout::ThemeChoice>,
     /// Whether the shown layout's file read and parsed (or is simply
@@ -598,6 +621,8 @@ impl AppWindow {
             drag: None,
             written_layout: String::new(),
             file_chrome: default_layout("main"),
+            option_projection: None,
+            option_projection_dirty: false,
             written_state: String::new(),
             picked_theme: None,
             layout_file_ok: true,
@@ -990,13 +1015,54 @@ impl AppWindow {
         self.apply_look(window, cx);
     }
 
+    fn shown_chrome(&self) -> &Node {
+        self.option_projection.as_ref().map_or(&self.chrome, |projection| &projection.tree)
+    }
+
+    fn chrome_mut(&mut self) -> &mut Node {
+        self.option_projection_dirty = true;
+        &mut self.chrome
+    }
+
+    fn refresh_option_projection(&mut self) -> bool {
+        if !std::mem::take(&mut self.option_projection_dirty) {
+            return false;
+        }
+        let next = self.chrome.project_options(
+            &self.file_chrome,
+            &self.chrome.resolve_options(&self.person.layouts[&self.layout_name]),
+            |name| self.folders.get(name).is_some_and(|folder| folder.has_view),
+        );
+        let previous = self.option_projection.as_ref();
+        let next_tree = next.as_ref();
+        let effects_changed = crate::layout::Projection::effects_changed(previous, next_tree);
+        let changed = effects_changed || next_tree.map(|p| &p.tree) != previous.map(|p| &p.tree);
+        if effects_changed {
+            // A terminal launched during sync must wait for the next measured context.
+            let mut bounds = self.bounds.borrow_mut();
+            for tree in [self.shown_chrome(), next.as_ref().map_or(&self.chrome, |p| &p.tree)] {
+                for node in tree.walk().into_iter().filter(|node| matches!(node.content(), Some(Content::Context { .. }))) {
+                    bounds.remove(&node.id);
+                }
+            }
+            self.hidden_fit = Default::default();
+        }
+        self.option_projection = next;
+        changed
+    }
+
+    fn option_binds(&self, id: &str, field: &str) -> bool {
+        self.option_projection.as_ref().is_some_and(|projection| projection.binds(id, field))
+    }
+
     /// Runs with the shown layout's look (its root node) at the person's zoom.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_option_projection();
         // A layout's fonts arrive with its mod: added since the start, they load now.
         if settings::load_home_fonts(cx) {
             mods::note_fonts(cx);
         }
-        let s = settings::Settings::compose(&self.person, &self.chrome.look, self.system_dark);
+        let s = settings::Settings::compose(&self.person, &self.shown_chrome().look, self.system_dark);
         let problems = s.problems();
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
@@ -1019,16 +1085,21 @@ impl AppWindow {
             crate::telemetry::set_setting(settings::telemetry_setting(&loaded));
             match loaded {
                 Ok(p) => {
+                    self.option_projection_dirty = true;
                     self.person = p;
                     let _ = std::fs::remove_file(file("settings.error"));
                 }
                 Err(e) => self.report("settings", &e),
             }
             self.watched.settings = s_time;
-            if self.publish_layout_options() {
+            let changed = self.refresh_option_projection();
+            self.apply_look(window, cx);
+            if changed {
+                self.reset_divider_interaction();
+                self.sync(window, cx);
+            } else if self.publish_layout_options() {
                 self.refresh_snapshot_mods(cx);
             }
-            self.apply_look(window, cx);
         }
         let k_time = mtime(&crate::keys::path());
         if k_time.is_none() || k_time != self.watched.keys {
@@ -1110,7 +1181,8 @@ impl AppWindow {
         }
         self.picked_theme = state.theme.clone();
         state.apply(&mut chrome);
-        self.chrome = chrome;
+        *self.chrome_mut() = chrome;
+        self.refresh_option_projection();
         self.written_state.clear();
         if self.layout_file_ok {
             self.write_state(&state);
@@ -1204,9 +1276,9 @@ impl AppWindow {
                 };
                 self.reset_divider_interaction();
                 self.file_chrome = n.clone();
-                self.chrome = n;
+                *self.chrome_mut() = n;
                 self.picked_theme = state.theme.clone();
-                state.apply(&mut self.chrome);
+                state.apply(self.chrome_mut());
                 self.write_state(&state);
                 self.report_skipped_layout_options(&self.chrome);
                 self.apply_look(window, cx);
@@ -1353,7 +1425,7 @@ impl AppWindow {
                 }
             }
         };
-        for n in self.chrome.visible_blocks() {
+        for n in self.shown_chrome().visible_blocks() {
             visit(n, &mut terms, &mut mods);
             // An agent block with an agent outside every tab gets its own view.
             if matches!(n.content(), Some(Content::Agent { .. }))
@@ -1363,8 +1435,8 @@ impl AppWindow {
                 terms.push((n.id.clone(), addr));
             }
         }
-        stacks(&self.chrome, &mut mods);
-        for n in visible_nodes(&self.chrome) {
+        stacks(self.shown_chrome(), &mut mods);
+        for n in visible_nodes(self.shown_chrome()) {
             for f in n.floating.iter().filter(|f| !f.hidden) {
                 match &f.content {
                     Content::Mod { name, props } => mods.push(float_mod(&f.id, name, props)),
@@ -1497,11 +1569,11 @@ impl AppWindow {
     }
 
     fn shows_tab(&self) -> bool {
-        self.chrome.visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Context { .. })))
+        self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Context { .. })))
     }
 
     fn agent_block(&self) -> Option<String> {
-        self.chrome.visible_blocks().iter().find(|n| matches!(n.content(), Some(Content::Agent { .. }))).map(|n| n.id.clone())
+        self.shown_chrome().visible_blocks().iter().find(|n| matches!(n.content(), Some(Content::Agent { .. }))).map(|n| n.id.clone())
     }
 
     fn shows_agent(&self) -> bool {
@@ -1580,7 +1652,7 @@ impl AppWindow {
         }
         let added: Vec<_> = pending.iter().filter(|id| !self.chrome.link_handlers.contains(id)).cloned().collect();
         if !added.is_empty() {
-            self.chrome.link_handlers.extend(added.iter().cloned());
+            self.chrome_mut().link_handlers.extend(added.iter().cloned());
             self.save_layout();
         }
 
@@ -1613,10 +1685,18 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.publish_layout_options() {
+        self.enroll_link_handlers();
+        if self.option_projection_dirty {
+            let look = self.shown_chrome().look.clone();
+            self.refresh_option_projection();
+            if self.shown_chrome().look != look {
+                self.apply_look(window, cx);
+            }
+        }
+        let changed = self.publish_layout_options() | mods::publish_layout(&self.chrome);
+        if changed {
             self.refresh_snapshot_mods(cx);
         }
-        self.enroll_link_handlers();
         self.refresh_link_handlers();
         self.model.order_spaces();
         let (model, live) = (&self.model, &self.live);
@@ -1712,7 +1792,7 @@ impl AppWindow {
 
         // Keyboard to the focused pane when it changes (never steal it from an open dialog).
         let model_pane = self.model.focused_pane();
-        let block = terminal_block(&self.chrome, self.focused_pane.as_deref());
+        let block = terminal_block(self.shown_chrome(), self.focused_pane.as_deref());
         let focused = if block.is_some() && model_pane == self.synced_model_pane {
             self.focused_pane.clone()
         } else {
@@ -1738,7 +1818,7 @@ impl AppWindow {
         let tab_shown = self.shows_tab();
         let revealed = tab_shown && !self.tab_shown;
         self.tab_shown = tab_shown;
-        if terminal_block(&self.chrome, focused.as_deref()).is_some() {
+        if terminal_block(self.shown_chrome(), focused.as_deref()).is_some() {
             if pane_changed && no_dialog && let Some(f) = focused.as_deref().and_then(|p| self.pane_focus(p, cx)) {
                 f.focus(window, cx);
             }
@@ -1766,7 +1846,7 @@ impl AppWindow {
             self.model.mark_seen(&visible);
         }
         self.share_seen(cx);
-        self.publish(cx);
+        self.publish_model(cx);
         self.save();
         cx.notify();
     }
@@ -1829,7 +1909,7 @@ impl AppWindow {
             self.focus.focus(window, cx);
             return self.hand_keyboard();
         }
-        let shown = if terminal_block(&self.chrome, self.focused_pane.as_deref()).is_some() {
+        let shown = if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some() {
             self.focused_pane.as_deref().and_then(|p| self.pane_focus(p, cx))
         } else if let Some(block) = self.agent_block() {
             self.shown_agent().and_then(|a| self.agent_view(&block, &a)).map(|t| t.focus.clone())
@@ -1996,11 +2076,20 @@ impl AppWindow {
     }
 
     fn publish_layout_options(&self) -> bool {
-        mods::publish_layout_options(self.chrome.resolve_options(&self.person.layouts[&self.layout_name]))
+        let values = self.chrome.resolve_options(&self.person.layouts[&self.layout_name]);
+        let unavailable = self.option_projection.as_ref().map_or_else(|| json!({}), |p| p.unavailable.clone());
+        mods::publish_layout_options(values) | mods::publish_unavailable_layout_options(unavailable)
     }
 
     /// Tells mods what changed (they re-render only if something did).
     fn publish(&mut self, cx: &mut Context<Self>) {
+        if mods::publish_layout(&self.chrome) {
+            self.refresh_snapshot_mods(cx);
+        }
+        self.publish_model(cx);
+    }
+
+    fn publish_model(&mut self, cx: &mut Context<Self>) {
         self.sync_terminal_padding(cx);
         let m = &self.model;
         let home = home();
@@ -2017,7 +2106,7 @@ impl AppWindow {
             .collect();
         // A window's terminal with the keyboard first, then a layout terminal block.
         let block = overlay_terminal_block(&self.overlays, self.window_terminal.as_deref())
-            .or_else(|| terminal_block(&self.chrome, self.focused_pane.as_deref()));
+            .or_else(|| terminal_block(self.shown_chrome(), self.focused_pane.as_deref()));
         let focused_pane = if block.is_some() { None } else { m.focused_pane() };
         let mut agents = Vec::new();
         let mut panes = Vec::new();
@@ -2076,7 +2165,6 @@ impl AppWindow {
         changed |= mods::publish_panes(Value::Array(panes));
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
-        changed |= mods::publish_layout(&self.chrome);
         if changed {
             self.refresh_snapshot_mods(cx);
         }
@@ -2650,7 +2738,7 @@ impl AppWindow {
             // stream that just broke (the core died) says neither.
             let closed = matches!(why.as_str(), "exited" | "killed" | "finished");
             if closed && self.chrome.find(block).and_then(Node::terminal) == Some(t.address.as_str()) {
-                self.chrome.remove_slot(block);
+                self.chrome_mut().remove_slot(block);
                 return self.sync(window, cx);
             }
             if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
@@ -2881,7 +2969,7 @@ impl AppWindow {
             if self.chrome.find(&pane).and_then(Node::terminal) == Some(addr.as_str()) {
                 // A failed lookup is not evidence the program exited.
                 if result.as_ref().is_ok_and(|v| v["state"] == "finished") {
-                    self.chrome.remove_slot(&pane);
+                    self.chrome_mut().remove_slot(&pane);
                     changed = true;
                 }
             } else if self.model.address_of(&pane).as_deref() == Some(&addr) {
@@ -3156,7 +3244,7 @@ impl AppWindow {
             return json!({ "error": error });
         }
         // pane.go from a mod block starts at the block, not at the terminal block focused before it.
-        if terminal_block(&self.chrome, self.focused_pane.as_deref()).is_some()
+        if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some()
             && needs_model_pane(name, &args)
             && !(name == "pane.go" && self.focused_block.is_some())
         {
@@ -3397,7 +3485,7 @@ impl AppWindow {
             "pane.focus" => {
                 if Self::arg(a, "pane").is_none()
                     && let Some(terminal) = Self::arg(a, "terminal")
-                    && let Some(block) = self.chrome.visible_blocks().into_iter().find(|n| n.terminal() == Some(terminal))
+                    && let Some(block) = self.shown_chrome().visible_blocks().into_iter().find(|n| n.terminal() == Some(terminal))
                 {
                     let id = block.id.clone();
                     self.focused_block = None;
@@ -3683,8 +3771,8 @@ impl AppWindow {
                     state.theme = self.picked_theme.clone();
                 }
                 self.reset_divider_interaction();
-                self.chrome = self.file_chrome.clone();
-                state.apply(&mut self.chrome);
+                *self.chrome_mut() = self.file_chrome.clone();
+                state.apply(self.chrome_mut());
                 self.picked_theme = state.theme;
                 self.apply_look(window, cx);
             }
@@ -3704,7 +3792,7 @@ impl AppWindow {
                     self.reset_divider_interaction();
                     self.report_skipped_layout_options(&n);
                     self.file_chrome = n.clone();
-                    self.chrome = n;
+                    *self.chrome_mut() = n;
                     self.picked_theme = None;
                     self.write_state(&layout_sync::State::default());
                     self.apply_look(window, cx);
@@ -3713,7 +3801,13 @@ impl AppWindow {
             },
             "layout.toggle" | "layout.show" | "layout.hide" => {
                 let id = Self::arg(a, "id").unwrap_or_default();
-                let Some(n) = self.chrome.find_mut(id) else { return self.fail(format!("no node {id:?} in the shown layout")) };
+                if let Some(mod_name) = self.option_projection.as_ref().and_then(|p| p.missing_mod(id)) {
+                    return self.fail(format!("{id:?} needs the mod {mod_name}"));
+                }
+                if self.option_binds(id, "hidden") {
+                    return self.fail(format!("{id:?} visibility is set by a layout option in Settings → Look"));
+                }
+                let Some(n) = self.chrome_mut().find_mut(id) else { return self.fail(format!("no node {id:?} in the shown layout")) };
                 n.hidden = match name {
                     "layout.toggle" => !n.hidden,
                     "layout.show" => false,
@@ -3722,6 +3816,9 @@ impl AppWindow {
             }
             "layout.resize" => {
                 let id = Self::arg(a, "id").unwrap_or_default();
+                if self.option_binds(id, "size") {
+                    return self.fail(format!("{id:?} size is set by a layout option in Settings → Look"));
+                }
                 let Some(n) = self.find_node_mut(id) else { return self.fail(format!("no node {id:?}")) };
                 if let Some(px) = a.get("px").and_then(Value::as_f64) {
                     n.size = Some(Span::Px { px: px as f32 });
@@ -3751,7 +3848,7 @@ impl AppWindow {
             }
             "layout.select" => {
                 let (s, ch) = (Self::arg(a, "stack").unwrap_or_default(), Self::arg(a, "child").unwrap_or_default());
-                if !self.chrome.select(s, ch) {
+                if !self.chrome_mut().select(s, ch) {
                     return self.fail(format!("no stack {s:?} with a child {ch:?}"));
                 }
             }
@@ -3846,7 +3943,7 @@ impl AppWindow {
                     light: settings::get().theme_light.clone(),
                     dark: settings::get().theme_dark.clone(),
                 };
-                self.chrome.look.theme = Some(with_theme(Some(current), name));
+                self.chrome_mut().look.theme = Some(with_theme(Some(current), name));
                 self.picked_theme = self.chrome.look.theme.clone();
                 self.save();
                 self.apply_look(window, cx);
@@ -3886,7 +3983,7 @@ impl AppWindow {
 
     fn find_node_mut(&mut self, id: &str) -> Option<&mut Node> {
         if self.chrome.find(id).is_some() {
-            return self.chrome.find_mut(id);
+            return self.chrome_mut().find_mut(id);
         }
         self.model.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find_map(|c| c.root.find_mut(id))
     }
@@ -3899,7 +3996,7 @@ impl AppWindow {
             .flat_map(|c| c.shown().visible_blocks().into_iter().filter(|n| n.is_pane()).map(|n| n.id.clone()))
             .collect();
         if use_history {
-            candidates.extend(self.chrome.visible_blocks().into_iter().filter(|n| self.focusable(&n.id)).map(|n| n.id.clone()));
+            candidates.extend(self.shown_chrome().visible_blocks().into_iter().filter(|n| self.focusable(&n.id)).map(|n| n.id.clone()));
         }
         let candidates = candidates.into_iter().filter(|id| id != from).filter_map(|id| Some((id.clone(), *bounds.get(&id)?)));
         nearest(cur, dir, candidates, if use_history { &self.pane_history } else { &[] })
@@ -3945,7 +4042,7 @@ impl AppWindow {
     /// A mod block on screen: in the layout, or a mod pane of the shown tab.
     fn mod_block_shown(&self, id: &str) -> bool {
         self.copies.contains_key(id)
-            && (self.chrome.visible_blocks().iter().any(|n| n.id == id && matches!(n.content(), Some(Content::Mod { .. })))
+            && (self.shown_chrome().visible_blocks().iter().any(|n| n.id == id && matches!(n.content(), Some(Content::Mod { .. })))
                 || self.model.active_tab().is_some_and(|t| t.shown().visible_blocks().iter().any(|n| n.id == id)))
     }
 
@@ -4580,7 +4677,11 @@ impl AppWindow {
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
         self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
+        let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
         self.folders = found;
+        if added || removed || view_changed {
+            self.option_projection_dirty = true;
+        }
 
         // Copies that failed get another try when their folder changes; loaded ones hot-reload.
         let retry: Vec<String> = self.copies.iter().filter(|(_, c)| c.root.is_none() && (edited.contains(&c.inst.name) || added)).map(|(s, _)| s.clone()).collect();
@@ -4600,14 +4701,18 @@ impl AppWindow {
             if !shown && place != "none" {
                 let mut block = Node::block(self.model.fresh_id("b"), Content::Mod { name: id.clone(), props: Value::Null });
                 block.size = Some(Span::Px { px: f.hint.size.unwrap_or(320.0) });
-                dock(&mut self.chrome, block, place, self.model.fresh_id("r"));
+                let wrapper = self.model.fresh_id("r");
+                dock(&mut self.chrome, block, place, wrapper);
                 layout_changed = true;
             }
+        }
+        if layout_changed {
+            self.option_projection_dirty = true;
         }
         if self.seen.len() != seen_before {
             write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
         }
-        if !retry.is_empty() || added || removed || layout_changed || self.unseen_link_handlers().next().is_some() {
+        if !retry.is_empty() || added || removed || view_changed || layout_changed || self.unseen_link_handlers().next().is_some() {
             self.sync(window, cx);
         } else {
             self.refresh_link_handlers();
@@ -4622,7 +4727,7 @@ impl AppWindow {
     fn focused_path(&self, window: &Window, cx: &App) -> HashSet<String> {
         let mut out = HashSet::new();
         // A mod block in the layout holding the keyboard: its `focus` looks, not the pane's.
-        if let Some(path) = self.focused_block.as_ref().and_then(|b| self.chrome.path_to(b)) {
+        if let Some(path) = self.focused_block.as_ref().and_then(|b| self.shown_chrome().path_to(b)) {
             out.extend(path);
             return out;
         }
@@ -4642,7 +4747,7 @@ impl AppWindow {
     }
 
     fn pane_style(&self) -> Option<&PaneFrame> {
-        self.chrome.visible_blocks().into_iter().find_map(|n| match n.content() {
+        self.shown_chrome().visible_blocks().into_iter().find_map(|n| match n.content() {
             Some(Content::Context { pane, .. }) => pane.as_ref(),
             _ => None,
         })
@@ -4869,7 +4974,7 @@ impl AppWindow {
                         .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
                             // Overlay terminals keep their own focus; chrome blocks share the pane focus API.
                             if this.focused_pane.as_deref() != Some(id.as_str())
-                                && (this.model.tab_of(&id).is_some() || terminal_block(&this.chrome, Some(&id)).is_some())
+                                && (this.model.tab_of(&id).is_some() || terminal_block(this.shown_chrome(), Some(&id)).is_some())
                             {
                                 this.model.focus_pane(&id);
                                 this.focused_pane = Some(id.clone());
@@ -5009,7 +5114,7 @@ impl AppWindow {
     fn separator(&self, n: &Node, axis: Axis, gap: f32, index: usize, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         let row = axis == Axis::Row;
         let zoom = settings::zoom();
-        let resizable = n.resizable();
+        let resizable = self.resizable_divider(n, index).is_some();
         let hover_key = (resizable && n.divider.as_ref().is_some_and(|d| d.hover.is_some()))
             .then(|| (n.id.clone(), index));
         let hovered = self.divider_window_hovered && self.drag.is_none()
@@ -5079,13 +5184,31 @@ impl AppWindow {
         }
     }
 
+    fn resizable_divider<'a>(&self, node: &'a Node, index: usize) -> Option<(&'a Node, &'a Node, DividerResize)> {
+        if !node.resizable() { return None; }
+        let mut visible = node.children().iter().filter(|child| !child.hidden);
+        let a = visible.nth(index)?;
+        let b = visible.next()?;
+        let resize = match (a.size, b.size) {
+            (Some(Span::Px { .. }), _) => DividerResize::Before,
+            (_, Some(Span::Px { .. })) => DividerResize::After,
+            _ => DividerResize::Both,
+        };
+        let bound = match resize {
+            DividerResize::Before => self.option_binds(&a.id, "size"),
+            DividerResize::After => self.option_binds(&b.id, "size"),
+            DividerResize::Both => self.option_binds(&a.id, "size") || self.option_binds(&b.id, "size"),
+        };
+        (!bound).then_some((a, b, resize))
+    }
+
     fn drag_to(&mut self, pos: Point<Pixels>) {
         let Some(d) = &self.drag else { return };
         let (container, index, axis) = (d.container.clone(), d.index, d.axis);
-        let Some(node) = self.find_node_mut(&container).map(|n| n.clone()) else { return };
-        if !node.resizable() { return; }
-        let shown: Vec<&Node> = node.children().iter().filter(|c| !c.hidden).collect();
-        let (Some(a), Some(b)) = (shown.get(index), shown.get(index + 1)) else { return };
+        let node = self.shown_chrome().find(&container)
+            .or_else(|| self.model.tabs().find_map(|tab| tab.root.find(&container)));
+        let Some(node) = node else { return };
+        let Some((a, b, resize)) = self.resizable_divider(node, index) else { return };
         let bounds = self.bounds.borrow();
         let (Some(ba), Some(bb)) = (bounds.get(&a.id).copied(), bounds.get(&b.id).copied()) else { return };
         drop(bounds);
@@ -5111,25 +5234,37 @@ impl AppWindow {
             new_a = new_a.min(max);
         }
         let new_a = new_a.min(total - 24.0);
-        let (a_id, b_id) = (a.id.clone(), b.id.clone());
         let (sa, sb) = (a.size, b.size);
-        let Some(parent) = self.find_node_mut(&container) else { return };
-        let Some(children) = parent.children_mut() else { return };
-        let set = |children: &mut Vec<Node>, id: &str, s: Span| {
-            if let Some(n) = children.iter_mut().find(|n| n.id == id) {
-                n.size = Some(s);
-            }
-        };
-        match (sa, sb) {
-            (Some(Span::Px { .. }), _) => set(children, &a_id, Span::Px { px: new_a.round() }),
-            (_, Some(Span::Px { .. })) => set(children, &b_id, Span::Px { px: (total - new_a).round() }),
-            _ => {
+        let (a_size, b_size) = match resize {
+            DividerResize::Before => (Some(Span::Px { px: new_a.round() }), None),
+            DividerResize::After => (None, Some(Span::Px { px: (total - new_a).round() })),
+            DividerResize::Both => {
                 let wa = match sa { Some(Span::Weight { weight }) => weight, _ => 1.0 };
                 let wb = match sb { Some(Span::Weight { weight }) => weight, _ => 1.0 };
                 let sum = wa + wb;
-                set(children, &a_id, Span::Weight { weight: sum * new_a / total });
-                set(children, &b_id, Span::Weight { weight: sum * (total - new_a) / total });
+                (Some(Span::Weight { weight: sum * new_a / total }),
+                    Some(Span::Weight { weight: sum * (total - new_a) / total }))
             }
+        };
+        let (a_id, b_id) = (a.id.clone(), b.id.clone());
+        let resize = |parent: &mut Node| {
+            if let Some(children) = parent.children_mut() {
+                for (id, size) in [(&a_id, a_size), (&b_id, b_size)] {
+                    if let Some(size) = size && let Some(child) = children.iter_mut().find(|child| &child.id == id) {
+                        child.size = Some(size);
+                    }
+                }
+            }
+        };
+        if let Some(parent) = self.chrome.find_mut(&container) {
+            // The divider already excluded controlled sizes. Keep both trees
+            // current without reapplying options between mouse events.
+            resize(parent);
+            if let Some(parent) = self.option_projection.as_mut().and_then(|p| p.tree.find_mut(&container)) {
+                resize(parent);
+            }
+        } else if let Some(parent) = self.find_node_mut(&container) {
+            resize(parent);
         }
     }
 
@@ -5698,8 +5833,10 @@ fn dock(root: &mut Node, block: Node, place: &str, wrapper_id: String) {
     let toast = old.toast.take();
     let terminal_menu = old.terminal_menu.take();
     let link_handlers = std::mem::take(&mut old.link_handlers);
+    let options = old.options.take();
     let children = if first { vec![block, old] } else { vec![old, block] };
     let mut wrapper = Node::container(wrapper_id, axis, children);
+    wrapper.options = options;
     wrapper.toast = toast;
     wrapper.terminal_menu = terminal_menu;
     wrapper.link_handlers = link_handlers;
@@ -5888,7 +6025,7 @@ impl Render for AppWindow {
         }
         if let Some(id) = clicked
             && self.focused_pane.as_deref() != Some(id.as_str())
-            && (self.model.tab_of(&id).is_some() || terminal_block(&self.chrome, Some(&id)).is_some())
+            && (self.model.tab_of(&id).is_some() || terminal_block(self.shown_chrome(), Some(&id)).is_some())
         {
             self.model.focus_pane(&id);
             self.focused_pane = Some(id);
@@ -5914,7 +6051,7 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
-        let tree = self.render_node(&self.chrome, &focused, None, scope, &mut rendered_dividers, cx);
+        let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
@@ -6766,6 +6903,364 @@ mod tests {
     }
 
     #[test]
+    fn option_layout_is_current_when_mods_start_and_floats_land() {
+        in_own_process("option_layout_window");
+    }
+
+    #[gpui::test]
+    fn option_layout_window(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px};
+        use serde_json::{json, Value};
+        if !running_alone("option_layout_window") { return; }
+        let script = r#"
+import { View, div } from "gpui-kit";
+import { layout, layoutOptions, props, setShared } from "herdr";
+export default class Probe extends View {
+  init() {
+    const shown = layout();
+    const meter = shown?.children?.find((node) => node.id === "meter");
+    setShared("init." + props().key, [shown?.id, layoutOptions().meter, meter?.hidden === true]);
+  }
+  render() { return div().w(45).h(35); }
+}
+"#;
+        let meter_mod = crate::mods::mods_dir().join("meter-probe");
+        std::fs::create_dir_all(&meter_mod).unwrap();
+        std::fs::write(meter_mod.join("mod.json"), r#"{"place":"none"}"#).unwrap();
+        std::fs::write(meter_mod.join("main.js"), script).unwrap();
+        let source = json!({
+            "id":"root", "type":"row", "background":"chrome",
+            "options":{"meter":{"kind":"switch","label":"Meter","default":false,
+                "set":{"on":{"meter":{"hidden":false,"size":{"px":100}}}}}},
+            "floating":[{"id":"float","edge":"left","align":"center","content":{"mod":"option-probe","props":{"key":"float"}}}],
+            "children":[
+                {"id":"start","type":"block","content":{"mod":"option-probe","props":{"key":"startup"}}},
+                {"id":"meter","type":"block","hidden":true,"content":{"mod":"meter-probe","props":{"key":"meter"}}}
+            ]
+        });
+        let (view, cx) = open_window(cx, "option-probe", script, source.clone());
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("init.startup"), Some(json!(["root", false, true])));
+        assert!(crate::mods::shared("init.meter").is_none());
+
+        let set_meter = |cx: &mut gpui::VisualTestContext, on: bool| {
+            std::fs::write(crate::settings::path(), json!({"layouts":{"test":{"meter":on},"alternate":{"meter":true}}}).to_string()).unwrap();
+            view.update_in(cx, |this, window, cx| {
+                this.watched.settings = None;
+                this.reload_config(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        set_meter(cx, true);
+        assert_eq!(crate::mods::shared("init.meter"), Some(json!(["root", true, true])));
+        view.update_in(cx, |this, window, cx| {
+            for name in ["layout.show", "layout.hide", "layout.toggle", "layout.resize"] {
+                this.dispatch(name, &json!({"id":"meter","px":150}), false, window, cx);
+                assert!(this.reply.take().unwrap()["error"].as_str().unwrap().contains("layout option"));
+            }
+            assert!(this.resizable_divider(this.shown_chrome(), 0).is_none());
+        });
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, cx| {
+            let owner = this.bounds.borrow()["root"];
+            let start = this.bounds.borrow()[&super::floats::slot("float")].center();
+            let end = point(owner.right() - px(1.0), owner.center().y);
+            this.float_press("float", "root", start);
+            this.float_move(end, true, cx);
+            assert!(this.float_release(end, window, cx));
+            assert_eq!(this.shown_chrome().floating[0].edge, crate::layout::Edge::Right);
+            assert_eq!(this.file_chrome.floating[0].edge, crate::layout::Edge::Left);
+            assert_eq!(super::read_state("test").floats["float"].edge, Some(crate::layout::Edge::Right));
+        });
+
+        set_meter(cx, false);
+        view.update_in(cx, |this, window, cx| {
+            this.run("layout.show", json!({"id":"meter"}), window, cx);
+            assert!(!this.shown_chrome().find("meter").unwrap().hidden);
+        });
+        set_meter(cx, true);
+        let retired = meter_mod.with_file_name(".meter-probe");
+        std::fs::rename(&meter_mod, &retired).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.load_layout("test");
+            this.sync(window, cx);
+            assert!(this.shown_chrome().find("meter").unwrap().hidden);
+            for name in ["layout.show", "layout.hide", "layout.toggle"] {
+                this.dispatch(name, &json!({"id":"meter"}), false, window, cx);
+                assert_eq!(this.reply.take().unwrap()["error"], "\"meter\" needs the mod meter-probe");
+            }
+            assert_eq!(super::read_state("test").nodes["meter"].hidden, Some(false));
+        });
+        std::fs::rename(retired, meter_mod).unwrap();
+        set_meter(cx, false);
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            assert!(!this.shown_chrome().find("meter").unwrap().hidden);
+        });
+
+        let mut alternate = source.clone();
+        alternate["id"] = json!("alternate");
+        let path = super::layout_path("alternate");
+        std::fs::write(&path, alternate.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| this.switch_layout(Some("alternate"), window, cx));
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("init.meter"), Some(json!(["alternate", true, true])));
+
+        alternate["options"]["meter"]["set"]["off"] = json!({"alternate":{"font_size":0,"background":"accent"}});
+        std::fs::write(&path, alternate.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.check_layout_file(window, cx);
+            assert!(!this.layout_file_ok);
+            let shown = serde_json::to_value(this.shown_chrome()).unwrap();
+            assert_eq!(shown["background"], "chrome");
+            assert_eq!(shown["font_size"], Value::Null);
+        });
+    }
+
+    #[test]
+    fn layout_round_trips_match_set_free_layouts() {
+        in_own_process("layout_set_uses_clicked_tree");
+    }
+
+    #[gpui::test]
+    fn layout_set_uses_clicked_tree(cx: &mut gpui::TestAppContext) {
+        use serde_json::{json, Value};
+        if !running_alone("layout_set_uses_clicked_tree") { return; }
+        let script = r#"
+import { View, div } from "gpui-kit";
+import { layout, nextCommand, run, setShared } from "herdr";
+export default class Probe extends View {
+  init(_, cx) {
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        const tree = layout();
+        setShared("roundtrip.input", tree);
+        if (command === "background") tree.background = "accent";
+        if (command === "hide-detail") tree.children[2].children[0].hidden = true;
+        if (command === "remove-pane") {
+          run("app.zoom_in");
+          delete tree.children[0].content.pane;
+          delete tree.options.gap;
+        }
+        run("layout.set", { layout: tree });
+      }
+    });
+  }
+  render() { return div(); }
+}
+"#;
+        let folder = crate::mods::mods_dir().join("roundtrip-detail");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("mod.json"), r#"{"place":"none"}"#).unwrap();
+        std::fs::write(folder.join("main.js"), "export default () => null;").unwrap();
+        let source = json!({
+            "id":"root", "type":"row", "background":"chrome",
+            "children":[
+                {"id":"main","type":"block","size":{"px":160},"content":{"tab":"active","pane":{"gap":1}}},
+                {"id":"meter","type":"block","hidden":true,"content":{"mod":"roundtrip-detail"}},
+                {"id":"panel","type":"row","hidden":true,"children":[
+                    {"id":"detail","type":"block","content":{"mod":"roundtrip-detail"}}
+                ]},
+                {"id":"probe","type":"block","content":{"mod":"roundtrip-probe"}}
+            ],
+            "options":{
+                "gap":{"kind":"choice","label":"Gap","default":"off",
+                    "choices":[{"value":"off","label":"Off"},{"value":"4","label":"4"},{"value":"6","label":"6"}],
+                    "set":{
+                        "4":{"main":{"size":{"px":240},"content":{"pane":{"gap":4}}}},
+                        "6":{"main":{"size":{"px":280},"content":{"pane":{"gap":6}}}}
+                    }},
+                "meter":{"kind":"switch","label":"Meter","default":false,
+                    "set":{"on":{"meter":{"hidden":false,"size":{"px":180}}}}}
+            }
+        });
+        let (view, cx) = open_window(cx, "roundtrip-probe", script, source.clone());
+        let strip_sets = |tree: &mut Value| {
+            if let Some(options) = tree.get_mut("options").and_then(Value::as_object_mut) {
+                for option in options.values_mut() {
+                    option.as_object_mut().unwrap().remove("set");
+                }
+            }
+        };
+        let seed = |cx: &mut gpui::VisualTestContext, name: &str, with_sets: bool, gap: &str, meter: bool| {
+            let mut tree = source.clone();
+            if !with_sets { strip_sets(&mut tree); }
+            std::fs::write(super::layout_path(name), tree.to_string()).unwrap();
+            let state = super::state_path(name);
+            std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+            std::fs::write(state, r#"{"nodes":{"meter":{"hidden":false,"size":{"px":180}}}}"#).unwrap();
+            view.update_in(cx, |this, window, cx| {
+                this.person.layouts = json!({(name):{"gap":gap,"meter":meter}});
+                this.load_layout(name);
+                this.apply_look(window, cx);
+                this.sync(window, cx);
+                let expected = if with_sets { gap.parse().unwrap_or(1.0) } else { 1.0 };
+                let shown = serde_json::to_value(this.shown_chrome()).unwrap();
+                assert_eq!(shown["children"][0]["content"]["pane"]["gap"], expected);
+            });
+            cx.run_until_parked();
+        };
+        let send = |cx: &mut gpui::VisualTestContext, command: &str| {
+            assert!(crate::mods::send_command("roundtrip-probe", command));
+            cx.run_until_parked();
+            let input = crate::mods::shared("roundtrip.input").unwrap();
+            assert_eq!(input["children"][0]["content"]["pane"]["gap"], 1.0);
+            assert_eq!(input["children"][0]["size"]["px"], 160.0);
+            assert_eq!(input["children"][1]["size"]["px"], 180.0);
+            assert_eq!(input["children"][1]["hidden"], Value::Null);
+        };
+        let persisted = |name| -> (Value, Value) {
+            let tree = serde_json::from_str(&std::fs::read_to_string(super::layout_path(name)).unwrap()).unwrap();
+            let clicks = std::fs::read_to_string(super::state_path(name)).ok()
+                .map(|text| serde_json::from_str(&text).unwrap()).unwrap_or(Value::Null);
+            (tree, clicks)
+        };
+
+        for name in ["test", "main"] {
+            for gap in ["off", "4", "6"] {
+                for meter in [false, true] {
+                    for command in ["unchanged", "background", "hide-detail"] {
+                        seed(cx, name, false, gap, meter);
+                        send(cx, command);
+                        let expected = persisted(name);
+                        seed(cx, name, true, gap, meter);
+                        send(cx, command);
+                        let (mut tree, mut clicks) = persisted(name);
+                        assert_eq!(tree["options"], source["options"]);
+                        strip_sets(&mut tree);
+                        if let Some(file) = clicks.get_mut("file") { strip_sets(file); }
+                        assert_eq!((tree, clicks), expected, "{name} {gap} {meter} {command}");
+
+                        // A personal write promotes the input clicks to the file.
+                        // A shipped write leaves its authored bytes alone.
+                        let (file, clicks) = expected;
+                        if name == "test" {
+                            assert_eq!(file["children"][1]["hidden"], Value::Null);
+                            assert_eq!(file["children"][1]["size"]["px"], 180);
+                            assert!(clicks.is_null());
+                        } else {
+                            assert_eq!(file["children"][1]["hidden"], true);
+                            assert_eq!(clicks["nodes"]["meter"]["hidden"], false);
+                            assert_eq!(clicks["nodes"]["meter"]["size"]["px"], 180.0);
+                        }
+                        if command == "hide-detail" {
+                            let hidden = if name == "test" { &file["children"][2]["children"][0]["hidden"] }
+                                else { &clicks["nodes"]["detail"]["hidden"] };
+                            assert_eq!(hidden, true);
+                        }
+                        if command == "background" {
+                            let background = if name == "test" { &file["background"] } else { &clicks["nodes"]["root"]["background"] };
+                            assert_eq!(background, "accent");
+                        }
+                    }
+                }
+            }
+        }
+
+        // A queued edit can remove a pane and its binding without saving the
+        // selected option's width, even if settings change first.
+        seed(cx, "test", true, "4", true);
+        std::fs::write(crate::settings::path(), r#"{"layouts":{"test":{"gap":"off"}}}"#).unwrap();
+        send(cx, "remove-pane");
+        let (file, clicks) = persisted("test");
+        assert_eq!(file["children"][0]["content"]["pane"], Value::Null);
+        assert_eq!(file["children"][0]["size"]["px"], 160);
+        assert!(clicks.is_null());
+
+        seed(cx, "test", true, "6", true);
+        std::fs::write(crate::settings::path(), r#"{"layouts":{"test":{"gap":"6","meter":true}}}"#).unwrap();
+        view.update_in(cx, |this, window, cx| this.run("layout.clone", json!({"name":"test","as":"copy"}), window, cx));
+        let (file, clicks) = persisted("copy");
+        assert_eq!(file["children"], source["children"]);
+        assert_eq!(clicks["nodes"]["meter"]["hidden"], false);
+        assert_eq!(clicks["nodes"]["meter"]["size"]["px"], 180.0);
+        view.update(cx, |this, _| {
+            assert_eq!(this.layout_name, "copy");
+            assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["children"][0]["content"]["pane"]["gap"], 6.0);
+        });
+
+        seed(cx, "main", true, "6", true);
+        view.update_in(cx, |this, window, cx| this.run("layout.reset", json!({"name":"main"}), window, cx));
+        assert_eq!(std::fs::read_to_string(super::layout_path("main")).unwrap(), include_str!("../defaults/layouts/main.json"));
+        assert!(!super::state_path("main").exists());
+    }
+
+    #[test]
+    fn a_saved_float_show_waits_for_its_missing_mod() {
+        in_own_process("missing_optional_float");
+    }
+
+    #[gpui::test]
+    fn missing_optional_float(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("missing_optional_float") { return; }
+        let mut source = json!({
+            "id":"root", "type":"row",
+            "options":{"compact":{"kind":"switch","label":"Compact","default":false,
+                "set":{"on":{"root":{"padding":6}}}}},
+            "children":[{"id":"owner","type":"row","children":[
+                {"id":"probe","type":"block","content":{"mod":"float-owner"}}
+            ],"floating":[{"id":"float","hidden":true,"content":{"mod":"optional-float"}}]}]
+        });
+        let state = super::state_path("test");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&state, r#"{"floats":{"float":{"hidden":false}}}"#).unwrap();
+        let script = r#"
+import { View, div } from "gpui-kit";
+import { layout, setShared } from "herdr";
+export default class Probe extends View {
+  init() { setShared("float.hidden", layout().children[0].floating[0].hidden === true); }
+  render() { return div(); }
+}
+"#;
+        let (view, cx) = open_window(cx, "float-owner", script, source.clone());
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("float.hidden"), Some(json!(false)));
+        let slot = super::floats::slot("float");
+        view.update(cx, |this, _| {
+            assert!(!this.shown_chrome().find("owner").unwrap().hidden);
+            assert!(this.shown_chrome().find("owner").unwrap().floating[0].hidden);
+            assert!(!this.chrome.find("owner").unwrap().floating[0].hidden);
+            assert!(!this.copies.contains_key(&slot));
+            assert_eq!(super::read_state("test").floats["float"].hidden, Some(false));
+        });
+        source["options"]["owner"] = json!({"kind":"switch","label":"Owner","default":false,
+            "set":{"off":{"owner":{"hidden":true}},"on":{"owner":{"hidden":false}}}});
+        std::fs::write(super::layout_path("test"), source.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| this.check_layout_file(window, cx));
+        let select = |cx: &mut gpui::VisualTestContext, on: bool| {
+            std::fs::write(crate::settings::path(), json!({"layouts":{"test":{"owner":on}}}).to_string()).unwrap();
+            view.update_in(cx, |this, window, cx| {
+                this.watched.settings = None;
+                this.reload_config(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        select(cx, true);
+        view.update(cx, |this, _| {
+            let p = this.option_projection.as_ref().unwrap();
+            assert_eq!(p.unavailable["owner"]["blocked"]["on"], json!(["optional-float"]));
+            assert!(!this.copies.contains_key(&slot));
+        });
+        select(cx, false);
+        let folder = crate::mods::mods_dir().join("optional-float");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("mod.json"), r#"{"place":"none"}"#).unwrap();
+        std::fs::write(folder.join("main.js"), script).unwrap();
+        view.update_in(cx, |this, window, cx| this.sync_folders(window, cx));
+        assert!(!view.update(cx, |this, _| this.copies.contains_key(&slot)));
+        select(cx, true);
+        view.update(cx, |this, _| {
+            assert!(!this.shown_chrome().find("owner").unwrap().floating[0].hidden);
+            assert!(this.copies.contains_key(&slot));
+            assert_eq!(super::read_state("test").floats["float"].hidden, Some(false));
+        });
+    }
+
+    #[test]
     fn changing_options_keeps_the_mod_copy() {
         in_own_process("layout_option_changes");
     }
@@ -6802,12 +7297,13 @@ export default class Probe extends View {
 }
 "#;
         let source = r#"{"id":"probe","type":"block","content":{"mod":"probe"},"options":{
-            "compact":{"kind":"switch","label":"Compact labels","default":false},
-            "zebra":{"kind":"switch","label":"First written","default":false,"future_field":1},
+            "compact":{"kind":"switch","label":"Compact labels","default":false,"set":{"on":{"probe":{"padding":6}}}},
+            "zebra":{"kind":"switch","label":"First written","default":true,"set":{"on":{"probe":{"radius":3}}},"future_field":1},
             "future":{"kind":"slider","label":"Future control"},
             "apple":{"kind":"switch","label":"Second written","default":false}
         }}"#;
         let (view, cx) = open_window(cx, "probe", probe, serde_json::from_str(source).unwrap());
+        assert_eq!(view.update(cx, |this, _| this.shown_chrome().radius), Some(3.0));
         let read = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             assert!(crate::mods::send_command("probe", "read"));
@@ -6853,6 +7349,10 @@ export default class TestSettings extends Settings {
         }));
         assert_eq!(read(cx), serde_json::json!([false, true]));
         assert!(selection(cx));
+        assert_eq!(view.update(cx, |this, _| serde_json::to_value(this.shown_chrome()).unwrap())["padding"], 6.0);
+        assert!(view.update(cx, |this, _| this.chrome.padding.is_none()));
+        assert_eq!(std::fs::read_to_string(super::layout_path("test")).unwrap(),
+            serde_json::from_str::<Value>(source).unwrap().to_string());
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(saved["layouts"]["test"], serde_json::json!({"compact":true,"unused":"preserved"}));
         assert!((saved["zoom"].as_f64().unwrap() - 1.1).abs() < 1e-5);
@@ -6868,6 +7368,8 @@ export default class TestSettings extends Settings {
         let path = super::layout_path("test");
         let mut written: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(written["background"], "accent");
+        assert!(written.get("padding").is_none());
+        assert_eq!(view.update(cx, |this, _| serde_json::to_value(this.shown_chrome()).unwrap())["padding"], 6.0);
         assert_eq!(written["options"]["zebra"]["future_field"], 1);
         assert_eq!(written["options"]["future"]["kind"], "slider");
         let options = written["options"].as_object_mut().unwrap();
@@ -6879,11 +7381,15 @@ export default class TestSettings extends Settings {
         assert!(!settings_order(cx));
 
         let shipped = super::layout_path("main");
-        std::fs::write(&shipped, source).unwrap();
-        cx.update(|window, cx| view.update(cx, |this, cx| this.switch_layout(Some("main"), window, cx)));
+        let shipped_text = source.replace(r#""default":false,"set""#, r#""default":true,"set""#);
+        std::fs::write(&shipped, &shipped_text).unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.switch_layout(Some("main"), window, cx);
+            assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["padding"], 6.0);
+        }));
         round_trip(cx);
         assert_eq!(view.update(cx, |this, _| serde_json::to_value(&this.chrome).unwrap())["background"], "accent");
-        assert_eq!(std::fs::read_to_string(shipped).unwrap(), source);
+        assert_eq!(std::fs::read_to_string(shipped).unwrap(), shipped_text);
 
         std::fs::write(crate::mods::app_dir().join("layouts/no-options.json"),
             r#"{"id":"probe","type":"block","content":{"mod":"probe"}}"#).unwrap();

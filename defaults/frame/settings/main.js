@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -363,6 +363,7 @@ export default class Settings extends View {
 
   layoutOptionRows(t) {
     const shown = layout();
+    const unavailable = unavailableLayoutOptions();
     const entries = Object.entries(shown?.options ?? {}).filter(([, option]) => option.kind === "switch" || option.kind === "choice");
     if (!entries.length) return null;
 
@@ -390,15 +391,23 @@ export default class Settings extends View {
       .child(this.rows(t, entries.map(([key, option]) => {
         const id = `st-opt-${key}`;
         const value = Object.hasOwn(active, key) ? active[key] : option.default;
-        const choose = (value, cx) => change(key, () => value, cx);
-        const control = option.kind === "switch"
-          ? this.toggle(t, id, value, (_e, cx) => change(key, (saved) => !(typeof saved === "boolean" ? saved : option.default), cx))
-          : this.layoutOptionPicker(t, id, option.choices, value, choose);
-        return this.row(t, option.label, option.description, control);
+        const availability = Object.hasOwn(unavailable, key) ? unavailable[key] : null;
+        const blocked = availability?.blocked ?? {};
+        const missing = [...new Set(Object.values(blocked).flat())].join(", ");
+        const description = [option.description, missing && `Requires mod: ${missing}.`].filter(Boolean).join(" ");
+        const isSwitch = option.kind === "switch";
+        const choose = (value, cx) => change(key, () => isSwitch ? value === "on" : value, cx);
+        if (isSwitch && !availability) {
+          const control = this.toggle(t, id, value, (_e, cx) => change(key, (saved) => !(typeof saved === "boolean" ? saved : option.default), cx));
+          return this.row(t, option.label, description, control);
+        }
+        const choices = isSwitch ? [{ value: "off", label: "Off" }, { value: "on", label: "On" }] : option.choices;
+        const control = this.layoutOptionPicker(t, id, choices, availability ? availability.active : value, choose, blocked);
+        return this.row(t, option.label, description, control);
       })));
   }
 
-  layoutOptionPicker(t, id, choices, selected, choose) {
+  layoutOptionPicker(t, id, choices, selected, choose, blocked) {
     return h_flex()
       .max_w(256)
       .flex_wrap()
@@ -409,8 +418,9 @@ export default class Settings extends View {
       .border_color(t.border)
       .bg(t.background)
       .children(
-        choices.map(({ value, label }, index) =>
-          div()
+        choices.map(({ value, label }, index) => {
+          const enabled = !Object.hasOwn(blocked, value);
+          return div()
             .id(`${id}-${index}`)
             .max_w(240)
             .truncate()
@@ -419,12 +429,13 @@ export default class Settings extends View {
             .py(4)
             .rounded(6)
             .text_size(13)
-            .cursor_pointer()
             .when(selected === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
-            .when(selected !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
-            .on_click((_e, cx) => choose(value, cx))
-            .child(label),
-        ),
+            .when(selected !== value, (el) => el.text_color(enabled ? t.muted : t.dim))
+            .when(enabled, (el) => el.cursor_pointer()
+              .when(selected !== value, (el) => el.hover((s) => s.text_color(t.foreground)))
+              .on_click((_e, cx) => choose(value, cx)))
+            .child(label);
+        }),
       );
   }
 
