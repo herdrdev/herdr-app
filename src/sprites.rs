@@ -3,10 +3,11 @@
 //! cell, so tables get gaps between rows and block art gets seams.
 
 use gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, fill, point, px, size};
+use smallvec::SmallVec;
 
 /// Per direction (up, right, down, left): 0 none, 1 light, 2 heavy, 3 double.
 fn lines(c: char) -> Option<[u8; 4]> {
-    const LIGHT_HEAVY: &str = "\
+    const LIGHT_HEAVY: &[u8] = b"\
         0101 0202 1010 2020 0101 0202 1010 2020 0101 0202 1010 2020 \
         0110 0210 0120 0220 0011 0012 0021 0022 1100 1200 2100 2200 \
         1001 1002 2001 2002 1110 1210 2110 1120 2120 2210 1220 2220 \
@@ -14,11 +15,11 @@ fn lines(c: char) -> Option<[u8; 4]> {
         0121 0122 0221 0222 1101 1102 1201 1202 2101 2102 2201 2202 \
         1111 1112 1211 1212 2111 1121 2121 2112 2211 1122 1221 2212 \
         1222 2122 2221 2222 0101 0202 1010 2020";
-    const DOUBLE: &str = "\
+    const DOUBLE: &[u8] = b"\
         0303 3030 0310 0130 0330 0013 0031 0033 1300 3100 3300 1003 \
         3001 3003 1310 3130 3330 1013 3031 3033 0313 0131 0333 1303 \
         3101 3303 1313 3131 3333 0110 0011 1001 1100";
-    const SINGLES: &str = "0001 1000 0100 0010 0002 2000 0200 0020 0201 1020 0102 2010";
+    const SINGLES: &[u8] = b"0001 1000 0100 0010 0002 2000 0200 0020 0201 1020 0102 2010";
     let code = c as u32;
     let (table, base) = match code {
         0x2500..=0x254F => (LIGHT_HEAVY, 0x2500),
@@ -26,12 +27,9 @@ fn lines(c: char) -> Option<[u8; 4]> {
         0x2574..=0x257F => (SINGLES, 0x2574),
         _ => return None,
     };
-    let word = table.split_whitespace().nth((code - base) as usize)?;
-    let mut out = [0u8; 4];
-    for (o, b) in out.iter_mut().zip(word.bytes()) {
-        *o = b - b'0';
-    }
-    Some(out)
+    let offset = (code - base) as usize * 5;
+    let word = table.get(offset..offset + 4)?;
+    Some([word[0] - b'0', word[1] - b'0', word[2] - b'0', word[3] - b'0'])
 }
 
 /// Rounded corners (╭╮╯╰): which way their two arms leave the center,
@@ -66,11 +64,16 @@ fn dashes(c: char) -> Option<(u8, bool, bool)> {
 }
 
 /// Rectangles in cell fractions (x0, y0, x1, y1) and an alpha, for block elements.
-fn blocks(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
+fn blocks(c: char) -> Option<(SmallVec<[[f32; 4]; 4]>, f32)> {
     let e = 1.0 / 8.0;
     let r = |x0: f32, y0: f32, x1: f32, y1: f32| [x0, y0, x1, y1];
+    let one = |rect: [f32; 4]| {
+        let mut v = SmallVec::new();
+        v.push(rect);
+        v
+    };
     let quads = |ul: bool, ur: bool, ll: bool, lr: bool| {
-        let mut v = Vec::new();
+        let mut v = SmallVec::new();
         if ul { v.push(r(0.0, 0.0, 0.5, 0.5)) }
         if ur { v.push(r(0.5, 0.0, 1.0, 0.5)) }
         if ll { v.push(r(0.0, 0.5, 0.5, 1.0)) }
@@ -78,21 +81,21 @@ fn blocks(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
         v
     };
     Some(match c {
-        '▀' => (vec![r(0.0, 0.0, 1.0, 0.5)], 1.0),
+        '▀' => (one(r(0.0, 0.0, 1.0, 0.5)), 1.0),
         '▁'..='█' => {
             let n = (c as u32 - '▁' as u32 + 1) as f32;
-            (vec![r(0.0, 1.0 - n * e, 1.0, 1.0)], 1.0)
+            (one(r(0.0, 1.0 - n * e, 1.0, 1.0)), 1.0)
         }
         '▉'..='▏' => {
             let n = (8 - (c as u32 - '▉' as u32 + 1)) as f32;
-            (vec![r(0.0, 0.0, n * e, 1.0)], 1.0)
+            (one(r(0.0, 0.0, n * e, 1.0)), 1.0)
         }
-        '▐' => (vec![r(0.5, 0.0, 1.0, 1.0)], 1.0),
-        '░' => (vec![r(0.0, 0.0, 1.0, 1.0)], 0.25),
-        '▒' => (vec![r(0.0, 0.0, 1.0, 1.0)], 0.5),
-        '▓' => (vec![r(0.0, 0.0, 1.0, 1.0)], 0.75),
-        '▔' => (vec![r(0.0, 0.0, 1.0, e)], 1.0),
-        '▕' => (vec![r(1.0 - e, 0.0, 1.0, 1.0)], 1.0),
+        '▐' => (one(r(0.5, 0.0, 1.0, 1.0)), 1.0),
+        '░' => (one(r(0.0, 0.0, 1.0, 1.0)), 0.25),
+        '▒' => (one(r(0.0, 0.0, 1.0, 1.0)), 0.5),
+        '▓' => (one(r(0.0, 0.0, 1.0, 1.0)), 0.75),
+        '▔' => (one(r(0.0, 0.0, 1.0, e)), 1.0),
+        '▕' => (one(r(1.0 - e, 0.0, 1.0, 1.0)), 1.0),
         '▖' => (quads(false, false, true, false), 1.0),
         '▗' => (quads(false, false, false, true), 1.0),
         '▘' => (quads(true, false, false, false), 1.0),
@@ -109,7 +112,7 @@ fn blocks(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
 
 /// Ghostty's dot sizing, with vertical spacing even across adjacent cells.
 /// Bit order is 1,2,3,7 down the left, 4,5,6,8 down the right.
-fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
+fn braille(c: char, width: i32, height: i32) -> Option<SmallVec<[[i32; 4]; 8]>> {
     if !('\u{2800}'..='\u{28FF}').contains(&c) {
         return None;
     }
@@ -147,7 +150,7 @@ fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
     if xr >= 2 && yr >= 4 {
         dot += 1;
     }
-    let mut rects = Vec::new();
+    let mut rects = SmallVec::new();
     for (bit, col, row) in [(0, 0, 0), (1, 0, 1), (2, 0, 2), (3, 1, 0), (4, 1, 1), (5, 1, 2), (6, 0, 3), (7, 1, 3)] {
         if (c as u32) & (1 << bit) != 0 {
             let x = xm + col * (dot + xs);
@@ -167,6 +170,47 @@ pub fn is_sprite(text: &str) -> bool {
     match (chars.next(), chars.next()) {
         (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || c == RECORD,
         _ => false,
+    }
+}
+
+/// Straight horizontal box-drawing lines that can merge across adjacent cells.
+pub fn horizontal_run_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c @ ('─' | '━' | '═')), None) => Some(c),
+        _ => None,
+    }
+}
+
+/// Paints a merged horizontal run of `─`, `━`, or `═` as 1 (or 2 for `═`) quads.
+pub fn paint_horizontal_run(c: char, run_bounds: Bounds<Pixels>, cell_width: Pixels, color: Hsla, window: &mut Window) {
+    let scale = window.scale_factor();
+    let snap = |v: f32| (v * scale).round() / scale;
+    let (x, y, w, h) = (
+        f32::from(run_bounds.origin.x),
+        f32::from(run_bounds.origin.y),
+        f32::from(run_bounds.size.width),
+        f32::from(run_bounds.size.height),
+    );
+    let light = (f32::from(cell_width) / 8.0).round().max(1.0 / scale);
+    let cy = snap(y + h / 2.0);
+    let mut rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let (x0, y0, x1, y1) = (snap(x0), snap(y0), snap(x1), snap(y1));
+        if x1 > x0 && y1 > y0 {
+            window.paint_quad(fill(Bounds::new(point(px(x0), px(y0)), size(px(x1 - x0), px(y1 - y0))), color));
+        }
+    };
+    match c {
+        '─' => rect(x, cy - light / 2.0, x + w, cy + light / 2.0),
+        '━' => {
+            let t = light * 2.0;
+            rect(x, cy - t / 2.0, x + w, cy + t / 2.0);
+        }
+        '═' => {
+            rect(x, cy - light - light / 2.0, x + w, cy - light + light / 2.0);
+            rect(x, cy + light - light / 2.0, x + w, cy + light + light / 2.0);
+        }
+        _ => {}
     }
 }
 
@@ -252,6 +296,38 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
         return;
     }
     let Some(dirs) = lines(c) else { return };
+    // Straight horizontal or vertical lines span the whole cell in one quad (two for double).
+    match dirs {
+        [0, 1, 0, 1] => {
+            rect(x, cy - light / 2.0, x + w, cy + light / 2.0, color);
+            return;
+        }
+        [0, 2, 0, 2] => {
+            let t = light * 2.0;
+            rect(x, cy - t / 2.0, x + w, cy + t / 2.0, color);
+            return;
+        }
+        [0, 3, 0, 3] => {
+            rect(x, cy - light - light / 2.0, x + w, cy - light + light / 2.0, color);
+            rect(x, cy + light - light / 2.0, x + w, cy + light + light / 2.0, color);
+            return;
+        }
+        [1, 0, 1, 0] => {
+            rect(cx - light / 2.0, y, cx + light / 2.0, y + h, color);
+            return;
+        }
+        [2, 0, 2, 0] => {
+            let t = light * 2.0;
+            rect(cx - t / 2.0, y, cx + t / 2.0, y + h, color);
+            return;
+        }
+        [3, 0, 3, 0] => {
+            rect(cx - light - light / 2.0, y, cx - light + light / 2.0, y + h, color);
+            rect(cx + light - light / 2.0, y, cx + light + light / 2.0, y + h, color);
+            return;
+        }
+        _ => {}
+    }
     let thick = |k: u8| if k == 2 { light * 2.0 } else { light };
     // Where a line along an arm starts, measured from the center toward the
     // arm: `before` and `after` are the crossing arms on this line's side and
@@ -273,13 +349,13 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
         }
         // The crossing arms on each side of this arm (up/down for a horizontal arm).
         let (side_a, side_b) = if horizontal { (dirs[0], dirs[2]) } else { (dirs[3], dirs[1]) };
-        let lines: Vec<(f32, f32, u8, u8)> = if k == 3 {
-            vec![(-light, light, side_a, side_b), (light, light, side_b, side_a)]
+        let (arm_lines, count) = if k == 3 {
+            ([(-light, light, side_a, side_b), (light, light, side_b, side_a)], 2)
         } else {
             let (a, b) = if side_a >= side_b { (side_a, side_b) } else { (side_b, side_a) };
-            vec![(0.0, thick(k), a, b)]
+            ([(0.0, thick(k), a, b), (0.0, 0.0, 0, 0)], 1)
         };
-        for (off, t, before, after) in lines {
+        for &(off, t, before, after) in &arm_lines[..count] {
             let near = start(before, after, k == 3);
             let (c, edge) = if horizontal { (cx, if sign > 0.0 { x + w } else { x }) } else { (cy, if sign > 0.0 { y + h } else { y }) };
             let from = c + sign * near;
@@ -353,7 +429,7 @@ mod tests {
             let expected: Vec<_> = positions.iter().enumerate()
                 .filter(|(bit, _)| pattern & (1 << bit) != 0)
                 .map(|(_, &(x, y))| [x, y, x + 2, y + 2]).collect();
-            assert_eq!(braille(c, 8, 22).unwrap(), expected);
+            assert_eq!(braille(c, 8, 22).unwrap().as_slice(), expected.as_slice());
         }
         for w in 0..80 {
             for h in 0..160 {
