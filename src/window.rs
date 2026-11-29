@@ -2166,7 +2166,11 @@ impl AppWindow {
                     (d, v, replace, conflict)
                 }
                 Outcome::Written(d, v) => (d, v, false, false),
-                Outcome::Conflict(d, v) => (d, v, true, true),
+                Outcome::Conflict(d, v) => {
+                    let projection = crate::mirror::Document::capture(&self.model, (!machine.is_empty()).then_some(machine.as_str()));
+                    let conflict = projection != d;
+                    (d, v, true, conflict)
+                }
                 error @ (Outcome::Unavailable(_) | Outcome::Undecodable(_) | Outcome::Blocked(_)) => {
                     let blocked = !matches!(&error, Outcome::Unavailable(_));
                     let error = match error {
@@ -2482,45 +2486,15 @@ impl AppWindow {
     /// shown. A space or tab the app doesn't know is made under the label's
     /// id, unnamed (called Herdr's way).
     fn adopt(&mut self, addr: &str, space: &str, ctx: Option<&str>) {
-        let machine = addr.split_once('/').map(|(m, _)| m.to_owned());
-        let pane = self.model.fresh_id_on("p", machine.as_deref());
-        let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
-        // Found by its labels: no names, so they're called Herdr's way.
-        let new_ctx = Tab::new(&ctx_id, "", &pane, addr);
-        if self.model.space(space).is_none() {
+        adopt_layout(&mut self.model, addr, space, ctx, || {
             // Its live folder may not be read yet: the core's record has it.
             let rec = self.live.get(addr);
-            let folder = self
-                .cwds
+            self.cwds
                 .get(addr)
                 .cloned()
                 .or_else(|| rec.and_then(|r| r.get("foreground").and_then(|f| f.get("cwd")).or_else(|| r.get("cwd"))).and_then(Value::as_str).map(str::to_owned))
-                .unwrap_or_else(|| mods::home().to_string_lossy().into_owned());
-            let active = self.model.active.clone();
-            self.model.add_space(space, "", &folder, new_ctx);
-            self.model.space_mut(space).unwrap().machine = machine;
-            self.model.active = active.or(Some(space.to_owned()));
-            return;
-        }
-        let target = self.model.tab(&ctx_id).and_then(|c| c.root.panes().last().map(|p| p.id.clone()));
-        if let Some(target) = target {
-            let tab = self.model.tab_of(&target).unwrap();
-            let focused = tab.focused.clone();
-            let before = tab.before.clone();
-            let zoomed = tab.zoomed.clone();
-            let id = tab.id.clone();
-            self.model.split(&target, Axis::Row, &pane, addr);
-            let tab = self.model.tab_mut(&id).unwrap();
-            tab.focused = focused;
-            tab.before = before;
-            tab.zoomed = zoomed;
-            return;
-        }
-        let keep = self.model.space(space).and_then(|p| p.active.clone());
-        self.model.add_tab(space, new_ctx);
-        if let Some(p) = self.model.space_mut(space) {
-            p.active = keep;
-        }
+                .unwrap_or_else(|| mods::home().to_string_lossy().into_owned())
+        });
     }
 
     /// Reads each terminal's live folder, and its repo and branch for mods.
@@ -5606,6 +5580,42 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
 
+// Automatic adoption must produce the same document on every screen.
+fn adoption_id(model: &Model, prefix: &str, address: &str) -> String {
+    let machine = address.split_once('/').map(|(m, _)| m);
+    let terminal = crate::mirror::local(address, machine);
+    let base = crate::mirror::qualify(&format!("adopt:{prefix}:{terminal}"), machine);
+    let occupied = |id: &str| {
+        model.space(id).is_some() || model.tab(id).is_some()
+            || model.tabs().any(|tab| tab.root.find(id).is_some())
+    };
+    let mut id = base.clone();
+    let mut suffix = 1;
+    while occupied(&id) {
+        id = format!("{base}:{suffix}");
+        suffix += 1;
+    }
+    id
+}
+
+fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, folder: impl FnOnce() -> String) {
+    if model.pane_of(addr).is_some() { return; }
+
+    let pane = adoption_id(model, "p", addr);
+    let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| adoption_id(model, "tb", addr));
+    if model.space(space).is_none() {
+        let active = model.active.clone();
+        model.add_space(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
+        model.space_mut(space).unwrap().machine = addr.split_once('/').map(|(m, _)| m.to_owned());
+        model.active = active.or_else(|| Some(space.to_owned()));
+    } else if let Some(target) = model.tab(&ctx_id).and_then(|tab| tab.root.panes().last().map(|pane| pane.id.clone())) {
+        let container = adoption_id(model, "s", addr);
+        model.tab_mut(&ctx_id).unwrap().root.split(&target, Axis::Row, model::pane(&pane, addr), container);
+    } else {
+        model.add_tab_unselected(space, Tab::new(&ctx_id, "", &pane, addr));
+    }
+}
+
 /// Whether the core's record still puts a terminal in this space and tab and
 /// it still runs. A listing taken just before it ended still shows it running,
 /// and labels outlive the program: putting it back would show a dead pane.
@@ -8497,6 +8507,96 @@ export default class Probe extends View { render() { return div().child("probe")
         let terminals = super::default_layout("terminals");
         assert!(terminals.find("tabs").is_some());
         assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
+    }
+
+    #[test]
+    fn automatic_adoption_matches_across_screens_and_machine_names() {
+        use crate::{mirror::Document, model::Model};
+        for tab in [None, Some("tab")] {
+            let mut local = Model::default();
+            let mut remote = Model::default();
+            super::adopt_layout(&mut local, "t1", "space", tab, || "/work".into());
+            super::adopt_layout(&mut remote, "server/t1", "server/space", tab.map(|_| "server/tab"), || "/work".into());
+            super::adopt_layout(&mut local, "t2", "space", tab, || "/work".into());
+            super::adopt_layout(&mut remote, "server/t2", "server/space", tab.map(|_| "server/tab"), || "/work".into());
+            let expected = Document::capture(&local, None);
+            assert_eq!(expected, Document::capture(&remote, Some("server")));
+            super::adopt_layout(&mut local, "t2", "space", tab, || "/work".into());
+            assert_eq!(expected, Document::capture(&local, None));
+        }
+    }
+
+    #[test]
+    fn adoption_preserves_private_tab_choices_and_shared_container_ids() {
+        use crate::{layout::{Axis, Node}, mirror::Document, model::{self, Model, Tab}};
+        let mut models = [Model::default(), Model::default()];
+        for model in &mut models {
+            let mut tab = Tab::new("tab", "", "p1", "t1");
+            tab.root = Node::container("tab", Axis::Column, vec![model::pane("p1", "t1")]);
+            model.add_space("space", "", "/work", tab);
+        }
+        models[0].tab_mut("tab").unwrap().zoomed = Some("p1".into());
+        models[0].tab_mut("tab").unwrap().before = vec!["previous".into()];
+        for model in &mut models {
+            super::adopt_layout(model, "t2", "space", Some("tab"), || "/work".into());
+        }
+        assert_eq!(Document::capture(&models[0], None), Document::capture(&models[1], None));
+        let tab = models[0].tab("tab").unwrap();
+        assert_eq!(tab.focused.as_deref(), Some("p1"));
+        assert_eq!(tab.zoomed.as_deref(), Some("p1"));
+        assert_eq!(tab.before, ["previous"]);
+    }
+
+    #[test]
+    fn readoption_does_not_reuse_a_surviving_container_id() {
+        use crate::{layout::{Axis, Node}, model::{self, Model, Tab}};
+        let mut model = Model::default();
+        let mut tab = Tab::new("tab", "", "p1", "t1");
+        tab.root = Node::container("tab", Axis::Column, vec![model::pane("p1", "t1")]);
+        model.add_space("space", "", "/work", tab);
+        super::adopt_layout(&mut model, "t2", "space", Some("tab"), || "/work".into());
+        let container = super::adoption_id(&Model::default(), "s", "t2");
+        assert!(model.tab("tab").unwrap().root.find(&container).is_some());
+        super::adopt_layout(&mut model, "t3", "space", Some("tab"), || "/work".into());
+        let pane = model.pane_of("t2").unwrap();
+        model.remove_pane(&pane);
+        assert!(model.tab("tab").unwrap().root.find(&container).is_some());
+        let mut tab = Tab::new("other", "", "p4", "t4");
+        tab.root = Node::container("other", Axis::Column, vec![model::pane("p4", "t4")]);
+        model.add_tab("space", tab);
+        super::adopt_layout(&mut model, "t2", "space", Some("other"), || "/work".into());
+        assert!(model.tab("tab").unwrap().root.find(&container).is_some());
+        assert!(model.tab("other").unwrap().root.find(&format!("{container}:1")).is_some());
+        let expected = crate::mirror::Document::capture(&model, None);
+        super::adopt_layout(&mut model, "t2", "space", Some("other"), || "/work".into());
+        assert_eq!(expected, crate::mirror::Document::capture(&model, None));
+    }
+
+    #[test]
+    fn automatic_tabs_append_regardless_of_the_selected_tab() {
+        use crate::{mirror::Document, model::{Model, Tab}};
+        for label in [None, Some("unknown-tab")] {
+            let mut first = Model::default();
+            first.add_space("space", "", "/work", Tab::new("one", "", "p1", "t1"));
+            first.add_tab_unselected("space", Tab::new("two", "", "p2", "t2"));
+            first.add_tab_unselected("space", Tab::new("three", "", "p3", "t3"));
+
+            let mut last = Model::default();
+            Document::capture(&first, None).replace(&mut last, None);
+            assert!(last.select_tab("three"));
+
+            for model in [&mut first, &mut last] {
+                super::adopt_layout(model, "t4", "space", label, || "/work".into());
+                let space = model.space("space").unwrap();
+                let tabs = space.tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
+                assert_eq!(tabs, ["one", "two", "three", label.unwrap_or("adopt:tb:t4")]);
+                assert_eq!(space.tabs[3].root.terminals()[0].terminal(), Some("t4"));
+            }
+
+            assert_eq!(first.space("space").unwrap().active.as_deref(), Some("one"));
+            assert_eq!(last.space("space").unwrap().active.as_deref(), Some("three"));
+            assert_eq!(Document::capture(&first, None), Document::capture(&last, None));
+        }
     }
 
     #[test]
