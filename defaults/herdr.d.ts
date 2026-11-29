@@ -306,7 +306,9 @@ export function focused(): ({ space: string; tab: string; pane: string | null; t
  *  Unknown names warn and fall back to "menu". This replaces the menu, not its items.
  *  Opens a pointer popup with mod.json overlay width/height (default 220×260).
  *  Root `link_handlers?: string[]` selects terminal link mods in order.
- *  Root `options` declares options for Settings > Look in file order. */
+ *  Root `options` declares options for Settings > Look in file order.
+ *  A tab block's `content.pane.corners` takes `{ radii: [number, number, number, number], outside: string }`.
+ *  The outside color must match the tab block's opaque solid background. */
 export function layout(): unknown;
 
 /** The active layout's declared defaults with valid choices from settings.json

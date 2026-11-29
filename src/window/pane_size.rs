@@ -19,6 +19,10 @@ pub(super) struct TabFrame<'a> {
 }
 
 impl<'a> TabFrame<'a> {
+    pub(super) fn for_tab(style: &'a PaneFrame, tab: &Tab) -> Option<Self> {
+        Self::new(style, tab.root.panes().len(), tab.shown())
+    }
+
     pub(super) fn new(style: &'a PaneFrame, panes: usize, shown: &Node) -> Option<Self> {
         let split = panes > 1;
         (style.lone || split).then_some(Self {

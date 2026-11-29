@@ -4651,8 +4651,7 @@ impl AppWindow {
     /// The shown tab block's pane frame, if its panes are framed now: when
     /// the tab is split, or always with `lone`.
     fn pane_frame(&self) -> Option<pane_size::TabFrame<'_>> {
-        let ctx = self.model.active_tab()?;
-        pane_size::TabFrame::new(self.pane_style()?, ctx.root.panes().len(), ctx.shown())
+        pane_size::TabFrame::for_tab(self.pane_style()?, self.model.active_tab()?)
     }
 
     fn sync_terminal_padding(&self, cx: &mut Context<Self>) {
@@ -4691,7 +4690,9 @@ impl AppWindow {
 
     /// A pane in its frame: the look, and the header mod above or below it
     /// (on hover: drawn over the terminal, so it never resizes).
-    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, cover: Option<&Rc<corners::Cover>>, cx: &mut Context<Self>) -> AnyElement {
+    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, scope: corners::Scope<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let own_cover = scope.pane_cover();
+        let cover = own_cover.as_ref().or_else(|| scope.active());
         let line = frame.border(on);
         let f = frame.style;
         let group = SharedString::from(format!("pane-{}", n.id));
@@ -4708,6 +4709,10 @@ impl AppWindow {
         if let Some(cover) = cover {
             el = cover.with_frame(el, f, line);
         }
+        let finish = |el: Div| match own_cover {
+            Some(cover) => cover.wrap(el),
+            None => el.into_any_element(),
+        };
         el = shadow(el, f.shadow.as_deref());
         let mut body = div().flex_1().min_h_0().flex().relative().child(inner);
         let veil = self.veil(f.veil, &n.id);
@@ -4717,7 +4722,7 @@ impl AppWindow {
         if let Some(v) = veil {
             body = body.child(veil_layer(v));
         }
-        let Some(h) = &f.header else { return el.child(body).into_any_element() };
+        let Some(h) = &f.header else { return finish(el.child(body)) };
         let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
         if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
             && let Some(term) = self.pane_term(&n.id)
@@ -4757,9 +4762,9 @@ impl AppWindow {
         if h.hover() {
             let head = head.absolute().left_0().right_0().opacity(0.).group_hover(group, |s| s.opacity(1.));
             let head = if h.bottom() { head.bottom_0() } else { head.top_0() };
-            return el.child(body).child(head).into_any_element();
+            return finish(el.child(body).child(head));
         }
-        if h.bottom() { el.child(body).child(head) } else { el.child(head).child(body) }.into_any_element()
+        finish(if h.bottom() { el.child(body).child(head) } else { el.child(head).child(body) })
     }
 
     /// How much a frame's `veil` fades this pane: the shown tab's panes but
@@ -4790,9 +4795,16 @@ impl AppWindow {
         let el = match &n.kind {
             Kind::Block { content } => {
                 let inner = self.render_block(n, content, focused, scope, rendered_dividers, cx);
-                match frame.filter(|_| n.is_pane()) {
-                    Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope.active(), cx)),
-                    None => el.child(inner),
+                if n.is_pane() {
+                    match frame {
+                        Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope, cx)),
+                        None => el.child(match scope.pane_cover() {
+                            Some(cover) => cover.wrap(inner),
+                            None => inner,
+                        }),
+                    }
+                } else {
+                    el.child(inner)
                 }
             }
             Kind::Row { children } | Kind::Column { children } => {
@@ -4887,9 +4899,17 @@ impl AppWindow {
                     .child("no agents yet. start claude, codex or pi in a terminal")
                     .into_any_element(),
             },
-            Content::Context { .. } => {
+            Content::Context { pane, .. } => {
                 let body = match self.model.active_tab() {
-                    Some(c) => self.render_node(c.shown(), focused, self.pane_frame(), scope, rendered_dividers, cx),
+                    Some(tab) => {
+                        let style = self.pane_style();
+                        let frame = style.and_then(|style| pane_size::TabFrame::for_tab(style, tab));
+                        let tab_scope = match (pane.as_ref(), style) {
+                            (Some(pane), Some(style)) if std::ptr::eq(pane, style) => scope.for_tab(n, &tab.root, style),
+                            _ => scope,
+                        };
+                        self.render_node(tab.shown(), focused, frame, tab_scope, rendered_dividers, cx)
+                    }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
                         let key = crate::keys::listing().into_iter().find(|(_, _, a)| a == "space.new").map(|(_, k, _)| format!(" ({k})"));
@@ -8388,6 +8408,134 @@ export default class Probe extends View {
         layout["children"][0]["content"]["pane"]["focus"]["color"] = json!("#00ff00");
         view.update_in(cx, |this, window, cx| this.run("layout.set", json!({"layout": layout}), window, cx));
         assert!(cover_painted(cx), "an opaque focus line allows the cover");
+    }
+
+    #[test]
+    fn pane_corners_follow_the_tab_style() {
+        in_own_process("pane_corners_across_tab_states");
+    }
+
+    #[gpui::test]
+    fn pane_corners_across_tab_states(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_corners_across_tab_states") {
+            return;
+        }
+
+        let desk = "#101010";
+        let outside = "#d8295f";
+        let border = "#3a7bd5";
+        let block = json!({
+            "id": "tabs",
+            "type": "block",
+            "titlebar": "none",
+            "background": desk,
+            "content": {
+                "tab": "active",
+                "pane": {
+                    "lone": false,
+                    "focus_lone": false,
+                    "border": { "width": 2, "color": border },
+                    "corners": { "radii": [11, 11, 11, 11], "outside": desk }
+                }
+            }
+        });
+        let (view, cx) = open_window(cx, "unused", "", block.clone());
+        let painted = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.painted_quads()
+            })
+        };
+        let covers = |cx: &mut gpui::VisualTestContext, color| {
+            let mut masks = painted(cx).iter()
+                .filter(|quad| quad.border_color == super::c(color))
+                .map(|quad| quad.content_mask.bounds)
+                .collect::<Vec<_>>();
+            masks.sort_by(|a, b| {
+                a.origin.y.0.total_cmp(&b.origin.y.0)
+                    .then_with(|| a.origin.x.0.total_cmp(&b.origin.x.0))
+            });
+            masks
+        };
+        let corners_with_border_arcs = |cx: &mut gpui::VisualTestContext| {
+            let quads = painted(cx);
+            quads.iter().filter(|cover| {
+                cover.border_color == super::c(desk) && quads.iter().any(|line| {
+                    line.border_color == super::c(border)
+                        && line.corner_radii != Default::default()
+                        && cover.content_mask.bounds.intersect(&line.content_mask.bounds) == line.content_mask.bounds
+                })
+            }).count()
+        };
+        assert!(covers(cx, desk).is_empty(), "no tab");
+
+        view.update_in(cx, |this, window, cx| {
+            let one = super::Tab::new("one", "", "a", "term-a");
+            let mut split = super::Tab::new("split", "", "b", "term-b");
+            split.root.split("b", super::Axis::Row, crate::model::pane("c", "term-c"), "row".into());
+            let mut empty = super::Tab::new("empty", "", "unused", "unused");
+            empty.root = super::Node::new("empty-row", super::Kind::Row { children: vec![] });
+            empty.focused = None;
+            this.model.add_space("space", "test", "/", one);
+            this.model.add_tab_unselected("space", split);
+            this.model.add_tab_unselected("space", empty);
+            this.sync(window, cx);
+        });
+        let single = covers(cx, desk);
+        assert!(!single.is_empty(), "the lone pane rounds without its frame");
+        assert!(covers(cx, border).is_empty(), "the unframed pane has no border");
+
+        let mut framed = block.clone();
+        framed["content"]["pane"]["lone"] = json!(true);
+        for (layout, expected) in [(framed, 4), (block.clone(), 0)] {
+            view.update_in(cx, |this, window, cx| {
+                this.run("layout.set", json!({ "layout": layout }), window, cx);
+            });
+            assert_eq!(corners_with_border_arcs(cx), expected, "border arcs on the lone pane");
+        }
+
+        let select = |cx: &mut gpui::VisualTestContext, id| {
+            view.update_in(cx, |this, window, cx| {
+                assert!(this.model.select_tab(id));
+                this.sync(window, cx);
+            });
+        };
+        select(cx, "split");
+        assert_eq!(covers(cx, desk).len(), single.len() * 2, "both split panes round");
+        assert_eq!(corners_with_border_arcs(cx), 8, "both pane borders follow all four corners");
+        view.update_in(cx, |this, window, cx| {
+            this.model.tab_mut("split").unwrap().zoomed = Some("b".into());
+            this.sync(window, cx);
+        });
+        assert_eq!(covers(cx, desk), single, "the zoomed pane occupies the same corners");
+        assert_eq!(corners_with_border_arcs(cx), 4, "the zoomed pane keeps its border arcs");
+        select(cx, "one");
+        assert_eq!(covers(cx, desk), single, "returning to the lone pane keeps its shape");
+        select(cx, "empty");
+        assert!(covers(cx, desk).is_empty(), "an empty tab has no pane cut");
+
+        view.update_in(cx, |this, window, cx| {
+            let tab = this.model.tab_mut("split").unwrap();
+            tab.root.find_mut("c").unwrap().background = Some(super::Paint::Color("#222222".into()));
+            this.sync(window, cx);
+        });
+        select(cx, "split");
+        assert!(covers(cx, desk).is_empty(), "zoom cannot hide a conflicting backdrop");
+
+        select(cx, "one");
+        let layout = json!({
+            "id": "outer",
+            "type": "row",
+            "titlebar": "none",
+            "corners": { "radii": [11, 11, 11, 11], "outside": outside },
+            "children": [block]
+        });
+        view.update_in(cx, |this, window, cx| {
+            this.run("layout.set", json!({ "layout": layout }), window, cx);
+        });
+        assert!(!covers(cx, outside).is_empty(), "the container cover is painted");
+        assert!(covers(cx, desk).is_empty(), "the pane does not add a second cover");
     }
 
     #[test]

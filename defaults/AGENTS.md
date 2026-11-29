@@ -475,6 +475,27 @@ The tab block says how each pane of the shown tab is wrapped:
 
 - The look applies to every pane; `focus` replaces the border while the
   pane has the keyboard; `gap` is the space between panes.
+- For rounded panes with a gap, give the tab block a solid `"background": "chrome"`
+  and its pane style `"gap": 6, "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }`.
+  Use the actual tab block background for `outside`, since that is what shows
+  in the gap and behind the cut. The four radii and their limits are the same
+  as for containers. The border, focus line, terminal padding, opted-in
+  header and veil follow the curve when drawn. With `lone: false`, the only
+  pane still rounds its content so splitting, zooming or switching tabs
+  keeps the same shape. Its frame, header and program-background padding
+  keep their usual rules. An empty tab has no pane to round.
+  Keep header and pane mod backgrounds square where they reach the curve.
+  The cut can trim the end of the scrollbar. Hit testing stays rectangular.
+  Pane-drop previews stay square and grips can draw across the curve in
+  narrow panes.
+  Pane corners are ignored if the tab block's background isn't a matching
+  opaque solid color, a node in the tab tree can change the backdrop or has
+  its own corners, radius, visible border, focus border or shadow, or the
+  pane frame has `radius` or a shadow. A translucent border or focus line
+  needs an opaque solid frame background. Blur,
+  a translucent window background and a rounded ancestor also disable the cut.
+  A container cover in effect takes precedence throughout its subtree,
+  including if an overlapping outline prevents the container's cut at paint time.
 - `veil`: 0 to 1 (`"veil": 0.4`). Panes other than the tab's selected one
   fade by that much: the terminal's background colour (the theme's
   `background`, ignoring its alpha) is drawn over them at that opacity, so
@@ -492,8 +513,9 @@ The tab block says how each pane of the shown tab is wrapped:
   only on transitions between the end, history, and the alternate screen;
   scrolling and output within one of those states do not refresh them just
   because the numbers changed. Set `"program_background": true` on a header to
-  paint the program's resolved solid background under the mod in a square
-  tab pane on the alternate screen. The mod can choose contrasting text with
+  paint the program's resolved solid background under the mod on the
+  alternate screen. This works on square tab panes and panes using
+  `pane.corners` with a square underlying frame. The mod can choose contrasting text with
   `panes().find(p => p.pane === props().pane)?.program_background`, a live
   `#rrggbb` color including the pane's veil. It is null when the header did
   not opt in or the pane uses its usual fill. The header uses a program-set

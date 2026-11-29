@@ -308,6 +308,9 @@ pub struct PaneFrame {
     pub veil: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
+    /// Rounded edges over the square frame, against the tab block's background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<Corners>,
     /// Space between panes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap: Option<f32>,
@@ -360,7 +363,7 @@ pub struct ClonedFrom {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ContainerCorners {
+pub struct Corners {
     #[serde(deserialize_with = "corner_radii")]
     pub radii: [f32; 4],
     pub outside: String,
@@ -529,7 +532,7 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub corners: Option<ContainerCorners>,
+    pub corners: Option<Corners>,
     /// `sm`, `md` or `lg`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<String>,
@@ -1127,6 +1130,23 @@ mod tests {
         assert_eq!(f.veil, Some(0.4));
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
+    }
+
+    #[test]
+    fn layout_pane_corners_round_trip() {
+        let source = serde_json::json!({
+            "type": "block", "background": "chrome",
+            "content": {"tab": "active", "pane": {
+                "gap": 6.0, "corners": {"radii": [11., 8., 0., 4.25], "outside": "chrome"}
+            }}
+        });
+        let layout: Node = serde_json::from_value(source.clone()).unwrap();
+        let serialized = serde_json::to_value(&layout).unwrap();
+        assert_eq!(serialized["content"]["pane"], source["content"]["pane"]);
+        let mut invalid = source;
+        invalid["content"]["pane"]["corners"]["radii"][1] = serde_json::json!(-1);
+        assert!(serde_json::from_value::<Node>(invalid).is_err());
+        assert!(serde_json::to_value(PaneFrame::default()).unwrap().get("corners").is_none());
     }
 
     #[test]

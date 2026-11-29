@@ -6,24 +6,58 @@ const MAX_RADIUS: f32 = 13.;
 #[derive(Clone, Copy)]
 pub(super) enum Scope<'a> {
     Disabled,
-    Available,
+    Available(Option<Cut>),
     Active(&'a Rc<Cover>),
 }
 
 impl<'a> Scope<'a> {
     pub(super) fn root(blur: bool, background: Hsla) -> Self {
         if !blur && background.a == 1. {
-            Self::Available
+            Self::Available(None)
         } else {
             Self::Disabled
         }
     }
 
     pub(super) fn below(self, node: &Node) -> Self {
-        if matches!(self, Self::Available) && node.radius.is_some_and(|radius| radius != 0.) {
+        if matches!(self, Self::Available(_)) && node.radius.is_some_and(|radius| radius != 0.) {
             Self::Disabled
         } else {
             self
+        }
+    }
+
+    pub(super) fn for_tab(self, node: &Node, tab: &Node, style: &PaneFrame) -> Self {
+        let Self::Available(None) = self else {
+            return self;
+        };
+        let Some(cut) = style.corners.as_ref().and_then(Cut::new) else {
+            return self;
+        };
+        if solid_color(node.background.as_ref()) != Some(cut.outside)
+            || !matching_focus_background(node, cut.outside)
+            || style.radius.unwrap_or(0.) != 0.
+            || has_shadow(style.shadow.as_deref())
+            || frame_outline(style, opaque_frame_background(style.background.as_ref())) == Outline::Conflict
+        {
+            return self;
+        }
+        // Check the full tree so zoom cannot hide a conflicting backdrop.
+        if tab.walk().into_iter().any(|node| {
+            node.corners.is_some()
+                || conflicting_look(node)
+                || node.background.as_ref().is_some_and(|bg| solid_color(Some(bg)) != Some(cut.outside))
+                || !matching_focus_background(node, cut.outside)
+        }) {
+            return self;
+        }
+        Self::Available(Some(cut))
+    }
+
+    pub(super) fn pane_cover(self) -> Option<Rc<Cover>> {
+        match self {
+            Self::Available(Some(cut)) => Some(Cover::from_cut(cut)),
+            _ => None,
         }
     }
 
@@ -35,9 +69,24 @@ impl<'a> Scope<'a> {
     }
 }
 
-pub(super) struct Cover {
+#[derive(Clone, Copy)]
+pub(super) struct Cut {
     radii: [f32; 4],
     outside: Hsla,
+}
+
+impl Cut {
+    fn new(corners: &crate::layout::Corners) -> Option<Self> {
+        let outside = settings::try_color(&corners.outside)?;
+        (outside.a == 1. && corners.radii.iter().any(|radius| *radius != 0.)).then_some(Self {
+            radii: corners.radii,
+            outside,
+        })
+    }
+}
+
+pub(super) struct Cover {
+    cut: Cut,
     paint: RefCell<Contents>,
 }
 
@@ -57,7 +106,7 @@ struct Frame {
 
 pub(super) fn conflicting_look(node: &Node) -> bool {
     node.radius.is_some_and(|radius| radius != 0.)
-        || matches!(node.shadow.as_deref(), Some("sm" | "md" | "lg"))
+        || has_shadow(node.shadow.as_deref())
         || node
             .focus
             .as_ref()
@@ -70,22 +119,30 @@ pub(super) fn conflicting_look(node: &Node) -> bool {
             .any(|line| visible_color(line).is_some())
 }
 
+fn has_shadow(shadow: Option<&str>) -> bool {
+    matches!(shadow, Some("sm" | "md" | "lg"))
+}
+
+fn matching_focus_background(node: &Node, outside: Hsla) -> bool {
+    node.focus
+        .as_ref()
+        .and_then(|focus| focus.background.as_ref())
+        .is_none_or(|color| settings::try_color(color) == Some(outside))
+}
+
 impl Cover {
     pub(super) fn new(node: &Node, scope: Scope<'_>) -> Option<Rc<Self>> {
         let corners = node.corners.as_ref()?;
-        if !matches!(scope, Scope::Available)
-            || conflicting_look(node)
-            || corners.radii.iter().all(|r| *r == 0.)
-        {
+        if !matches!(scope, Scope::Available(_)) || conflicting_look(node) {
             return None;
         }
-        let outside = settings::try_color(&corners.outside)?;
-        (outside.a == 1.).then(|| {
-            Rc::new(Self {
-                radii: corners.radii,
-                outside,
-                paint: RefCell::default(),
-            })
+        Cut::new(corners).map(Self::from_cut)
+    }
+
+    fn from_cut(cut: Cut) -> Rc<Self> {
+        Rc::new(Self {
+            cut,
+            paint: RefCell::default(),
         })
     }
 
@@ -127,7 +184,7 @@ impl Cover {
         })
     }
 
-    pub(super) fn wrap(self: Rc<Self>, el: Div) -> AnyElement {
+    pub(super) fn wrap(self: Rc<Self>, el: impl IntoElement) -> AnyElement {
         div()
             .relative()
             .size_full()
@@ -148,6 +205,7 @@ impl Cover {
         let bounds = snap_bounds(bounds, scale);
         let max_radius = bounds.size.width.0.min(bounds.size.height.0) * 0.5;
         let radii = self
+            .cut
             .radii
             .map(|r| (f32::from(settings::z(r.min(MAX_RADIUS))) * scale).min(max_radius));
         let tiles = [(false, false), (true, false), (true, true), (false, true)]
@@ -189,7 +247,7 @@ impl Cover {
                     corner.tile,
                     corner.radius.ceil() + 2.,
                     0.,
-                    self.outside,
+                    self.cut.outside,
                 );
             });
         }
@@ -208,11 +266,15 @@ fn visible_color(line: &Line) -> Option<Hsla> {
     (line.width != 0. && color.a > 0.).then_some(color)
 }
 
-fn opaque_frame_background(background: Option<&Paint>) -> Option<Hsla> {
+fn solid_color(background: Option<&Paint>) -> Option<Hsla> {
     let Some(Paint::Color(name)) = background else {
         return None;
     };
-    settings::try_color(name).filter(|color| color.a == 1.)
+    settings::try_color(name)
+}
+
+fn opaque_frame_background(background: Option<&Paint>) -> Option<Hsla> {
+    solid_color(background).filter(|color| color.a == 1.)
 }
 
 fn frame_outline(style: &PaneFrame, base: Option<Hsla>) -> Outline {
@@ -507,6 +569,42 @@ mod tests {
             };
             assert_eq!(!corner.frame_clip(&pane, snapped, 1.).is_empty(), draws_arc);
         }
+    }
+
+    #[test]
+    fn pane_corners_require_a_stable_backdrop_and_supported_frame() {
+        let scope = Scope::root(false, c("#101010"));
+        let frame = |fields: Value| {
+            let mut style = json!({"corners": {"radii": [11, 8, 0, 4], "outside": "#101010"}});
+            style.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            serde_json::from_value::<crate::layout::PaneFrame>(style).unwrap()
+        };
+        let desk = node(json!({"background": "#101010"}));
+        let tab = node(json!({"corners": null}));
+        let frame_style = frame(json!({}));
+        assert!(scope.for_tab(&desk, &tab, &frame_style).pane_cover().is_some());
+        for backdrop in [
+            json!({}),
+            json!({"background": "#202020"}),
+            json!({"background": "#10101080"}),
+            json!({"background": {"gradient": ["#101010", "#202020"], "angle": 45}}),
+            json!({"background": "#101010", "focus": {"background": "#222222"}}),
+        ] {
+            assert!(scope.for_tab(&node(backdrop), &tab, &frame_style).pane_cover().is_none());
+        }
+        for look in [
+            json!({"radius": 1}),
+            json!({"shadow": "sm"}),
+            json!({"focus": {"width": 1, "color": "#ffffff80"}}),
+        ] {
+            assert!(scope.for_tab(&desk, &tab, &frame(look)).pane_cover().is_none());
+        }
+        let styled_split = node(json!({"corners": null, "background": "#202020", "children": [
+            {"type": "block", "content": {"terminal": "t8"}}
+        ]}));
+        assert!(scope.for_tab(&desk, &styled_split, &frame_style).pane_cover().is_none());
+        let container = Cover::new(&node(json!({})), scope).unwrap();
+        assert!(Scope::Active(&container).for_tab(&desk, &tab, &frame_style).pane_cover().is_none());
     }
 
     #[test]
