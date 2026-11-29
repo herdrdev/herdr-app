@@ -146,6 +146,11 @@ jobs:
       - name: Install Bun
         if: matrix.platform == 'linux-x86_64'
         run: curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.4"
+      - name: Check mod API lock
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          ~/.bun/bin/bun install --frozen-lockfile
+          ~/.bun/bin/bun test scripts/api-lock.test.ts
       - name: Check documentation
         if: matrix.platform == 'linux-x86_64'
         run: |
