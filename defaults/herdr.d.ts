@@ -245,6 +245,9 @@ export interface PaneInfo {
   movable: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
+  /** Solid program background as #rrggbb under an opted-in header, including
+   *  the pane's veil. Null when the app draws the usual header. Live. */
+  program_background: string | null;
 }
 
 /** Every pane in every tab. A pane header mod finds its own with

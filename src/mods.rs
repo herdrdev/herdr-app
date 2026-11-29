@@ -616,6 +616,7 @@ pub struct Snapshot {
     pub agents: Value,
     /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
     pub panes: Value,
+    program_backgrounds: HashMap<String, crate::vt::Rgb>,
     pub terminals: Value,
     pub focused: Value,
     /// Floating blocks by id: { edge, align, vertical }.
@@ -627,7 +628,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
     }
 }
 
@@ -666,6 +667,38 @@ pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::Termin
 
 pub fn untrack_pane_view(pane: &str) {
     PANE_VIEWS.with_borrow_mut(|views| { views.remove(pane); });
+}
+
+pub fn publish_program_backgrounds(backgrounds: HashMap<String, crate::vt::Rgb>) -> bool {
+    let changed = SNAPSHOT.with_borrow_mut(|s| {
+        if s.program_backgrounds == backgrounds {
+            return false;
+        }
+        s.program_backgrounds = backgrounds;
+        true
+    });
+    if changed {
+        REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
+    }
+    changed
+}
+
+pub fn publish_pane_program_background(pane: &str, color: Option<crate::vt::Rgb>) -> bool {
+    let changed = SNAPSHOT.with_borrow_mut(|s| {
+        if s.program_backgrounds.get(pane).copied() == color {
+            return false;
+        }
+        if let Some(color) = color {
+            s.program_backgrounds.insert(pane.to_owned(), color);
+        } else {
+            s.program_backgrounds.remove(pane);
+        }
+        true
+    });
+    if changed {
+        REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
+    }
+    changed
 }
 
 pub fn publish_panes(v: Value) -> bool {
@@ -753,13 +786,18 @@ fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot)
         }
         // Output and resizing change these numbers without invalidating mods.
         let mut panes = snapshot.panes.clone();
+        for pane in panes.as_array_mut().into_iter().flatten() {
+            let id = pane["pane"].as_str().unwrap_or_default();
+            let background = snapshot.program_backgrounds.get(id).map(|&crate::vt::Rgb(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
+            pane["program_background"] = json!(background);
+        }
         herdr_shell::with_current_app(|cx| {
             PANE_VIEWS.with_borrow(|views| {
                 for pane in panes.as_array_mut().into_iter().flatten() {
-                    if let Some(view) = pane["pane"].as_str().and_then(|id| {
-                        views.get(&format!("{id}#swap")).and_then(|v| v.upgrade())
-                            .or_else(|| views.get(id).and_then(|v| v.upgrade()))
-                    }) {
+                    let id = pane["pane"].as_str().unwrap_or_default();
+                    let view = views.get(&format!("{id}#swap")).and_then(|v| v.upgrade())
+                        .or_else(|| views.get(id).and_then(|v| v.upgrade()));
+                    if let Some(view) = view {
                         pane["scroll"] = view.read(cx).scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
                     }
                 }
@@ -1919,6 +1957,19 @@ mod tests {
             });
             publish_selection("t1", Value::Null);
             SNAPSHOT.with_borrow(|s| assert_eq!(s.terminals[0]["selection"], Value::Null));
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn panes_expose_program_background_without_a_window_scope() {
+        std::thread::spawn(|| {
+            publish_panes(json!([{"pane":"p1"}, {"pane":"p2"}]));
+            assert!(publish_pane_program_background("p1", Some(crate::vt::Rgb(24, 87, 149))));
+            let panes = read(&RefCell::new(LiveReads::default()), "panes", |s| &s.panes);
+            assert_eq!(panes, to_host(&json!([
+                {"pane":"p1", "program_background":"#185795"},
+                {"pane":"p2", "program_background":null},
+            ])));
         }).join().unwrap();
     }
 

@@ -267,6 +267,9 @@ pub struct Header {
     /// `top` (default) or `bottom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<String>,
+    /// Paint the program's background under the header when one is resolved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_background: bool,
 }
 
 impl Header {

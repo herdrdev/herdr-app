@@ -107,10 +107,16 @@ fn scroll_state_changed(previous: Option<u64>, current: Option<u64>) -> bool {
     previous.map(|n| n > 0) != current.map(|n| n > 0)
 }
 
+#[derive(Default)]
+struct ProgramPadding {
+    /// The chosen cell background, or no dominant color.
+    choice: Option<Option<Rgb>>,
+    background: Option<Rgb>,
+}
+
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
-    extend_padding: bool,
-    padding_base: Option<Rgb>,
+    padding: Option<ProgramPadding>,
     vt: Vt,
     core: Arc<Core>,
     channel: Option<u32>,
@@ -260,6 +266,22 @@ impl Grid {
         }
     }
 
+    /// Resolve the color from the resized frame that this canvas will paint.
+    fn frame_for_padding(&mut self) -> Option<vt::Frame> {
+        let padding = self.padding.as_mut()?;
+        if padding.background.is_none() && !self.vt.might_render_alt() {
+            return None;
+        }
+        let frame = self.vt.frame();
+        padding.choice = frame.alt_screen.then(|| padding_background(&frame, padding.choice)).flatten();
+        padding.background = match padding.choice {
+            Some(Some(color)) => Some(color),
+            Some(None) if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. => Some(frame.bg),
+            _ => None,
+        };
+        Some(frame)
+    }
+
     /// Sizes the screen to `cols` x `rows` of `cell` at `scale`; the program hears of a change.
     fn fit(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         self.cell = cell;
@@ -325,8 +347,7 @@ impl TerminalView {
             right_click_to_program: false,
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
-                extend_padding: false,
-                padding_base: None,
+                padding: None,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
                 core: core.clone(),
                 channel: None,
@@ -626,7 +647,7 @@ impl TerminalView {
             self._render_hold = deadline.map(|deadline| (deadline, cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.shown_in.get() == FRAME.load(Ordering::Relaxed) {
+                    if this.on_screen_this_frame() {
                         cx.notify();
                     }
                 });
@@ -636,7 +657,7 @@ impl TerminalView {
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).
-        if self.shown_in.get() == FRAME.load(Ordering::Relaxed) && self.grid.borrow_mut().vt.shows_change() {
+        if self.on_screen_this_frame() && self.grid.borrow_mut().vt.shows_change() {
             self.redraw_soon(cx);
         }
         open
@@ -666,18 +687,25 @@ impl TerminalView {
         }
     }
 
-    pub(crate) fn set_padding_extension(view: &Entity<Self>, extend: bool, cx: &mut App) {
-        let redraw = {
+    pub(crate) fn set_padding_extension(view: &Entity<Self>, extend: bool, cx: &mut App) -> Option<Rgb> {
+        let (background, redraw) = {
             let mut grid = view.read(cx).grid.borrow_mut();
-            if !extend {
-                grid.padding_base = None;
+            let changed = grid.padding.is_some() != extend;
+            if changed {
+                grid.padding = extend.then(ProgramPadding::default);
             }
-            std::mem::replace(&mut grid.extend_padding, extend) != extend && grid.vt.rendered_alt_screen()
+            let redraw = changed && grid.vt.rendered_alt_screen();
+            (grid.padding.as_ref().and_then(|padding| padding.background), redraw)
         };
         if redraw {
             let id = view.entity_id();
             cx.defer(move |cx| cx.notify(id));
         }
+        background
+    }
+
+    pub(crate) fn program_background(&self) -> Option<Rgb> {
+        self.grid.borrow().padding.as_ref().and_then(|padding| padding.background)
     }
 
     /// The window puts this terminal on screen in the frame it's building.
@@ -2211,7 +2239,7 @@ const BAND_CELLS: usize = 4;
 #[cfg(test)]
 mod padding_tests;
 
-fn padding_background(frame: &vt::Frame, previous: Option<Rgb>) -> Option<Rgb> {
+fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
     let (top, rest) = frame.rows.split_first()?;
     if let Some(previous) = previous {
         let (bottom, middle) = rest.split_last().map_or((&[][..], rest), |(row, rest)| (row.as_slice(), rest));
@@ -2219,7 +2247,7 @@ fn padding_background(frame: &vt::Frame, previous: Option<Rgb>) -> Option<Rgb> {
             row.first().into_iter().chain(row.last().filter(|_| row.len() > 1))
         }));
         let (matches, total) = perimeter.fold((0, 0), |(matches, total), cell| {
-            (matches + usize::from(cell.bg == Some(previous)), total + 1)
+            (matches + usize::from(cell.bg == previous), total + 1)
         });
         // A popup can cover the interior without changing the surrounding surface.
         if matches >= BAND_CELLS && matches * 5 >= total * 4 {
@@ -2231,7 +2259,7 @@ fn padding_background(frame: &vt::Frame, previous: Option<Rgb>) -> Option<Rgb> {
     let (mut candidate, mut votes, mut retained, mut total) = (None, 0, 0, 0);
     for cell in cells() {
         total += 1;
-        retained += usize::from(previous.is_some() && cell.bg == previous);
+        retained += usize::from(Some(cell.bg) == previous);
         if votes == 0 {
             (candidate, votes) = (cell.bg, 1);
         } else if cell.bg == candidate {
@@ -2243,8 +2271,7 @@ fn padding_background(frame: &vt::Frame, previous: Option<Rgb>) -> Option<Rgb> {
     if retained >= BAND_CELLS && retained * 10 >= total * 7 {
         return previous;
     }
-    let candidate = candidate?;
-    let matches = cells().filter(|cell| cell.bg == Some(candidate)).count();
+    let matches = cells().filter(|cell| cell.bg == candidate).count();
     (matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
 }
 
@@ -2322,7 +2349,7 @@ fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(Grid
     }
 }
 
-fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, window: &mut Window, cx: &mut App) {
+fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) {
     #[derive(PartialEq)]
     enum ImageLayer {
         BelowBackground,
@@ -2338,10 +2365,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     // Rows rarely fill the height exactly: split what's left above and below.
     let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
-    let frame = g.vt.frame();
-    let extend_padding = g.extend_padding && frame.alt_screen;
-    g.padding_base = extend_padding.then(|| padding_background(&frame, g.padding_base)).flatten();
-    let padding_base = g.padding_base;
+    let frame = frame.unwrap_or_else(|| g.vt.frame());
+    let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
@@ -2393,7 +2418,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         }
     };
     paint_images(ImageLayer::BelowBackground, window);
-    if extend_padding {
+    if let Some(padding_base) = padding {
         // Match the base quad at the pane edges and the cell quads at the grid edges.
         let snap_outer = |v: Pixels| {
             let device = f32::from(v) * scale;
@@ -2874,10 +2899,12 @@ impl Render for TerminalView {
                 canvas(
                     move |bounds, window, _cx| {
                         let (cols, rows) = grid_size(bounds.size, cell);
-                        grid.borrow_mut().fit(cols, rows, cell, window.scale_factor());
+                        let mut grid = grid.borrow_mut();
+                        grid.fit(cols, rows, cell, window.scale_factor());
+                        grid.frame_for_padding()
                     },
-                    move |bounds, _, window, cx| {
-                        paint_grid(bounds, &grid_paint, focused, window, cx);
+                    move |bounds, frame, window, cx| {
+                        paint_grid(bounds, &grid_paint, focused, frame, window, cx);
                         let view = selection_view.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
@@ -4238,7 +4265,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let grid = self.0.clone();
                 canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-                    paint_grid(bounds, &grid, false, window, cx);
+                    paint_grid(bounds, &grid, false, None, window, cx);
                 }).size_full()
             }
         }
@@ -4947,7 +4974,7 @@ mod tests {
             let frame = vt.frame();
             let mut runs = Vec::new();
             if frame.alt_screen {
-                padding_runs(&frame, padding_background(&frame, None), |edge, cells, color| runs.push((edge, cells, color)));
+                padding_runs(&frame, padding_background(&frame, None).flatten(), |edge, cells, color| runs.push((edge, cells, color)));
             }
             runs
         };
@@ -4986,7 +5013,7 @@ mod tests {
     fn the_base_color_stays_through_small_changes_in_coverage() {
         use super::*;
         let mut vt = Vt::new(10, 10);
-        let blue = Rgb(24, 87, 149);
+        let blue = Some(Rgb(24, 87, 149));
         vt.write(b"\x1b[?1049h");
         for row in 1..=7 {
             vt.write(format!("\x1b[{row};1H\x1b[48;2;24;87;149m\x1b[2K").as_bytes());
@@ -5023,7 +5050,7 @@ mod tests {
         for row in 1..=80 {
             draw_row(&mut vt, row, row);
         }
-        let blue = Some(Rgb(24, 87, 149));
+        let blue = Some(Some(Rgb(24, 87, 149)));
         assert_eq!(padding_background(&vt.frame(), None), blue);
         for offset in 1..=5 {
             vt.write(b"\x1b[1S");
@@ -5038,7 +5065,7 @@ mod tests {
         use super::*;
         let mut vt = Vt::new(100, 40);
         vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J");
-        let blue = Some(Rgb(24, 87, 149));
+        let blue = Some(Some(Rgb(24, 87, 149)));
         let base = padding_background(&vt.frame(), None);
         assert_eq!(base, blue);
         let popup = " ".repeat(90);

@@ -364,7 +364,7 @@ layout's look and a block can differ:
 - `terminal_padding`: space around the terminal grid, in pixels at zoom 1.
   In tab panes with a square frame, full-screen programs on the alternate
   screen fill the padding with the terminal's default background unless one
-  explicit color covers at least 80% of the visible cells. That color stays
+  single color covers at least 80% of the visible cells. That color stays
   while it covers at least 70% of the visible cells or 80% of the perimeter.
   A different color reaches the padding where it runs for four or more
   consecutive cells along the edge or straight inward from it. A short colored
@@ -427,7 +427,17 @@ The tab block says how each pane of the shown tab is wrapped:
   is null on the alternate screen). Reads get current numbers. Mods refresh
   only on transitions between the end, history, and the alternate screen;
   scrolling and output within one of those states do not refresh them just
-  because the numbers changed. `position`: `top` or
+  because the numbers changed. Set `"program_background": true` on a header to
+  paint the program's resolved solid background under the mod in a square
+  tab pane on the alternate screen. The mod can choose contrasting text with
+  `panes().find(p => p.pane === props().pane)?.program_background`, a live
+  `#rrggbb` color including the pane's veil. It is null when the header did
+  not opt in or the pane uses its usual fill. The header uses a program-set
+  default color only when default-background cells are the color that covers
+  the screen under the `terminal_padding` rule and the terminal is opaque.
+  On a mixed screen where no color wins, `program_background` is null.
+  Keep an opted-in header mod's content inside its header row.
+  The mod's own background still draws over the app's fill. `position`: `top` or
   `bottom`; `reveal: "hover"` shows it only while the pointer is on the pane,
   drawn over the terminal so the terminal never resizes. The shipped `pane`
   mod keeps its divider on the terminal-facing edge and reads the frame
