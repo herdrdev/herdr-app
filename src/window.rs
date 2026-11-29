@@ -6686,6 +6686,191 @@ mod tests {
         (view, cx)
     }
 
+    #[test]
+    fn cloning_copies_choices_or_keeps_a_broken_settings_file() {
+        use serde_json::{Value, json};
+        let home = crate::test_tmp().join(format!("herdr-layout-option-clone-{}", std::process::id()));
+        let dir = home.join("layouts");
+        let path = home.join("settings.json");
+        std::fs::create_dir_all(dir.join(".state")).unwrap();
+        std::fs::write(dir.join("source.json"), r#"{"type":"row","children":[]}"#).unwrap();
+        std::fs::write(dir.join(".state/source.json"), "{}").unwrap();
+
+        assert!(super::clone_layout(&home, "source", "missing").unwrap().is_none());
+        assert!(!path.exists());
+        for (name, broken) in [("broken", "{"), ("wrong_type", r#"{"zoom":"bad"}"#), ("array", "[]")] {
+            std::fs::write(&path, broken).unwrap();
+            assert_eq!(super::clone_layout(&home, "source", name).unwrap().unwrap().has_choices, None);
+            assert!(dir.join(format!("{name}.json")).exists());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+
+        let dormant = r#"{"layouts":{"reused":{"compact":true}},"extra":"keep"}"#;
+        std::fs::write(&path, dormant).unwrap();
+        std::fs::write(dir.join(".state/reused.json"), "dormant clicks").unwrap();
+        let error = super::clone_layout(&home, "source", "reused").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(!dir.join("reused.json").exists());
+        assert_eq!(std::fs::read_to_string(dir.join(".state/reused.json")).unwrap(), "dormant clicks");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), dormant);
+
+        let reserved = json!({"layouts":{"source-copy":{"compact":true},"matching":{"compact":true},"source":{"compact":true}}});
+        std::fs::write(&path, reserved.to_string()).unwrap();
+        std::fs::write(dir.join("source-copy-2.json"), "{}").unwrap();
+        assert_eq!(super::clone_destination(&home, "source", None, &Value::Null).unwrap(), "source-copy-3");
+        assert_eq!(super::clone_destination(&home, "source", Some("matching".into()), &Value::Null).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists);
+        assert_eq!(super::clone_layout(&home, "source", "matching").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::write(&path, "{").unwrap();
+        let cached = &reserved["layouts"];
+        assert_eq!(super::clone_destination(&home, "source", None, cached).unwrap(), "source-copy-3");
+        assert_eq!(super::clone_destination(&home, "source", Some("matching".into()), cached).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+
+        let raw = json!({"layouts":{"source":{"compact":true,"retired":1},"reused":{"compact":true}},"extra":"keep"});
+        std::fs::write(&path, raw.to_string()).unwrap();
+        assert!(super::clone_layout(&home, "source", "fresh").unwrap().is_none());
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["extra"], raw["extra"]);
+        assert_eq!(saved["layouts"]["reused"], raw["layouts"]["reused"]);
+        assert_eq!(saved["layouts"]["fresh"], raw["layouts"]["source"]);
+
+        let too_large = json!({"layouts":{"source":{"retired":"x".repeat(crate::mod_files::LIMIT as usize * 3 / 4)}}}).to_string();
+        std::fs::write(&path, &too_large).unwrap();
+        assert_eq!(super::clone_layout(&home, "source", "default-options").unwrap().unwrap().has_choices, Some(true));
+        assert!(dir.join("default-options.json").exists());
+        assert_eq!(std::fs::read_to_string(dir.join(".state/default-options.json")).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), too_large);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn changing_options_keeps_the_mod_copy() {
+        in_own_process("layout_option_changes");
+    }
+
+    #[gpui::test]
+    fn layout_option_changes(cx: &mut gpui::TestAppContext) {
+        use serde_json::Value;
+        if !running_alone("layout_option_changes") {
+            return;
+        }
+        let probe = r#"
+import { View, div } from "gpui-kit";
+import { layout, layoutOptions, nextCommand, run, setShared } from "herdr";
+export default class Probe extends View {
+  init(_, cx) {
+    this.initial = layoutOptions().compact;
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "read") setShared("probe.options", [this.initial, this.latest]);
+        if (command === "round-trip") {
+          const shown = layout();
+          setShared("probe.keys", Object.keys(shown.options));
+          shown.background = "accent";
+          run("layout.set", {layout: shown});
+        }
+      }
+    });
+  }
+  render() {
+    this.latest = layoutOptions().compact;
+    return div();
+  }
+}
+"#;
+        let source = r#"{"id":"probe","type":"block","content":{"mod":"probe"},"options":{
+            "compact":{"kind":"switch","label":"Compact labels","default":false},
+            "zebra":{"kind":"switch","label":"First written","default":false,"future_field":1},
+            "future":{"kind":"slider","label":"Future control"},
+            "apple":{"kind":"switch","label":"Second written","default":false}
+        }}"#;
+        let (view, cx) = open_window(cx, "probe", probe, serde_json::from_str(source).unwrap());
+        let read = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            assert!(crate::mods::send_command("probe", "read"));
+            cx.run_until_parked();
+            crate::mods::shared("probe.options").unwrap()
+        };
+        assert_eq!(read(cx), serde_json::json!([false, false]));
+        let frame = crate::mods::app_dir().join("frame/settings");
+        std::fs::rename(frame.join("main.js"), frame.join("settings.js")).unwrap();
+        std::fs::write(frame.join("main.js"), r#"
+import Settings from "./settings.js";
+export default class TestSettings extends Settings {
+  async load() {}
+  loadPreviews(names) { this.previewsOf = names.join("\\n"); }
+}
+"#).unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("app.settings", serde_json::json!({}), window, cx);
+        }));
+        let settings_tree = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                view.read(cx).copies["overlay:settings"].root.as_ref().unwrap()
+                    .read(cx).content().clone().downcast::<herdr_shell::ScriptView>().unwrap()
+                    .read(cx).snapshot().unwrap().debug_tree()
+            })
+        };
+        let selection = |cx: &mut gpui::VisualTestContext| {
+            settings_tree(cx).lines().find(|line| line.contains("st-opt-compact")).unwrap().contains(".justify_end")
+        };
+        let settings_order = |cx: &mut gpui::VisualTestContext| {
+            let tree = settings_tree(cx);
+            assert!(!tree.contains("Future control"));
+            tree.find("First written").unwrap() < tree.find("Second written").unwrap()
+        };
+        assert!(settings_order(cx));
+        assert!(!selection(cx));
+        let path = crate::settings::path();
+        let text = r#"{"layouts":{"test":{"compact":true,"unused":"preserved"}}}"#;
+        std::fs::write(&path, text).unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("app.zoom_in", serde_json::json!({}), window, cx);
+        }));
+        assert_eq!(read(cx), serde_json::json!([false, true]));
+        assert!(selection(cx));
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved["layouts"]["test"], serde_json::json!({"compact":true,"unused":"preserved"}));
+        assert!((saved["zoom"].as_f64().unwrap() - 1.1).abs() < 1e-5);
+
+        let round_trip = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            assert!(crate::mods::send_command("probe", "round-trip"));
+            cx.run_until_parked();
+            assert_eq!(crate::mods::shared("probe.keys").unwrap(), serde_json::json!(["compact", "zebra", "future", "apple"]));
+            assert!(settings_order(cx));
+        };
+        round_trip(cx);
+        let path = super::layout_path("test");
+        let mut written: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["background"], "accent");
+        assert_eq!(written["options"]["zebra"]["future_field"], 1);
+        assert_eq!(written["options"]["future"]["kind"], "slider");
+        let options = written["options"].as_object_mut().unwrap();
+        assert_eq!(options.keys().map(String::as_str).collect::<Vec<_>>(), ["compact", "zebra", "future", "apple"]);
+        let zebra = options.shift_remove("zebra").unwrap();
+        options.insert("zebra".into(), zebra);
+        std::fs::write(&path, written.to_string()).unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| this.check_layout_file(window, cx)));
+        assert!(!settings_order(cx));
+
+        let shipped = super::layout_path("main");
+        std::fs::write(&shipped, source).unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| this.switch_layout(Some("main"), window, cx)));
+        round_trip(cx);
+        assert_eq!(view.update(cx, |this, _| serde_json::to_value(&this.chrome).unwrap())["background"], "accent");
+        assert_eq!(std::fs::read_to_string(shipped).unwrap(), source);
+
+        std::fs::write(crate::mods::app_dir().join("layouts/no-options.json"),
+            r#"{"id":"probe","type":"block","content":{"mod":"probe"}}"#).unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| this.switch_layout(Some("no-options"), window, cx)));
+        assert_eq!(read(cx), serde_json::json!([null, null]));
+    }
+
     /// A mod whose every version keeps `mib` MiB alive at module scope, in
     /// 1 MiB strings so no single allocation is large.
     fn heavy_mod(version: usize, mib: usize) -> String {

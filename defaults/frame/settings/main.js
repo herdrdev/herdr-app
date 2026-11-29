@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, run, theme, themes, fonts, updates, telemetry, settings, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -320,6 +320,74 @@ export default class Settings extends View {
       );
   }
 
+  layoutOptionRows(t) {
+    const shown = layout();
+    const entries = Object.entries(shown?.options ?? {}).filter(([, option]) => option.kind === "switch" || option.kind === "choice");
+    if (!entries.length) return null;
+
+    const name = shared("layout");
+    const title = shown.title?.trim() || (Object.hasOwn(LOOKS, name) ? LOOKS[name] : name);
+    const active = layoutOptions();
+    const change = (key, edit, cx) => this.change((p) => {
+      const layouts = p.layouts;
+      const previous = layouts && Object.hasOwn(layouts, name) ? layouts[name] : undefined;
+      const ensureMap = (object, path) => {
+        if (object !== undefined && (!object || typeof object !== "object" || Array.isArray(object)))
+          throw new Error(`${path} must be an object`);
+      };
+      ensureMap(layouts, "layouts");
+      ensureMap(previous, `layouts.${name}`);
+      const saved = previous && Object.hasOwn(previous, key) ? previous[key] : undefined;
+      p.layouts = { ...layouts, [name]: { ...previous, [key]: edit(saved) } };
+    }, cx);
+
+    return v_flex()
+      .w_full()
+      .pt(18)
+      .child(h_flex().gap(10).flex_wrap().items_center()
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).child(`${title} options`))
+        .child(div().text_size(12.5).text_color(t.dim).child("Only affects this layout.")))
+      .children(entries.map(([key, option]) => {
+        const id = `st-opt-${key}`;
+        const value = Object.hasOwn(active, key) ? active[key] : option.default;
+        const choose = (value, cx) => change(key, () => value, cx);
+        const control = option.kind === "switch"
+          ? this.toggle(t, id, value, (_e, cx) => change(key, (saved) => !(typeof saved === "boolean" ? saved : option.default), cx))
+          : this.layoutOptionPicker(t, id, option.choices, value, choose);
+        return this.row(t, option.label, option.description, control);
+      }));
+  }
+
+  layoutOptionPicker(t, id, choices, selected, choose) {
+    return h_flex()
+      .max_w(256)
+      .flex_wrap()
+      .p(2)
+      .gap(2)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.background)
+      .children(
+        choices.map(({ value, label }, index) =>
+          div()
+            .id(`${id}-${index}`)
+            .max_w(240)
+            .truncate()
+            .tooltip(label)
+            .px(12)
+            .py(4)
+            .rounded(6)
+            .text_size(13)
+            .cursor_pointer()
+            .when(selected === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
+            .when(selected !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+            .on_click((_e, cx) => choose(value, cx))
+            .child(label),
+        ),
+      );
+  }
+
   appearancePicker(t, cx) {
     const now = this.person.appearance ?? null;
     return h_flex()
@@ -513,10 +581,12 @@ export default class Settings extends View {
               .when(Boolean(sizeKey), (el) => el.child(this.stepper(t, `st-${sizeKey}`, `${Math.round(sizeNow)}`, (_e, cx) => size(sizeKey, sizeNow, -1, cx), (_e, cx) => size(sizeKey, sizeNow, 1, cx)))),
           ),
         );
+    const options = this.layoutOptionRows(t);
     return v_flex()
       .w_full()
       .child(this.heading(t, "Layout"))
       .child(this.layoutPicker(t, cx))
+      .when(Boolean(options), (el) => el.child(options))
       .child(div().h(18))
       .child(this.heading(t, "Theme"))
       .child(this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)))
