@@ -81,7 +81,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 |---|---|---|
 | `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
 | `keys.json` | what every key does | live |
-| `settings.json` | the person: zoom, sounds, fonts for every layout, worktree directory | live |
+| `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by Herdr |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
@@ -126,6 +126,8 @@ the highlighted line shows where it will land.
   ...), as in Herdr; `tab.rename` names it ("fix login"). A space
   has one or more; closing the last one closes the space (it stays in
   `recent`).
+  The + menu opens agents in unnamed tabs. The tab bar follows the
+  agent and shows the shell again after exit. Double-click a tab to set its name.
 - A tab can be **settled** (`tab.settle`): put away on this screen, still running;
   `settled` on each tab. The shipped layouts don't use it (they list every
   tab); a mod that does can hide or fold settled tabs. Showing one, or an
@@ -207,14 +209,19 @@ herdr-app do layout.clone '{"name":"main","as":"my-layout"}'
 herdr-app do mod.clone '{"name":"files","as":"my-files"}'
 ```
 
-The default clone name is `<name>-copy`; an existing name is refused.
-`layout.clone` switches to the clone. In the palette: Duplicate layout
-or Duplicate mod. Clones are yours and never updated. They record
-`cloned_from: {name, version}` and copy the layout and its clicks as-is,
-including its look. A cloned layout keeps its mod references:
-clone a mod too and point your layout's `content.mod` to it to change code.
-Mod clones rewrite their own `mods/<name>/` asset paths and self-opening
-overlay names to the new name.
+`layout.clone` (Duplicate layout in the palette) copies the layout, its
+clicks and its saved options, then switches to the clone. Without `as`,
+Herdr picks the next free name starting at `<name>-copy`. An explicit name
+must be free of both an existing layout and saved choices. If Herdr
+finds saved choices but cannot copy them, the duplicate starts at defaults
+and Herdr shows a notice. Automatic rescue copies also carry saved options.
+A cloned layout records `cloned_from: {name, version}` and keeps its mod
+references. Clones are yours and never updated.
+
+`mod.clone` (Duplicate mod in the palette) defaults to `<name>-copy` and
+refuses an existing destination. It rewrites its own `mods/<name>/` asset
+paths and self-opening overlay names to the new name. Point your layout's
+`content.mod` to the clone to change its code.
 
 If you edit a shipped file anyway, the next start moves it to
 `<name>-edited` (a mod folder or layout JSON; a number is added if taken),
@@ -249,6 +256,26 @@ Properties any node can have:
   the home folder), `border` (`{ "width": 1, "color": "border" }`), `radius`,
   `shadow` (`"sm" | "md" | "lg"`), `focus` (`{ "border": {...} }` when the
   focused pane is inside).
+- Rows, columns and stacks can use `"corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }`.
+  Give top-left, top-right, bottom-right and bottom-left radii in px, capped at
+  13 before zoom and half the shorter side after zoom. Supply the opaque color
+  of the desk behind the corners. Program backgrounds and the unfocused veil
+  follow the cut, as do square pane frames along a shared container edge.
+  Keep mod backgrounds square where they reach these corners so the curve
+  cuts them once. Corners stay off if the cut would touch an inset outline,
+  overlap a rounded pane frame, or overlap a descendant with its own radius,
+  visible border, visible focus border or shadow. The tab block's pane style
+  counts even with no tab or when there is no frame. Any translucent line in
+  that style needs an opaque solid frame background. Corners are ignored in
+  overlays, under a rounded ancestor, or inside another declaration in effect.
+  They are also ignored with blur or a translucent window background, an
+  unknown or translucent outside color, or the declaring container's own
+  radius, visible border, visible focus border or shadow. Zero radii,
+  zero-width lines and fully transparent lines do not count as looks.
+  A focus border still counts if its width differs from the resting border.
+  Only `sm`, `md` and `lg` count as shadows.
+  Pane-drop previews stay square. The curve can trim the scrollbar at the end
+  of its track. Hit testing stays rectangular, so leave controls inset.
 - `padding`: space inside the node's edge, px: `16` or `[vertical, horizontal]`.
 - row/column: `gap` (px between children), `divider` (`{ "width": 1, "color": "border" }`),
   `resizable` (default true: drag the boundary). This applies to that row/column only.
@@ -279,6 +306,7 @@ Properties any node can have:
   then show the desktop through frosted glass: make `background` and
   `canvas` transparent and give the sidebar a translucent `chrome`
   (`"#0b102466"`). Nodes with solid colors stay solid.
+- Root only: `"title"` is the name Settings shows for this layout (else its file name).
 - Root only: `"preview": "layouts/<name>.svg"` (or png): the picture the
   settings screen shows for this layout. Draw one when you make a layout;
   without it the person sees a plain frame. New layouts and `themes/*.json`
@@ -325,6 +353,44 @@ export default class MyMenu extends View {
 }
 ```
 
+### Layout options
+
+Add an `options` object at the root of the layout. While the layout is active,
+its options appear in file order in the layout's card at the top of Settings > Look.
+
+```json
+{
+  "options": {
+    "compact": { "kind": "switch", "label": "Compact labels", "default": false },
+    "detail": {
+      "kind": "choice",
+      "label": "Details",
+      "description": "How much detail the panel shows.",
+      "default": "short",
+      "choices": [
+        { "value": "short", "label": "Short" },
+        { "value": "full", "label": "Full" }
+      ]
+    }
+  }
+}
+```
+
+Keys match `^[a-z_][a-z0-9_]*$`. The key `__proto__` is reserved. Labels
+must be nonempty. Switch defaults are booleans. Choices need
+two to six distinct, nonempty string values, each with a label, and a
+default matching one value. Each option can have a description.
+A malformed declaration of a supported kind is a layout error. Unknown
+fields are ignored. An unknown kind is skipped and reported in
+`layout.error` while the rest of the layout loads.
+
+Mods can read `layoutOptions()` in `render` to get the active layout’s
+values. For example, `layoutOptions().compact === true` checks the switch
+above. Mods that read the values re-render when they change and keep their
+instance state. Only supported declared keys are returned. `layout().options`
+keeps the declarations in file order. A layout with no options
+returns an empty object.
+
 ### The look: on the layout, cascading
 
 A layout's own look wins; settings.json fills what it leaves unset.
@@ -359,6 +425,15 @@ layout's look and a block can differ:
 - `terminal_cell_width`: column width multiplier (default 1, clamped to 0.8..2),
   like Ghostty's `adjust-cell-width` as a percentage (`-5%` is 0.95). Glyphs
   are placed in their cells as Ghostty places them.
+- `terminal_padding`: space around the terminal grid, in pixels at zoom 1.
+  In tab panes with a square frame, full-screen programs on the alternate
+  screen fill the padding with the terminal's default background unless one
+  single color covers at least 80% of the visible cells. That color stays
+  while it covers at least 70% of the visible cells or 80% of the perimeter.
+  A different color reaches the padding where it runs for four or more
+  consecutive cells along the edge or straight inward from it. A short colored
+  accent inside that band or at its end leaves the band continuous.
+  A terminal also displayed in an agent block keeps its existing padding colors.
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.
 - `font` / `font_size`: the terminals', the Files preview's and the Changes
@@ -416,12 +491,26 @@ The tab block says how each pane of the shown tab is wrapped:
   is null on the alternate screen). Reads get current numbers. Mods refresh
   only on transitions between the end, history, and the alternate screen;
   scrolling and output within one of those states do not refresh them just
-  because the numbers changed. `position`: `top` or
+  because the numbers changed. Set `"program_background": true` on a header to
+  paint the program's resolved solid background under the mod in a square
+  tab pane on the alternate screen. The mod can choose contrasting text with
+  `panes().find(p => p.pane === props().pane)?.program_background`, a live
+  `#rrggbb` color including the pane's veil. It is null when the header did
+  not opt in or the pane uses its usual fill. The header uses a program-set
+  default color only when default-background cells are the color that covers
+  the screen under the `terminal_padding` rule and the terminal is opaque.
+  On a mixed screen where no color wins, `program_background` is null.
+  Keep an opted-in header mod's content inside its header row.
+  The mod's own background still draws over the app's fill. `position`: `top` or
   `bottom`; `reveal: "hover"` shows it only while the pointer is on the pane,
   drawn over the terminal so the terminal never resizes. The shipped `pane`
   mod keeps its divider on the terminal-facing edge and reads the frame
   position from `layout()`.
 - `lone: true` frames a tab's only pane too (default: only when split).
+  Set `"focus_lone": false` in the pane frame to keep the regular border
+  when the tab has one pane or a pane is zoomed. The header and the rest
+  of the frame still show. By default the focus line shows whenever a
+  framed pane has the keyboard.
 - Each layout has its own, so one can stay bare while another makes
   every pane a card.
 
@@ -628,7 +717,8 @@ The main ones:
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
   resize mode is a mod that runs it on h/j/k/l).
   `pane.zoom` also makes the pane its tab's focused one (the tab isn't
-  selected); on the zoomed pane it unzooms and focus stays.
+  selected); on the zoomed pane it unzooms and focus stays. A tab with one
+  pane doesn't zoom, and a zoom ends when its tab is back to one pane.
   `pane.go` prefers the most recently focused pane along the nearest edge in that
   direction; unvisited panes fall back to overlap, then top/left layout order.
   `pane.go` also reaches visible mods whose `mod.json` says `"focusable": true`, and
@@ -645,6 +735,8 @@ The main ones:
   model pane; composition edits belong to the mod (edit its layout instead).
   Closing panes, tabs or spaces ends the terminals in them. Core ends dependent
   children and keeps children started with `--outlive-parent` running.
+  On cores older than 0.1.13, Herdr ends hidden children too, stopping at
+  children with a pane or `herdr.space` label.
 - Terminals: `terminal.open {argv?, folder?, place?, name?}` (`folder` sets the
   starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
@@ -661,6 +753,9 @@ The main ones:
   Windows, clipboard text is pasted; otherwise Ctrl+V goes to the program, which
   reads the clipboard itself). TIFF and BMP clipboard
   images are converted to PNG before sending,
+  `terminal.send_key {keys, terminal?}` (one key in keys.json syntax, defaulting to
+  the focused terminal; requires an attached view and uses the terminal's current
+  keyboard mode and typing connection),
   `terminal.right_click {to: "program" | "menu", terminal?}` (where right-clicks go
   when the program takes the mouse; kept as its label `herdr.right-click=program`;
   Shift+right-click is always Herdr's menu),
@@ -668,8 +763,11 @@ The main ones:
   history, not the program: negative lines or pages go up, toward history; pages may be
   fractional, one page is the terminal's rows; on the alternate screen, such as vim or less,
   there is no history, so nothing moves),
-  `terminal.select {terminal?, at?: {row, col} | "cursor", mode?: "cell" | "word" | "line"}`
-  (replaces the selection, at the program's cursor by default; word/line act like double/triple click),
+  `terminal.select {terminal?, at?: {row, col} | "cursor", to?: {row, col}, mode?: "cell" | "word" | "line"}`
+  replaces the selection, starting at the program's cursor by default.
+  With `to`, the view follows the exact moving end. Line mode with `to` covers whole screen
+  rows, including blank and soft-wrapped rows. Without `to`, word and line still act like
+  double and triple click.
   `terminal.adjust_selection {terminal?, direction}` (left, right, up, down, page_up, page_down,
   home, end, line_start, line_end; moves the selection's end and follows it in the view;
   fails with no selection), `terminal.clear_selection {terminal?}`.
@@ -690,6 +788,7 @@ The main ones:
   releasing stops it. Programs that track the mouse still get their mouse events
   (hold Shift to select text instead). A drag stays with the terminal where it
   started, including its release outside the pane; other panes don't receive it.
+  Shift+click with a selection moves its end to the clicked cell, keeping its start.
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
@@ -747,6 +846,11 @@ What's about the user, never a look:
 { "zoom": 1, "sounds": { "enabled": true } }
 ```
 
+- `layouts` holds choices made in Settings > Look, under
+  `layouts.<layout name>.<option key>`. A chosen value is saved even if it
+  equals the declared default. Unknown keys and outdated values stay in
+  the file. Missing or invalid choices use the layout’s declared defaults.
+  Updating, resetting or re-syncing the layout keeps these settings.
 - `zoom` scales the whole app: terminals, mods, the layout's px sizes
   (0.5 to 3; the zoom keys change it). Write sizes as designed at zoom 1.
 - `sounds`: `{ "enabled": true, "done": "<file>", "blocked": "<file>" }`.
@@ -987,8 +1091,10 @@ names the clicked terminal and its machine, cwd, pane, tab and space.
 `link.raw` keeps the original text or the OSC 8 destination. `link.path` is
 null for remote, unresolved or non-UTF-8 paths. Plain paths can carry a
 `:line` or `:line:column` suffix, exposed as optional 1-based `link.line` and
-`link.column`. A column needs a valid line. Herdr keeps a verified literal
-filename intact and can report coordinates even when `link.path` is null.
+`link.column`. Line ranges (`:5-12`, `#L5-L12`, `#L5-12`) and anchors (`#L5`)
+set `link.line` to the first line. A column needs a valid line. Herdr keeps a
+verified literal filename intact and can report coordinates even when
+`link.path` is null.
 File URIs have no coordinates. Herdr can verify their local paths when the
 host is empty or `localhost`. A link handler starts without opening a view
 and shares `localStorage` with views of the same mod with null props.
@@ -1190,9 +1296,10 @@ All of it is in `herdr.d.ts`. In short:
   machine, branch), `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on
   the first read even if it fails, and offline machines are unavailable),
-  `agents()` (status, app, space, tab, pinned, focused; "done" turns "idle"
-  once someone looks at it on any Herdr client), `terminals()`
-  (every core terminal), `focused()`, `layout()`, `theme()` (every color by
+  `agents()` (status, app, space, tab, pinned, focused and `since`, which is
+  null when the initial time is unknown and stays the same when looking at a
+  "done" agent on any Herdr client turns it "idle"), `terminals()` (every core
+  terminal), `focused()`, `layout()`, `theme()` (every color by
   name: background (the terminals', cards), canvas (behind cards), chrome
   (sidebars, bars), surface, popover, raised, hover, selected, border,
   input (a stronger border), foreground, muted, dim, accent,
@@ -1208,6 +1315,9 @@ All of it is in `herdr.d.ts`. In short:
   the keyboard is reported the same way; pane commands without a `pane` still act on
   the focused pane under the window. Check `focused()?.pane` before offering pane controls.
   `panes()` still lists only model panes; none is focused while a terminal block is.
+  `terminalRows(terminal, from, count)` reads up to 128 terminal rows with their cell
+  text, widths and wraps for copy-mode motions and searches, or returns null without
+  an attached view. Reading rows does not subscribe to terminal output.
   For composition navigation: `run("pane.focus", {terminal: nextAddress})`.
   Terminal copy/paste and implicit right-click routing follow the focused block.
 - Floating: `placement()` (null unless this copy floats).
