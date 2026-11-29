@@ -814,21 +814,13 @@ mod tests {
 
     #[test]
     fn replies_are_tagged_only_on_capable_attach_channels() {
-        let (writer, frames) = mpsc::channel();
-        let (_lost_tx, lost) = async_channel::bounded(1);
-        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let core = Core {
-            hello: Value::Null, writer, routes: Arc::new(Mutex::new(Routes::default())),
-            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
-        };
-        core.routes.lock().unwrap().automatic_input.insert(7);
+        let (core, mut sent) = recorded(7);
         core.automatic_input(7, b"\x1b");
         core.automatic_input(7, b"[48;24;80t");
         core.input(7, b"x");
         core.automatic_input(8, b"old core reply");
         core.automatic_input(7, b"");
-        let sent: Vec<_> = frames.try_iter().map(|frame| (frame[4], frame[HEADER..].to_vec())).collect();
-        assert_eq!(sent, vec![
+        assert_eq!(sent(), vec![
             (AUTOMATIC_INPUT, b"\x1b".to_vec()),
             (AUTOMATIC_INPUT, b"[48;24;80t".to_vec()),
             (DATA, b"x".to_vec()),
