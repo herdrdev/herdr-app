@@ -274,6 +274,7 @@ pub struct X11WindowState {
     renderer: Option<WgpuRenderer>,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
+    ime_position_dirty: bool,
     appearance: WindowAppearance,
     background_appearance: WindowBackgroundAppearance,
     maximized_vertical: bool,
@@ -839,6 +840,7 @@ impl X11WindowState {
                 renderer: Some(renderer),
                 atoms: *atoms,
                 input_handler: None,
+                ime_position_dirty: false,
                 active: false,
                 // The window is not mapped until the client sees `MapNotify`.
                 visibility: WindowVisibility::Hidden,
@@ -1190,6 +1192,11 @@ impl X11WindowStatePtr {
                 std::mem::take(&mut self.state.borrow_mut().force_render_after_recovery);
             fun(request_frame_options);
             self.callbacks.borrow_mut().request_frame = Some(fun);
+            // The input handler can query its bounds only after the GPUI frame callback returns.
+            let ime_position_dirty = std::mem::take(&mut self.state.borrow_mut().ime_position_dirty);
+            if ime_position_dirty {
+                self.refresh_ime_position();
+            }
         }
     }
 
@@ -1275,14 +1282,25 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn get_ime_area(&self) -> Option<Bounds<ScaledPixels>> {
+    pub fn refresh_ime_position(&self) {
+        let client = self.state.borrow().client.clone();
+        client.update_ime_position(self.x_window, || self.get_ime_area());
+    }
+
+    fn get_ime_area(&self) -> Option<Bounds<ScaledPixels>> {
         let mut state = self.state.borrow_mut();
         let scale_factor = state.scale_factor;
         let mut bounds: Option<Bounds<Pixels>> = None;
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
+            // XIM's spot follows the active caret, not the start of the preedit.
             if let Some(selection) = input_handler.selected_text_range(true) {
-                bounds = input_handler.bounds_for_range(selection.range);
+                let caret = if selection.reversed {
+                    selection.range.start
+                } else {
+                    selection.range.end
+                };
+                bounds = input_handler.bounds_for_range(caret..caret);
             }
             let mut state = self.state.borrow_mut();
             state.input_handler = Some(input_handler);
@@ -1510,7 +1528,9 @@ impl PlatformWindow for X11Window {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
-        self.0.state.borrow_mut().input_handler = Some(input_handler);
+        let mut state = self.0.state.borrow_mut();
+        state.input_handler = Some(input_handler);
+        state.ime_position_dirty = true;
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -1977,8 +1997,9 @@ impl PlatformWindow for X11Window {
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         let state = self.0.state.borrow();
         let client = state.client.clone();
+        let scale_factor = state.scale_factor;
         drop(state);
-        client.update_ime_position(bounds);
+        client.update_ime_position(self.0.x_window, || Some(bounds.scale(scale_factor)));
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {

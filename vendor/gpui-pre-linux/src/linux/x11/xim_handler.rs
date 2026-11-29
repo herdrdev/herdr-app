@@ -15,6 +15,7 @@ pub struct XimHandler {
     pub connected: bool,
     pub focused: bool,
     pub window: xproto::Window,
+    pub last_spot: Option<(i16, i16)>,
     pub last_callback_event: Option<XimCallbackEvent>,
 }
 
@@ -26,6 +27,7 @@ impl XimHandler {
             connected: false,
             focused: false,
             window: Default::default(),
+            last_spot: None,
             last_callback_event: None,
         }
     }
