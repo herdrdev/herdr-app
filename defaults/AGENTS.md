@@ -363,7 +363,12 @@ layout's look and a block can differ:
   are placed in their cells as Ghostty places them.
 - `terminal_padding`: space around the terminal grid, in pixels at zoom 1.
   In tab panes with a square frame, full-screen programs on the alternate
-  screen extend each edge cell's background through the adjoining padding.
+  screen fill the padding with the terminal's default background unless one
+  explicit color covers at least 80% of the visible cells. That color stays
+  while it covers at least 70% of the visible cells or 80% of the perimeter.
+  A different color reaches the padding where it runs for four or more
+  consecutive cells along the edge or straight inward from it. A short colored
+  accent inside that band or at its end leaves the band continuous.
   A terminal also displayed in an agent block keeps its existing padding colors.
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.

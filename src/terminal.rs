@@ -110,6 +110,7 @@ fn scroll_state_changed(previous: Option<u64>, current: Option<u64>) -> bool {
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
     extend_padding: bool,
+    padding_base: Option<Rgb>,
     vt: Vt,
     core: Arc<Core>,
     channel: Option<u32>,
@@ -325,6 +326,7 @@ impl TerminalView {
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
                 extend_padding: false,
+                padding_base: None,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
                 core: core.clone(),
                 channel: None,
@@ -667,6 +669,9 @@ impl TerminalView {
     pub(crate) fn set_padding_extension(view: &Entity<Self>, extend: bool, cx: &mut App) {
         let redraw = {
             let mut grid = view.read(cx).grid.borrow_mut();
+            if !extend {
+                grid.padding_base = None;
+            }
             std::mem::replace(&mut grid.extend_padding, extend) != extend && grid.vt.rendered_alt_screen()
         };
         if redraw {
@@ -2201,30 +2206,119 @@ enum GridEdge {
     Right,
 }
 
-fn padding_runs(frame: &vt::Frame, mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla)) {
+const BAND_CELLS: usize = 4;
+
+#[cfg(test)]
+mod padding_tests;
+
+fn padding_background(frame: &vt::Frame, previous: Option<Rgb>) -> Option<Rgb> {
+    let (top, rest) = frame.rows.split_first()?;
+    if let Some(previous) = previous {
+        let (bottom, middle) = rest.split_last().map_or((&[][..], rest), |(row, rest)| (row.as_slice(), rest));
+        let perimeter = top.iter().chain(bottom).chain(middle.iter().flat_map(|row| {
+            row.first().into_iter().chain(row.last().filter(|_| row.len() > 1))
+        }));
+        let (matches, total) = perimeter.fold((0, 0), |(matches, total), cell| {
+            (matches + usize::from(cell.bg == Some(previous)), total + 1)
+        });
+        // A popup can cover the interior without changing the surrounding surface.
+        if matches >= BAND_CELLS && matches * 5 >= total * 4 {
+            return Some(previous);
+        }
+    }
+
+    let cells = || frame.rows.iter().flat_map(|row| row.iter());
+    let (mut candidate, mut votes, mut retained, mut total) = (None, 0, 0, 0);
+    for cell in cells() {
+        total += 1;
+        retained += usize::from(previous.is_some() && cell.bg == previous);
+        if votes == 0 {
+            (candidate, votes) = (cell.bg, 1);
+        } else if cell.bg == candidate {
+            votes += 1;
+        } else {
+            votes -= 1;
+        }
+    }
+    if retained >= BAND_CELLS && retained * 10 >= total * 7 {
+        return previous;
+    }
+    let candidate = candidate?;
+    let matches = cells().filter(|cell| cell.bg == Some(candidate)).count();
+    (matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
+}
+
+fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla)) {
     use GridEdge::*;
-    let Some(first) = frame.rows.first().filter(|row| frame.alt_screen && !row.is_empty()) else { return };
+    let Some(first) = frame.rows.first().filter(|row| !row.is_empty()) else { return };
     let rows = frame.rows.len();
     let cols = first.len();
-    for (edge, len) in [(Top, cols), (Bottom, cols), (Left, rows), (Right, rows)] {
-        let background = |i: usize| match edge {
-            Top => first.get(i),
-            Bottom => frame.rows[rows - 1].get(i),
-            Left => frame.rows.get(i).and_then(|row| row.first()),
-            Right => frame.rows.get(i).and_then(|row| row.last()),
-        }.and_then(|cell| cell.bg);
+    let mut corners = [None; 4];
+    for (edge, len, depth, first_corner, last_corner) in [
+        (Top, cols, rows, 0, 1), (Bottom, cols, rows, 2, 3),
+        (Left, rows, cols, 0, 2), (Right, rows, cols, 1, 3),
+    ] {
+        let cell = |i: usize, inward: usize| {
+            let (x, y) = match edge {
+                Top => (i, inward),
+                Bottom => (i, rows - 1 - inward),
+                Left => (inward, i),
+                Right => (cols - 1 - inward, i),
+            };
+            frame.rows[y].get(x)
+        };
+        let background = |i| cell(i, 0).and_then(|cell| cell.bg);
+        let mut pending: Option<(usize, Option<Rgb>)> = None;
+        let mut fill_cell = |i, color| {
+            if let Some((start, previous)) = pending {
+                if previous == color {
+                    return;
+                }
+                if let Some(previous) = previous {
+                    paint(edge, start..i, hsla(previous));
+                }
+            }
+            pending = Some((i, color));
+        };
         let mut from = 0;
+        let mut previous_band = None;
         while from < len {
             let color = background(from);
             let mut end = from + 1;
             while end < len && background(end) == color {
                 end += 1;
             }
-            if let Some(color) = color {
-                paint(edge, from..end, hsla(color));
+            let along = end - from >= BAND_CELLS;
+            // Leave default gaps between adjacent controls. A short colored accent
+            // can interrupt a continuous band, including at the end of a bar.
+            let continuation = if !along && color.is_some() {
+                let next_band = (end + BAND_CELLS <= len
+                    && (end + 1..end + BAND_CELLS).all(|i| background(i) == background(end)))
+                    .then(|| background(end));
+                if from == 0 { next_band }
+                else if end == len || previous_band == next_band { previous_band }
+                else { None }
+            } else { None };
+            for i in from..end {
+                let band = color != base && (along || (depth >= BAND_CELLS
+                    && (1..BAND_CELLS).all(|n| cell(i, n).is_some_and(|c| c.bg == color))));
+                let corner = if i == 0 { Some(first_corner) }
+                    else if i + 1 == len { Some(last_corner) }
+                    else { None };
+                let mut fill = if band { color } else { continuation.unwrap_or(base) };
+                if let Some(corner) = corner {
+                    if matches!(edge, Top | Bottom) && !band {
+                        corners[corner] = continuation;
+                    } else if matches!(edge, Left | Right) && let Some(color) = corners[corner] {
+                        fill = color;
+                    }
+                }
+                fill_cell(i, fill);
             }
+            previous_band = along.then_some(color);
             from = end;
         }
+        fill_cell(len, None);
     }
 }
 
@@ -2246,6 +2340,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let scale = window.scale_factor();
     let frame = g.vt.frame();
     let extend_padding = g.extend_padding && frame.alt_screen;
+    g.padding_base = extend_padding.then(|| padding_background(&frame, g.padding_base)).flatten();
+    let padding_base = g.padding_base;
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
@@ -2310,7 +2406,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         let cols = frame.rows.first().map_or(0, |row| row.len());
         let grid_end = at(cols, frame.rows.len());
         let (left, right, top, bottom) = (pane.left(), pane.right(), pane.top(), pane.bottom());
-        padding_runs(&frame, |edge, run, color| {
+        padding_runs(&frame, padding_base, |edge, run, color| {
             let (start, end) = (run.start, run.end);
             let (a, b) = match edge {
                 GridEdge::Top | GridEdge::Bottom => {
@@ -4840,38 +4936,156 @@ mod tests {
     }
 
     #[test]
-    fn alternate_screen_padding_takes_each_edge_cells_background() {
+    fn alternate_screen_padding_ignores_short_highlights_and_preserves_bands() {
         use super::*;
         use GridEdge::*;
-        let mut vt = Vt::new(3, 3);
+        let mut vt = Vt::new(12, 10);
+        let base = Rgb(24, 87, 149);
+        let band = Rgb(65, 43, 21);
+        let full = [(Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(base)), (Left, 0..10, hsla(base)), (Right, 0..10, hsla(base))];
         let runs = |vt: &mut Vt| {
+            let frame = vt.frame();
             let mut runs = Vec::new();
-            padding_runs(&vt.frame(), |edge, cells, color| runs.push((edge, cells, color)));
+            if frame.alt_screen {
+                padding_runs(&frame, padding_background(&frame, None), |edge, cells, color| runs.push((edge, cells, color)));
+            }
             runs
         };
-        let paint = b"\x1b[1;1H\x1b[48;2;12;34;56m  \x1b[0m\x1b[2;1H\x1b[42m \x1b[0m\x1b[3;3H\x1b[38;2;65;43;21;7m \x1b[0m";
-        vt.write(paint);
         assert!(runs(&mut vt).is_empty());
 
         vt.write(b"\x1b[?1049h");
-        vt.write(paint);
-        let expected = vec![
-            (Top, 0..2, hsla(Rgb(12, 34, 56))),
-            (Bottom, 2..3, hsla(Rgb(65, 43, 21))),
-            (Left, 0..1, hsla(Rgb(12, 34, 56))),
-            (Left, 1..2, hsla(vt::theme().palette16[2])),
-            (Right, 2..3, hsla(Rgb(65, 43, 21))),
-        ];
-        assert_eq!(runs(&mut vt), expected);
-
+        let fill = |vt: &mut Vt| {
+            for row in 1..=10 {
+                vt.write(format!("\x1b[{row};1H\x1b[48;2;24;87;149m\x1b[2K").as_bytes());
+            }
+            vt.write(b"\x1b[0m");
+        };
+        for (row, col) in [(1, 1), (4, 1), (7, 1), (5, 12), (1, 8), (10, 8)] {
+            fill(&mut vt);
+            vt.write(format!("\x1b[{row};{col}H\x1b[38;2;65;43;21;7m \x1b[0m").as_bytes());
+            assert_eq!(runs(&mut vt), full);
+        }
+        vt.write(b"\x1b[1;5H\x1b[48;2;65;43;21m   \x1b[0m");
+        assert_eq!(runs(&mut vt), full);
         vt.select_at(Some(vt::CellPosition { row: 0, col: 0 }), None, "cell").unwrap();
-        let selected = vt.frame();
-        assert!(selected.rows[0][0].selection_bg.is_some());
-        assert_ne!(selected.rows[0][0].painted_bg(), selected.rows[0][0].bg);
-        assert_eq!(runs(&mut vt), expected);
+        assert!(vt.frame().rows[0][0].selection_bg.is_some());
+        assert_eq!(runs(&mut vt), full);
 
+        fill(&mut vt);
+        vt.write(b"\x1b[10;1H\x1b[48;2;65;43;21m\x1b[2K\x1b[0m");
+        assert_eq!(runs(&mut vt), [
+            (Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(band)),
+            (Left, 0..9, hsla(base)), (Left, 9..10, hsla(band)),
+            (Right, 0..9, hsla(base)), (Right, 9..10, hsla(band)),
+        ]);
         vt.write(b"\x1b[?1049l");
         assert!(runs(&mut vt).is_empty());
+    }
+
+    #[test]
+    fn the_base_color_stays_through_small_changes_in_coverage() {
+        use super::*;
+        let mut vt = Vt::new(10, 10);
+        let blue = Rgb(24, 87, 149);
+        vt.write(b"\x1b[?1049h");
+        for row in 1..=7 {
+            vt.write(format!("\x1b[{row};1H\x1b[48;2;24;87;149m\x1b[2K").as_bytes());
+        }
+        let mut base = padding_background(&vt.frame(), None);
+        assert_eq!(base, None);
+        vt.write(b"\x1b[8;1H\x1b[48;2;24;87;149m\x1b[2K");
+        base = padding_background(&vt.frame(), base);
+        assert_eq!(base, Some(blue));
+        for _ in 0..3 {
+            vt.write(b"\x1b[8;1H\x1b[49m\x1b[2K");
+            base = padding_background(&vt.frame(), base);
+            assert_eq!(base, Some(blue));
+            vt.write(b"\x1b[8;1H\x1b[48;2;24;87;149m\x1b[2K");
+            base = padding_background(&vt.frame(), base);
+            assert_eq!(base, Some(blue));
+        }
+        vt.write(b"\x1b[7;1H\x1b[49m\x1b[2K\x1b[8;1H\x1b[2K");
+        base = padding_background(&vt.frame(), base);
+        assert_eq!(base, None);
+        vt.write(b"\x1b[7;1H\x1b[48;2;24;87;149m\x1b[2K");
+        assert_eq!(padding_background(&vt.frame(), base), None);
+    }
+
+    #[test]
+    fn periodic_scrolling_rows_keep_the_majority_background() {
+        use super::*;
+        let mut vt = Vt::new(100, 80);
+        vt.write(b"\x1b[?1049h");
+        let draw_row = |vt: &mut Vt, row, logical_row| {
+            let sgr = if logical_row % 5 == 3 { "173;55;79" } else { "24;87;149" };
+            vt.write(format!("\x1b[{row};1H\x1b[48;2;{sgr}m\x1b[2K").as_bytes());
+        };
+        for row in 1..=80 {
+            draw_row(&mut vt, row, row);
+        }
+        let blue = Some(Rgb(24, 87, 149));
+        assert_eq!(padding_background(&vt.frame(), None), blue);
+        for offset in 1..=5 {
+            vt.write(b"\x1b[1S");
+            draw_row(&mut vt, 80, 80 + offset);
+            assert_eq!(padding_background(&vt.frame(), blue), blue);
+            assert_eq!(padding_background(&vt.frame(), None), blue);
+        }
+    }
+
+    #[test]
+    fn a_centered_popup_keeps_the_color_around_it() {
+        use super::*;
+        let mut vt = Vt::new(100, 40);
+        vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J");
+        let blue = Some(Rgb(24, 87, 149));
+        let base = padding_background(&vt.frame(), None);
+        assert_eq!(base, blue);
+        let popup = " ".repeat(90);
+        for row in 4..=37 {
+            vt.write(format!("\x1b[{row};6H\x1b[48;2;173;55;79m{popup}").as_bytes());
+        }
+        let frame = vt.frame();
+        assert_eq!(padding_background(&frame, None), None);
+        assert_eq!(padding_background(&frame, base), blue);
+    }
+
+    #[test]
+    fn a_tab_line_continues_around_short_accents_and_into_the_corner() {
+        use super::*;
+        use GridEdge::*;
+        let mut vt = Vt::new(14, 8);
+        vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J\x1b[1;1H\x1b[48;2;173;55;79m\x1b[2K");
+        vt.write(b"\x1b[1;7H\x1b[48;2;232;174;59m \x1b[1;14H\x1b[48;2;232;174;59mX");
+        let frame = vt.frame();
+        let blue = Rgb(24, 87, 149);
+        let pink = hsla(Rgb(173, 55, 79));
+        let mut runs = Vec::new();
+        padding_runs(&frame, Some(blue), |edge, cells, color| runs.push((edge, cells, color)));
+        assert_eq!(runs, [
+            (Top, 0..14, pink), (Bottom, 0..14, hsla(blue)),
+            (Left, 0..1, pink), (Left, 1..8, hsla(blue)),
+            (Right, 0..1, pink), (Right, 1..8, hsla(blue)),
+        ]);
+    }
+
+    #[test]
+    fn a_mixed_screen_keeps_the_default_background() {
+        use super::*;
+        let mut vt = Vt::new(8, 6);
+        vt.write(b"\x1b[?1049h\x1b[1;1H\x1b[42m\x1b[2K\x1b[6;1H\x1b[41m\x1b[2K\x1b[0m");
+        let frame = vt.frame();
+        assert_eq!(padding_background(&frame, None), None);
+        let mut runs = Vec::new();
+        padding_runs(&frame, None, |edge, cells, color| runs.push((edge, cells, color)));
+        assert_eq!(runs, [
+            (GridEdge::Top, 0..8, hsla(vt::theme().palette16[2])),
+            (GridEdge::Bottom, 0..8, hsla(vt::theme().palette16[1])),
+            (GridEdge::Left, 0..1, hsla(vt::theme().palette16[2])),
+            (GridEdge::Left, 5..6, hsla(vt::theme().palette16[1])),
+            (GridEdge::Right, 0..1, hsla(vt::theme().palette16[2])),
+            (GridEdge::Right, 5..6, hsla(vt::theme().palette16[1])),
+        ]);
     }
 
     #[test]
