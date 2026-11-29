@@ -99,9 +99,8 @@ taffy = { path = "vendor/taffy" }
 [patch."https://github.com/longbridge/quickjs-jit"]
 quickjs-jit-runtime = { path = "vendor/quickjs-jit-runtime" }
 
-# With --target (CI builds Intel Macs on Apple Silicon), stripping a macOS
-# proc-macro loses what rustc loads from it: "can't find crate". Build-time
-# code only; the app itself is still stripped.
+# With --target, stripping a macOS proc-macro loses what rustc loads from it:
+# "can't find crate". Build-time code only; the app itself is still stripped.
 [profile.release.build-override]
 strip = "none"
 

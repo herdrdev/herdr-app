@@ -69,6 +69,8 @@ jobs:
           - { target: linux-x86_64, runner: ubuntu-22.04 }
           - { target: linux-aarch64, runner: ubuntu-22.04-arm }
           - { target: macos-aarch64, runner: macos-15 }
+          # Native Intel build; mac-dmg joins both macOS slices into one app.
+          - { target: macos-x86_64, runner: macos-15-intel }
           - { target: windows-x86_64, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
     # Only tags can access the release environment's Apple certificate.
@@ -245,8 +247,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: herdr-app-macos-aarch64
+          pattern: herdr-app-macos-*
           path: dist
+          merge-multiple: true
       - name: Install DMG tools
         run: brew install create-dmg jq awscli
       - name: Build, sign, notarize and verify DMG
@@ -257,7 +260,18 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          tar -xzf dist/herdr-app-macos-aarch64.tar.gz -C dist
+          mkdir -p dist/arm64 dist/intel
+          tar -xzf dist/herdr-app-macos-aarch64.tar.gz -C dist/arm64
+          tar -xzf dist/herdr-app-macos-x86_64.tar.gz -C dist/intel
+          # One download for both CPU architectures. The build job signed each
+          # slice; joining them in one executable needs a fresh signature.
+          cp -R dist/arm64/Herdr.app dist/Herdr.app
+          lipo -create \
+            dist/arm64/Herdr.app/Contents/MacOS/Herdr \
+            dist/intel/Herdr.app/Contents/MacOS/Herdr \
+            -output dist/Herdr.app/Contents/MacOS/Herdr
+          lipo -archs dist/Herdr.app/Contents/MacOS/Herdr
+          scripts/mac-sign dist/Herdr.app
           scripts/mac-dmg dist/Herdr.app dist/Herdr.dmg
       - name: Upload website download
         env:
