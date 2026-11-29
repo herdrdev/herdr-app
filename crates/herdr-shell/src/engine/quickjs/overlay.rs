@@ -191,14 +191,14 @@ pub fn install(_ctx: &Ctx<'_>, globals: &Object<'_>) -> JsResult<()> {
     globals.set(
         "__open_sheet",
         Func::from(
-            |ctx: Ctx<'_>, placement: Opt<String>, content: ViewInstance| -> JsResult<()> {
-                let api = if placement.0.is_some() {
+            |ctx: Ctx<'_>, placement: Option<String>, content: ViewInstance| -> JsResult<()> {
+                let api = if placement.is_some() {
                     OPEN_SHEET_AT
                 } else {
                     OPEN_SHEET
                 };
                 guard(&ctx, api)?;
-                let placement = match placement.0 {
+                let placement = match placement {
                     Some(name) => parse_placement(&ctx, &name)?,
                     None => Placement::Right,
                 };
@@ -820,6 +820,21 @@ mod tests {
         // Rendered lazily: the function runs when the dialog draws, not when it
         // is opened, because the element it builds belongs to that pass.
         assert_eq!(name, "");
+    }
+
+    #[gpui::test]
+    fn open_sheet_defaults_to_right_placement_from_javascript(cx: &mut TestAppContext) {
+        let (runtime, root, cx) = shell(cx);
+
+        eval::<()>(
+            &runtime,
+            cx,
+            ScopePhase::Event,
+            r#"window.open_sheet(() => __gpui.text("filters"))"#,
+        )
+        .expect("window.open_sheet with default placement");
+
+        assert!(root.read_with(cx, |root, _| root.sheet().is_some()));
     }
 
     #[gpui::test]
