@@ -45,7 +45,7 @@ pub fn read(path: &Path) -> ReadResult {
     Ok(Some(text))
 }
 
-fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), String> {
+pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), String> {
     let _guard = WRITES.lock().map_err(|e| e.to_string())?;
     if text.len() as u64 > LIMIT {
         return Err("Text file exceeds 1 MiB".into());
