@@ -211,9 +211,17 @@ channels, DMs and threads read live through Slack's official MCP server
 (`https://mcp.slack.com/mcp`), picked from the person's channel and DM list
 (with a filter) or opened by a pasted Slack link and kept in a recent list,
 shown as a chat (newest at the bottom), plus Slack search and replies that
-post as the person only on Enter or Send. Every minute it checks DMs and
-`#prod-alerts` / `#stage-alerts` and posts a notification for new messages
-(clicking it opens that chat). Nothing is cached. Its token is the Keychain item
+post as the person only on Enter or Send. Every minute it checks the chats
+switched on in its Alerts page (DMs and `#prod-alerts` / `#stage-alerts`
+until changed) and posts a notification with the Slack mark and a sound
+(`mods/slack/ping.mp3`; `[ALARM]` or `:red_circle:` messages are red and use
+`alarm.mp3`) for new messages; clicking it opens that chat. Alerts sets
+Notify and Sound per chat and mutes all of Slack for 1 hour, until 8:00
+tomorrow or until turned off; muted chats still get their unread dot. Quiet
+mode holds Slack back while Herdr is in front, except alarms, and
+`sounds.enabled: false` silences it. The choices live in shared state
+`"slack.alerts"` (`{muted: null | "forever" | <ms>, chats: {dm | <channel id>:
+{notify, sound}}}`). Nothing is cached. Its token is the Keychain item
 `herdr-slack-mcp`: a Slack user token (`xoxp-`) from an internal Slack app
 with MCP enabled. Agents use Slack through the same MCP server configured
 in their own client, not through this panel; and `usage`: AI token usage
