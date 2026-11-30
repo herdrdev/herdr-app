@@ -26,9 +26,15 @@ const POP_UP: i64 = 101;
 /// NSFloatingWindowLevel: above other apps' windows, below Spotlight.
 const FLOATING: i64 = 3;
 
+/// NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown.
+const MOUSE_DOWNS: u64 = (1 << 1) | (1 << 3) | (1 << 25);
+
 thread_local! {
     /// Bumped by every show and hide, so a slide that ended after the next one began leaves the level alone.
     static MOVES: Cell<u64> = const { Cell::new(0) };
+    /// The panel a click in another app puts away, and whether it slides; None: clicks elsewhere leave it.
+    static ELSEWHERE: Cell<Option<(QuickPanel, bool)>> = const { Cell::new(None) };
+    static WATCHING_CLICKS: Cell<bool> = const { Cell::new(false) };
 }
 
 type OSStatus = i32;
@@ -334,6 +340,25 @@ impl QuickPanel {
             let visible: BOOL = msg_send![self.window, isVisible];
             let screen: id = msg_send![self.window, screen];
             (visible == YES && !screen.is_null()).then_some(screen)
+        }
+    }
+
+    /// A click in another app or the Dock puts it away (sliding when `Some(true)`); `None` turns that off.
+    /// Losing the keys can't tell: the panel takes them without activating Herdr, so clicking the app that was already in front changes no app's focus.
+    /// A global monitor sees other apps' clicks without the Accessibility permission, which only its key events need.
+    pub fn hide_on_click_elsewhere(self, slide: Option<bool>) {
+        ELSEWHERE.with(|e| e.set(slide.map(|animate| (self, animate))));
+        if slide.is_none() || WATCHING_CLICKS.with(|w| w.replace(true)) {
+            return;
+        }
+        let clicked = block2::RcBlock::new(|_: *mut c_void| {
+            if let Some((panel, animate)) = ELSEWHERE.with(Cell::get) {
+                panel.hide(animate);
+            }
+        });
+        unsafe {
+            let monitor: id = msg_send![class!(NSEvent), addGlobalMonitorForEventsMatchingMask: MOUSE_DOWNS handler: &*clicked as *const block2::Block<dyn Fn(*mut c_void)> as id];
+            let _: id = msg_send![monitor, retain];
         }
     }
 

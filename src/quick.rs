@@ -110,6 +110,7 @@ fn later(cx: &App, f: fn(gpui_macos::QuickPanel)) {
 #[cfg(target_os = "macos")]
 fn down(panel: gpui_macos::QuickPanel) {
     let q = wanted();
+    panel.hide_on_click_elsewhere(q.auto_hide.then_some(q.slide));
     panel.show(q.height.clamp(0.1, 1.0), q.fullscreen, q.slide);
     apply_blur(panel);
 }
