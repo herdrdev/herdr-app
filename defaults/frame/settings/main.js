@@ -207,7 +207,7 @@ export default class Settings extends View {
   }
 
   // − value +
-  stepper(t, id, value, onMinus, onPlus) {
+  stepper(t, id, value, onMinus, onPlus, enabled = true) {
     const b = (k, label, f) =>
       div()
         .id(`${id}-${k}`)
@@ -216,11 +216,10 @@ export default class Settings extends View {
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
         .text_size(15)
         .text_color(t.muted)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click(f)
+        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(f))
+        .when(!enabled, (el) => el.cursor_not_allowed())
         .child(label);
     return h_flex()
       .items_center()
@@ -234,18 +233,18 @@ export default class Settings extends View {
       .child(b("plus", "+", onPlus));
   }
 
-  toggle(t, id, on, onClick) {
+  toggle(t, id, on, onClick, enabled = true) {
     return div()
       .id(id)
       .w(36)
       .h(20)
       .rounded(10)
       .p(2)
-      .cursor_pointer()
       .bg(on ? t.accent : t.hover)
       .flex()
       .when(on, (el) => el.justify_end())
-      .on_click(onClick)
+      .when(enabled, (el) => el.cursor_pointer().on_click(onClick))
+      .when(!enabled, (el) => el.cursor_not_allowed())
       .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
   }
 
@@ -745,12 +744,17 @@ export default class Settings extends View {
       )
       .child(div().h(18))
       .child(this.heading(t, "Drop-down"))
-      .child(this.row(t, "Height", q?.fullscreen ? "Full screen covers it all." : "Share of the screen. Dragging its bottom edge sets it too.", this.stepper(t, "st-qt-height", `${height}%`, resize(-5), resize(5))))
-      .child(this.row(t, "Full screen", "Cover the whole screen, menu bar and Dock too.", this.toggle(t, "st-qt-full", q?.fullscreen === true, flip("fullscreen", q?.fullscreen === true))))
-      .child(this.row(t, "Slide", "Slide down and up, instead of appearing at once.", this.toggle(t, "st-qt-slide", q?.slide !== false, flip("slide", q?.slide !== false))))
-      .child(this.row(t, "Hide when you click away", "Goes away when another app takes the keys.", this.toggle(t, "st-qt-autohide", q?.auto_hide === true, flip("auto_hide", q?.auto_hide === true))))
-      .child(this.row(t, "See-through", "Below 100%, the desktop shows behind the terminals. Text, mods and panels stay solid.", this.stepper(t, "st-qt-opacity", `${opacity}%`, step("opacity", 1, 100, 10, 100, -10), step("opacity", 1, 100, 10, 100, 10))))
-      .child(this.row(t, "Blur", opacity < 100 || (q?.active_opacity ?? 1) < 1 ? "How far the desktop behind is blurred." : "Blurs the desktop when it's see-through.", this.stepper(t, "st-qt-blur", `${blur} px`, step("blur", 50, 1, 0, 100, -10), step("blur", 50, 1, 0, 100, 10))));
+      .child(
+        v_flex()
+          .w_full()
+          .when(!inUse, (el) => el.opacity(0.4))
+          .child(this.row(t, "Height", q?.fullscreen ? "Full screen covers it all." : "Share of the screen. Dragging its bottom edge sets it too.", this.stepper(t, "st-qt-height", `${height}%`, resize(-5), resize(5), inUse)))
+          .child(this.row(t, "Full screen", "Cover the whole screen, menu bar and Dock too.", this.toggle(t, "st-qt-full", q?.fullscreen === true, flip("fullscreen", q?.fullscreen === true), inUse)))
+          .child(this.row(t, "Slide", "Slide down and up, instead of appearing at once.", this.toggle(t, "st-qt-slide", q?.slide !== false, flip("slide", q?.slide !== false), inUse)))
+          .child(this.row(t, "Hide when you click away", "Goes away when you click another app or it takes the keys.", this.toggle(t, "st-qt-autohide", q?.auto_hide === true, flip("auto_hide", q?.auto_hide === true), inUse)))
+          .child(this.row(t, "See-through", "Below 100%, the desktop shows behind the terminals. Text, mods and panels stay solid.", this.stepper(t, "st-qt-opacity", `${opacity}%`, step("opacity", 1, 100, 10, 100, -10), step("opacity", 1, 100, 10, 100, 10), inUse)))
+          .child(this.row(t, "Blur", opacity < 100 || (q?.active_opacity ?? 1) < 1 ? "How far the desktop behind is blurred." : "Blurs the desktop when it's see-through.", this.stepper(t, "st-qt-blur", `${blur} px`, step("blur", 50, 1, 0, 100, -10), step("blur", 50, 1, 0, 100, 10), inUse))),
+      );
   }
 
   // Machines -------------------------------------------------------------

@@ -5,8 +5,32 @@ import { readFile } from "node:fs/promises";
 const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
 // settings.json as the mod sees it through readTextFile / writeTextFile.
 const disk: { raw: string | null; writes: number; fail?: string; readFail?: string; toasts: any[] } = { raw: null, writes: 0, toasts: [] };
+// Elements as plain records of their id, children and click handler, so a page can be rendered and searched.
+type El = { id?: string; click?: unknown; children: any[] };
+const element = (): El => {
+  const el: El = { children: [] };
+  const proxy: any = new Proxy(el, {
+    get: (target, key) => {
+      if (key in target || key === "click") return (target as any)[key];
+      if (key === "id") return (id: string) => ((el.id = id), proxy);
+      if (key === "on_click") return (f: unknown) => ((el.click = f), proxy);
+      if (key === "child") return (c: unknown) => (el.children.push(c), proxy);
+      if (key === "when") return (cond: unknown, f: (e: any) => any) => (cond ? f(proxy) : proxy);
+      return () => proxy;
+    },
+  });
+  return proxy;
+};
+const find = (el: any, id: string): El | undefined =>
+  el?.id === id ? el : (el?.children ?? []).map((c: any) => find(c, id)).find(Boolean);
+const sharedState: Record<string, unknown> = {};
 const values: Record<string, any> = {
   View: class {},
+  div: element,
+  v_flex: element,
+  h_flex: element,
+  svg: element,
+  shared: (k: string) => sharedState[k],
   appHome: () => "/home",
   notify: (n: any) => { disk.toasts.push(n); },
   readTextFile: async () => {
@@ -100,6 +124,19 @@ test("quick terminal keys read in words, modifiers in macOS's order", () => {
   expect(view.keyLabel("f13")).toBe("F13");
   expect(view.keyLabel("shift-shift")).toBe("Double-tap Shift");
   expect(view.keyLabel("cmd-cmd")).toBe("Double-tap Command");
+});
+
+test("drop-down options only take clicks while the Drop-down layout is in use", () => {
+  const view = new Settings();
+  view.person = { quick_terminal: { key: "shift-shift" } };
+  const ids = ["st-qt-height-minus", "st-qt-height-plus", "st-qt-full", "st-qt-slide", "st-qt-autohide", "st-qt-opacity-minus", "st-qt-opacity-plus", "st-qt-blur-minus", "st-qt-blur-plus"];
+  for (const [layout, live] of [["main", false], [undefined, false], ["dropdown", true]] as const) {
+    sharedState.layout = layout;
+    const page = view.quickTerminal({});
+    for (const id of ids) expect([id, Boolean(find(page, id)?.click)]).toEqual([id, live]);
+    expect(Boolean(find(page, "st-qt-use")?.click)).toBe(!live);
+    expect(Boolean(find(page, "st-qt-key")?.click)).toBe(true);
+  }
 });
 
 test("tapping one modifier twice records a double-tap key; chords, slow taps and mixed modifiers don't", () => {
