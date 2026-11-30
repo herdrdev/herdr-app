@@ -184,9 +184,12 @@ those files or the generated guide. The app rewrites them on start.
   `palette` list in `mod.json` adds named actions to the command palette.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
-- A mod can serve buffered HTTP/1 on loopback or an explicitly selected private
-  IPv4 address with `listen` from `"http"`, `server.nextRequest()` and
-  `request.respond(...)`; see the installed guide.
+- A mod can serve buffered HTTP/1 (up to 4 bounded concurrent connections; 10s
+  request-read, 120s handler, and 10s response-delivery deadlines) on loopback
+  or an explicitly selected private IPv4 address with `listen` from `"http"`,
+  `server.nextRequest()` (resolves `null` on intentional close; rejects on
+  listener failure) and `request.respond(...)` (rejects on expiry, client
+  disconnect, or delivery failure); see the installed guide.
   Bound the work and authenticate requests. The listener closes on view unload.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.

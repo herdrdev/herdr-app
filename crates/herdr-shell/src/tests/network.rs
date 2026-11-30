@@ -1407,6 +1407,869 @@ fn http_listener_requires_unrestricted_network(cx: &mut TestAppContext) {
     );
 }
 
+const HTTP_CONCURRENT_GET_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { listen } from "http";
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const server = await listen({ host: "127.0.0.1", port: 0 });
+        this.state = `ready:${server.port}`;
+        cx.notify();
+        const first = await server.nextRequest();
+        this.state = `held:${first.path}`;
+        cx.notify();
+        const second = await server.nextRequest();
+        await second.respond({
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+          body: `second:${second.method}:${second.path}`,
+        });
+        this.state = `answered-second:${second.path}`;
+        cx.notify();
+        const release = await server.nextRequest();
+        await first.respond({
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+          body: `first:${first.method}:${first.path}`,
+        });
+        await release.respond({
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+          body: `release:${release.path}`,
+        });
+        await server.close();
+        this.state = "done";
+      } catch (error) {
+        this.state = `rejected:${error.message}`;
+      }
+      cx.notify();
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
+const HTTP_BIND_CONFLICT_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { listen } from "http";
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        let conflict = "";
+        try {
+          const conflicting = await listen({ host: "127.0.0.1", port: __PORT__ });
+          await conflicting.close();
+          throw new Error("bind conflict unexpectedly succeeded");
+        } catch (error) {
+          conflict = error.message;
+        }
+        const fallback = await listen({ host: "127.0.0.1", port: 0 });
+        const fallbackOk = fallback.port > 0;
+        await fallback.close();
+        this.state = `conflict:${conflict}|fallback:${fallbackOk}`;
+      } catch (error) {
+        this.state = `rejected:${error.message}`;
+      }
+      cx.notify();
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
+const HTTP_EXPLICIT_CLOSE_NEXT_REQUEST_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { listen } from "http";
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const server = await listen({ host: "127.0.0.1", port: 0 });
+        const pendingA = server.nextRequest();
+        const pendingB = server.nextRequest();
+        await server.close();
+        await server.close();
+        const [a, b] = await Promise.all([pendingA, pendingB]);
+        const after = await server.nextRequest();
+        this.state = `closed:${a === null}:${b === null}:${after === null}`;
+      } catch (error) {
+        this.state = `rejected:${error.message}`;
+      }
+      cx.notify();
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
+const HTTP_MULTI_PENDING_CLOSE_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { listen } from "http";
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const server = await listen({ host: "127.0.0.1", port: 0 });
+        this.state = `ready:${server.port}`;
+        cx.notify();
+        const first = await server.nextRequest();
+        const second = await server.nextRequest();
+        this.state = "held:2";
+        cx.notify();
+        const trigger = await server.nextRequest();
+        const pendingNext = server.nextRequest();
+        await server.close();
+        const nextNull = (await pendingNext) === null;
+        let firstRejected = false;
+        try { await first.respond({ status: 200, body: "late-1" }); } catch (_) { firstRejected = true; }
+        let secondRejected = false;
+        try { await second.respond({ status: 200, body: "late-2" }); } catch (_) { secondRejected = true; }
+        let triggerRejected = false;
+        try { await trigger.respond({ status: 200, body: "late-3" }); } catch (_) { triggerRejected = true; }
+        if (__REBIND__) {
+          const replacement = await listen({ host: "127.0.0.1", port: server.port });
+          await replacement.close();
+        }
+        this.state = `closed:${nextNull}:${firstRejected}:${secondRejected}:${triggerRejected}`;
+      } catch (error) {
+        this.state = `rejected:${error.message}`;
+      }
+      cx.notify();
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
+const HTTP_MULTI_PENDING_RETIRE_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { listen } from "http";
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const server = await listen({ host: "127.0.0.1", port: 0 });
+        globalThis.retainedHttpServer = server;
+        this.state = `ready:${server.port}`;
+        cx.notify();
+        const first = await server.nextRequest();
+        const second = await server.nextRequest();
+        globalThis.retainedHttpRequests = [first, second];
+        globalThis.retainedNextRequest = server.nextRequest().catch(() => null);
+        this.state = "held:2";
+        cx.notify();
+      } catch (error) {
+        this.state = `rejected:${error.message}`;
+        cx.notify();
+      }
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
+fn wait_for_channel<T>(
+    context: &mut VisualTestContext,
+    receiver: &mpsc::Receiver<T>,
+    deadline: Instant,
+    what: &str,
+) -> T {
+    loop {
+        context.run_until_parked();
+        match receiver.try_recv() {
+            Ok(value) => return value,
+            Err(mpsc::TryRecvError::Empty) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("timed out waiting for {what}: {error}"),
+        }
+    }
+}
+
+fn assert_peer_closed(result: std::io::Result<usize>, message: &str) {
+    match result {
+        Ok(0) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+            ) => {}
+        other => panic!("{message}: {other:?}"),
+    }
+}
+
+fn assert_port_rebindable(
+    context: &mut VisualTestContext,
+    port: u16,
+    deadline: Instant,
+    message: &str,
+) {
+    loop {
+        context.run_until_parked();
+        let socket = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        socket.set_reuse_address(true).unwrap();
+        if socket
+            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
+            .is_ok()
+            && socket.listen(1).is_ok()
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{message} (port {port})");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[gpui::test]
+fn http_listener_answers_second_get_while_first_request_is_held(cx: &mut TestAppContext) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    cx.executor().allow_parking();
+    let (_runtime, view, mut context) = probe_with_capabilities(
+        cx,
+        HTTP_CONCURRENT_GET_PROBE,
+        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+    );
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "ready:",
+        Instant::now() + Duration::from_secs(3),
+    );
+    let port = listener_port(&rendered);
+
+    let first_done = Arc::new(AtomicBool::new(false));
+    let first_done_flag = Arc::clone(&first_done);
+    let first_client = thread::spawn(move || {
+        let response = http_request(
+            port,
+            "GET /first HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        first_done_flag.store(true, Ordering::SeqCst);
+        response
+    });
+
+    let held = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "held:/first",
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert!(held.contains("held:/first"), "{held}");
+    assert!(
+        !first_done.load(Ordering::SeqCst),
+        "first request completed before release"
+    );
+
+    let (second_tx, second_rx) = mpsc::channel();
+    let second_client = thread::spawn(move || {
+        let response = http_request(
+            port,
+            "GET /second HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let _ = second_tx.send(response);
+    });
+    let second_response = wait_for_channel(
+        &mut context,
+        &second_rx,
+        Instant::now() + Duration::from_secs(3),
+        "second GET response while first is held",
+    );
+    second_client.join().unwrap();
+    assert!(
+        second_response.starts_with("HTTP/1.1 200")
+            && second_response.contains("second:GET:/second"),
+        "second GET should be answered while first is held: {second_response}"
+    );
+    assert!(
+        !first_done.load(Ordering::SeqCst),
+        "first request must still be held after second GET completed"
+    );
+
+    let release_client = thread::spawn(move || {
+        http_request(
+            port,
+            "GET /release HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+    });
+    let finished = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "done",
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert!(finished.contains("done"), "{finished}");
+
+    let first_response = first_client.join().unwrap();
+    let release_response = release_client.join().unwrap();
+    assert!(
+        first_response.starts_with("HTTP/1.1 200") && first_response.contains("first:GET:/first"),
+        "{first_response}"
+    );
+    assert!(
+        release_response.starts_with("HTTP/1.1 200")
+            && release_response.contains("release:/release"),
+        "{release_response}"
+    );
+}
+
+#[gpui::test]
+fn http_listener_rejects_bind_conflict(cx: &mut TestAppContext) {
+    let occupied = TcpListener::bind("127.0.0.1:0").expect("occupied loopback port");
+    let occupied_port = occupied.local_addr().unwrap().port();
+
+    cx.executor().allow_parking();
+    let source = HTTP_BIND_CONFLICT_PROBE.replace("__PORT__", &occupied_port.to_string());
+    let (_runtime, view, mut context) = probe_with_capabilities(
+        cx,
+        &source,
+        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+    );
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "|fallback:true",
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert!(
+        rendered.contains("conflict:http.listen") && rendered.contains("|fallback:true"),
+        "bind conflict must reject without breaking subsequent listens: {rendered}"
+    );
+    drop(occupied);
+}
+
+#[gpui::test]
+fn http_listener_next_request_returns_null_on_explicit_close(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_runtime, view, mut context) = probe_with_capabilities(
+        cx,
+        HTTP_EXPLICIT_CLOSE_NEXT_REQUEST_PROBE,
+        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+    );
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "closed:true:true:true",
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert!(
+        rendered.contains("closed:true:true:true"),
+        "pending and subsequent nextRequest calls must resolve to null on explicit close: {rendered}"
+    );
+}
+
+#[gpui::test]
+fn http_listener_explicit_close_cancels_multiple_pending_requests_and_allows_port_reuse(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let source = HTTP_MULTI_PENDING_CLOSE_PROBE
+        .replace("__REBIND__", if cfg!(unix) { "true" } else { "false" });
+    let (_runtime, view, mut context) = probe_with_capabilities(
+        cx,
+        &source,
+        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+    );
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "ready:",
+        Instant::now() + Duration::from_secs(3),
+    );
+    let port = listener_port(&rendered);
+
+    let spawn_held_client = |path: &'static str| {
+        thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            stream.read(&mut [0u8; 1])
+        })
+    };
+
+    let peer_one = spawn_held_client("/held-1");
+    let peer_two = spawn_held_client("/held-2");
+
+    let held = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "held:2",
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert!(held.contains("held:2"), "{held}");
+
+    let (partial_tx, partial_rx) = mpsc::channel();
+    let peer_partial = thread::spawn(move || {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .write_all(b"GET /partial HTTP/1.1\r\nHost: localhost\r\n")
+            .unwrap();
+        stream.flush().unwrap();
+        let _ = partial_tx.send(());
+        stream.read(&mut [0u8; 1])
+    });
+    wait_for_channel(
+        &mut context,
+        &partial_rx,
+        Instant::now() + Duration::from_secs(3),
+        "partial request write",
+    );
+
+    let peer_trigger = spawn_held_client("/close");
+
+    let closed = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "closed:true:true:true:true",
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert!(
+        closed.contains("closed:true:true:true:true"),
+        "explicit close must cancel pending nextRequest/requests and allow port reuse: {closed}"
+    );
+    assert_peer_closed(peer_one.join().unwrap(), "close must cancel held request 1");
+    assert_peer_closed(peer_two.join().unwrap(), "close must cancel held request 2");
+    assert_peer_closed(
+        peer_partial.join().unwrap(),
+        "close must cancel pending partial read",
+    );
+    assert_peer_closed(
+        peer_trigger.join().unwrap(),
+        "close must cancel trigger request",
+    );
+}
+
+#[gpui::test]
+fn http_listener_retirement_cancels_multiple_pending_reads_and_requests(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(crate::init);
+    crate::set_capabilities(Capabilities::new().network(crate::NetworkGrant::Unrestricted));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("main.js"),
+        HTTP_MULTI_PENDING_RETIRE_PROBE,
+    )
+    .unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view_type = context
+        .update(|window, cx| {
+            let (_scope, _) = crate::scope::enter_runtime(
+                &runtime,
+                window,
+                cx,
+                crate::scope::ScopePhase::Event,
+                None,
+            );
+            runtime.load_app(directory.path(), "main.js")
+        })
+        .expect("load app generation");
+    let view = context
+        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+        .expect("instantiate");
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "ready:",
+        Instant::now() + Duration::from_secs(3),
+    );
+    let port = listener_port(&rendered);
+
+    let spawn_held_client = |path: &'static str| {
+        thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            stream.read(&mut [0u8; 1])
+        })
+    };
+
+    let peer_one = spawn_held_client("/held-1");
+    let peer_two = spawn_held_client("/held-2");
+
+    let held = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "held:2",
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert!(held.contains("held:2"), "{held}");
+
+    let (partial_tx, partial_rx) = mpsc::channel();
+    let peer_partial = thread::spawn(move || {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .write_all(b"GET /partial HTTP/1.1\r\nHost: localhost\r\n")
+            .unwrap();
+        stream.flush().unwrap();
+        let _ = partial_tx.send(());
+        stream.read(&mut [0u8; 1])
+    });
+    wait_for_channel(
+        &mut context,
+        &partial_rx,
+        Instant::now() + Duration::from_secs(3),
+        "partial request write",
+    );
+
+    let application = context.update(|_, cx| {
+        view.read(cx)
+            .application_generation()
+            .expect("view generation")
+    });
+    context.update(|_, cx| runtime.release_application_generation(&application, cx));
+
+    assert_port_rebindable(
+        &mut context,
+        port,
+        Instant::now() + Duration::from_secs(2),
+        "retiring a mod with multiple pending connections leaked HTTP listener port",
+    );
+    assert_peer_closed(
+        peer_one.join().unwrap(),
+        "retiring a mod must cancel held request 1",
+    );
+    assert_peer_closed(
+        peer_two.join().unwrap(),
+        "retiring a mod must cancel held request 2",
+    );
+    assert_peer_closed(
+        peer_partial.join().unwrap(),
+        "retiring a mod must cancel pending partial read",
+    );
+}
+
+const HTTP_CONCURRENCY_CAP_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { listen } from "http";
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const server = await listen({ host: "127.0.0.1", port: 0 });
+        this.state = `ready:${server.port}`;
+        cx.notify();
+        const held = [];
+        for (let index = 0; index < 4; index += 1) {
+          held.push(await server.nextRequest());
+        }
+        let releasedSlot = false;
+        let fifthArrivedEarly = false;
+        const fifthPromise = server.nextRequest().then((request) => {
+          if (!releasedSlot) {
+            fifthArrivedEarly = true;
+          }
+          return request;
+        });
+        this.state = "held:4";
+        cx.notify();
+        await cx.sleep(50);
+        releasedSlot = true;
+        await held[0].respond({
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+          body: `ok:${held[0].path}`,
+        });
+        const fifth = await fifthPromise;
+        await fifth.respond({
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+          body: `queued:${fifth.path}`,
+        });
+        for (let index = 1; index < held.length; index += 1) {
+          await held[index].respond({
+            status: 200,
+            headers: { "Content-Type": "text/plain" },
+            body: `ok:${held[index].path}`,
+          });
+        }
+        await server.close();
+        this.state = `done:early=${fifthArrivedEarly}`;
+      } catch (error) {
+        this.state = `rejected:${error.message}`;
+      }
+      cx.notify();
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
+const HTTP_REMOTE_DISCONNECT_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { listen } from "http";
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const server = await listen({ host: "127.0.0.1", port: 0 });
+        this.state = `ready:${server.port}`;
+        cx.notify();
+        const dropped = await server.nextRequest();
+        this.state = `held:${dropped.path}`;
+        cx.notify();
+        await cx.sleep(50);
+        let respondRejected = false;
+        try {
+          await dropped.respond({
+            status: 200,
+            headers: { "Content-Type": "text/plain" },
+            body: "x".repeat(65536),
+          });
+        } catch (_) {
+          respondRejected = true;
+        }
+        this.state = `after-drop:${respondRejected}`;
+        cx.notify();
+        const healthy = await server.nextRequest();
+        await healthy.respond({
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+          body: `healthy:${healthy.path}`,
+        });
+        await server.close();
+        this.state = `done:${respondRejected}`;
+      } catch (error) {
+        this.state = `rejected:${error.message}`;
+      }
+      cx.notify();
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
+#[gpui::test]
+fn http_listener_bounds_concurrent_handlers_and_serves_queued_request(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_runtime, view, mut context) = probe_with_capabilities(
+        cx,
+        HTTP_CONCURRENCY_CAP_PROBE,
+        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+    );
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "ready:",
+        Instant::now() + Duration::from_secs(3),
+    );
+    let port = listener_port(&rendered);
+
+    let mut held_clients = Vec::new();
+    for index in 0..4 {
+        let request =
+            format!("GET /slot-{index} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        held_clients.push((index, thread::spawn(move || http_request(port, &request))));
+    }
+
+    let held = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "held:4",
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert!(held.contains("held:4"), "{held}");
+
+    let (fifth_sent_tx, fifth_sent_rx) = mpsc::channel();
+    let (fifth_resp_tx, fifth_resp_rx) = mpsc::channel();
+    let fifth_client = thread::spawn(move || {
+        let mut peer =
+            std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect 5th client");
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        peer.write_all(b"GET /slot-4 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        peer.flush().unwrap();
+        let _ = fifth_sent_tx.send(());
+        let mut response = String::new();
+        peer.read_to_string(&mut response)
+            .expect("queued 5th response");
+        let _ = fifth_resp_tx.send(response);
+    });
+
+    wait_for_channel(
+        &mut context,
+        &fifth_sent_rx,
+        Instant::now() + Duration::from_secs(3),
+        "5th request queued on loopback socket",
+    );
+    for _ in 0..10 {
+        context.run_until_parked();
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        fifth_resp_rx.try_recv().is_err(),
+        "5th request must remain queued while all 4 handler slots are occupied"
+    );
+
+    context.executor().advance_clock(Duration::from_millis(50));
+
+    let done = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "done:early=false",
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert!(
+        done.contains("done:early=false"),
+        "5th request should only enter handler after a slot frees up: {done}"
+    );
+
+    let fifth_response = wait_for_channel(
+        &mut context,
+        &fifth_resp_rx,
+        Instant::now() + Duration::from_secs(3),
+        "5th client response",
+    );
+    fifth_client.join().unwrap();
+    assert!(
+        fifth_response.starts_with("HTTP/1.1 200") && fifth_response.contains("queued:/slot-4"),
+        "{fifth_response}"
+    );
+
+    for (index, client) in held_clients {
+        let response = client.join().unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 200") && response.contains(&format!("ok:/slot-{index}")),
+            "slot {index} response mismatch: {response}"
+        );
+    }
+}
+
+#[gpui::test]
+fn http_listener_remote_disconnect_rejects_respond_without_killing_listener(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (_runtime, view, mut context) = probe_with_capabilities(
+        cx,
+        HTTP_REMOTE_DISCONNECT_PROBE,
+        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+    );
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "ready:",
+        Instant::now() + Duration::from_secs(3),
+    );
+    let port = listener_port(&rendered);
+
+    let (drop_tx, drop_rx) = mpsc::channel::<()>();
+    let dropped_client = thread::spawn(move || {
+        let socket = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .unwrap();
+        socket
+            .connect(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
+            .unwrap();
+        socket.set_linger(Some(Duration::ZERO)).unwrap();
+        let mut stream: std::net::TcpStream = socket.into();
+        stream
+            .write_all(b"GET /dropped HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        stream.flush().unwrap();
+        let _ = drop_rx.recv_timeout(Duration::from_secs(5));
+        drop(stream);
+    });
+
+    let held = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "held:/dropped",
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert!(held.contains("held:/dropped"), "{held}");
+
+    let _ = drop_tx.send(());
+    dropped_client.join().unwrap();
+
+    context.executor().advance_clock(Duration::from_millis(50));
+
+    let after_drop = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "after-drop:",
+        Instant::now() + Duration::from_secs(3),
+    );
+    assert!(
+        after_drop.contains("after-drop:true"),
+        "respond() on a disconnected client must reject: {after_drop}"
+    );
+
+    let healthy_client = thread::spawn(move || {
+        http_request(
+            port,
+            "GET /healthy HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+    });
+    let done = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "done:true",
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert!(
+        done.contains("done:true"),
+        "listener must remain healthy after remote disconnect rejection: {done}"
+    );
+    let healthy_response = healthy_client.join().unwrap();
+    assert!(
+        healthy_response.starts_with("HTTP/1.1 200")
+            && healthy_response.contains("healthy:/healthy"),
+        "{healthy_response}"
+    );
+}
+
 fn probe(
     cx: &mut TestAppContext,
     source: &str,

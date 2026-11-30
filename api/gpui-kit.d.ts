@@ -22330,18 +22330,31 @@ declare module "http" {
     /** Lower-case header names; repeated values are joined with a comma. */
     readonly headers: Readonly<Record<string, string>>;
     readonly body: string;
-    /** Submit one buffered text response. The host controls HTTP framing. */
+    /**
+     * Submit one buffered UTF-8 text response (up to 1 MiB body, 16 KiB headers;
+     * host controls HTTP framing). Rejects if already answered, if the 120s
+     * handler deadline expired, if the client disconnected or the listener
+     * closed, or if response delivery misses the 10s deadline.
+     */
     respond(response: { status: number; headers?: Record<string, string>; body?: string }): Promise<void>;
   }
   export interface HttpServer {
     /** Actual bound port, including when port zero was requested. */
     readonly port: number;
-    /** Wait for the next request, or null when closed. */
+    /**
+     * Wait for the next request. Resolves to null on intentional close;
+     * rejects if the listener fails unexpectedly.
+     */
     nextRequest(): Promise<HttpRequest | null>;
-    /** Close the listener and pending connection; resolves after release. */
+    /** Close the listener and active connections; resolves after release. */
     close(): Promise<void>;
   }
-  /** Trusted mods only; loopback by default, or an explicit private IPv4 address. Closed with its owning view. */
+  /**
+   * Trusted mods only; plain HTTP/1 on loopback by default, or an explicit
+   * private IPv4 address. Serves up to 4 concurrent connections with 10s
+   * request header/body, 120s handler, and 10s response delivery deadlines.
+   * Closed with its owning view.
+   */
   export function listen(options: { host?: string; port: number }): Promise<HttpServer>;
 }
 declare module "websocket" {

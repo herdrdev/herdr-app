@@ -75,7 +75,7 @@ impl<'js> IntoJs<'js> for BoundServer {
             Func::from(move |ctx: Ctx<'js>| {
                 let server = incoming.clone();
                 scheduler::awaiting(&ctx, "http.nextRequest", async move {
-                    Ok(NextRequest(server.next().await))
+                    server.next().await.map(NextRequest)
                 })
             }),
         )?;
@@ -140,10 +140,12 @@ impl<'js> IntoJs<'js> for NextRequest {
                     })?;
                     let completion = completion.clone();
                     scheduler::awaiting(&ctx, "http.respond", async move {
-                        reply
-                            .send(response)
-                            .await
-                            .map_err(|_| "HTTP request is no longer open".to_owned())?;
+                        if reply.send(response).await.is_err() {
+                            return match completion.try_recv() {
+                                Ok(Err(message)) => Err(message),
+                                _ => Err("HTTP request is no longer open".to_owned()),
+                            };
+                        }
                         completion
                             .recv()
                             .await
