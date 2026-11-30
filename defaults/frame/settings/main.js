@@ -277,15 +277,15 @@ export default class Settings extends View {
     const lines = (n, c) => col().gap(4).p(5).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
     const frame = (el) => el.size_full().rounded(6).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
     if (name === "main")
-      return frame(row())
-        .child(col().w(42).border_r(1).border_color(t.border).child(lines(4)))
-        .child(
-          col()
-            .flex_1()
-            .min_w(0)
-            .child(row().h(11).gap(2).p(2).overflow_hidden().border_b(1).border_color(t.border).child(div().w(20).rounded(2).bg(t.accent)).child(div().w(16).rounded(2).bg(t.raised)).child(div().w(16).rounded(2).bg(t.raised)))
-            .child(row().flex_1().p(4).gap(3).child(term()).child(term())),
-        );
+      return frame(row()).bg(t.chrome)
+        .child(col().w(36).child(lines(4)))
+        .child(col().flex_1().min_w(0).pr(5).pb(6)
+          .child(row().h(14).items_end().gap(4).pl(8)
+            .child(div().w(24).h(10).rounded_t(3).bg(t.background))
+            .child(line(14).self_center()))
+          .child(row().flex_1().rounded(3).overflow_hidden().bg(t.background)
+            .child(col().flex_1().border_r(1).border_color(t.border).child(lines(2)))
+            .child(col().flex_1().child(lines(2)))));
     if (name === "terminals") {
       const card = () => col().flex_1().rounded(4).border_1().border_color("#2c2f34").bg("#17191c").child(row().h(7).px(3).items_center().border_b(1).border_color("#25282c").child(line(14, "#5d6168")));
       return frame(col())
