@@ -5017,15 +5017,22 @@ impl AppWindow {
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
-                        let key = crate::keys::listing().into_iter().find(|(section, _, a)| section == "global" && a == "space.new")
-                            .map(|(_, k, _)| format!(" ({})", crate::keys::shortcut_label(&k)));
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(c("dim"))
-                            .child(format!("No space open. Make one{}.", key.unwrap_or_default()))
+                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
+                            .map_or_else(
+                                || "A space keeps a folder, its terminals, and its agents together.".into(),
+                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
+                            );
+                        let surface = c("surface");
+                        let opacity = settings::get().terminal_opacity;
+                        let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
+                        div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
+                            .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
+                                .flex().flex_col().items_center().gap(settings::z(8.0))
+                                .p(settings::z(12.0)).text_center().whitespace_normal()
+                                .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
+                                .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c("foreground")).child("No space open"))
+                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
                             .into_any_element()
                     }
                 };
