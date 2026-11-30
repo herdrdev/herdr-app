@@ -102,6 +102,16 @@ Mod pane props are stored as given, never machine-qualified. Space order is loca
 machine first, then machines by name; `space.move` stays inside its machine's block.
 In the expanded Spaces sidebar, drag a space to reorder it within its machine;
 the highlighted line shows where it will land.
+Folders group spaces in that sidebar, up to 3 levels deep, each inside one
+machine's block. The folder button in the header or a right-click on a machine
+header makes one; drag a space onto a folder or use the space menu's Move to
+folder…; drag a folder onto another to nest it; right-click a folder to rename,
+reorder, move it out or delete it (its spaces move up a level, nothing closes).
+A space made from one in a folder joins that folder. Folders only change the
+drawing: they live in shared state `"space.folders"`
+(`{folders: [{id, name, parent, machine, folded}], of: {<space id>: <folder id>}}`,
+array order is sibling order), not in the layout document, so commands,
+`herdr-app ls` and other screens don't see them.
 
 - A **space** is a place to work, on one machine: this one, or another
   from `hc machine ls` (`spaces()[i].machine`). Herdr leaves out machines
