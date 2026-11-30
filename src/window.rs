@@ -5017,7 +5017,8 @@ impl AppWindow {
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
-                        let key = crate::keys::listing().into_iter().find(|(_, _, a)| a == "space.new").map(|(_, k, _)| format!(" ({k})"));
+                        let key = crate::keys::listing().into_iter().find(|(section, _, a)| section == "global" && a == "space.new")
+                            .map(|(_, k, _)| format!(" ({})", crate::keys::shortcut_label(&k)));
                         div()
                             .size_full()
                             .flex()
