@@ -429,8 +429,9 @@ impl Model {
         let ci = p.tabs.iter().position(|c| c.id == ctx).unwrap();
         let removed = p.tabs.remove(ci);
         if p.active.as_deref() == Some(ctx) {
-            // The tab that slides into the slot, or the last one.
-            p.active = p.tabs.get(ci).or(p.tabs.last()).map(|c| c.id.clone());
+            // The tab before it (a new tab is opened from the shown one), or
+            // the tab after it when it led.
+            p.active = p.tabs.get(ci.saturating_sub(1)).map(|c| c.id.clone());
         }
         let closed = p.tabs.is_empty();
         if closed {
@@ -861,6 +862,72 @@ mod tests {
         assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c2"));
         m.select_tab("c1");
         assert_eq!(m.tab("c1").unwrap().settled, None);
+    }
+
+    #[test]
+    fn closing_the_shown_tab_shows_the_one_before_it() {
+        let mut m = model_with_one();
+        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
+        m.add_tab("p1", Tab::new("c3", "web", "x3", "t3"));
+        // c2 was opened from c1: closing it goes back there, not on to c3.
+        m.select_tab("c2");
+        assert!(!m.remove_tab("c2").1);
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
+        // The first tab has nothing before it: the one after it shows.
+        m.select_tab("c1");
+        assert!(!m.remove_tab("c1").1);
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c3"));
+    }
+
+    #[test]
+    fn closing_the_shown_tab_follows_tab_order() {
+        // A put-away tab right before it is still the tab before it.
+        let mut m = model_with_one();
+        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
+        m.add_tab("p1", Tab::new("c3", "web", "x3", "t3"));
+        m.settle("c2", 5);
+        m.select_tab("c3");
+        m.remove_tab("c3");
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c2"));
+
+        // The same when the tab it was opened from was put away.
+        let mut m = model_with_one();
+        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
+        m.settle("c1", 6);
+        m.select_tab("c2");
+        m.remove_tab("c2");
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
+
+        // Every tab left is put away: the tab before it (its opener) shows.
+        let mut m = model_with_one();
+        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
+        m.add_tab("p1", Tab::new("c3", "web", "x3", "t3"));
+        m.settle("c3", 7);
+        m.settle("c1", 8);
+        m.settle("c2", 9);
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c2"));
+        m.remove_tab("c2");
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
+
+        // The tab bar lists put-away tabs, so a new one can be opened from a
+        // settled tab and closing it goes back there.
+        let mut m = model_with_one();
+        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
+        m.settle("c2", 10);
+        m.settle("c1", 11);
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
+        m.add_tab("p1", Tab::new("c3", "web", "x3", "t3"));
+        m.remove_tab("c3");
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
+
+        // The first tab has nothing before it: the one after it shows, put
+        // away or not.
+        let mut m = model_with_one();
+        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
+        m.settle("c2", 12);
+        m.select_tab("c1");
+        m.remove_tab("c1");
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c2"));
     }
 
     #[test]
