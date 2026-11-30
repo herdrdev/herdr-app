@@ -1169,6 +1169,244 @@ fn two_runtimes_keep_distinct_network_policies(cx: &mut TestAppContext) {
     server.join().expect("HTTP server");
 }
 
+const HTTP_LISTENER_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { listen } from "http";
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        for (const host of ["0.0.0.0", "8.8.8.8", "::"]) {
+          try { await listen({host, port: 0}); throw new Error("wildcard/public listen unexpectedly succeeded"); }
+          catch (error) { if (!error.message.includes("private IPv4")) throw error; }
+        }
+        const server = await listen({port: 0});
+        this.state = `ready:${server.port}`;
+        cx.notify();
+        const card = await server.nextRequest();
+        await card.respond({status: 200, headers: {"Content-Type": "application/json"}, body: JSON.stringify({method: card.method, path: card.path})});
+        const request = await server.nextRequest();
+        await request.respond({status: 200, headers: {"Content-Type": "application/json"}, body: JSON.stringify({method: request.method, path: request.path, token: request.headers.authorization, body: request.body})});
+        let twice = false;
+        try { await request.respond({status: 200}); } catch (_) { twice = true; }
+        await server.close();
+        const closed = await server.nextRequest() === null;
+        if (__REBIND__) {
+          const replacement = await listen({port: server.port});
+          await replacement.close();
+        }
+        this.state = `closed:${twice}:${closed}`;
+      } catch (error) { this.state = `rejected:${error.message}`; }
+      cx.notify();
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
+const HTTP_IDLE_LISTENER_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { listen } from "http";
+export default class Probe extends View {
+  init(_props, cx) {
+    this.state = "pending";
+    cx.spawn(async (cx) => {
+      try {
+        const server = await listen({host: "127.0.0.1", port: 0});
+        globalThis.retainedHttpServer = server;
+        this.state = `ready:${server.port}`;
+        cx.notify();
+        globalThis.retainedHttpRequest = await server.nextRequest();
+        this.state = "request pending";
+        cx.notify();
+      } catch (error) { this.state = `rejected:${error.message}`; cx.notify(); }
+    });
+  }
+  render() { return v_flex().child(this.state); }
+}
+"#;
+
+fn listener_port(rendered: &str) -> u16 {
+    rendered
+        .split("ready:")
+        .nth(1)
+        .expect("listener ready")
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .expect("bound port")
+}
+
+fn http_request(port: u16, request: &str) -> String {
+    let mut peer =
+        std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect to mod listener");
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    peer.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    peer.read_to_string(&mut response)
+        .expect("complete HTTP response");
+    response
+}
+
+#[gpui::test]
+fn http_listener_round_trip_and_explicit_close(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let source =
+        HTTP_LISTENER_PROBE.replace("__REBIND__", if cfg!(unix) { "true" } else { "false" });
+    let (_runtime, view, mut context) = probe_with_capabilities(
+        cx,
+        &source,
+        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+    );
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "ready:",
+        Instant::now() + Duration::from_secs(3),
+    );
+    let port = listener_port(&rendered);
+    let client = thread::spawn(move || {
+        let too_large = http_request(
+            port,
+            "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577\r\nConnection: close\r\n\r\n",
+        );
+        assert!(too_large.starts_with("HTTP/1.1 413"), "{too_large}");
+        let card = http_request(
+            port,
+            "GET /.well-known/agent-card.json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let response = http_request(
+            port,
+            "POST /?probe=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture\r\nContent-Type: application/json\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{\"x\":1}",
+        );
+        (card, response)
+    });
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "closed:true:true",
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert!(rendered.contains("closed:true:true"), "{rendered}");
+    let (card, response) = client.join().unwrap();
+    assert!(card.starts_with("HTTP/1.1 200"), "{card}");
+    assert!(
+        card.contains(r#"{"method":"GET","path":"/.well-known/agent-card.json"}"#),
+        "{card}"
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains(
+            r#"{"method":"POST","path":"/?probe=1","token":"Bearer fixture","body":"{\"x\":1}"}"#
+        ),
+        "{response}"
+    );
+}
+
+#[gpui::test]
+fn http_listener_releases_port_and_connection_on_generation_retirement(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(crate::init);
+    crate::set_capabilities(Capabilities::new().network(crate::NetworkGrant::Unrestricted));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("main.js"), HTTP_IDLE_LISTENER_PROBE).unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view_type = context
+        .update(|window, cx| {
+            let (_scope, _) = crate::scope::enter_runtime(
+                &runtime,
+                window,
+                cx,
+                crate::scope::ScopePhase::Event,
+                None,
+            );
+            runtime.load_app(directory.path(), "main.js")
+        })
+        .expect("load app generation");
+    let view = context
+        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+        .expect("instantiate");
+    let rendered = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "ready:",
+        Instant::now() + Duration::from_secs(3),
+    );
+    let port = listener_port(&rendered);
+    let peer = thread::spawn(move || {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        stream.read(&mut [0u8; 1])
+    });
+    let pending = wait_for_socket_snapshot(
+        &mut context,
+        &view,
+        "request pending",
+        Instant::now() + Duration::from_secs(2),
+    );
+    assert!(pending.contains("request pending"), "{pending}");
+    let application = context.update(|_, cx| {
+        view.read(cx)
+            .application_generation()
+            .expect("view generation")
+    });
+    context.update(|_, cx| runtime.release_application_generation(&application, cx));
+    // Both stale JS handles are retained. Neither may keep a socket alive.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        context.run_until_parked();
+        let socket = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        socket.set_reuse_address(true).unwrap();
+        if socket
+            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
+            .is_ok()
+            && socket.listen(1).is_ok()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "retiring a mod leaked HTTP listener port {port}"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    match peer.join().unwrap() {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("retiring a mod must close its pending HTTP connection: {other:?}"),
+    }
+}
+
+#[gpui::test]
+fn http_listener_requires_unrestricted_network(cx: &mut TestAppContext) {
+    let (_runtime, view, mut context) = probe(cx, HTTP_IDLE_LISTENER_PROBE);
+    context.run_until_parked();
+    draw(&mut context, &view);
+    let rendered = snapshot(&mut context, &view);
+    assert!(
+        rendered.contains("rejected:http.listen requires unrestricted network access"),
+        "{rendered}"
+    );
+}
+
 fn probe(
     cx: &mut TestAppContext,
     source: &str,
@@ -1177,8 +1415,24 @@ fn probe(
     Entity<ScriptView>,
     VisualTestContext,
 ) {
+    probe_with_capabilities(
+        cx,
+        source,
+        Capabilities::new().network_hosts(["127.0.0.1".to_owned()]),
+    )
+}
+
+fn probe_with_capabilities(
+    cx: &mut TestAppContext,
+    source: &str,
+    capabilities: Capabilities,
+) -> (
+    std::rc::Rc<ShellRuntime>,
+    Entity<ScriptView>,
+    VisualTestContext,
+) {
     cx.update(crate::init);
-    crate::set_capabilities(Capabilities::new().network_hosts(["127.0.0.1".to_owned()]));
+    crate::set_capabilities(capabilities);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     runtime.use_direct_http_for_tests();
     cx.update(|cx| runtime.set_global(cx));

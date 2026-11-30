@@ -4005,6 +4005,28 @@ declare module "net" {
   const net: { connect: typeof connect };
   export default net;
 }
+declare module "http" {
+  export interface HttpRequest {
+    readonly method: string;
+    /** Request path, including any query string. */
+    readonly path: string;
+    /** Lower-case header names; repeated values are joined with a comma. */
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: string;
+    /** Submit one buffered text response. The host controls HTTP framing. */
+    respond(response: { status: number; headers?: Record<string, string>; body?: string }): Promise<void>;
+  }
+  export interface HttpServer {
+    /** Actual bound port, including when port zero was requested. */
+    readonly port: number;
+    /** Wait for the next request, or null when closed. */
+    nextRequest(): Promise<HttpRequest | null>;
+    /** Close the listener and pending connection; resolves after release. */
+    close(): Promise<void>;
+  }
+  /** Trusted mods only; loopback by default, or an explicit private IPv4 address. Closed with its owning view. */
+  export function listen(options: { host?: string; port: number }): Promise<HttpServer>;
+}
 declare module "websocket" {
   export interface WebSocketSocket {
     /** Waits for the next text or binary message. */
