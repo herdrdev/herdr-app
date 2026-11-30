@@ -2,7 +2,8 @@
 # Builds a release of the app for this machine and packs it:
 #
 #   scripts/package            -> dist/herdr-app-<os>-<arch>.tar.gz
-#   scripts/package <triple>   -> the same for another supported Rust target
+#   scripts/package <triple>   -> the same for another supported Rust target, e.g.
+#                                 x86_64-apple-darwin on an Apple Silicon Mac
 #
 # Linux: a folder holding herdr-app and the icon.
 # macOS: Herdr.app, signed with APPLE_CERTIFICATE_P12 when available,
@@ -41,10 +42,6 @@ case "$arch" in
   arm64 | aarch64) arch=aarch64 ;;
   *) echo "package: unsupported CPU $arch" >&2; exit 1 ;;
 esac
-if [[ $os == macos && $arch != aarch64 ]]; then
-  echo "package: Intel Macs aren't supported; build from source instead." >&2
-  exit 1
-fi
 target="$os-$arch"
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
