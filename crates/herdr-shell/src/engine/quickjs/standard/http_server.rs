@@ -411,13 +411,15 @@ where
 {
     let accepted_at = Instant::now();
     let (done, completion) = async_channel::bounded::<Result<(), String>>(1);
-    let (write_started_tx, write_started_rx) = async_channel::bounded::<()>(1);
-    let service_entered = Arc::new(AtomicBool::new(false));
+    let (write_started, write_started_rx) = async_channel::bounded::<()>(1);
+    let write_phase = Arc::new(WritePhase {
+        entered: AtomicBool::new(false),
+        started: write_started,
+    });
     let mod_reply_accepted = Arc::new(AtomicBool::new(false));
     let io = TrackedIo {
         inner: io,
-        service_entered: Arc::clone(&service_entered),
-        write_started: Some(write_started_tx.clone()),
+        write_phase: Arc::clone(&write_phase),
     };
 
     let connection = {
@@ -425,17 +427,23 @@ where
         let mod_reply_accepted = Arc::clone(&mod_reply_accepted);
         async move {
             let service = service_fn(move |request| {
-                handle(
+                write_phase.enter_service();
+                let write_phase = Arc::clone(&write_phase);
+                let handled = handle(
                     request,
                     requests.clone(),
                     done.clone(),
                     completion.clone(),
-                    Arc::clone(&service_entered),
                     Arc::clone(&mod_reply_accepted),
-                    write_started_tx.clone(),
                     accepted_at,
                     config,
-                )
+                );
+                async move {
+                    let response = handled.await;
+                    // Whatever `handle` chose, Hyper writes it next.
+                    write_phase.start();
+                    response
+                }
             });
             http1::Builder::new()
                 .timer(SmolTimer)
@@ -481,8 +489,30 @@ fn simple(status: StatusCode) -> Reply {
         .expect("valid status")
 }
 
-fn mark_write_started(write_started: &Sender<()>) {
-    let _ = write_started.try_send(());
+/// Arms the connection's write deadline once, when a response begins.
+/// Before the service runs, Hyper writes only its own error responses
+/// (malformed request, oversized head); after, the service wrapper arms
+/// it once `handle` has chosen a response. Writes during the service,
+/// such as `100 Continue`, do not arm it.
+struct WritePhase {
+    entered: AtomicBool,
+    started: Sender<()>,
+}
+
+impl WritePhase {
+    fn enter_service(&self) {
+        self.entered.store(true, Ordering::Release);
+    }
+
+    fn start(&self) {
+        let _ = self.started.try_send(());
+    }
+
+    fn observe_write(&self) {
+        if !self.entered.load(Ordering::Acquire) {
+            self.start();
+        }
+    }
 }
 
 enum BodyReadOutcome {
@@ -502,26 +532,21 @@ async fn handle(
     requests: Sender<PendingRequest>,
     done: Sender<Result<(), String>>,
     completion: Receiver<Result<(), String>>,
-    service_entered: Arc<AtomicBool>,
     mod_reply_accepted: Arc<AtomicBool>,
-    write_started: Sender<()>,
     accepted_at: Instant,
     config: Config,
 ) -> Result<Reply, Infallible> {
-    service_entered.store(true, Ordering::Release);
     let (parts, body) = request.into_parts();
     if body
         .size_hint()
         .upper()
         .is_some_and(|size| size > BODY_LIMIT as u64)
     {
-        mark_write_started(&write_started);
         return Ok(simple(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let mut headers = Vec::new();
     for (name, value) in &parts.headers {
         let Ok(value) = value.to_str() else {
-            mark_write_started(&write_started);
             return Ok(simple(StatusCode::BAD_REQUEST));
         };
         headers.push((name.as_str().to_owned(), value.to_owned()));
@@ -544,7 +569,6 @@ async fn handle(
     let body_bytes = match future::race(read_body, body_timeout).await {
         BodyReadOutcome::Done(Ok(bytes)) => bytes,
         BodyReadOutcome::Done(Err(error)) => {
-            mark_write_started(&write_started);
             let status = if error.downcast_ref::<LengthLimitError>().is_some() {
                 StatusCode::PAYLOAD_TOO_LARGE
             } else {
@@ -553,13 +577,11 @@ async fn handle(
             return Ok(simple(status));
         }
         BodyReadOutcome::TimedOut => {
-            mark_write_started(&write_started);
             return Ok(simple(StatusCode::REQUEST_TIMEOUT));
         }
     };
 
     let Ok(body) = String::from_utf8(body_bytes.to_vec()) else {
-        mark_write_started(&write_started);
         return Ok(simple(StatusCode::BAD_REQUEST));
     };
 
@@ -594,25 +616,21 @@ async fn handle(
     match future::race(wait_for_reply, response_timeout).await {
         ModReplyOutcome::Reply(reply) => {
             mod_reply_accepted.store(true, Ordering::Release);
-            mark_write_started(&write_started);
             Ok(reply)
         }
         ModReplyOutcome::ListenerClosed => {
             let _ = done.try_send(Err("HTTP listener closed".to_owned()));
             response.close();
-            mark_write_started(&write_started);
             Ok(simple(StatusCode::SERVICE_UNAVAILABLE))
         }
         ModReplyOutcome::Dropped => {
             let _ = done.try_send(Err("HTTP request was not answered".to_owned()));
             response.close();
-            mark_write_started(&write_started);
             Ok(simple(StatusCode::SERVICE_UNAVAILABLE))
         }
         ModReplyOutcome::TimedOut => {
             let _ = done.try_send(Err("HTTP response timed out".to_owned()));
             response.close();
-            mark_write_started(&write_started);
             Ok(simple(StatusCode::GATEWAY_TIMEOUT))
         }
     }
@@ -694,8 +712,7 @@ impl HyperTimer for SmolTimer {
 
 struct TrackedIo<I> {
     inner: I,
-    service_entered: Arc<AtomicBool>,
-    write_started: Option<Sender<()>>,
+    write_phase: Arc<WritePhase>,
 }
 
 impl<I: Read + Unpin> Read for TrackedIo<I> {
@@ -714,11 +731,7 @@ impl<I: Write + Unpin> Write for TrackedIo<I> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if !self.service_entered.load(Ordering::Acquire) {
-            if let Some(write_started) = self.write_started.take() {
-                let _ = write_started.try_send(());
-            }
-        }
+        self.write_phase.observe_write();
         Pin::new(&mut self.inner).poll_write(cx, buf)
     }
 
@@ -1086,6 +1099,40 @@ mod tests {
             );
             assert!(conn_task.await.is_err());
         });
+    }
+
+    /// Serves `input` over a peer that never accepts writes; returns the
+    /// connection's outcome, how long it took, and whether a request
+    /// reached the mod.
+    fn serve_stalled(input: &'static [u8]) -> (Result<(), String>, Duration, bool) {
+        smol::block_on(async {
+            let mut config = fast_config();
+            config.write_timeout = Duration::from_millis(80);
+            let (tx, rx) = async_channel::bounded(1);
+            let started = Instant::now();
+            let outcome = serve_stream(StalledWriteIo { input, offset: 0 }, tx, config).await;
+            (outcome, started.elapsed(), rx.try_recv().is_ok())
+        })
+    }
+
+    #[test]
+    fn malformed_request_auto_response_is_bounded_by_write_timeout() {
+        let (outcome, elapsed, reached_mod) = serve_stalled(b"NOT A REQUEST\r\n\r\n");
+        let err = outcome.expect_err("stalled auto response must fail");
+        assert!(err.contains("write timed out"), "unexpected error: {err}");
+        assert!(elapsed < Duration::from_secs(1), "took too long: {elapsed:?}");
+        assert!(!reached_mod, "malformed request must not reach the mod");
+    }
+
+    #[test]
+    fn early_413_delivery_is_bounded_by_write_timeout() {
+        let (outcome, elapsed, reached_mod) = serve_stalled(
+            b"POST /big HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2000000\r\nConnection: close\r\n\r\n",
+        );
+        let err = outcome.expect_err("stalled 413 must fail");
+        assert!(err.contains("write timed out"), "unexpected error: {err}");
+        assert!(elapsed < Duration::from_secs(1), "took too long: {elapsed:?}");
+        assert!(!reached_mod, "oversized request must not reach the mod");
     }
 
     #[test]
