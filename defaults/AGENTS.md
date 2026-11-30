@@ -188,8 +188,8 @@ the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. The welcome sets which panels are available in
-shared `"workspace.panels"`. `sheet-pane` draws pane headers and
-`sheet-status` shows the branch and agent counts.
+shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
+status row; the agent count sits in the Agents heading.
 
 Under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
@@ -1137,8 +1137,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every
   mod showing it, including images that were missing or invalid on first load.
-- Read the default layout's `sheet-side`, `sheet-tabs`, `sheet-pane`,
-  and `sheet-status` as examples of sidebar, tab, pane header and status mods.
+- Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
+  as examples of sidebar, tab and pane header mods.
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
   and `workspace-status` are available for personal layouts. Other examples
   include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'

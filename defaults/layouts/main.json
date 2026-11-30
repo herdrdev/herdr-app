@@ -428,14 +428,12 @@
           ]
         },
         {
-          "id": "status",
-          "type": "block",
+          "id": "work-bottom",
+          "type": "row",
           "size": {
-            "px": 32
+            "px": 8
           },
-          "content": {
-            "mod": "sheet-status"
-          }
+          "children": []
         }
       ]
     }
