@@ -5,6 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
+
+mod option_sets;
+pub(crate) use option_sets::Projection;
 
 /// What a block shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -307,6 +311,9 @@ pub struct PaneFrame {
     pub veil: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
+    /// Rounded edges over the square frame, against the tab block's background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<Corners>,
     /// Space between panes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap: Option<f32>,
@@ -359,7 +366,7 @@ pub struct ClonedFrom {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ContainerCorners {
+pub struct Corners {
     #[serde(deserialize_with = "corner_radii")]
     pub radii: [f32; 4],
     pub outside: String,
@@ -374,12 +381,146 @@ fn corner_radii<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[f3
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct OptionChoice {
+    value: String,
+    label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum LayoutOption {
+    Switch {
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        default: bool,
+    },
+    Choice {
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        default: String,
+        choices: Vec<OptionChoice>,
+    },
+}
+
+impl LayoutOption {
+    fn validate(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Switch { label, .. } | Self::Choice { label, .. } if label.trim().is_empty() => {
+                Err("label must not be empty")
+            }
+            Self::Choice { default, choices, .. } => {
+                if !(2..=6).contains(&choices.len()) {
+                    return Err("a choice needs two to six values");
+                }
+                let mut values = BTreeSet::new();
+                for choice in choices {
+                    if choice.value.trim().is_empty() || choice.label.trim().is_empty() {
+                        return Err("choice values and labels must not be empty");
+                    }
+                    if !values.insert(&choice.value) {
+                        return Err("choice values must be unique");
+                    }
+                }
+                if !values.contains(default) {
+                    return Err("default must be one of the choice values");
+                }
+                Ok(())
+            }
+            Self::Switch { .. } => Ok(()),
+        }
+    }
+
+    fn resolve(&self, saved: &Value) -> Value {
+        match self {
+            Self::Switch { default, .. } => Value::Bool(saved.as_bool().unwrap_or(*default)),
+            Self::Choice { default, choices, .. } => {
+                let value = saved.as_str().filter(|value| choices.iter().any(|choice| choice.value == *value));
+                Value::String(value.unwrap_or(default).to_owned())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct LayoutOptionEntry {
+    key: String,
+    raw: Value,
+    supported: Option<LayoutOption>,
+    sets: option_sets::Sets,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LayoutOptions(Vec<LayoutOptionEntry>);
+
+impl Serialize for LayoutOptions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|entry| (&entry.key, &entry.raw)))
+    }
+}
+
+fn read_options<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<LayoutOptions>, D::Error> {
+    struct OptionsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for OptionsVisitor {
+        type Value = Option<LayoutOptions>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map of layout options")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            use serde::de::Error;
+            let mut options = Vec::new();
+            let mut keys = BTreeSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                let mut bytes = key.bytes();
+                if !bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+                    || !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    return Err(M::Error::custom(format!("option key {key:?} must match ^[a-z_][a-z0-9_]*$")));
+                }
+                if key == "__proto__" {
+                    return Err(M::Error::custom("option key __proto__ is reserved"));
+                }
+                if !keys.insert(key.clone()) {
+                    return Err(M::Error::custom(format!("duplicate option {key:?}")));
+                }
+                let raw = map.next_value::<Value>()?;
+                let kind = raw.get("kind").and_then(Value::as_str)
+                    .ok_or_else(|| M::Error::custom(format!("option {key:?}: kind must be a string")))?;
+                let supported = if matches!(kind, "switch" | "choice") {
+                    let option = serde_json::from_value::<LayoutOption>(raw.clone())
+                        .map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?;
+                    option.validate().map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?;
+                    Some(option)
+                } else {
+                    None
+                };
+                let sets = match (raw.get("set"), &supported) {
+                    (Some(set), Some(option)) => option_sets::Sets::read(set, option)
+                        .map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?,
+                    _ => option_sets::Sets::default(),
+                };
+                options.push(LayoutOptionEntry { key, raw, supported, sets });
+            }
+            Ok(Some(LayoutOptions(options)))
+        }
+    }
+
+    deserializer.deserialize_map(OptionsVisitor)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct Node {
     #[serde(default)]
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloned_from: Option<ClonedFrom>,
+    #[serde(default, deserialize_with = "read_options", skip_serializing_if = "Option::is_none")]
+    pub(crate) options: Option<LayoutOptions>,
     #[serde(flatten)]
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,7 +541,7 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub corners: Option<ContainerCorners>,
+    pub corners: Option<Corners>,
     /// `sm`, `md` or `lg`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<String>,
@@ -466,6 +607,10 @@ impl<'de> Deserialize<'de> for Node {
         if node.corners.is_some() && matches!(node.kind, Kind::Block { .. }) {
             return Err(serde::de::Error::custom("corners require a row, column or stack"));
         }
+        if node.children().iter().any(|child| child.options.is_some()) {
+            return Err(serde::de::Error::custom("options are only allowed on the root layout node"));
+        }
+        node.validate_option_sets().map_err(serde::de::Error::custom)?;
         Ok(node)
     }
 }
@@ -481,6 +626,7 @@ impl Node {
         Node {
             id: id.into(),
             cloned_from: None,
+            options: None,
             kind,
             size: None,
             min: None,
@@ -520,6 +666,30 @@ impl Node {
         Node::new(id, match axis {
             Axis::Row => Kind::Row { children },
             Axis::Column => Kind::Column { children },
+        })
+    }
+
+    fn validate_option_sets(&self) -> Result<(), String> {
+        for entry in self.option_entries() {
+            entry.sets.validate(self).map_err(|error| format!("option {:?}: {error}", entry.key))?;
+        }
+        Ok(())
+    }
+
+    pub fn resolve_options(&self, saved: &Value) -> Value {
+        Value::Object(self.option_entries().filter_map(|entry| {
+            let option = entry.supported.as_ref()?;
+            Some((entry.key.clone(), option.resolve(&saved[&entry.key])))
+        }).collect())
+    }
+
+    fn option_entries(&self) -> impl Iterator<Item = &LayoutOptionEntry> {
+        self.options.iter().flat_map(|options| &options.0)
+    }
+
+    pub fn skipped_options(&self) -> impl Iterator<Item = String> {
+        self.option_entries().filter(|entry| entry.supported.is_none()).map(|entry| {
+            format!("option {:?} skipped: unknown kind {}", entry.key, entry.raw["kind"])
         })
     }
 
@@ -665,7 +835,15 @@ impl Node {
 
     /// Removes a composition slot without simplifying the authored layout.
     pub fn remove_slot(&mut self, id: &str) -> Option<Node> {
-        remove_inner(self, id)
+        let removed = remove_inner(self, id)?;
+        if let Some(options) = &mut self.options {
+            for node in removed.walk() {
+                for entry in &mut options.0 {
+                    entry.sets.remove_target(&node.id, &mut entry.raw);
+                }
+            }
+        }
+        Some(removed)
     }
 
     /// Puts `new` beside `target` along `axis` (after it). Reuses the parent
@@ -829,6 +1007,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn layout_options_resolve_only_matching_values() {
+        let source = serde_json::json!({
+            "type": "row", "children": [],
+            "options": {
+                "compact": {"kind":"switch", "label":"Compact labels", "default":false},
+                "detail": {"kind":"choice", "label":"Details", "default":"short", "choices":[
+                    {"value":"short","label":"Short"}, {"value":"full","label":"Full"}
+                ]}
+            }
+        });
+        let node: Node = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&node).unwrap()["options"], source["options"]);
+        assert_eq!(node.resolve_options(&serde_json::json!({"compact": true, "detail": "full", "unused": false})),
+            serde_json::json!({"compact": true, "detail": "full"}));
+        assert_eq!(node.resolve_options(&serde_json::json!({"compact": "true", "detail": "retired"})),
+            serde_json::json!({"compact": false, "detail": "short"}));
+        assert_eq!(Node::container("empty", Axis::Row, vec![]).resolve_options(&Value::Null), serde_json::json!({}));
+    }
+
+    #[test]
+    fn known_options_keep_file_order_and_tolerate_new_fields() {
+        let source = r#"{"type":"row","children":[],"options":{
+            "zebra":{"kind":"switch","label":"Zebra","default":true,"future_field":42},
+            "later":{"kind":"slider","whatever":true},
+            "_two2":{"kind":"choice","label":"Two","default":"a","choices":[
+                {"value":"a","label":"A","future_field":4},{"value":"b","label":"B"}
+            ]}
+        }}"#;
+        let node: Node = serde_json::from_str(source).unwrap();
+        assert_eq!(node.skipped_options().collect::<Vec<_>>(), [r#"option "later" skipped: unknown kind "slider""#]);
+        assert_eq!(node.resolve_options(&Value::Null), serde_json::json!({"zebra":true, "_two2":"a"}));
+        let raw = serde_json::to_value(&node).unwrap();
+        let authored = raw["options"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(authored, ["zebra", "later", "_two2"]);
+        assert_eq!(raw["options"]["zebra"]["future_field"], 42);
+    }
+
+    #[test]
+    fn invalid_layout_options_reject_the_layout() {
+        use serde_json::json;
+
+        let switch = json!({"kind":"switch", "label":"Compact labels", "default":false});
+        let choice = json!({"kind":"choice", "label":"Details", "default":"full", "choices":[
+            {"value":"short","label":"Short"}, {"value":"full","label":"Full"}
+        ]});
+        for (field, value) in [
+            ("kind", json!(false)),
+            ("label", json!(" ")),
+            ("default", json!(false)),
+            ("default", json!("retired")),
+            ("choices", json!([])),
+            ("choices", json!([{"value":"full","label":"Full"}, {"value":"full","label":"Duplicate"}])),
+        ] {
+            let mut invalid = choice.clone();
+            invalid[field] = value;
+            let root = json!({"type":"row", "children":[], "options":{"valid":switch,"invalid":invalid}});
+            let error = serde_json::from_value::<Node>(root).unwrap_err();
+            assert!(error.to_string().contains("invalid"), "{error}");
+        }
+        for key in ["", "2", "2fast", "Mixed", "with-dash", "white space", "é"] {
+            let invalid = json!({"type":"row", "children":[], "options":{(key):switch}});
+            let error = serde_json::from_value::<Node>(invalid).unwrap_err().to_string();
+            assert!(error.contains("must match ^[a-z_][a-z0-9_]*$"), "{error}");
+        }
+        let reserved = json!({"type":"row", "children":[], "options":{"__proto__":switch}});
+        assert!(serde_json::from_value::<Node>(reserved).unwrap_err().to_string().contains("reserved"));
+        let row = json!({"type":"row", "children":[{"type":"row", "children":[], "options":{"nested": switch}}]});
+        assert!(serde_json::from_value::<Node>(row).unwrap_err().to_string().contains("root"));
+    }
+
+    #[test]
     fn floats_snap_to_the_nearest_edge_and_third() {
         assert_eq!(snap(10.0, 400.0, 1200.0, 800.0), (Edge::Left, Align::Center));
         assert_eq!(snap(1190.0, 20.0, 1200.0, 800.0), (Edge::Right, Align::Start));
@@ -906,6 +1155,23 @@ mod tests {
         assert_eq!(f.veil, Some(0.4));
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
+    }
+
+    #[test]
+    fn layout_pane_corners_round_trip() {
+        let source = serde_json::json!({
+            "type": "block", "background": "chrome",
+            "content": {"tab": "active", "pane": {
+                "gap": 6.0, "corners": {"radii": [11., 8., 0., 4.25], "outside": "chrome"}
+            }}
+        });
+        let layout: Node = serde_json::from_value(source.clone()).unwrap();
+        let serialized = serde_json::to_value(&layout).unwrap();
+        assert_eq!(serialized["content"]["pane"], source["content"]["pane"]);
+        let mut invalid = source;
+        invalid["content"]["pane"]["corners"]["radii"][1] = serde_json::json!(-1);
+        assert!(serde_json::from_value::<Node>(invalid).is_err());
+        assert!(serde_json::to_value(PaneFrame::default()).unwrap().get("corners").is_none());
     }
 
     #[test]

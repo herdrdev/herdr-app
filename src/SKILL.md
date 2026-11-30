@@ -157,6 +157,19 @@ those files or the generated guide. The app rewrites them on start.
 - Layout containers can round their corners with `corners` and square pane
   frames follow the curve. See the installed guide for the four radii,
   outside color and when the corners stay square.
+- Give a tab block a solid background and set its `pane.corners` against
+  that same color to round each pane. The focus line and program fill follow
+  the curve. A lone pane still rounds when its frame is hidden.
+  An enclosing container cover takes precedence.
+- A layout can declare switches and short choices with root `options`.
+  Settings > Look shows them for the active layout. Choices live in
+  `settings.json` under `layouts.<layout name>`. Mods read the resolved
+  values with `layoutOptions()` and re-render when they change. A value's
+  `set` can change look, visibility and size fields of existing nodes before
+  they render. Set fields win over saved clicks while selected. Values
+  that would reveal missing mods are unavailable in Settings. `layout()`
+  returns the layout as written with saved clicks. Option sets affect
+  the window only.
 - Home defaults to `~/.config/herdr-app`; `HERDR_APP_HOME` selects another.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:

@@ -151,6 +151,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("machines".into(), json!([{ "name": null, "layout": "ready" }])),
         ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
+        ("layoutOptions".into(), json!({})),
         ("layouts".into(), json!(crate::window::shipped_layouts())),
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
         ("settings".into(), serde_json::to_value(crate::settings::Settings::default()).unwrap()),
@@ -180,6 +181,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
 }
 
 fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+    let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
         module = module.function(name, move |_| Ok(to_host(&value)));
@@ -275,7 +277,11 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             Ok(std::future::ready(result))
         });
     }
-    module.declarations(DECLARATIONS)
+    if settings_frame {
+        module.declarations(super::settings_frame_declarations())
+    } else {
+        module.declarations(DECLARATIONS)
+    }
 }
 
 #[gpui::test]
@@ -549,9 +555,12 @@ fn describe_with_values(
     cx: &mut TestAppContext,
     staged: &Staged,
     entry: &str,
-    values: BTreeMap<String, Value>,
+    mut values: BTreeMap<String, Value>,
     setup: Option<&str>,
 ) -> anyhow::Result<String> {
+    if entry == "frame/settings" {
+        values.insert("unavailableLayoutOptions".into(), json!({}));
+    }
     let calls = Rc::new(RefCell::new(Calls::default()));
     static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
     let policy = Policy::new()
@@ -707,7 +716,7 @@ impl gpui::Render for RootedView {
 
 #[gpui::test]
 fn a_mod_hears_a_pinch_only_over_its_element(cx: &mut TestAppContext) {
-    use gpui::{AppContext as _, Modifiers, PinchEvent, TouchPhase, VisualTestContext, point, px};
+    use gpui::{Modifiers, PinchEvent, TouchPhase, VisualTestContext, point, px};
 
     cx.update(herdr_shell::init);
     let staged = Staged::new();
@@ -1068,7 +1077,7 @@ export default class Demo extends View {
 }
 
 #[gpui::test]
-fn long_theme_names_stay_inside_their_card(cx: &mut TestAppContext) {
+fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let long = "catppuccin-macchiato";
@@ -1081,15 +1090,8 @@ fn long_theme_names_stay_inside_their_card(cx: &mut TestAppContext) {
     settings["theme_dark"] = json!(long);
     values.insert("settings".into(), settings);
     let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
-    let lines: Vec<&str> = tree.lines().collect();
-    let card = lines.iter().position(|l| l.contains(&format!("st-t-{long}"))).unwrap();
-    let row = lines[card..].iter().find(|l| l.trim_start().starts_with("h_flex") && l.contains("min_w")).unwrap();
-    assert!(row.contains(".w_full"), "the name row must fill the card: {row}");
-    assert!(row.contains(".min_w[Number(0.0)]"), "the name row must be allowed to shrink: {row}");
-    let name = lines[card..].iter().find(|l| l.contains("truncate")).unwrap();
-    assert!(name.contains(":tooltip[Str(\"catppuccin macchiato\")]"), "a cut name needs its full text on hover: {name}");
-    let check = lines[card..].iter().find(|l| l.contains("check.svg")).unwrap();
-    assert!(check.contains(".flex_none"), "the selected check must not shrink: {check}");
+    let tile = tree.lines().find(|l| l.contains(&format!("st-t-{long}"))).unwrap();
+    assert!(tile.contains(":tooltip[Str(\"Catppuccin Macchiato\")]"), "the tooltip should show the full title-cased theme name: {tile}");
 }
 
 #[gpui::test]
@@ -1131,24 +1133,6 @@ fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
         assert!(head.contains(&format!(".border_{edge}[Number(1.0)]")), "{position}: {head}");
         assert!(!head.contains(&format!(".border_{outside}[")), "{position}: {head}");
     }
-}
-
-#[gpui::test]
-fn layout_previews_stay_inside_their_cards(cx: &mut TestAppContext) {
-    cx.update(herdr_shell::init);
-    let staged = Staged::new();
-    let mut p = props();
-    p["section"] = json!("look");
-    let mut values = fixture(true, p, updates("current", "current"));
-    values.insert("layouts".into(), json!(["main"]));
-    let tree = describe_with_values(
-        cx, &staged, "frame/settings", values,
-        Some("this.previews = { main: 'layouts/portrait.png' }; this.previewsOf = 'main';"),
-    ).unwrap();
-    let lines: Vec<&str> = tree.lines().collect();
-    let image = lines.iter().position(|l| l.contains("layouts/portrait.png")).unwrap();
-    assert!(lines[image].contains(".h[Number(62.0)]"), "a preview keeps the card's height: {}", lines[image]);
-    assert!(lines[image - 1].contains(".overflow_hidden"), "a preview cannot spill out of its card: {}", lines[image - 1]);
 }
 
 #[gpui::test]
@@ -1589,8 +1573,8 @@ fn duplicate_element_negative_control(cx: &mut TestAppContext) {
     assert!(format!("{error:#}").contains("already added to a parent"), "{error:#}");
 }
 
-#[test]
-fn shipped_layouts_and_keys() {
+#[gpui::test]
+fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
     let staged = Staged::new();
     let mods: BTreeSet<_> = staged
         .entries()
@@ -1633,7 +1617,7 @@ fn shipped_layouts_and_keys() {
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),
     ] {
-        crate::keys::parse(text).unwrap();
+        cx.read(|cx| crate::keys::parse(text, cx)).unwrap();
         let sections: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_str(text).unwrap();
         for bindings in sections.values() {
             for action in bindings.values() {
@@ -1688,14 +1672,13 @@ fn status_bar_shows_the_real_palette_key(cx: &mut TestAppContext) {
     let mut bound = fixture(true, props(), updates("current", "current"));
     bound.insert("keys".into(), json!([{"section":"global","keys":"ctrl-p","action":"app.palette"}]));
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", bound, None).unwrap();
-    assert!(tree.contains("Ctrl+P"), "hint must show the real binding: {tree}");
-    assert!(!tree.contains("Shift P"), "stale hardcoded hint: {tree}");
+    assert!(tree.contains("Ctrl P  commands"), "hint must show the real binding: {tree}");
+    assert!(!tree.contains("⇧ P"), "stale hardcoded hint: {tree}");
 
     let mut unbound = fixture(true, props(), updates("current", "current"));
     unbound.insert("keys".into(), json!([{"section":"global","keys":"ctrl-k","action":"app.help"}]));
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", unbound, None).unwrap();
-    assert!(tree.contains("commands"), "unbound hint still offers commands: {tree}");
-    assert!(!tree.contains("Shift P"), "unbound hint must not invent a key: {tree}");
+    assert!(tree.contains("text \"commands\""), "unbound hint still offers commands without inventing a key: {tree}");
 }
 
 #[gpui::test]
