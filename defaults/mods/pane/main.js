@@ -1,8 +1,10 @@
 // A pane's header, for layouts that frame their panes:
 //   { "tab": "active", "pane": { "header": { "content": { "mod": "pane" } } } }
 // Shows the program's icon (the app's program table), the agent's name or
-// the terminal's title, the folder, and the agent's status; buttons split, zoom and close
-// this pane. Props from the app: { pane, terminal }. Click: focus the pane.
+// the terminal's title, the terminal's address (t7, or vps/t7 on another
+// machine: what hc and herdr-app take), the folder, and the agent's status;
+// buttons split, zoom and close this pane. Props from the app: { pane, terminal }.
+// Click: focus the pane.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
@@ -80,6 +82,8 @@ export default class Pane extends View {
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
+      // The address people give an agent ("look at t7"); a mod pane has none.
+      .when(Boolean(p.terminal), el => el.child(div().id(`pane-addr-${pane}`).flex_none().px(5).h(16).flex().items_center().rounded(4).border(1).border_color(t.border).text_size(10.5).text_color(t.dim).child(p.terminal)))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))

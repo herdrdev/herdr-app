@@ -1136,6 +1136,34 @@ fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pane_header_shows_the_terminal_address(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let program = json!({"key":"pi", "name":"Pi", "icon":null, "tint":true, "tile":"#334455", "color":"#aabbcc", "shell":false, "agent":true});
+    let panes = json!([
+        {"pane":"p1","terminal":"t42","tab":"tab1","title":"Build","name":null,"cwd":"/fixture/project","branch":"main","status":"working","app":"pi","program":program,"focused":true,"zoomed":false},
+        {"pane":"p2","terminal":"vps/t7","tab":"tab2","title":"Remote task","name":"api","cwd":"/remote/project","branch":null,"status":"done","app":"pi","program":program,"focused":false,"zoomed":false},
+        {"pane":"p3","terminal":null,"mod":"notes","tab":"tab1","title":"notes","name":null,"focused":false,"zoomed":false}
+    ]);
+    // A local terminal, a terminal on another machine (named), and a mod pane.
+    for (pane, address) in [("p1", Some("t42")), ("p2", Some("vps/t7")), ("p3", None)] {
+        let mut p = props();
+        p["pane"] = json!(pane);
+        let mut values = fixture(true, p, updates("current", "current"));
+        values.insert("panes".into(), panes.clone());
+        let tree = describe_with_values(cx, &staged, "mods/pane", values, None).unwrap();
+        assert!(tree.contains(&format!("pane-head-{pane}")), "{pane}: {tree}");
+        match address {
+            Some(address) => {
+                assert!(tree.contains(&format!("pane-addr-{pane}")), "{pane} must show its address: {tree}");
+                assert!(tree.contains(address), "{pane} must show {address}: {tree}");
+            }
+            None => assert!(!tree.contains("pane-addr-"), "a mod pane has no address: {tree}"),
+        }
+    }
+}
+
+#[gpui::test]
 fn check_materializes_retained_elements_in_a_rendered_view(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();

@@ -5,6 +5,9 @@ and keeps them alive when the window closes. Use `herdr-app` only to change
 what the person sees. For starting, reading, messaging, waiting on or cleaning
 up agents and programs, read `hc --skill` and use hc.
 Your terminal address is `$HC_TERMINAL_ID`; it is not a pane ID.
+The default layout shows each pane's terminal address in its header, so a
+person may name a pane by it ("check t7", or `vps/t7` on another machine):
+pass it to hc as is.
 
 ## Inspect before acting
 
