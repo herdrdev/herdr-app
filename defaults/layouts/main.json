@@ -169,6 +169,22 @@
           "label": "Hide"
         }
       ]
+    },
+    "space_marks": {
+      "kind": "choice",
+      "label": "Space marks",
+      "description": "How spaces are marked in the sidebar.",
+      "default": "color",
+      "choices": [
+        {
+          "value": "color",
+          "label": "Color"
+        },
+        {
+          "value": "letter",
+          "label": "Letter"
+        }
+      ]
     }
   },
   "preview": "mods/sheet-tabs/preview.svg",
