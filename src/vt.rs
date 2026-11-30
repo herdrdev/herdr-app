@@ -1133,11 +1133,14 @@ impl Vt {
     }
 
     pub fn select_at(&mut self, at: Option<CellPosition>, to: Option<CellPosition>, mode: &str) -> Result<(), String> {
-        if !matches!(mode, "cell" | "word" | "line") {
-            return Err("terminal.select mode is cell, word or line".into());
+        if !matches!(mode, "cell" | "word" | "line" | "output") {
+            return Err("terminal.select mode is cell, word, line or output".into());
         }
-        let at = at.unwrap_or_else(|| self.cursor_position());
-        let reference = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, at.col, at.row).ok_or("terminal.select at is outside the screen and history")?;
+        if to.is_some() && mode == "output" {
+            return Err("terminal.select mode \"output\" does not take to".into());
+        }
+        let pos = at.unwrap_or_else(|| self.cursor_position());
+        let reference = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, pos.col, pos.row).ok_or("terminal.select at is outside the screen and history")?;
         let mut selection = GhosttySelection {
             size: std::mem::size_of::<GhosttySelection>(), start: reference, end: reference, ..Default::default()
         };
@@ -1146,7 +1149,7 @@ impl Vt {
                 .ok_or("terminal.select to is outside the screen and history")?;
             if mode == "line" {
                 let last_col = self.cols.saturating_sub(1);
-                (selection.start.x, selection.end.x) = if at.row <= to.row { (0, last_col) } else { (last_col, 0) };
+                (selection.start.x, selection.end.x) = if pos.row <= to.row { (0, last_col) } else { (last_col, 0) };
             }
             GHOSTTY_SUCCESS
         } else {
@@ -1158,6 +1161,24 @@ impl Vt {
                 "line" => {
                     let options = GhosttyTerminalSelectLineOptions { size: std::mem::size_of::<GhosttyTerminalSelectLineOptions>(), ref_: reference, semantic_prompt_boundary: true, ..Default::default() };
                     unsafe { ghostty_terminal_select_line(self.term, &options, &mut selection) }
+                }
+                "output" => {
+                    let mut res = unsafe { ghostty_terminal_select_output(self.term, reference, &mut selection) };
+                    if res == GHOSTTY_NO_VALUE && self.is_prompt_or_input(pos.row) {
+                        let (mut row, max_row) = (pos.row, self.cursor_position().row);
+                        while row > 0 && self.prompt_row(row) != GHOSTTY_ROW_SEMANTIC_PROMPT && self.is_prompt_or_input(row) {
+                            row -= 1;
+                        }
+                        let prompt = if at.is_none() {
+                            (0..row).rev().find(|&y| self.prompt_row(y) == GHOSTTY_ROW_SEMANTIC_PROMPT)
+                        } else {
+                            (self.prompt_row(row) == GHOSTTY_ROW_SEMANTIC_PROMPT).then_some(row)
+                        };
+                        if let Some(sel) = prompt.and_then(|y| self.prompt_output(y, max_row)) {
+                            (selection, res) = (sel, GHOSTTY_SUCCESS);
+                        }
+                    }
+                    res
                 }
                 _ => GHOSTTY_SUCCESS,
             }
@@ -1174,6 +1195,67 @@ impl Vt {
             self.follow_selection_row(to.row);
         }
         Ok(())
+    }
+
+    fn prompt_row(&self, row: u32) -> GhosttyRowSemanticPrompt {
+        let Some(r) = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, 0, row) else { return GHOSTTY_ROW_SEMANTIC_NONE };
+        let (mut raw, mut prompt) = (GhosttyRow::default(), GHOSTTY_ROW_SEMANTIC_NONE);
+        unsafe {
+            ghostty_grid_ref_row(&r, &mut raw);
+            ghostty_row_get(raw, GHOSTTY_ROW_DATA_SEMANTIC_PROMPT, &mut prompt as *mut _ as *mut c_void);
+        }
+        prompt
+    }
+
+    fn is_prompt_or_input(&self, row: u32) -> bool {
+        let Some(r) = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, 0, row) else { return false };
+        let (mut cell, mut content) = (GhosttyCell::default(), GHOSTTY_CELL_SEMANTIC_OUTPUT);
+        unsafe {
+            ghostty_grid_ref_cell(&r, &mut cell);
+            ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &mut content as *mut _ as *mut c_void);
+        }
+        self.prompt_row(row) != GHOSTTY_ROW_SEMANTIC_NONE || content != GHOSTTY_CELL_SEMANTIC_OUTPUT
+    }
+
+    fn prompt_output(&self, row: u32, max_row: u32) -> Option<GhosttySelection> {
+        let y = ((row + 1)..=max_row)
+            .take_while(|&y| self.prompt_row(y) != GHOSTTY_ROW_SEMANTIC_PROMPT)
+            .find(|&y| !self.is_prompt_or_input(y))?;
+        let mut sel = GhosttySelection { size: std::mem::size_of::<GhosttySelection>(), ..Default::default() };
+        (unsafe { ghostty_terminal_select_output(self.term, self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, 0, y)?, &mut sel) } == GHOSTTY_SUCCESS).then_some(sel)
+    }
+
+    pub fn select_output_prompts(&mut self, prompts: isize) {
+        if prompts == 0 {
+            return;
+        }
+        let max_row = self.cursor_position().row;
+        let start = self.selection_positions().map_or(max_row, |s| s.start.row).min(max_row);
+        let Some(mut cur) = (0..=start).rev().find(|&y| self.prompt_row(y) == GHOSTTY_ROW_SEMANTIC_PROMPT) else {
+            self.clear_selection();
+            return;
+        };
+        let mut target = None;
+        for _ in 0..prompts.unsigned_abs() {
+            let next = if prompts < 0 {
+                (0..cur).rev().find_map(|y| (self.prompt_row(y) == GHOSTTY_ROW_SEMANTIC_PROMPT).then(|| self.prompt_output(y, max_row).map(|s| (y, s))).flatten())
+            } else if self.selection().is_some() {
+                ((cur + 1)..=max_row).find_map(|y| (self.prompt_row(y) == GHOSTTY_ROW_SEMANTIC_PROMPT).then(|| self.prompt_output(y, max_row).map(|s| (y, s))).flatten())
+            } else {
+                return;
+            };
+            match next {
+                Some((y, sel)) => { cur = y; target = Some((y, sel)); }
+                None if prompts > 0 => { self.clear_selection(); self.scroll_to_bottom(); return; }
+                None => break,
+            }
+        }
+        if let Some((y, sel)) = target {
+            let end = self.cell_position(&sel.end).map_or(y, |p| p.row);
+            unsafe { ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &sel as *const _ as *const c_void); }
+            self.follow_selection_row(end);
+            self.follow_selection_row(y);
+        }
     }
 
     pub fn reset_selection_gesture(&mut self) {
@@ -1549,6 +1631,14 @@ impl Vt {
         self.placements_cache.get_mut().take();
         let mut s = GhosttyTerminalScrollViewport { tag: GHOSTTY_SCROLL_VIEWPORT_DELTA, ..Default::default() };
         s.value.delta = delta;
+        unsafe { ghostty_terminal_scroll_viewport(self.term, s) };
+        self.feed_search();
+    }
+
+    pub fn scroll_prompts(&mut self, prompts: isize) {
+        self.placements_cache.get_mut().take();
+        let mut s = GhosttyTerminalScrollViewport { tag: GHOSTTY_SCROLL_VIEWPORT_DELTA_PROMPT, ..Default::default() };
+        s.value.delta_prompt = prompts;
         unsafe { ghostty_terminal_scroll_viewport(self.term, s) };
         self.feed_search();
     }
@@ -3249,5 +3339,49 @@ mod tests {
         vt.scroll_to_bottom();
         let bottom = visible(&mut vt);
         assert!(bottom.iter().any(|row| row.starts_with("0050")), "{bottom:?}");
+    }
+
+    #[test]
+    fn semantic_prompts_scroll_and_select_command_output() {
+        let mut vt = Vt::new(40, 3);
+        vt.write(concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07cmd1\r\n\x1b]133;C\x07line1\r\nline2\r\n",
+            "\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07true\r\n\x1b]133;C\x07",
+            "\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07cmd3\r\n\x1b]133;C\x07alpha\r\nbeta\r\n",
+            "\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+        ).as_bytes());
+        for (delta, offset) in [(-1, 4), (-1, 3), (-1, 0), (-10, 0), (1, 3), (10, 5)] {
+            vt.scroll_prompts(delta);
+            assert_eq!(vt.scrollbar().offset, offset);
+        }
+        assert_eq!(vt.selection_text(), None);
+
+        for (delta, text) in [(-1, Some("alpha\nbeta")), (-1, Some("line1\nline2")), (-10, Some("line1\nline2")), (1, Some("alpha\nbeta")), (1, None)] {
+            vt.select_output_prompts(delta);
+            assert_eq!(vt.selection_text().as_deref(), text);
+        }
+        assert_eq!(vt.scrollbar().offset, 5);
+
+        for (at, text) in [(None, Some("alpha\nbeta")), (Some(CellPosition { row: 1, col: 2 }), Some("line1\nline2")), (Some(CellPosition { row: 0, col: 0 }), Some("line1\nline2")), (Some(CellPosition { row: 3, col: 0 }), None)] {
+            vt.select_at(at, None, "output").unwrap();
+            assert_eq!(vt.selection_text().as_deref(), text);
+        }
+        assert!(vt.select_at(None, Some(CellPosition { row: 1, col: 0 }), "output").is_err());
+
+        // An empty command before the live prompt clears instead of grabbing earlier output.
+        vt.select_at(None, None, "output").unwrap();
+        vt.write(b"true\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+        vt.select_at(None, None, "output").unwrap();
+        assert_eq!(vt.selection_text(), None);
+
+        // Without OSC 133 markers, prompt scroll is a no-op and output selection clears.
+        let mut plain = Vt::new(20, 3);
+        plain.write(b"one\r\ntwo\r\nthree\r\nfour");
+        plain.scroll_to_row(0);
+        plain.scroll_prompts(1);
+        assert_eq!(plain.scrollbar().offset, 0);
+        plain.select_at(Some(CellPosition { row: 1, col: 0 }), None, "line").unwrap();
+        plain.select_at(None, None, "output").unwrap();
+        assert_eq!(plain.selection_text(), None);
     }
 }
