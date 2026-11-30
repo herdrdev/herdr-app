@@ -20,6 +20,16 @@ const NONACTIVATING_BORDERLESS: u64 = 1 << 7;
 const RESIZABLE: u64 = 1 << 3;
 /// The smallest share of the screen it can be dragged to (settings.rs checks 0.1..1).
 const MIN_SHARE: f64 = 0.1;
+/// NSPopUpMenuWindowLevel: above the menu bar and the Dock, and the only level AppKit lets slide in from off screen.
+/// It also covers Spotlight and input method popups, so a panel that's down and not full screen drops to `FLOATING`, like Ghostty's quick terminal.
+const POP_UP: i64 = 101;
+/// NSFloatingWindowLevel: above other apps' windows, below Spotlight.
+const FLOATING: i64 = 3;
+
+thread_local! {
+    /// Bumped by every show and hide, so a slide that ended after the next one began leaves the level alone.
+    static MOVES: Cell<u64> = const { Cell::new(0) };
+}
 
 type OSStatus = i32;
 type EventRef = *mut c_void;
@@ -259,7 +269,10 @@ impl QuickPanel {
             let to = self.fit(screen_under_pointer(full), height, full);
             let h = to.size.height;
             let visible: BOOL = msg_send![self.window, isVisible];
+            let settled = if full { POP_UP } else { FLOATING };
             if !animate {
+                MOVES.with(|m| m.set(m.get() + 1));
+                let () = msg_send![self.window, setLevel: settled];
                 let () = msg_send![self.window, setFrame: to display: YES];
             } else if visible == NO {
                 // A point still on the screen: off every screen, AppKit doesn't animate it.
@@ -269,7 +282,7 @@ impl QuickPanel {
             let () = msg_send![self.window, makeKeyAndOrderFront: nil];
             let _: BOOL = msg_send![self.window, makeFirstResponder: self.view];
             if animate {
-                slide(self.window, to);
+                slide(self.window, to, Some(settled));
             }
         }
     }
@@ -334,7 +347,7 @@ impl QuickPanel {
             }
             let delay = if animate {
                 let frame: NSRect = msg_send![self.window, frame];
-                slide(self.window, NSRect::new(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height), frame.size));
+                slide(self.window, NSRect::new(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height), frame.size), None);
                 SLIDE
             } else {
                 0.0
@@ -364,11 +377,25 @@ unsafe fn frontmost() -> bool {
     }
 }
 
-unsafe fn slide(window: id, to: NSRect) {
+/// Slides at `POP_UP`, then takes `then_level` once there, unless another slide began meanwhile.
+unsafe fn slide(window: id, to: NSRect, then_level: Option<i64>) {
     unsafe {
+        let mv = MOVES.with(|m| {
+            m.set(m.get() + 1);
+            m.get()
+        });
+        let () = msg_send![window, setLevel: POP_UP];
         let () = msg_send![class!(NSAnimationContext), beginGrouping];
         let context: id = msg_send![class!(NSAnimationContext), currentContext];
         let () = msg_send![context, setDuration: SLIDE];
+        if let Some(level) = then_level {
+            let done = block2::RcBlock::new(move || {
+                if MOVES.with(Cell::get) == mv {
+                    let () = msg_send![window, setLevel: level];
+                }
+            });
+            let () = msg_send![context, setCompletionHandler: &*done as *const block2::Block<dyn Fn()> as id];
+        }
         let animator: id = msg_send![window, animator];
         let () = msg_send![animator, setFrame: to display: YES];
         let () = msg_send![class!(NSAnimationContext), endGrouping];
