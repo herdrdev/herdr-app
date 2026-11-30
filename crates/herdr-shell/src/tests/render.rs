@@ -9925,6 +9925,68 @@ export default class Toolbar extends View {
     );
 }
 
+#[gpui::test]
+fn a_click_cancels_the_pending_native_tooltip(cx: &mut TestAppContext) {
+    use gpui::{
+        AnyView, App, Context, InteractiveElement as _, IntoElement, Render,
+        StatefulInteractiveElement as _, Styled as _, Window, div,
+    };
+    use std::time::Duration;
+
+    struct Label;
+    impl Render for Label {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child("label")
+        }
+    }
+
+    #[derive(Default)]
+    struct Toggle {
+        folded: bool,
+        labels: Rc<RefCell<Vec<&'static str>>>,
+    }
+    impl Render for Toggle {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let label = if self.folded { "Unfold sidebar" } else { "Fold sidebar" };
+            let labels = self.labels.clone();
+            div().id("fold").w(px(200.)).h(px(40.))
+                .tooltip(move |_, cx: &mut App| -> AnyView {
+                    labels.borrow_mut().push(label);
+                    cx.new(|_| Label).into()
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.folded = !this.folded;
+                    cx.notify();
+                }))
+        }
+    }
+
+    let (toggle, context) = cx.add_window_view(|_, _| Toggle::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let inside = point(px(20.), px(20.));
+    let outside = point(px(20.), px(100.));
+    let rest = |context: &mut VisualTestContext| {
+        context.executor().advance_clock(Duration::from_secs(1));
+        context.run_until_parked();
+    };
+    context.simulate_mouse_move(inside, None, Modifiers::default());
+    context.simulate_click(inside, Modifiers::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.simulate_mouse_move(point(px(25.), px(22.)), None, Modifiers::default());
+    rest(context);
+    context.update(|_, cx| {
+        let toggle = toggle.read(cx);
+        assert!(toggle.folded, "click should change the button state");
+        assert!(toggle.labels.borrow().is_empty(), "click should cancel the old label");
+    });
+
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.simulate_mouse_move(outside, None, Modifiers::default());
+    context.simulate_mouse_move(inside, None, Modifiers::default());
+    rest(context);
+    context.update(|_, cx| assert_eq!(toggle.read(cx).labels.borrow().as_slice(), &["Unfold sidebar"]));
+}
+
 /// A tooltip that is not a string is refused where it was written.
 ///
 /// Coercing it, or dropping it, would leave an element that looks tooltipped
