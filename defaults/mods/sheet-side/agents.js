@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window } from "herdr";
+import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -67,6 +67,16 @@ function mark(t, status, compact = false) {
   return status === "done" ? slot.child(dot.bg(t.done)) : slot;
 }
 
+// Agent address -> helpers folded (true) or shown (false), as the person last chose. Read fresh
+// each time: several copies of this mod share the store, and none may write over another's click.
+function helperChoices() {
+  try {
+    const value = JSON.parse(localStorage.getItem("helpers.folded") ?? "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+const saveHelperChoices = choices => localStorage.setItem("helpers.folded", JSON.stringify(choices));
+
 export class AgentList {
   constructor(cx, persist) {
     this.persist = persist;
@@ -77,6 +87,7 @@ export class AgentList {
     try { this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}"); }
     catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
+
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
   }
 
@@ -133,7 +144,11 @@ export class AgentList {
     if (!dirty) return;
     const addresses = new Set(list.map(a => a.address));
     for (const [address, entry] of Object.entries(this.changed)) {
-      if (!addresses.has(address) && now - entry.at > 30 * 86400000) delete this.changed[address];
+      if (!addresses.has(address) && now - entry.at > 30 * 86400000) {
+        delete this.changed[address];
+        const choices = helperChoices();
+        if (address in choices) { delete choices[address]; saveHelperChoices(choices); }
+      }
     }
     if (this.persist) localStorage.setItem("agents.changed", JSON.stringify(this.changed));
   }
@@ -141,7 +156,7 @@ export class AgentList {
   row(t, a, { label, detail }, members, now, byPriority, folded, forced) {
     const toggle = (_e, cx) => {
       cx.stop_propagation();
-      folded ? this.folded.delete(a.address) : this.folded.add(a.address);
+      saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
       cx.notify();
     };
     const duration = age(now - this.changed[a.address].at);
@@ -277,10 +292,12 @@ export class AgentList {
         .child(div().flex_1())
         .when(!open && !byPriority && top && top !== "idle", el => el.child(mark(t, top, true)))
         .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim)));
+      const choices = helperChoices();
       return [header, ...(open ? members.flatMap(({ agent: a }) => {
         const kids = helpers.get(a.address);
         const forced = kids.some(k => k.status === "blocked");
-        const folded = this.folded.has(a.address) && !forced;
+        // Until the person chooses, the layout's option decides; a helper that needs you always shows.
+        const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
         return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
           ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];
       }) : [])];
