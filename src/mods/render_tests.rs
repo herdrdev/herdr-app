@@ -454,10 +454,14 @@ fn describe_with_values(
     cx: &mut TestAppContext,
     staged: &Staged,
     entry: &str,
-    values: BTreeMap<String, Value>,
+    mut values: BTreeMap<String, Value>,
     setup: Option<&str>,
 ) -> anyhow::Result<String> {
     let calls = Rc::new(RefCell::new(Calls::default()));
+    // `shared`: the shared state the mod starts with.
+    if let Some(Value::Object(start)) = values.remove("shared") {
+        calls.borrow_mut().shared.extend(start);
+    }
     static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
     let policy = Policy::new()
         .with_storage_path(staged.0.join(format!("store-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
@@ -821,6 +825,57 @@ fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     assert!(empty.contains(".min_w[Number(0.0)]"), "an empty git tail must not take room from the name: {empty}");
     let icon = lines.iter().find(|l| l.contains("branch.svg")).expect("the worktree space is nested");
     assert!(icon.contains(".flex_none"), "a worktree's icon keeps its size while the name gives way: {icon}");
+}
+
+#[gpui::test]
+fn space_folders_nest_spaces_and_fold(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(true, props(), updates("current", "current"));
+    let spaces = values.get_mut("spaces").unwrap().as_array_mut().unwrap();
+    spaces.push(json!({"id":"s3","index":3,"name":"loose","folder":"/fixture/loose","machine":null,"branch":null,"active":false,"status":"done","tabs":[]}));
+    spaces.push(json!({"id":"s4","index":4,"name":"tucked","folder":"/fixture/tucked","machine":null,"branch":null,"active":false,"status":"blocked","tabs":[]}));
+    let folders = |folded: bool| json!({"space.folders": {
+        "folders": [
+            {"id":"fw","name":"Work","parent":null,"machine":null,"folded":false},
+            {"id":"fa","name":"Acme","parent":"fw","machine":null,"folded":folded},
+            {"id":"fr","name":"Servers","parent":null,"machine":"remote","folded":false}
+        ],
+        "of": {"s1":"fa", "s4":"fa", "remote/gone":"fr"}
+    }});
+    values.insert("shared".into(), folders(false));
+    let tree = describe_with_values(cx, &staged, "mods/spaces", values.clone(), None).unwrap();
+    let at = |text: &str| tree.find(text).unwrap_or_else(|| panic!("{text} missing: {tree}"));
+    assert!(at("text \"Work\"") < at("text \"Acme\"") && at("text \"Acme\"") < at("text \"Local\""), "a folder lists its subfolders, then its spaces: {tree}");
+    assert!(at("text \"Local\"") < at("text \"loose\""), "loose spaces come after the folders: {tree}");
+    assert!(at("text \"Servers\"") > at("text \"loose\""), "a folder stays in its own machine's block: {tree}");
+    let local = tree.lines().find(|l| l.contains("space-s1")).unwrap();
+    assert!(local.contains(".pl[Number(36.0)]"), "two levels in: {local}");
+    assert!(tree.contains("folder-new"), "the header offers New folder: {tree}");
+
+    // Folded, its spaces go but an agent that needs you still shows on it.
+    values.insert("shared".into(), folders(true));
+    let tree = describe_with_values(cx, &staged, "mods/spaces", values, None).unwrap();
+    assert!(!tree.contains("space-s4"), "a folded folder hides its spaces: {tree}");
+    let acme = tree.lines().position(|l| l.contains("folder-fa")).unwrap();
+    assert!(tree.lines().skip(acme).take(12).any(|l| l.contains(".size[Number(7.0)]")), "the blocked agent shows on its folder: {tree}");
+
+    // Opened as an overlay, the mod is a folder's menu, a space's folder picker or a name dialog.
+    let shared = folders(false);
+    for (ui, expect) in [
+        (json!({"menu":"fa"}), vec!["Rename", "Move out of folder", "Delete folder", "New folder inside"]),
+        (json!({"menu":"fw"}), vec!["Move up", "New folder inside"]),
+        (json!({"pick":"s1"}), vec!["Work › Acme", "No folder", "New folder…"]),
+        (json!({"name":{"rename":"fa"}}), vec!["Rename folder", "fn-save"]),
+    ] {
+        let mut values = fixture(true, json!({"overlay":"o1","folders":ui}), updates("current", "current"));
+        values.insert("shared".into(), shared.clone());
+        let tree = describe_with_values(cx, &staged, "mods/spaces", values, None).unwrap();
+        for text in &expect {
+            assert_eq!(tree.contains(text), !(ui["menu"] == "fw" && *text == "Move up"), "{ui}: {text}: {tree}");
+        }
+        assert!(!tree.contains("Servers") || ui.get("pick").is_none(), "the picker offers only the space's machine: {tree}");
+    }
 }
 
 #[gpui::test]

@@ -1,11 +1,14 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
-// switch, right-click for its menu, drag to reorder.
+// switch, right-click for its menu, drag to reorder. Folders (folders.js) group spaces
+// inside each machine; opened as an overlay with { folders }, it's a folder dialog (folder-ui.js).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props } from "herdr";
+import * as F from "./folders.js";
+import { FolderUI, openFolderUI } from "./folder-ui.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -27,6 +30,7 @@ function place(s, ps) {
 }
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
 const RAIL_CELL = 32;
+const INDENT = 14; // per folder level
 // A space's name and its git tail never shrink below this, so a short one ("api")
 // stays readable instead of turning into an ellipsis next to a long branch.
 const SIDE_MIN = 48;
@@ -71,6 +75,8 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
+    const p = props();
+    if (p?.folders) { this.ui = new FolderUI(p.folders, cx); return; }
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -84,6 +90,10 @@ export default class Spaces extends View {
     this.shown = new Set(spaces().map((s) => s.id));
     this.born = {};
     this.pressed = null;
+    this.pressedFolder = null; // a folder header being dragged
+    this.homes = {}; // space -> the folder it's drawn in (worktrees: their checkout's), at the last draw
+    this.known = new Set(this.shown);
+    this.lastActive = spaces().find((s) => s.active)?.id;
     this.over = null;
     this.scroll = ScrollHandle.new(); // the list's position: the active space is brought into view through it
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
@@ -359,8 +369,9 @@ export default class Spaces extends View {
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
-      return rows.map(draw);
+      const { items, active } = this.foldered(rows, null, draw, t, collapsed);
+      this.activeAt = active;
+      return items;
     }
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
@@ -376,6 +387,7 @@ export default class Spaces extends View {
       const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
         .cursor_pointer().hover(s => s.bg(t.hover))
+        .when(!collapsed, el => el.on_mouse_down("right", () => openFolderUI({ name: { parent: null, machine: m } })))
         .on_click((_e, cx) => {
           if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
           folded ? this.folded.delete(m) : this.folded.add(m);
@@ -417,15 +429,116 @@ export default class Spaces extends View {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
+      const inner = this.foldered(mine, m, draw, t, collapsed);
+      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? inner.items : [loading(m) ? loadingRow(m) : cell(empty)])];
+      const first = folded ? -1 : inner.active;
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
     });
   }
 
-  // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
+  // One machine's rows inside its folders: each folder's subfolders, then its spaces;
+  // at the top, folders before loose spaces. A worktree stays under its checkout, in
+  // that checkout's folder. The rail draws plain rows. `active`: the active row's index.
+  foldered(rows, m, draw, t, collapsed) {
+    if (collapsed) return { items: rows.map(draw), active: rows.findIndex((r) => r.w.active) };
+    const d = this.data;
+    const units = [];
+    for (const r of rows) r.tree && units.length ? units.at(-1).push(r) : units.push([r]);
+    const mine = d.folders.filter((f) => f.machine === m);
+    const ids = new Set(mine.map((f) => f.id));
+    const home = (u) => (ids.has(d.of[u[0].w.id]) ? d.of[u[0].w.id] : null);
+    for (const u of units) for (const r of u) this.homes[r.w.id] = home(u);
+    const items = [];
+    let active = -1;
+    const walk = (parent, level) => {
+      for (const f of mine.filter((f) => f.parent === parent)) {
+        const inside = units.filter((u) => home(u) && F.isUnder(d, home(u), f.id)).flat();
+        items.push(this.folderRow(f, level, inside, m, t));
+        if (!f.folded) walk(f.id, level + 1);
+      }
+      for (const u of units.filter((u) => home(u) === parent)) for (const r of u) {
+        if (r.w.active) active = items.length;
+        items.push(draw({ ...r, level }));
+      }
+    };
+    walk(null, 0);
+    return { items, active };
+  }
+
+  // Whether what's being dragged can go into folder `f`.
+  accepts(f, m) {
+    if (this.pressedFolder) return this.pressedFolder !== f.id && F.canNest(this.data, this.pressedFolder, f.id);
+    const s = this.pressed !== null && spaces().find((x) => x.id === this.pressed);
+    return Boolean(s) && (s.machine ?? null) === m && this.homes[s.id] !== f.id;
+  }
+
+  folderRow(f, level, rows, m, t) {
+    const key = `f:${f.id}`;
+    const target = this.over === key && this.accepts(f, m);
+    // Folded: an agent that needs you still shows on its folder.
+    const speaks = f.folded && (rows.find((r) => r.w.status === "blocked") ?? rows.find((r) => r.w.status === "done"));
+    return h_flex().id(`folder-${f.id}`).h(26).flex_none().pl(8 + level * INDENT).pr(8).gap(6).items_center().rounded(7)
+      .text_size(11.5).font_semibold().text_color(t.muted).cursor_pointer()
+      .when(target, (el) => el.bg(t.selected).border_1().border_color(t.accent))
+      .when(!target, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(this.pressedFolder === f.id && this.over !== key, (el) => el.opacity(0.5))
+      .on_mouse_down("left", () => { this.pressedFolder = f.id; this.over = key; })
+      .on_mouse_move((_e, cx) => {
+        if ((this.pressed !== null || this.pressedFolder) && this.over !== key) { this.over = key; cx.notify(); }
+      })
+      .on_mouse_up("left", (_e, cx) => this.dropOnFolder(f, m, cx))
+      .on_mouse_down("right", () => openFolderUI({ menu: f.id }))
+      .child(svg(`mods/workspace-chrome/chevron-${f.folded ? "right" : "down"}.svg`).size(11).flex_none())
+      .child(svg("mods/workspace-chrome/folder.svg").size(13).flex_none())
+      .child(div().flex_1().min_w(0).truncate().child(f.name))
+      .when(Boolean(speaks), (el) => el.child(div().size(7).rounded_full().flex_none().bg(tone(t, speaks.w.status))))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(String(rows.length)));
+  }
+
+  // A click folds or unfolds; a space or folder dropped here moves in.
+  dropOnFolder(f, m, cx) {
+    const ok = this.over === `f:${f.id}` && this.accepts(f, m);
+    const space = this.pressed, folder = this.pressedFolder;
+    this.pressed = null;
+    this.pressedFolder = null;
+    this.over = null;
+    const d = this.data;
+    if (folder === f.id) setShared(F.KEY, F.setFolded(d, f.id, !f.folded));
+    else if (ok && folder) setShared(F.KEY, F.nest(d, folder, f.id));
+    else if (ok && space !== null) setShared(F.KEY, F.putSpace(d, space, f.id));
+    cx.notify();
+  }
+
+  // Folders keep up with the spaces: forget closed ones, put a space just made from
+  // the shown one into the shown one's folder.
+  tidyFolders(sp) {
+    let d = this.data;
+    const ids = new Set(sp.map((s) => s.id));
+    const ready = new Set(machines().filter((k) => k.layout === "ready").map((k) => k.name ?? null));
+    const machineOf = (id) => (id.includes("/") ? id.slice(0, id.indexOf("/")) : null);
+    d = F.prune(d, (id) => ids.has(id) || !ready.has(machineOf(id)));
+    const active = sp.find((s) => s.active);
+    const before = this.lastActive && this.homes[this.lastActive];
+    if (active && !this.known.has(active.id) && before && !d.of[active.id]
+      && sp.find((s) => s.id === this.lastActive)?.machine === active.machine) d = F.putSpace(d, active.id, before);
+    for (const s of sp) this.known.add(s.id);
+    if (d !== this.data) { this.data = d; setShared(F.KEY, d); }
+  }
+
+  // Switching to a space in a folded folder opens the folders above it.
+  revealFolders(active) {
+    if (active === this.lastActive) return;
+    this.lastActive = active;
+    const home = active && this.homes[active];
+    if (!home) return;
+    let d = this.data;
+    for (const f of F.chain(d, home)) if (f.folded) d = F.setFolded(d, f.id, false);
+    if (d !== this.data) { this.data = d; setShared(F.KEY, d); }
+  }
+
+  // Only what's unusual, after the name:"herdr \u00b7 spike \u21912 \u21931". The repo or
   // branch goes when the name already says it (a worktree is named after its branch),
   // and master/main go: nearly every space is on one. When the row is full, it
   // and the name both start from their text's width and give way in proportion.
@@ -448,14 +561,15 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t) {
+  row({ w, i, g, tree, level = 0 }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const fill = this.fill(w, t);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
-      .px(8)
+      .pl(8 + level * INDENT)
+      .pr(8)
       .h(rowHeight({ tree }))
       .flex_none()
       .justify_center()
@@ -488,6 +602,9 @@ export default class Spaces extends View {
         if (from !== null && over === w.id && from !== w.id) {
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
+          // Dropped among another folder's spaces: it joins that folder.
+          const home = this.homes[w.id] ?? null;
+          if ((this.homes[from] ?? null) !== home) setShared(F.KEY, F.putSpace(this.data, from, home));
         } else if (from === w.id) run("space.select", { id: w.id });
         cx.notify();
       })
@@ -531,9 +648,11 @@ export default class Spaces extends View {
       .when(speaks, el => el.child(div().absolute().top(1).right(1).size(9).rounded_full().border(2).border_color(t.chrome).bg(tone(t, w.status)))));
   }
 
-  render() {
+  render(cx) {
+    if (this.ui) return this.ui.render(cx);
     const t = theme();
     const collapsed = narrow();
+    this.data = F.load(shared(F.KEY));
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
     const ids = new Set(sp.map(p => p.id));
@@ -546,9 +665,13 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
-    const list = this.grouped(t, collapsed);
-    // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
+    this.tidyFolders(sp);
     const active = sp.find(p => p.active)?.id;
+    this.homes = {};
+    const list = this.grouped(t, collapsed);
+    // The rail draws no folders, so there's nothing to open.
+    if (!collapsed) this.revealFolders(active);
+    // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {
       this.revealed = active;
       this.revealedAt = this.activeAt;
@@ -557,13 +680,17 @@ export default class Spaces extends View {
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, el => el.child("Spaces"))
+        .when(!collapsed, el => el.child(div().flex_1().child("Spaces"))
+          .child(div().id("folder-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
+            .tooltip("New folder")
+            .on_click(() => openFolderUI({ name: { parent: null, machine: sp.find(p => p.active)?.machine ?? null } }))
+            .child(svg("mods/workspace-chrome/folder-plus.svg").size(14))))
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
-        .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
+        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.pressedFolder = null; this.over = null; cx.notify(); })
         .children(list));
   }
 }
