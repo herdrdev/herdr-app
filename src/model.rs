@@ -58,6 +58,17 @@ pub enum Alert {
     Blocked,
     /// Finished while the person wasn't looking.
     Done,
+    /// Stopped with an error: the one alert quiet mode lets through.
+    Critical,
+}
+
+impl Alert {
+    /// Whether it interrupts (sound and toast). Quiet mode holds back all but
+    /// critical alerts while the window is in front; they still show as
+    /// waiting in the agent lists.
+    pub fn rings(self, quiet: bool, window_active: bool) -> bool {
+        !quiet || !window_active || self == Alert::Critical
+    }
 }
 
 /// What core and the user's attention say about one terminal.
@@ -553,7 +564,7 @@ impl Model {
         let blocked = |w: Option<&str>| matches!(w, Some("blocked" | "error"));
         let busy = |w: Option<&str>| matches!(w, Some("working" | "blocked" | "error"));
         if blocked(new) && !blocked(prev) {
-            Some(Alert::Blocked)
+            Some(if new == Some("error") { Alert::Critical } else { Alert::Blocked })
         } else if busy(prev) && new.is_some() && !busy(new) && !looking {
             Some(Alert::Done)
         } else {
@@ -741,11 +752,23 @@ mod tests {
         let alert = Model::alert;
         assert_eq!(alert(Some("working"), Some("blocked"), true), Some(Alert::Blocked));
         assert_eq!(alert(Some("blocked"), Some("error"), false), None);
+        assert_eq!(alert(Some("working"), Some("error"), false), Some(Alert::Critical));
         assert_eq!(alert(Some("working"), Some("idle"), false), Some(Alert::Done));
         assert_eq!(alert(Some("blocked"), Some("done"), false), Some(Alert::Done));
         assert_eq!(alert(Some("working"), Some("idle"), true), None);
         assert_eq!(alert(None, Some("idle"), false), None);
         assert_eq!(alert(Some("working"), None, false), None);
+    }
+
+    #[test]
+    fn quiet_mode_lets_only_critical_alerts_ring_in_front() {
+        for a in [Alert::Blocked, Alert::Done, Alert::Critical] {
+            assert!(a.rings(false, true), "quiet off: {a:?} rings");
+            assert!(a.rings(true, false), "window behind: {a:?} rings");
+        }
+        assert!(!Alert::Blocked.rings(true, true));
+        assert!(!Alert::Done.rings(true, true));
+        assert!(Alert::Critical.rings(true, true));
     }
 
     #[test]

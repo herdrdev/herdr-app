@@ -2,8 +2,10 @@
 // level, icon, source, action }); replace this mod to restyle them all. Click
 // to run its action (e.g. go to the agent) and dismiss it. `source` picks the
 // look: "agent", "slack", "jira", anything else is labeled as given, none is Herdr.
+// Herdr's agent alerts add `kind` (blocked, done, critical) and `program`: the
+// agent's own icon, with a mark for what happened on its corner.
 
-import { View, div, image } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
 
@@ -17,6 +19,27 @@ const SOURCES = {
 const LEVEL = { error: "blocked", warning: "working", success: "done" };
 const STATUS = { error: "urgent", warning: "warning", success: "done" };
 const tint = (c, a) => `${(c ?? "#888888").slice(0, 7)}${a}`;
+// An agent alert's mark: its glyph, its theme color, its label.
+const KIND = {
+  blocked: { glyph: "hand", color: "blocked", status: "needs you" },
+  done: { glyph: "check", color: "done", status: "done" },
+  critical: { glyph: "alert", color: "blocked", status: "error" },
+};
+
+// The agent's icon on its tile (as the agent lists draw it), the kind's mark on its corner.
+function agentArt(p, t) {
+  const prog = p.program;
+  const k = KIND[p.kind];
+  const icon = prog.tint
+    ? svg(prog.icon).size(20).text_color(prog.color ?? t.foreground)
+    : image(prog.icon).w(20).h(20);
+  return div().relative().size(36).flex_none()
+    .child(h_flex().size_full().rounded(9).items_center().justify_center()
+      .bg(prog.tile ?? t.raised).border_1().border_color(tint(t.foreground, "14")).child(icon))
+    .when(Boolean(k), (el) => el.child(h_flex().absolute().right(-5).bottom(-5).size(18).rounded(9)
+      .items_center().justify_center().bg(t[k.color]).border_2().border_color(t.popover)
+      .child(svg(`mods/toast/${k.glyph}.svg`).size(10).text_color(t.popover))));
+}
 
 const look = (p, t) => {
   const key = typeof p.source === "string" && p.source ? p.source.toLowerCase() : "herdr";
@@ -24,7 +47,8 @@ const look = (p, t) => {
   const color = src.color(t) ?? t.accent;
   // An error or warning outranks the source's own color: you see it's urgent first.
   const stripe = t[LEVEL[p.level]] ?? color;
-  return { ...src, color, stripe, status: STATUS[p.level] };
+  const k = KIND[p.kind];
+  return { ...src, color, stripe: k ? t[k.color] : stripe, status: k?.status ?? STATUS[p.level] };
 };
 
 export default class Toast extends View {
@@ -40,6 +64,19 @@ export default class Toast extends View {
     const badge = p.icon
       ? image(p.icon).w(18).h(18)
       : div().text_size(12).font_semibold().text_color(l.color).child(l.glyph);
+    const art = p.program?.icon
+      ? agentArt(p, t)
+      : h_flex().size(30).flex_none().rounded(8).items_center().justify_center()
+        .bg(tint(l.color, "22")).border_1().border_color(tint(l.color, "55")).child(badge);
+    // Agent alerts: go there now, or later from the Waiting list.
+    const go = () => { if (p.action?.name) run(p.action.name, p.action.args ?? {}); closeOverlay(p.overlay); };
+    const button = (id, label, primary, onClick) => div().id(id).px(8).py(3).rounded(5)
+      .text_size(11.5).font_medium().cursor_pointer()
+      .bg(primary ? l.stripe : t.raised).text_color(primary ? t.popover : t.foreground)
+      .hover((s) => s.opacity(0.85))
+      .on_click((_e, cx) => { cx.stop_propagation(); onClick(); })
+      .child(label);
+    const actions = Boolean(p.kind && p.action?.name);
     return h_flex()
       .id("toast")
       .when(p.fitHeight, (el) => el.w_full().min_h(70).flex_none())
@@ -48,10 +85,7 @@ export default class Toast extends View {
       .bg(t.popover)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
-      .on_click(() => {
-        if (p.action?.name) run(p.action.name, p.action.args ?? {});
-        closeOverlay(p.overlay);
-      })
+      .on_click(go)
       .child(div().w(4).flex_none().bg(l.stripe))
       .child(h_flex()
         .flex_1()
@@ -61,8 +95,7 @@ export default class Toast extends View {
         .when(p.fitHeight, (el) => el.py(12))
         .gap(12)
         .items_center()
-        .child(h_flex().size(30).flex_none().rounded(8).items_center().justify_center()
-          .bg(tint(l.color, "22")).border_1().border_color(tint(l.color, "55")).child(badge))
+        .child(art)
         .child(
           v_flex()
             .flex_1()
@@ -74,6 +107,9 @@ export default class Toast extends View {
                 .text_size(10).text_color(l.stripe).child(l.status))))
             .child(text(login ? `${login[1]} needs a login: run` : p.title ?? "").font_semibold().text_size(13).text_color(t.foreground))
             .when(!login && Boolean(p.body), (el) => el.child(text(p.body).text_size(12).text_color(t.muted)))
+            .when(actions, (el) => el.child(h_flex().pt(6).gap(6)
+              .child(button("toast-go", "Go there", p.kind !== "done", go))
+              .child(button("toast-later", "Later", false, () => closeOverlay(p.overlay)))))
             .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
               .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(12).text_color(t.muted).child(command))
               .child(div().id("toast-login-copy").flex_none().px(6).py(3).rounded(4).bg(t.raised)

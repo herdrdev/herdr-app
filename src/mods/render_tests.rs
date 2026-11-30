@@ -1294,11 +1294,40 @@ fn status_bar_counts_agents_in_the_singular_and_the_plural(cx: &mut TestAppConte
     one.insert("agents".into(), json!([agent(1)]));
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", one, None).unwrap();
     assert!(tree.contains("1 agent") && !tree.contains("1 agents"), "one agent is singular: {tree}");
-    assert!(tree.contains("1 needs you"), "one blocked agent needs you: {tree}");
+    assert!(tree.contains("Waiting") && tree.contains("\"1\""), "one blocked agent waits: {tree}");
 
     let mut two = fixture(true, props(), updates("current", "current"));
     two.insert("agents".into(), json!([agent(1), agent(2)]));
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", two, None).unwrap();
     assert!(tree.contains("2 agents"), "two agents are plural: {tree}");
-    assert!(tree.contains("2 need you") && !tree.contains("2 needs you"), "two blocked agents need you: {tree}");
+    assert!(tree.contains("\"2\""), "two blocked agents wait: {tree}");
+}
+
+#[gpui::test]
+fn agent_toast_shows_its_icon_mark_and_buttons(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p.as_object_mut().unwrap().extend(json!({
+        "title": "Claude Code needs you", "body": "api / feature", "level": "error", "source": "agent", "kind": "blocked",
+        "program": {"name": "Claude Code", "icon": "icons/claude.svg", "tint": false, "tile": "#1c1d21"},
+        "action": {"name": "agent.focus", "args": {"terminal": "t1"}},
+    }).as_object().unwrap().clone());
+    let tree = describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap();
+    for part in ["icons/claude.svg", "mods/toast/hand.svg", "Go there", "Later", "needs you"] {
+        assert!(tree.contains(part), "{part} missing: {tree}");
+    }
+}
+
+#[gpui::test]
+fn waiting_list_puts_who_needs_you_before_finishes(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let agent = |n: u32, status: &str, name: &str| json!({"address":format!("t{n}"),"pane":format!("p{n}"),"space":"s1","space_name":"Local","tab":"tab1","tab_index":1,"tab_name":"Build","status":status,"app":"pi","program":null,"title":"x","pane_name":name,"seq":n,"focused":false});
+    let mut values = fixture(true, json!({"overlay":"o1","waitingList":true}), updates("current", "current"));
+    values.insert("agents".into(), json!([agent(1, "done", "Finisher"), agent(2, "blocked", "Asker"), agent(3, "working", "Busy")]));
+    let tree = describe_with_values(cx, &staged, "mods/workspace-status", values, None).unwrap();
+    let at = |s: &str| tree.find(s).unwrap_or_else(|| panic!("{s} missing: {tree}"));
+    assert!(at("Asker") < at("Finisher"), "blocked first: {tree}");
+    assert!(!tree.contains("Busy"), "a working agent isn't waiting: {tree}");
 }
