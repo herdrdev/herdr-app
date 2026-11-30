@@ -189,15 +189,21 @@ the terminal surface, with Files and Changes beside the panes when open.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. The welcome sets which panels are available in
 shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
-status row; the agent count sits in the Agents heading.
+status row; the agent count sits in the Agents heading (with how many need
+you when agents are grouped by space), and pane headers
+show their folder's git branch.
 
 Under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
-the sidebar to a rail or hides it. These choices are saved under
-`settings.json`'s `layouts.main` as `pane_gaps` and `sidebar_button`.
-The sidebar remembers its size, and machine groups remember their folds.
-The Idle section remembers whether it is open. Other agent and helper
-groups fold for the current session.
+the sidebar to a rail or hides it. Space marks shows each space as a
+color dot or as a colored square with its first letter or leading emoji,
+also on the rail. Helpers sets whether an agent's helpers start shown or
+folded; a person's own fold per agent is kept across restarts, and a
+helper that needs you always shows. These choices are saved under
+`settings.json`'s `layouts.main` as `pane_gaps`, `sidebar_button`,
+`space_marks` and `helpers`. The sidebar remembers its size, and machine
+groups remember their folds. The Idle section remembers whether it is
+open. Other agent groups fold for the current session.
 
 Herdr also ships `terminals` ("Terminals", with tabs in the title bar and
 a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).

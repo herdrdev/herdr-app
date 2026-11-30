@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
-import { coreMachines, DEFAULT_COLOR, PALETTE, place } from "./spaces.js";
+import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -181,7 +181,7 @@ export class SidebarMenu {
             .tooltip(name).cursor_pointer().hover(s => s.bg(t.hover))
             .when(j === this.colorAt, el => el.bg(t.selected))
             .on_click(() => this.chooseColor(token))
-            .child(h_flex().size(16).items_center().justify_center().rounded(4).bg(t[token])
+            .child(h_flex().size(16).items_center().justify_center().rounded(4).bg(markFill(t, token))
               .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
       }));
   }

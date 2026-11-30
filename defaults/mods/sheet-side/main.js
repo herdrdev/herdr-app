@@ -53,11 +53,14 @@ export default class SheetSide extends View {
     return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
   }
 
-  // "Agents 12": the window has no status row to count them.
+  // "Agents 12": the window has no status row to count them. Grouped by space, no
+  // "Needs you" group says how many need you, so the heading does.
   agentsTitle(t) {
-    const count = agents().length;
+    const list = agents();
+    const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
     return h_flex().gap(6).items_center().child("Agents")
-      .when(count > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(count))));
+      .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
+      .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
   }
 
   heading(t, title) {

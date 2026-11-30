@@ -146,9 +146,13 @@ export class AgentList {
     for (const [address, entry] of Object.entries(this.changed)) {
       if (!addresses.has(address) && now - entry.at > 30 * 86400000) {
         delete this.changed[address];
-        const choices = helperChoices();
-        if (address in choices) { delete choices[address]; saveHelperChoices(choices); }
       }
+    }
+    // A fold outlives its agent only as long as the agent's age record does.
+    if (this.persist) {
+      const choices = helperChoices();
+      const stale = Object.keys(choices).filter(a => !addresses.has(a) && !(a in this.changed));
+      if (stale.length) { for (const a of stale) delete choices[a]; saveHelperChoices(choices); }
     }
     if (this.persist) localStorage.setItem("agents.changed", JSON.stringify(this.changed));
   }
