@@ -195,7 +195,11 @@ the title bar, panes as cards, a space picker) and `win98`
 writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
-only when expanded.
+only when expanded. For either panel, put `bare` in the layout block's
+`content.props`. For example,
+`"content": { "mod": "files", "props": { "bare": true } }` drops the
+panel's border, rounded corners and background so the layout's surface
+shows through. It uses a 32 pt header without a line beneath it.
 
 **Herdr's own layouts and mods are read-only.** They are replaced whole
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
