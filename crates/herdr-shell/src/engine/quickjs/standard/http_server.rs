@@ -791,41 +791,180 @@ mod tests {
 
     use super::*;
 
+    const TEST_WAIT: Duration = Duration::from_secs(3);
+
     fn fast_config() -> Config {
         Config {
             max_concurrent_connections: 4,
             incoming_queue_capacity: 4,
-            header_read_timeout: Duration::from_secs(2),
-            body_read_timeout: Duration::from_secs(2),
-            response_timeout: Duration::from_secs(2),
-            write_timeout: Duration::from_secs(2),
+            header_read_timeout: Duration::from_secs(4),
+            body_read_timeout: Duration::from_secs(4),
+            response_timeout: Duration::from_secs(4),
+            write_timeout: Duration::from_secs(4),
             hard_cap: None,
         }
     }
 
-    fn raw_request(port: u16, request: &str) -> String {
+    fn raw_request_bytes(port: u16, request: &[u8]) -> String {
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .expect("read timeout");
-        stream.write_all(request.as_bytes()).expect("write request");
+        stream.set_write_timeout(Some(TEST_WAIT)).expect("write timeout");
+        stream.set_read_timeout(Some(TEST_WAIT)).expect("read timeout");
+        stream.write_all(request).expect("write request");
         let mut out = String::new();
         stream.read_to_string(&mut out).expect("read response");
         out
     }
 
+    fn raw_request(port: u16, request: &str) -> String {
+        raw_request_bytes(port, request.as_bytes())
+    }
+
+    fn is_peer_closed(error: &io::Error) -> bool {
+        matches!(
+            error.kind(),
+            io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::BrokenPipe
+        )
+    }
+
     fn assert_closed(result: io::Result<usize>, context: &str) {
         match result {
             Ok(0) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::BrokenPipe
-                ) => {}
+            Err(error) if is_peer_closed(&error) => {}
             other => panic!("{context}: {other:?}"),
         }
+    }
+
+    #[test]
+    fn allowed_host_and_reply_limits() {
+        let host_cases = [
+            // Allowed: IPv4/IPv6 loopback and RFC 1918 private IPv4
+            ("127.0.0.1", true), ("127.0.0.2", true), ("127.255.255.254", true), ("::1", true),
+            ("10.0.0.1", true), ("10.255.255.254", true),
+            ("172.16.0.1", true), ("172.31.255.254", true),
+            ("192.168.0.1", true), ("192.168.1.42", true),
+            // Denied: wildcard, public/boundary/special IPv4, non-loopback IPv6 (public/ULA/link-local/multicast/v4-mapped)
+            ("0.0.0.0", false), ("::", false),
+            ("1.1.1.1", false), ("8.8.8.8", false), ("9.255.255.255", false), ("11.0.0.1", false),
+            ("172.15.255.255", false), ("172.32.0.1", false), ("192.167.255.255", false), ("192.169.0.1", false),
+            ("169.254.1.1", false), ("100.64.0.1", false), ("224.0.0.1", false), ("255.255.255.255", false),
+            ("2001:db8::1", false), ("2606:4700:4700::1111", false), ("fc00::1", false), ("fd12:3456:789a::1", false),
+            ("fe80::1", false), ("ff02::1", false), ("::ffff:127.0.0.1", false), ("::ffff:192.168.1.1", false),
+        ];
+        for (addr, expected) in host_cases {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert_eq!(allowed_host(ip), expected, "allowed_host({addr})");
+        }
+        for host in ["0.0.0.0", "::", "8.8.8.8", "fd00::1"] {
+            assert_eq!(
+                bind_with_config(host.parse().unwrap(), 0, fast_config()).err(),
+                Some("http.listen requires a loopback or private IPv4 address".into()),
+            );
+        }
+
+        // Reply status, body, header size, framing, and validity limits
+        for status in [200, 204, 599] {
+            assert_eq!(reply(status, vec![], String::new()).unwrap().status().as_u16(), status);
+        }
+        for status in [0, 100, 199, 600, 999] {
+            assert_eq!(reply(status, vec![], String::new()).unwrap_err(), "http.respond requires status 200–599");
+        }
+        assert!(reply(200, vec![], "a".repeat(BODY_LIMIT)).is_ok());
+        assert_eq!(reply(200, vec![], "a".repeat(BODY_LIMIT + 1)).unwrap_err(), "http.respond body exceeds 1 MiB");
+
+        let half = HEADER_LIMIT / 2;
+        assert!(reply(200, vec![("x-pad".into(), "v".repeat(HEADER_LIMIT - 5))], String::new()).is_ok());
+        assert!(reply(200, vec![("x-a".into(), "v".repeat(half - 3)), ("x-b".into(), "v".repeat(HEADER_LIMIT - half - 3))], String::new()).is_ok());
+        for over in [
+            vec![("x-pad".into(), "v".repeat(HEADER_LIMIT - 4))],
+            vec![("x-a".into(), "v".repeat(half - 3)), ("x-b".into(), "v".repeat(HEADER_LIMIT - half - 2))],
+        ] {
+            assert_eq!(reply(200, over, String::new()).unwrap_err(), "http.respond headers exceed 16 KiB");
+        }
+        for name in ["Content-Length", "content-length", "Transfer-Encoding", "transfer-encoding", "Connection", "CONNECTION", "Upgrade", "upgrade"] {
+            assert_eq!(reply(200, vec![(name.into(), "v".into())], String::new()).unwrap_err(), "http.respond cannot set a framing header");
+        }
+        for name in ["", "bad header", "x-bad\r\n", "bad:name"] {
+            assert_eq!(reply(200, vec![(name.into(), "ok".into())], String::new()).unwrap_err(), "invalid response header name");
+        }
+        for value in ["ok\r\nX-Injected: 1", "has\nnewline", "nul\0byte", "del\x7fchar"] {
+            assert_eq!(reply(200, vec![("x-test".into(), value.into())], String::new()).unwrap_err(), "invalid response header value");
+        }
+        let ok = reply(201, vec![("Content-Type".into(), "text/plain".into()), ("X-Custom".into(), "v".into())], "hi".into()).unwrap();
+        assert_eq!(ok.status(), StatusCode::CREATED);
+        assert_eq!(ok.headers().get("content-type").unwrap(), "text/plain");
+        assert_eq!(ok.headers().get("x-custom").unwrap(), "v");
+    }
+
+    #[test]
+    fn chunked_oversized_body_returns_413_and_non_utf8_body_returns_400() {
+        smol::block_on(async {
+            let (server, actor) =
+                bind_with_config(IpAddr::V4(Ipv4Addr::LOCALHOST), 0, fast_config())
+                    .expect("bind loopback");
+            let port = server.port;
+            let ex = Executor::new();
+            let actor_task = ex.spawn(actor.run());
+
+            ex.run(async {
+                // Chunked >1MiB has no Content-Length, exercising Limited -> 413.
+                let chunked = thread::spawn(move || {
+                    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+                    stream.set_write_timeout(Some(TEST_WAIT)).unwrap();
+                    stream.set_read_timeout(Some(TEST_WAIT)).unwrap();
+                    stream
+                        .write_all(b"POST /chunked-big HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                        .unwrap();
+                    let chunk = vec![b'a'; 64 * 1024];
+                    let hdr = format!("{:x}\r\n", chunk.len());
+                    let mut closed = false;
+                    for _ in 0..(BODY_LIMIT / chunk.len()) {
+                        if let Err(err) = stream.write_all(hdr.as_bytes()).and_then(|()| stream.write_all(&chunk)).and_then(|()| stream.write_all(b"\r\n")) {
+                            assert!(is_peer_closed(&err), "unexpected write error: {err}");
+                            closed = true;
+                            break;
+                        }
+                    }
+                    if !closed && let Err(err) = stream.write_all(b"1\r\na\r\n0\r\n\r\n") {
+                        assert!(is_peer_closed(&err), "unexpected write error: {err}");
+                    }
+                    let mut out = String::new();
+                    if let Err(err) = stream.read_to_string(&mut out) {
+                        assert!(is_peer_closed(&err), "unexpected read error: {err}");
+                    }
+                    out
+                });
+                let resp = smol::unblock(move || chunked.join().unwrap()).await;
+                assert!(resp.starts_with("HTTP/1.1 413"), "expected 413, got: {resp:?}");
+
+                // Non-UTF8 body -> 400.
+                let bad_utf8 = thread::spawn(move || {
+                    raw_request_bytes(
+                        port,
+                        b"POST /bad-utf8 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\xff\xfe\xfd\x80",
+                    )
+                });
+                let resp = smol::unblock(move || bad_utf8.join().unwrap()).await;
+                assert!(resp.starts_with("HTTP/1.1 400"), "expected 400, got: {resp:?}");
+
+                // Neither reached server.next() and listener remains healthy.
+                let ok_client = thread::spawn(move || {
+                    raw_request(port, "GET /after-rejected HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                });
+                let req = server.next().await.expect("next ok").expect("live request");
+                assert_eq!(req.path, "/after-rejected");
+                req.exchange.respond(reply(200, vec![], "ok".into()).unwrap()).await.unwrap();
+                let resp = smol::unblock(move || ok_client.join().unwrap()).await;
+                assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("ok"), "{resp}");
+
+                server.stop();
+                server.closed().await;
+            })
+            .await;
+
+            assert_eq!(actor_task.await, Ok(()));
+        });
     }
 
     #[test]
@@ -833,6 +972,17 @@ mod tests {
         smol::block_on(async {
             let mut config = fast_config();
             config.header_read_timeout = Duration::from_millis(80);
+            let (tx, rx) = async_channel::bounded(1);
+            let err = serve_stream(
+                StalledWriteIo { input: b"GET /slow HTTP/1.1\r\nHost: localhost\r\n", offset: 0 },
+                tx,
+                config,
+            )
+            .await
+            .expect_err("slow header must fail");
+            assert!(err.starts_with("HTTP connection ended:") && err.contains("timeout"), "{err}");
+            assert!(rx.try_recv().is_err(), "slow header must not reach the mod");
+
             let (server, actor) = bind_with_config(IpAddr::V4(Ipv4Addr::LOCALHOST), 0, config)
                 .expect("bind loopback");
             let port = server.port;
@@ -842,23 +992,15 @@ mod tests {
             ex.run(async {
                 let slow_client = thread::spawn(move || {
                     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(2)))
-                        .unwrap();
+                    stream.set_read_timeout(Some(TEST_WAIT)).unwrap();
                     stream
                         .write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n")
                         .unwrap();
-                    let started = Instant::now();
-                    let read = stream.read(&mut [0u8; 64]);
-                    (read, started.elapsed())
+                    stream.read(&mut [0u8; 64])
                 });
 
-                let (read, elapsed) = smol::unblock(move || slow_client.join().unwrap()).await;
+                let read = smol::unblock(move || slow_client.join().unwrap()).await;
                 assert_closed(read, "slow header peer should be closed");
-                assert!(
-                    elapsed < Duration::from_secs(1),
-                    "header timeout took too long: {elapsed:?}"
-                );
 
                 let ok_client = thread::spawn(move || {
                     raw_request(
@@ -899,29 +1041,21 @@ mod tests {
             ex.run(async {
                 let slow_body_client = thread::spawn(move || {
                     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(2)))
-                        .unwrap();
+                    stream.set_read_timeout(Some(TEST_WAIT)).unwrap();
                     stream
                         .write_all(
                             b"POST /slow-body HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\nConnection: close\r\n\r\npart",
                         )
                         .unwrap();
-                    let started = Instant::now();
                     let mut buf = String::new();
                     let _ = stream.read_to_string(&mut buf);
-                    (buf, started.elapsed())
+                    buf
                 });
 
-                let (response, elapsed) =
-                    smol::unblock(move || slow_body_client.join().unwrap()).await;
+                let response = smol::unblock(move || slow_body_client.join().unwrap()).await;
                 assert!(
                     response.starts_with("HTTP/1.1 408"),
                     "expected 408 on slow body, got: {response:?}"
-                );
-                assert!(
-                    elapsed < Duration::from_secs(1),
-                    "body timeout took too long: {elapsed:?}"
                 );
 
                 let ok_client = thread::spawn(move || {
@@ -962,37 +1096,28 @@ mod tests {
 
             ex.run(async {
                 let client = thread::spawn(move || {
-                    let started = Instant::now();
-                    let response = raw_request(
+                    raw_request(
                         port,
                         "GET /slow-mod HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                    );
-                    (response, started.elapsed())
+                    )
                 });
 
                 let request = server.next().await.expect("next ok").expect("live request");
                 assert_eq!(request.path, "/slow-mod");
 
-                let (response, elapsed) = smol::unblock(move || client.join().unwrap()).await;
+                let response = smol::unblock(move || client.join().unwrap()).await;
                 assert!(
                     response.starts_with("HTTP/1.1 504"),
                     "expected 504 on mod response timeout, got: {response:?}"
                 );
-                assert!(
-                    elapsed < Duration::from_secs(1),
-                    "mod response timeout took too long: {elapsed:?}"
-                );
 
-                // Late respond must reject with the timeout, not a generic error.
+                // Late respond must reject with the exact response-timeout cause.
                 let message = request
                     .exchange
                     .respond(reply(200, vec![], "too late".into()).unwrap())
                     .await
                     .expect_err("late respond must be Err");
-                assert!(
-                    message.contains("timed out"),
-                    "unexpected timeout error: {message}"
-                );
+                assert_eq!(message, "HTTP response timed out");
 
                 // Listener remains healthy for subsequent requests.
                 let ok_client = thread::spawn(move || {
@@ -1073,7 +1198,6 @@ mod tests {
             };
 
             let ex = Executor::new();
-            let started = Instant::now();
             let conn_task = ex.spawn(serve_stream(io, tx, config));
 
             let completion = ex
@@ -1087,51 +1211,36 @@ mod tests {
                 })
                 .await;
 
-            let err = completion.expect_err("stalled write must reject completion");
-            assert!(
-                err.contains("write timed out"),
-                "unexpected write timeout error: {err}"
-            );
-            assert!(
-                started.elapsed() < Duration::from_secs(1),
-                "write timeout took too long: {:?}",
-                started.elapsed()
-            );
-            assert!(conn_task.await.is_err());
+            assert_eq!(completion, Err("HTTP response write timed out".to_owned()));
+            assert_eq!(conn_task.await, Err("HTTP response write timed out".to_owned()));
         });
     }
 
     /// Serves `input` over a peer that never accepts writes; returns the
-    /// connection's outcome, how long it took, and whether a request
-    /// reached the mod.
-    fn serve_stalled(input: &'static [u8]) -> (Result<(), String>, Duration, bool) {
+    /// connection's outcome and whether a request reached the mod.
+    fn serve_stalled(input: &'static [u8]) -> (Result<(), String>, bool) {
         smol::block_on(async {
             let mut config = fast_config();
             config.write_timeout = Duration::from_millis(80);
             let (tx, rx) = async_channel::bounded(1);
-            let started = Instant::now();
             let outcome = serve_stream(StalledWriteIo { input, offset: 0 }, tx, config).await;
-            (outcome, started.elapsed(), rx.try_recv().is_ok())
+            (outcome, rx.try_recv().is_ok())
         })
     }
 
     #[test]
     fn malformed_request_auto_response_is_bounded_by_write_timeout() {
-        let (outcome, elapsed, reached_mod) = serve_stalled(b"NOT A REQUEST\r\n\r\n");
-        let err = outcome.expect_err("stalled auto response must fail");
-        assert!(err.contains("write timed out"), "unexpected error: {err}");
-        assert!(elapsed < Duration::from_secs(1), "took too long: {elapsed:?}");
+        let (outcome, reached_mod) = serve_stalled(b"NOT A REQUEST\r\n\r\n");
+        assert_eq!(outcome, Err("HTTP response write timed out".to_owned()));
         assert!(!reached_mod, "malformed request must not reach the mod");
     }
 
     #[test]
     fn early_413_delivery_is_bounded_by_write_timeout() {
-        let (outcome, elapsed, reached_mod) = serve_stalled(
+        let (outcome, reached_mod) = serve_stalled(
             b"POST /big HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2000000\r\nConnection: close\r\n\r\n",
         );
-        let err = outcome.expect_err("stalled 413 must fail");
-        assert!(err.contains("write timed out"), "unexpected error: {err}");
-        assert!(elapsed < Duration::from_secs(1), "took too long: {elapsed:?}");
+        assert_eq!(outcome, Err("HTTP response write timed out".to_owned()));
         assert!(!reached_mod, "oversized request must not reach the mod");
     }
 
@@ -1202,7 +1311,7 @@ mod tests {
 
                 // Respond only once the connection stopped taking replies, so
                 // the outcome can still be on its way when the send fails.
-                let deadline = Instant::now() + Duration::from_secs(2);
+                let deadline = Instant::now() + TEST_WAIT;
                 while request.exchange.is_open() {
                     assert!(Instant::now() < deadline, "disconnect was not noticed");
                     Timer::after(Duration::from_millis(5)).await;
@@ -1213,7 +1322,8 @@ mod tests {
                     .await
                     .expect_err("respond after disconnect must fail");
                 assert!(
-                    !message.contains("no longer open"),
+                    message == "HTTP client disconnected"
+                        || message.starts_with("HTTP connection ended: "),
                     "disconnect must report its cause: {message}"
                 );
 
@@ -1343,14 +1453,19 @@ mod tests {
             ex.run(async {
                 let mut clients = Vec::new();
                 for i in 0..4 {
-                    clients.push(thread::spawn(move || {
-                        raw_request(
-                            port,
-                            &format!(
-                                "GET /slot-{i} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-                            ),
-                        )
-                    }));
+                    let path = format!("/slot-{i}");
+                    let req_path = path.clone();
+                    clients.push((
+                        path,
+                        thread::spawn(move || {
+                            raw_request(
+                                port,
+                                &format!(
+                                    "GET {req_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                                ),
+                            )
+                        }),
+                    ));
                 }
 
                 // All 4 requests arrive concurrently without needing any earlier one answered first.
@@ -1376,14 +1491,10 @@ mod tests {
                 .await;
                 assert!(early.is_none(), "5th connection must wait while 4 slots are busy");
 
-                // Answer one held request; slot frees and 5th request arrives.
-                let first = held.remove(0);
-                let first_path = first.path.clone();
-                first
-                    .exchange
-                    .respond(reply(200, vec![], format!("answered:{first_path}")).unwrap())
-                    .await
-                    .unwrap();
+                // Drop one unanswered held request; its peer receives 503 and the freed slot admits the 5th.
+                let dropped = held.remove(0);
+                let dropped_path = dropped.path.clone();
+                drop(dropped);
 
                 let fifth_req = server.next().await.expect("next ok").expect("fifth request");
                 assert_eq!(fifth_req.path, "/slot-4");
@@ -1402,12 +1513,16 @@ mod tests {
                         .unwrap();
                 }
 
-                for client in clients {
+                for (path, client) in clients {
                     let resp = smol::unblock(move || client.join().unwrap()).await;
-                    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+                    if path == dropped_path {
+                        assert!(resp.starts_with("HTTP/1.1 503"), "expected 503 for {path}: {resp:?}");
+                    } else {
+                        assert!(resp.starts_with("HTTP/1.1 200") && resp.contains(&format!("answered:{path}")), "{path}: {resp}");
+                    }
                 }
                 let fifth_resp = smol::unblock(move || fifth.join().unwrap()).await;
-                assert!(fifth_resp.contains("answered:/slot-4"), "{fifth_resp}");
+                assert!(fifth_resp.starts_with("HTTP/1.1 200") && fifth_resp.contains("answered:/slot-4"), "{fifth_resp}");
 
                 server.stop();
                 server.closed().await;

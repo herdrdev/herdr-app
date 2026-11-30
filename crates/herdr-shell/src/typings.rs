@@ -4727,6 +4727,7 @@ mod tests {
             "os",
             "fs/promises",
             "net",
+            "http",
         ] {
             assert!(
                 declarations.contains(&format!("declare module \"{name}\"")),
