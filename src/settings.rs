@@ -337,7 +337,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("border", border),
         ("input", input),
         ("muted", hex(mix(bg, fg, if light { 0.66 } else { 0.6 }))),
-        ("dim", hex(mix(bg, fg, if light { 0.46 } else { 0.38 }))),
+        ("dim", hex(mix(bg, fg, if light { 0.56 } else { 0.38 }))),
         ("accent", hex(p.ansi[4])),
         ("accent_foreground", hex(bg)),
         ("solid", hex(fg)),
@@ -989,6 +989,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn dim_text_uses_a_stronger_light_theme_color_and_respects_overrides() {
+        let contrast = |palette| {
+            let theme = resolve(palette, &BTreeMap::new());
+            let rgb = |name: &str| {
+                let color = u32::from_str_radix(&theme[name][1..], 16).unwrap();
+                crate::vt::Rgb((color >> 16) as u8, (color >> 8) as u8, color as u8)
+            };
+            crate::vt::contrast(rgb("dim"), rgb("chrome"))
+        };
+        let light = contrast(&PAPER);
+        let dark = contrast(&GRAPHITE);
+        assert!(light >= dark, "light sidebar contrast {light:.2} is below dark {dark:.2}");
+
+        let overrides = BTreeMap::from([("dim".into(), "#123456".into())]);
+        assert_eq!(resolve(&PAPER, &overrides)["dim"], "#123456");
+    }
 
     #[test]
     fn retrying_a_settings_edit_preserves_an_intervening_change() {
