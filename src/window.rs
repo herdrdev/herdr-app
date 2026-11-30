@@ -3306,10 +3306,10 @@ impl AppWindow {
         if let Err(error) = crate::commands::validate_args(command, &args) {
             return json!({ "error": error });
         }
-        // pane.go from a mod block starts at the block, not at the terminal block focused before it.
+        // pane.go, next and prev from a mod block start there, not at the terminal block focused before it.
         if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some()
             && needs_model_pane(name, &args)
-            && !(name == "pane.go" && self.focused_block.is_some())
+            && !(matches!(name, "pane.go" | "pane.next" | "pane.prev") && self.focused_block.is_some())
         {
             return json!({ "error": "a terminal layout block is focused, not a pane; focus a pane or pass an explicit pane id" });
         }
@@ -3575,6 +3575,22 @@ impl AppWindow {
                     return self.fail(format!("{name} direction is left, right, up or down, not {dir:?}"));
                 }
                 return self.go(dir, window, cx);
+            }
+            "pane.next" | "pane.prev" | "pane.select" => {
+                // The shown tab's panes in tree order, as panes() lists them.
+                let panes: Vec<String> = self.model.active_tab().map(|t| t.root.panes().iter().map(|p| p.id.clone()).collect()).unwrap_or_default();
+                let to = if name == "pane.select" {
+                    let Some(index) = a.get("index").and_then(Value::as_u64).and_then(|i| i.checked_sub(1)) else {
+                        return self.fail("pane.select needs an index (1 = first)");
+                    };
+                    let Some(to) = usize::try_from(index).ok().and_then(|i| panes.get(i)) else { return self.fail("no such pane") };
+                    to
+                } else {
+                    let n = panes.len();
+                    let Some(i) = self.model.focused_pane().and_then(|f| panes.iter().position(|p| *p == f)) else { return };
+                    &panes[if name == "pane.next" { (i + 1) % n } else { (i + n - 1) % n }]
+                };
+                return self.go_to(to, window, cx);
             }
             "pane.resize" => {
                 let dir = Self::owned(a, "direction").unwrap_or_default();
@@ -4077,11 +4093,16 @@ impl AppWindow {
             .and_then(|tab| self.unzoomed_neighbor(tab, &from, dir))
             .or_else(|| self.neighbor(&from, dir, true));
         let Some(to) = to else { return };
-        if self.focusable(&to) {
-            return self.focus_block(&to, window, cx);
+        self.go_to(&to, window, cx);
+    }
+
+    /// Focuses a pane, or gives a focusable mod the keyboard.
+    fn go_to(&mut self, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focusable(to) {
+            return self.focus_block(to, window, cx);
         }
         self.focused_block = None;
-        self.model.focus_pane(&to);
+        self.model.focus_pane(to);
         self.focused_pane = None;
         self.sync(window, cx);
     }
@@ -5843,7 +5864,7 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
 fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
         "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
-        "pane.go" => true,
+        "pane.go" | "pane.next" | "pane.prev" => true,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,
     }
@@ -8236,6 +8257,70 @@ export default class TestSettings extends Settings {
     }
 
     #[test]
+    fn pane_next_prev_and_select_follow_the_tab_order() {
+        in_own_process("pane_cycle_order");
+    }
+
+    #[gpui::test]
+    fn pane_cycle_order(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_cycle_order") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "row", "children": [
+                { "id": "term", "type": "block", "content": { "terminal": "t9" } },
+                { "id": "tab", "type": "block", "content": { "tab": "active" } }
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            // p1 | (p2 / p3): tree order p1, p2, p3.
+            let mut tab = crate::model::Tab::new("tb1", "", "p1", "t1");
+            tab.root.split("p1", super::Axis::Row, crate::model::pane("p2", "t2"), "row".into());
+            tab.root.split("p2", super::Axis::Column, crate::model::pane("p3", "t3"), "col".into());
+            this.model.add_space("sp1", "", "/tmp", tab);
+            this.model.focus_pane("p1");
+            fn step(this: &mut super::AppWindow, name: &str, args: serde_json::Value, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>) -> Option<String> {
+                let reply = this.run_as(name, args, false, window, cx);
+                assert!(reply.get("error").is_none(), "{name}: {reply}");
+                this.model.focused_pane()
+            }
+            for (name, pane) in [("pane.next", "p2"), ("pane.next", "p3"), ("pane.next", "p1"), ("pane.prev", "p3"), ("pane.prev", "p2")] {
+                assert_eq!(step(this, name, json!({}), window, cx).as_deref(), Some(pane), "{name}");
+            }
+            for (index, pane) in [(1, "p1"), (3, "p3"), (2, "p2")] {
+                assert_eq!(step(this, "pane.select", json!({ "index": index }), window, cx).as_deref(), Some(pane), "index {index}");
+            }
+            for index in [json!(0), json!(4), json!(-1), json!(1.5)] {
+                let reply = this.run_as("pane.select", json!({ "index": index }), false, window, cx);
+                assert!(reply.get("error").is_some(), "{reply}");
+                assert_eq!(this.model.focused_pane().as_deref(), Some("p2"), "invalid index {index} leaves focus alone");
+            }
+            // A zoom follows focus, as with pane.focus.
+            this.model.toggle_zoom("p2");
+            assert_eq!(step(this, "pane.next", json!({}), window, cx).as_deref(), Some("p3"));
+            assert_eq!(this.model.tab("tb1").unwrap().zoomed.as_deref(), Some("p3"));
+            this.model.toggle_zoom("p3");
+
+            // From a layout terminal block, next and prev have no pane to start from;
+            // select names its pane, as pane.focus does.
+            this.focused_pane = Some("term".into());
+            for name in ["pane.next", "pane.prev"] {
+                assert!(this.run_as(name, json!({}), false, window, cx).get("error").is_some(), "{name}");
+                assert_eq!(this.focused_pane.as_deref(), Some("term"));
+            }
+            assert_eq!(step(this, "pane.select", json!({ "index": 1 }), window, cx).as_deref(), Some("p1"));
+            assert_eq!(this.focused_pane.as_deref(), Some("p1"), "the terminal block lets go");
+            // A mod block holding the keyboard starts from the tab's focused pane.
+            this.focused_pane = Some("term".into());
+            this.focused_block = Some("side".into());
+            assert_eq!(step(this, "pane.next", json!({}), window, cx).as_deref(), Some("p2"));
+            assert!(this.focused_block.is_none());
+            assert_eq!(this.focused_pane.as_deref(), Some("p2"));
+        }));
+    }
+
+    #[test]
     fn panes_resize_from_the_keyboard() {
         in_own_process("pane_resize_checks_direction");
     }
@@ -9886,7 +9971,7 @@ export default class Probe extends View { render() { return div().child("probe")
     #[test]
     fn composition_commands_never_default_to_a_source_pane() {
         use serde_json::json;
-        for name in ["pane.split", "pane.close", "pane.zoom", "pane.go", "pane.swap", "terminal.show"] {
+        for name in ["pane.split", "pane.close", "pane.zoom", "pane.go", "pane.next", "pane.prev", "pane.swap", "terminal.show"] {
             assert!(super::needs_model_pane(name, &json!({})), "{name}");
             assert!(super::needs_model_pane(name, &json!({"pane": null})), "{name}");
         }
@@ -9901,7 +9986,7 @@ export default class Probe extends View { render() { return div().child("probe")
             assert!(!super::needs_model_pane(name, &json!({})), "{name}");
             assert!(!super::needs_model_pane(name, &json!({"place": "tab"})), "{name}");
         }
-        for name in ["pane.focus", "terminal.copy", "terminal.paste", "terminal.paste_image", "terminal.right_click"] {
+        for name in ["pane.focus", "pane.select", "terminal.copy", "terminal.paste", "terminal.paste_image", "terminal.right_click"] {
             assert!(!super::needs_model_pane(name, &json!({})), "{name}");
         }
     }
