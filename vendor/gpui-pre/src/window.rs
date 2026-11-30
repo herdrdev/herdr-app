@@ -2343,6 +2343,12 @@ impl Window {
         }
     }
 
+    /// Invalidate a cached view that has yet to prepaint in this draw.
+    pub fn refresh_view_in_prepaint(&mut self, entity: EntityId) {
+        self.invalidator.debug_assert_prepaint();
+        self.mark_view_dirty(entity);
+    }
+
     /// Close this window.
     pub fn remove_window(&mut self) {
         self.removed = true;
