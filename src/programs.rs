@@ -427,6 +427,9 @@ mod tests {
         assert_eq!(key(Some("agent"), &[]), "cursor");
         assert_eq!(key(Some("cursor-agent"), &[]), "cursor");
         assert_eq!(key(Some("newagent"), &[]), "agent");
+        assert_eq!(key(Some("vibe"), &["/bin/zsh"]), "vibe");
+        assert_eq!(key(Some("mistral-vibe"), &["/bin/zsh"]), "vibe");
+        assert_eq!(key(None, &["vibe"]), "vibe");
         assert!(startable().iter().any(|a| a["key"] == "cursor" && a["run"] == json!(["agent"])));
         // A person's own key still beats a built-in `match` (python matches python3).
         let mut personal = t();
