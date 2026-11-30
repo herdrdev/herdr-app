@@ -709,17 +709,13 @@ impl AppWindow {
         settings::install_themes();
         crate::programs::install_icons();
         install_layouts();
-        w.reload_config(window, cx);
-        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
-        // A layout whose mods are gone (Zen, T4, ADE after the update took
-        // theirs) starts on Herdr's instead of a wall of "did not load".
-        let gone = name.as_deref().map(missing_mods).unwrap_or_default();
-        w.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
+        let missing = w.load_initial_layout(window, cx);
         #[cfg(target_os = "macos")]
         crate::macos::refresh_menus(cx);
-        w.apply_look(window, cx);
+        w.publish(cx);
+        w.publish_layout_options();
         w.show_layout_notes(window, cx);
-        if let (Some(n), false) = (&name, gone.is_empty()) {
+        if let Some((n, gone)) = missing {
             let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Herdr instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
         }
@@ -1078,9 +1074,10 @@ impl AppWindow {
         }
     }
 
-    fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
         let s_time = mtime(&settings::path());
-        if s_time.is_none() || s_time != self.watched.settings {
+        let settings_changed = s_time.is_none() || s_time != self.watched.settings;
+        if settings_changed {
             let loaded = settings::load_person();
             crate::telemetry::set_setting(settings::telemetry_setting(&loaded));
             match loaded {
@@ -1092,14 +1089,6 @@ impl AppWindow {
                 Err(e) => self.report("settings", &e),
             }
             self.watched.settings = s_time;
-            let changed = self.refresh_option_projection();
-            self.apply_look(window, cx);
-            if changed {
-                self.reset_divider_interaction();
-                self.sync(window, cx);
-            } else if self.publish_layout_options() {
-                self.refresh_snapshot_mods(cx);
-            }
         }
         let k_time = mtime(&crate::keys::path());
         if k_time.is_none() || k_time != self.watched.keys {
@@ -1118,7 +1107,8 @@ impl AppWindow {
             self.watched.keys = mtime(&crate::keys::path());
         }
         let p_time = mtime(&crate::programs::path());
-        if p_time != self.watched.programs {
+        let programs_changed = p_time != self.watched.programs;
+        if programs_changed {
             match crate::programs::load() {
                 Ok(()) => {
                     let _ = std::fs::remove_file(file("programs.error"));
@@ -1126,8 +1116,37 @@ impl AppWindow {
                 Err(e) => self.report("programs", &e),
             }
             self.watched.programs = p_time;
+        }
+        (settings_changed, programs_changed)
+    }
+
+    fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (settings_changed, programs_changed) = self.read_config(cx);
+        if settings_changed {
+            let changed = self.refresh_option_projection();
+            self.apply_look(window, cx);
+            if changed {
+                self.reset_divider_interaction();
+                self.sync(window, cx);
+            } else if self.publish_layout_options() {
+                self.refresh_snapshot_mods(cx);
+            }
+        }
+        if programs_changed {
             self.publish(cx);
         }
+    }
+
+    fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
+        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
+        // A layout whose mods are gone starts on Herdr's instead of a wall of errors.
+        let gone = name.as_deref().map(missing_mods).unwrap_or_default();
+        self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
+        // Prepare the look without mounting mods. The first sync uses these
+        // options and the saved clicks on the selected layout.
+        self.read_config(cx);
+        self.apply_look(window, cx);
+        name.filter(|_| !gone.is_empty()).map(|name| (name, gone))
     }
 
     fn reset_divider_interaction(&mut self) {
@@ -6844,6 +6863,85 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn initial_options_preserve_saved_clicks() {
+        in_own_process("saved_clicks_with_options");
+    }
+
+    #[gpui::test]
+    fn saved_clicks_with_options(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("saved_clicks_with_options") { return; }
+        let authored = json!({
+            "id":"root", "type":"row",
+            "children":[{"id":"sidebar","type":"row","size":{"px":268},"children":[]}],
+            "options":{"compact":{"kind":"switch","label":"Compact","default":false,
+                "set":{"on":{"root":{"padding":6}}}}}
+        });
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", json!({"id":"test","type":"row","children":[]}));
+        std::fs::write(super::layout_path("main"), authored.to_string()).unwrap();
+        let path = super::state_path("main");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(crate::settings::path(), r#"{"layouts":{"main":{"compact":true}}}"#).unwrap();
+        let mut old = authored.clone();
+        old.as_object_mut().unwrap().remove("options");
+        for saved in [old, authored.clone()] {
+            std::fs::write(&path, json!({"file":saved,"nodes":{"sidebar":{"size":{"px":44}}}}).to_string()).unwrap();
+            view.update_in(cx, |this, window, cx| {
+                let fallback: super::Node = serde_json::from_value(authored.clone()).unwrap();
+                this.layout_name = "main".into();
+                this.file_chrome = fallback.clone();
+                this.chrome = fallback;
+                this.option_projection = None;
+                this.written_state.clear();
+                this.watched.settings = None;
+                crate::mods::set_shared("layout".into(), json!("main"));
+                assert!(this.load_initial_layout(window, cx).is_none());
+                assert_eq!(this.shown_chrome().find("sidebar").unwrap().size, Some(super::Span::Px { px: 44.0 }));
+                assert!(this.shown_chrome().padding.is_some());
+                assert!(super::read_state("main").nodes.contains_key("sidebar"));
+            });
+        }
+    }
+
+    #[test]
+    fn initial_mods_see_saved_options_and_snapshot() {
+        in_own_process("startup_mod_inputs");
+    }
+
+    #[gpui::test]
+    fn startup_mod_inputs(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("startup_mod_inputs") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::settings::path(), r#"{"layouts":{"test":{"compact":true}}}"#).unwrap();
+        std::fs::write(crate::keys::path(), r#"{"global":{"ctrl-shift-f8":"app.settings"}}"#).unwrap();
+        let layout = json!({
+            "id": "root", "type": "block", "content": {"mod": "init-probe"},
+            "options": {"compact": {"kind": "switch", "label": "Compact", "default": false,
+                "set": {"on": {"root": {"padding": 6}}}}}
+        });
+        let probe = r#"
+import { View } from "gpui-kit";
+import { keys, layoutOptions, machines, setShared } from "herdr";
+export default class Probe extends View {
+  init() {
+    setShared("init.inputs", {
+      compact: layoutOptions().compact,
+      shortcut: keys().find(binding => binding.keys === "ctrl-shift-f8")?.action,
+      local: machines().some(machine => machine.name === null),
+    });
+  }
+  render() { return null; }
+}
+"#;
+        let (_, cx) = open_window(cx, "init-probe", probe, layout);
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("init.inputs"), Some(json!({
+            "compact": true, "shortcut": "app.settings", "local": true
+        })));
     }
 
     #[test]
