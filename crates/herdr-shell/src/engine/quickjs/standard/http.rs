@@ -117,8 +117,7 @@ impl<'js> IntoJs<'js> for NextRequest {
         }
         object.set("headers", headers)?;
         object.set("body", request.body)?;
-        let reply = RefCell::new(Some(request.reply));
-        let completion = request.completion;
+        let exchange = RefCell::new(Some(request.exchange));
         object.set(
             "respond",
             Func::from(
@@ -135,22 +134,10 @@ impl<'js> IntoJs<'js> for NextRequest {
                     };
                     let response = http_server::reply(status, headers, body)
                         .map_err(|message| Exception::throw_type(&ctx, &message))?;
-                    let reply = reply.borrow_mut().take().ok_or_else(|| {
+                    let exchange = exchange.borrow_mut().take().ok_or_else(|| {
                         Exception::throw_type(&ctx, "http request already answered")
                     })?;
-                    let completion = completion.clone();
-                    scheduler::awaiting(&ctx, "http.respond", async move {
-                        if reply.send(response).await.is_err() {
-                            return match completion.try_recv() {
-                                Ok(Err(message)) => Err(message),
-                                _ => Err("HTTP request is no longer open".to_owned()),
-                            };
-                        }
-                        completion
-                            .recv()
-                            .await
-                            .map_err(|_| "HTTP listener closed".to_owned())?
-                    })
+                    scheduler::awaiting(&ctx, "http.respond", exchange.respond(response))
                 },
             ),
         )?;

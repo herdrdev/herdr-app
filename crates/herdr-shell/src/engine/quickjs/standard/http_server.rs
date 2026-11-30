@@ -99,8 +99,35 @@ pub(super) struct PendingRequest {
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
-    pub reply: Sender<Reply>,
-    pub completion: Receiver<Result<(), String>>,
+    pub exchange: RequestExchange,
+}
+
+/// The mod's side of one request: hand over the reply, learn how delivery
+/// ended. Single-use; the connection task owns the other ends.
+pub(super) struct RequestExchange {
+    reply: Sender<Reply>,
+    completion: Receiver<Result<(), String>>,
+}
+
+impl RequestExchange {
+    fn is_open(&self) -> bool {
+        !self.reply.is_closed()
+    }
+
+    /// Resolves once the connection has delivered the reply or failed.
+    /// If the connection stopped taking replies, wait for the reason it
+    /// posts; that wait ends when the connection task finishes, since it
+    /// holds every completion sender.
+    pub async fn respond(self, reply: Reply) -> Result<(), String> {
+        let delivered = self.reply.send(reply).await.is_ok();
+        drop(self.reply);
+        match (delivered, self.completion.recv().await) {
+            (true, Ok(outcome)) => outcome,
+            (true, Err(_)) => Err("HTTP listener closed".to_owned()),
+            (false, Ok(Err(cause))) => Err(cause),
+            (false, _) => Err("HTTP request is no longer open".to_owned()),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -127,7 +154,7 @@ impl Server {
                         Lifecycle::Failed(error) => return Err(error),
                         Lifecycle::Running => {}
                     }
-                    if !request.reply.is_closed() {
+                    if request.exchange.is_open() {
                         return Ok(Some(request));
                     }
                 }
@@ -439,7 +466,8 @@ where
     let outcome = future::race(connection, future::race(write_deadline, hard_cap)).await;
     let completion_outcome = match &outcome {
         Ok(()) if mod_reply_accepted.load(Ordering::Acquire) => Ok(()),
-        Ok(()) => Err("HTTP request is no longer open".to_owned()),
+        // Hyper ended cleanly before the mod's reply: the client hung up.
+        Ok(()) => Err("HTTP client disconnected".to_owned()),
         Err(error) => Err(error.clone()),
     };
     let _ = done.try_send(completion_outcome);
@@ -546,8 +574,7 @@ async fn handle(
             .to_owned(),
         headers,
         body,
-        reply,
-        completion,
+        exchange: RequestExchange { reply, completion },
     };
 
     let wait_for_reply = async {
@@ -829,11 +856,10 @@ mod tests {
                 let request = server.next().await.expect("next ok").expect("live request");
                 assert_eq!(request.path, "/after-slow-header");
                 request
-                    .reply
-                    .send(reply(200, vec![], "ok".into()).unwrap())
+                    .exchange
+                    .respond(reply(200, vec![], "ok".into()).unwrap())
                     .await
                     .unwrap();
-                request.completion.recv().await.unwrap().unwrap();
                 let response = smol::unblock(move || ok_client.join().unwrap()).await;
                 assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 
@@ -894,11 +920,10 @@ mod tests {
                 let request = server.next().await.expect("next ok").expect("live request");
                 assert_eq!(request.path, "/after-slow-body");
                 request
-                    .reply
-                    .send(reply(200, vec![], "ok".into()).unwrap())
+                    .exchange
+                    .respond(reply(200, vec![], "ok".into()).unwrap())
                     .await
                     .unwrap();
-                request.completion.recv().await.unwrap().unwrap();
                 let ok_response = smol::unblock(move || ok_client.join().unwrap()).await;
                 assert!(ok_response.starts_with("HTTP/1.1 200"), "{ok_response}");
 
@@ -945,14 +970,12 @@ mod tests {
                     "mod response timeout took too long: {elapsed:?}"
                 );
 
-                // Late respond must reject (reply channel closed and completion holds timeout error).
-                let send_result = request
-                    .reply
-                    .send(reply(200, vec![], "too late".into()).unwrap())
-                    .await;
-                assert!(send_result.is_err(), "late reply send must fail");
-                let completion = request.completion.recv().await.expect("completion error");
-                let message = completion.expect_err("late completion must be Err");
+                // Late respond must reject with the timeout, not a generic error.
+                let message = request
+                    .exchange
+                    .respond(reply(200, vec![], "too late".into()).unwrap())
+                    .await
+                    .expect_err("late respond must be Err");
                 assert!(
                     message.contains("timed out"),
                     "unexpected timeout error: {message}"
@@ -968,11 +991,10 @@ mod tests {
                 let next_req = server.next().await.expect("next ok").expect("live request");
                 assert_eq!(next_req.path, "/healthy");
                 next_req
-                    .reply
-                    .send(reply(200, vec![], "still-up".into()).unwrap())
+                    .exchange
+                    .respond(reply(200, vec![], "still-up".into()).unwrap())
                     .await
                     .unwrap();
-                next_req.completion.recv().await.unwrap().unwrap();
                 let ok_response = smol::unblock(move || ok_client.join().unwrap()).await;
                 assert!(ok_response.contains("still-up"), "{ok_response}");
 
@@ -1046,11 +1068,9 @@ mod tests {
                     let request = rx.recv().await.expect("pending request");
                     assert_eq!(request.path, "/stall");
                     request
-                        .reply
-                        .send(reply(200, vec![], "payload".into()).unwrap())
+                        .exchange
+                        .respond(reply(200, vec![], "payload".into()).unwrap())
                         .await
-                        .expect("send reply");
-                    request.completion.recv().await.expect("completion outcome")
                 })
                 .await;
 
@@ -1065,6 +1085,49 @@ mod tests {
                 started.elapsed()
             );
             assert!(conn_task.await.is_err());
+        });
+    }
+
+    #[test]
+    fn respond_after_the_connection_closed_waits_for_its_late_cause() {
+        smol::block_on(async {
+            let ex = Executor::new();
+            ex.run(async {
+                // The reply side is gone before the connection posts why.
+                let (reply_tx, reply_rx) = async_channel::bounded(1);
+                let (done, completion) = async_channel::bounded(1);
+                drop(reply_rx);
+                let exchange = RequestExchange {
+                    reply: reply_tx,
+                    completion,
+                };
+                let responding =
+                    ex.spawn(exchange.respond(reply(200, vec![], "late".into()).unwrap()));
+                Timer::after(Duration::from_millis(20)).await;
+                assert!(!responding.is_finished(), "respond must wait for the cause");
+                done.send(Err("HTTP client disconnected".into()))
+                    .await
+                    .unwrap();
+                drop(done);
+                assert_eq!(responding.await, Err("HTTP client disconnected".to_owned()));
+
+                // Teardown without a cause falls back to the generic error.
+                let (reply_tx, reply_rx) = async_channel::bounded(1);
+                let (done, completion) = async_channel::bounded::<Result<(), String>>(1);
+                drop(reply_rx);
+                let exchange = RequestExchange {
+                    reply: reply_tx,
+                    completion,
+                };
+                drop(done);
+                assert_eq!(
+                    exchange
+                        .respond(reply(200, vec![], "late".into()).unwrap())
+                        .await,
+                    Err("HTTP request is no longer open".to_owned())
+                );
+            })
+            .await;
         });
     }
 
@@ -1090,22 +1153,21 @@ mod tests {
                 assert_eq!(request.path, "/disconnect");
                 drop(stream);
 
-                let completion = request
-                    .completion
-                    .recv()
+                // Respond only once the connection stopped taking replies, so
+                // the outcome can still be on its way when the send fails.
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while request.exchange.is_open() {
+                    assert!(Instant::now() < deadline, "disconnect was not noticed");
+                    Timer::after(Duration::from_millis(5)).await;
+                }
+                let message = request
+                    .exchange
+                    .respond(reply(200, vec![], "late".into()).unwrap())
                     .await
-                    .expect("disconnect completion");
+                    .expect_err("respond after disconnect must fail");
                 assert!(
-                    completion.is_err(),
-                    "client disconnect must produce completion error"
-                );
-                assert!(
-                    request
-                        .reply
-                        .send(reply(200, vec![], "late".into()).unwrap())
-                        .await
-                        .is_err(),
-                    "reply after disconnect must fail"
+                    !message.contains("no longer open"),
+                    "disconnect must report its cause: {message}"
                 );
 
                 let ok_client = thread::spawn(move || {
@@ -1117,11 +1179,10 @@ mod tests {
                 let next_req = server.next().await.expect("next ok").expect("live request");
                 assert_eq!(next_req.path, "/still-alive");
                 next_req
-                    .reply
-                    .send(reply(200, vec![], "alive".into()).unwrap())
+                    .exchange
+                    .respond(reply(200, vec![], "alive".into()).unwrap())
                     .await
                     .unwrap();
-                next_req.completion.recv().await.unwrap().unwrap();
                 let response = smol::unblock(move || ok_client.join().unwrap()).await;
                 assert!(response.contains("alive"), "{response}");
 
@@ -1272,29 +1333,26 @@ mod tests {
                 let first = held.remove(0);
                 let first_path = first.path.clone();
                 first
-                    .reply
-                    .send(reply(200, vec![], format!("answered:{first_path}")).unwrap())
+                    .exchange
+                    .respond(reply(200, vec![], format!("answered:{first_path}")).unwrap())
                     .await
                     .unwrap();
-                first.completion.recv().await.unwrap().unwrap();
 
                 let fifth_req = server.next().await.expect("next ok").expect("fifth request");
                 assert_eq!(fifth_req.path, "/slot-4");
                 fifth_req
-                    .reply
-                    .send(reply(200, vec![], "answered:/slot-4".into()).unwrap())
+                    .exchange
+                    .respond(reply(200, vec![], "answered:/slot-4".into()).unwrap())
                     .await
                     .unwrap();
-                fifth_req.completion.recv().await.unwrap().unwrap();
 
                 // Answer the remaining 3 held requests.
                 for req in held {
                     let path = req.path.clone();
-                    req.reply
-                        .send(reply(200, vec![], format!("answered:{path}")).unwrap())
+                    req.exchange
+                        .respond(reply(200, vec![], format!("answered:{path}")).unwrap())
                         .await
                         .unwrap();
-                    req.completion.recv().await.unwrap().unwrap();
                 }
 
                 for client in clients {
