@@ -2,16 +2,62 @@
 // Setup is one Keychain item holding a Slack user token (xoxp-) from an internal app with MCP enabled:
 //   security add-generic-password -U -s herdr-slack-mcp -a slack -w "$(pbpaste)"
 // Nothing is cached: every view is a live MCP call. Enter or Send posts; nothing else does.
-// Every minute it checks DMs and the #prod-alerts / #stage-alerts channels and posts a notification for new messages.
-import { View, div } from "gpui-kit";
+// Every minute it checks the chats switched on in Alerts (DMs, #prod-alerts and #stage-alerts until changed) and posts a
+// notification, with a sound, for new messages. Alerts can mute it all; muted chats still get their unread dot.
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, ScrollHandle, TextView } from "gpui-base";
-import { checking, exec, layout, notify, theme, window } from "herdr";
+import { checking, exec, layout, nextCommand, notify, playSound, setShared, settings, shared, theme, window } from "herdr";
 
 const MCP = "https://mcp.slack.com/mcp";
 const SERVICE = "herdr-slack-mcp";
 const SETUP = `security add-generic-password -U -s ${SERVICE} -a slack -w "$(pbpaste)"`;
 const POLL_MS = 60000;
 const ALERTS = /^#(prod|stage)-alerts$/;
+const ALARM = /:red_circle:|\[ALARM\]/;
+const PREFS = "slack.alerts";
+const PING = "mods/slack/ping.mp3", ALARM_SOUND = "mods/slack/alarm.mp3";
+
+// Alerts, kept in shared state: { muted: null | "forever" | <ms until>, chats: { dm | <channel id>: { notify, sound } } }.
+// A chat nobody set follows what this panel did before it had settings: DMs and #prod/#stage-alerts on.
+export function prefOf(prefs, key, name) {
+  const own = prefs?.chats?.[key];
+  if (own) return { notify: Boolean(own.notify), sound: Boolean(own.sound) };
+  const on = key === "dm" || ALERTS.test(name ?? "");
+  return { notify: on, sound: on };
+}
+
+export function mutedNow(prefs, now) {
+  const m = prefs?.muted;
+  return m === "forever" || (typeof m === "number" && now < m);
+}
+
+// What one check says: a toast per chat that may interrupt, and at most one sound (an alarm outranks a ping).
+// Muted, switched off, or quiet mode with Herdr in front (alarms still ring): no toast, no sound.
+export function decide(chats, { prefs, now, quiet, sounds }) {
+  const muted = mutedNow(prefs, now);
+  let sound = null;
+  const toasts = chats.filter(({ key, name, alarm }) => {
+    const p = prefOf(prefs, key, name);
+    if (muted || !p.notify || (quiet && !alarm)) return false;
+    if (p.sound && sounds) sound = alarm || sound === ALARM_SOUND ? ALARM_SOUND : PING;
+    return true;
+  });
+  return { toasts, sound };
+}
+
+// "14:30", or "tomorrow 08:00" when it's not today.
+function clock(ms, now) {
+  const d = new Date(ms), pad = (n) => String(n).padStart(2, "0");
+  return `${d.toDateString() === new Date(now).toDateString() ? "" : "tomorrow "}${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// 8:00 tomorrow, local time.
+function tomorrow(now) {
+  const d = new Date(now);
+  d.setDate(d.getDate() + 1);
+  d.setHours(8, 0, 0, 0);
+  return d.getTime();
+}
 
 // Accepts a Slack link (a message link opens its thread) or a channel/user ID, optionally followed by a label.
 export function parseTarget(input) {
@@ -115,6 +161,13 @@ export default class Slack extends View {
     this.loadChannels(cx);
     cx.timer.every(POLL_MS, (cx) => this.poll(cx));
     cx.timer.every(500, (cx) => this.watchShown(cx));
+    // A toast clicked while Slack is on screen opens its chat here ("slack.jump").
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if ((await nextCommand()) === "jump" && this.jump) { this.show(this.jump, cx); this.jump = null; }
+        cx.notify();
+      }
+    });
   }
 
   // The Slack screen is one child of the "screens" stack; a layout without it shows Slack all the time.
@@ -150,7 +203,7 @@ export default class Slack extends View {
     });
   }
 
-  // New DMs (one search) and new alerts (one read per alerts channel), each newer than what this copy already saw.
+  // New DMs (one search) and new messages in switched-on channels (one read each), each newer than what this copy already saw.
   // ponytail: Slack's search index can lag a few seconds; a DM that lands late is still caught next minute because `since` only moves to what was seen.
   poll(cx) {
     if (this.polling) return;
@@ -158,15 +211,17 @@ export default class Slack extends View {
     cx.spawn(async (cx) => {
       try {
         this.me ??= (await this.call("slack_read_user_profile", {})).match(/^User ID: (\S+)/m)?.[1];
-        const fresh = [];
-        const dmSince = this.since.dm ?? this.start;
-        const day = new Date((dmSince - 86400) * 1000).toISOString().slice(0, 10);
-        const dms = parseSearch(await this.call("slack_search_public_and_private",
-          { filters: `after:${day}`, channel_types: "im,mpim", sort: "timestamp", after: Math.floor(dmSince), limit: 20, include_context: false }))
-          .filter((m) => Number(m.ts) > dmSince);
-        if (dms.length) this.since.dm = Math.max(...dms.map((m) => Number(m.ts)));
-        fresh.push(...dms);
-        for (const c of this.channels.filter((c) => ALERTS.test(c.name))) {
+        const fresh = [], prefs = shared(PREFS);
+        if (prefOf(prefs, "dm").notify) {
+          const dmSince = this.since.dm ?? this.start;
+          const day = new Date((dmSince - 86400) * 1000).toISOString().slice(0, 10);
+          const dms = parseSearch(await this.call("slack_search_public_and_private",
+            { filters: `after:${day}`, channel_types: "im,mpim", sort: "timestamp", after: Math.floor(dmSince), limit: 20, include_context: false }))
+            .filter((m) => Number(m.ts) > dmSince);
+          if (dms.length) this.since.dm = Math.max(...dms.map((m) => Number(m.ts)));
+          fresh.push(...dms.map((m) => ({ ...m, dm: true })));
+        }
+        for (const c of this.channels.filter((c) => c.name.startsWith("#") && prefOf(prefs, c.channel, c.name).notify)) {
           const since = this.since[c.channel] ?? this.start;
           const msgs = parseMessages(await this.call("slack_read_channel", { channel_id: c.channel, oldest: String(since), limit: 20 }))
             .filter((m) => Number(m.ts) > since);
@@ -181,24 +236,32 @@ export default class Slack extends View {
     });
   }
 
-  // One notification per chat: its newest message, and how many came.
+  // One notification per chat: its newest message, and how many came; one sound per check.
   announce(msgs, cx) {
     const byChat = new Map();
     for (const m of msgs) byChat.set(m.channel, [...(byChat.get(m.channel) ?? []), m]);
+    const chats = [];
     for (const [channel, list] of byChat) {
       const open = this.shown() && this.view?.channel === channel && !this.view.thread;
       if (open) continue;
       this.unread.add(channel);
       const last = list.at(-1), name = this.channels.find((c) => c.channel === channel)?.name ?? last.author;
+      chats.push({ key: last.dm ? "dm" : channel, name, channel, list, last, alarm: ALARM.test(last.text) });
+    }
+    const s = settings() ?? {};
+    const { toasts, sound } = decide(chats, { prefs: shared(PREFS), now: Date.now(), quiet: Boolean(s.quiet && window()?.active), sounds: s.sounds?.enabled !== false });
+    for (const { channel, name, list, last, alarm } of toasts) {
       this.jump = { channel, thread: "" };
       notify({
+        // A DM's title is who wrote; a channel's is the channel.
         title: list.length > 1 ? `${name} (${list.length} new)` : name,
         body: `${last.author}: ${firstLine(last.text)}`,
-        level: /:red_circle:|\[ALARM\]/.test(last.text) ? "error" : "info",
+        level: alarm ? "error" : "info",
         source: "slack",
-        action: { name: "layout.select", args: { stack: "screens", child: "slack" } },
+        action: this.shown() ? { name: "slack.jump" } : { name: "layout.select", args: { stack: "screens", child: "slack" } },
       });
     }
+    if (sound) playSound(sound);
     if (byChat.size) cx.notify();
   }
 
@@ -226,7 +289,8 @@ export default class Slack extends View {
     this.view = view; this.output = ""; this.messages = null; this.note = null;
     if (view.channel && !view.thread) this.unread.delete(view.channel);
     this.composer.set_value(this.drafts.get(keyOf(view)) ?? "");
-    this.load(cx);
+    if (view.alerts) cx.notify();
+    else this.load(cx);
   }
 
   // quiet: a background refresh keeps what's on screen and only scrolls when a newer message came.
@@ -365,9 +429,64 @@ export default class Slack extends View {
     return rows;
   }
 
+  // On or off: a small switch (red when it means "muted").
+  toggle(t, id, on, action, { danger = false, dim = false } = {}) {
+    return h_flex().id(id).flex_none().w(30).h(18).p(2).rounded(9).cursor_pointer().when(on, (el) => el.justify_end())
+      .bg(on ? (danger ? t.blocked : t.done) : t.border).when(dim, (el) => el.opacity(0.4))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action)
+      .child(div().size(14).rounded(7).bg(t.background));
+  }
+
+  // Which chats notify and make a sound, and muting all of it for a while.
+  alertsPanel(t) {
+    const prefs = shared(PREFS) ?? {}, now = Date.now(), muted = mutedNow(prefs, now);
+    const set = (change) => setShared(PREFS, { ...prefs, ...change });
+    const flip = (key, name, field) => () => {
+      const cur = prefOf(prefs, key, name);
+      set({ chats: { ...(prefs.chats ?? {}), [key]: { ...cur, [field]: !cur[field] } } });
+    };
+    const until = prefs.muted === "forever" ? "until you turn it back on" : `until ${clock(prefs.muted, now)}`;
+    const q = this.filter.value().trim().toLowerCase().replace(/^#/, "");
+    const channels = this.channels.filter((c) => c.name.startsWith("#") && (!q || c.name.slice(1).toLowerCase().includes(q)))
+      .map((c) => ({ ...c, p: prefOf(prefs, c.channel, c.name) }))
+      .sort((a, b) => Number(b.p.notify) - Number(a.p.notify) || a.name.localeCompare(b.name));
+    const row = (id, key, name, label) => {
+      const p = prefOf(prefs, key, name);
+      return h_flex().id(`slack-alert-${id}`).flex_none().h(32).px(10).gap(16).items_center().rounded(6).hover((s) => s.bg(t.hover))
+        .when(muted, (el) => el.opacity(0.5))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).child(label))
+        .child(this.toggle(t, `slack-notify-${id}`, p.notify, flip(key, name, "notify")))
+        .child(this.toggle(t, `slack-sound-${id}`, p.sound, flip(key, name, "sound"), { dim: !p.notify }));
+    };
+    return v_flex().id("slack-alerts").flex_1().min_h(0).min_w(0).px(16).py(12).gap(4).overflow_y_scrollbar()
+      .child(v_flex().flex_none().gap(8).p(12).rounded(8).border(1).border_color(muted ? t.blocked : t.border).bg(t.surface)
+        .child(h_flex().gap(10).items_center()
+          .child(svg(`mods/slack/${muted ? "bell-off" : "bell"}.svg`).size(16).flex_none().text_color(muted ? t.blocked : t.muted))
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().text_size(13).font_semibold().child(muted ? "Slack is muted" : "Mute all Slack"))
+            .child(div().text_size(12).text_color(t.muted).child(muted
+              ? `No toasts or sounds ${until}. Chats still get their unread dot.`
+              : "Stops every Slack toast and sound. Chats still get their unread dot.")))
+          .child(this.toggle(t, "slack-mute", muted, () => set({ muted: muted ? null : "forever" }), { danger: true })))
+        .child(h_flex().gap(6).flex_wrap()
+          .child(this.button(t, "slack-mute-hour", "1 hour", () => set({ muted: now + 3600000 })))
+          .child(this.button(t, "slack-mute-tomorrow", "Until tomorrow 8:00", () => set({ muted: tomorrow(now) })))
+          .child(this.button(t, "slack-mute-forever", "Until I turn it off", () => set({ muted: "forever" })))
+          .when(muted, (el) => el.child(this.button(t, "slack-unmute", "Unmute", () => set({ muted: null }))))))
+      .child(h_flex().flex_none().pt(12).px(10).gap(16).items_center().text_size(11).font_semibold().text_color(t.muted)
+        .child(div().flex_1().child("CHAT")).child(div().w(30).child("NOTIFY")).child(div().w(30).child("SOUND")))
+      .child(row("dm", "dm", "", "Direct messages"))
+      .children(channels.map((c) => row(c.channel, c.channel, c.name, c.name)))
+      .when(!channels.length, (el) => el.child(div().px(10).py(8).text_size(12).text_color(t.muted)
+        .child(this.channelsLoading ? "Loading channels..." : q ? "No channel matches the filter." : "No channels yet.")))
+      .child(div().flex_none().px(10).pt(8).text_size(11).text_color(t.muted)
+        .child("Checked every minute. Quiet mode holds these back while Herdr is in front, except [ALARM] and :red_circle: messages."));
+  }
+
   title() {
     const v = this.view, k = keyOf(v);
     if (!v) return "Slack";
+    if (v.alerts) return "Alerts";
     if (v.query) return `Search: ${v.query}`;
     if (v.find) return `Channels matching: ${v.find}`;
     const base = this.channels.find((c) => c.channel === v.channel) ?? this.recent.find((r) => keyOf(r) === k) ?? v;
@@ -381,10 +500,18 @@ export default class Slack extends View {
     const q = this.filter.value().trim().toLowerCase().replace(/^#/, "");
     const match = (c) => !q || (c.name || c.channel).toLowerCase().replace(/^#/, "").includes(q);
     const channels = this.channels.filter(match), recent = this.recent.filter(match);
+    const muted = mutedNow(shared(PREFS), Date.now());
     const sidebar = v_flex().id("slack-sidebar").w(240).flex_none().h_full().overflow_y_scrollbar()
       .bg(t.chrome).border_r(1).border_color(t.border).px(8).pb(10).gap(1)
-      .child(h_flex().flex_none().h(38).pl(lights ? 28 : 8).items_center().font_semibold().child("Slack"))
+      .child(h_flex().flex_none().h(38).pl(lights ? 28 : 8).gap(8).items_center().font_semibold()
+        .child(svg("icons/slack.svg").size(15).flex_none().text_color(t.ansi5)).child("Slack"))
       .child(h_flex().flex_none().pb(4).child(this.input(t, "slack-filter", this.filter)))
+      .child(h_flex().id("slack-alerts-open").flex_none().px(8).h(28).gap(8).items_center().rounded(6).cursor_pointer()
+        .bg(v?.alerts ? t.selected : t.chrome).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.show({ alerts: true }, cx))
+        .child(svg(`mods/slack/${muted ? "bell-off" : "bell"}.svg`).size(14).flex_none().text_color(muted ? t.blocked : t.muted))
+        .child(div().flex_1().text_size(13).child("Alerts"))
+        .when(muted, (el) => el.child(div().text_size(11).text_color(t.blocked).child("Muted"))))
       .when(recent.length > 0, (el) => el.child(this.heading(t, "Recent")))
       .children(recent.map((r, i) => this.row(t, `slack-recent-${i}`, r, k, this.label(r),
         div().id(`slack-forget-${i}`).flex_none().px(4).text_size(12).text_color(t.muted).hover((s) => s.text_color(t.foreground))
@@ -399,13 +526,13 @@ export default class Slack extends View {
     const header = h_flex().flex_none().h(48).px(16).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child(title))
       .when(Boolean(v?.channel && v.thread), (el) => el.child(this.button(t, "slack-back", "← Channel", (_e, cx) => this.show({ channel: v.channel, thread: "" }, cx))))
-      .when(Boolean(v), (el) => el.child(this.button(t, "slack-refresh", this.loading ? "Loading..." : "Refresh", (_e, cx) => this.load(cx))))
+      .when(Boolean(v) && !v?.alerts, (el) => el.child(this.button(t, "slack-refresh", this.loading ? "Loading..." : "Refresh", (_e, cx) => this.load(cx))))
       .child(div().w(280).flex_none().flex().child(this.input(t, "slack-target-input", this.target)));
 
     const rows = this.messages ? this.chat(t, this.messages) : [];
     // The last child is a spacer: revealing it puts the newest message fully on screen.
     if (this.toBottom && rows.length) { this.toBottom = false; this.scroll.scroll_to_item(rows.length); }
-    const body = this.messages
+    const body = v?.alerts ? this.alertsPanel(t) : this.messages
       ? v_flex().id("slack-output").flex_1().min_h(0).min_w(0).px(6).py(8).overflow_y_scrollbar().track_scroll(this.scroll)
         .children(rows).child(div().flex_none().h(4))
       : v_flex().id("slack-output").flex_1().min_h(0).min_w(0).px(16).py(12).overflow_y_scrollbar().text_size(13)

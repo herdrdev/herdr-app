@@ -12,7 +12,7 @@ import { props, closeOverlay, run, theme } from "herdr";
 // Theme colors (ansi follows the theme), so every look fits light and dark.
 const SOURCES = {
   agent: { label: "Agent", glyph: ">_", color: (t) => t.accent },
-  slack: { label: "Slack", glyph: "#", color: (t) => t.ansi5 },
+  slack: { label: "Slack", glyph: "#", icon: "icons/slack.svg", color: (t) => t.ansi5 },
   jira: { label: "Jira", glyph: "J", color: (t) => t.ansi4 },
   herdr: { label: "Herdr", glyph: "H", color: (t) => t.muted },
 };
@@ -63,6 +63,7 @@ export default class Toast extends View {
       : div().truncate().child(typeof value === "string" ? value.split("\n", 1)[0] : value);
     const badge = p.icon
       ? image(p.icon).w(18).h(18)
+      : l.icon ? svg(l.icon).size(16).text_color(l.color)
       : div().text_size(12).font_semibold().text_color(l.color).child(l.glyph);
     const art = p.program?.icon
       ? agentArt(p, t)

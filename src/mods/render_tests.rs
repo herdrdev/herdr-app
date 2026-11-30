@@ -454,10 +454,14 @@ fn describe_with_values(
     cx: &mut TestAppContext,
     staged: &Staged,
     entry: &str,
-    values: BTreeMap<String, Value>,
+    mut values: BTreeMap<String, Value>,
     setup: Option<&str>,
 ) -> anyhow::Result<String> {
     let calls = Rc::new(RefCell::new(Calls::default()));
+    // `shared`: the shared state the mod starts with.
+    if let Some(Value::Object(start)) = values.remove("shared") {
+        calls.borrow_mut().shared.extend(start);
+    }
     static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
     let policy = Policy::new()
         .with_storage_path(staged.0.join(format!("store-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
@@ -821,6 +825,32 @@ fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     assert!(empty.contains(".min_w[Number(0.0)]"), "an empty git tail must not take room from the name: {empty}");
     let icon = lines.iter().find(|l| l.contains("branch.svg")).expect("the worktree space is nested");
     assert!(icon.contains(".flex_none"), "a worktree's icon keeps its size while the name gives way: {icon}");
+}
+
+#[gpui::test]
+fn slack_alerts_panel_shows_mute_and_each_chats_switches(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let setup = "this.view = { alerts: true }; this.channels = [{ channel: 'C2', thread: '', name: '#random' }, { channel: 'C1', thread: '', name: '#prod-alerts' }, { channel: 'D1', thread: '', name: '@ana' }];";
+    for muted in [false, true] {
+        let mut values = fixture(false, props(), updates("current", "current"));
+        values.insert("shared".into(), json!({"slack.alerts": {"muted": if muted { json!("forever") } else { Value::Null }}}));
+        let tree = describe_with_values(cx, &staged, "mods/slack", values, Some(setup)).unwrap();
+        assert_eq!(tree.contains("Slack is muted"), muted, "{tree}");
+        assert_eq!(tree.contains("slack-unmute"), muted, "{tree}");
+        assert_eq!(tree.contains("mods/slack/bell-off.svg"), muted, "the Alerts row shows it's muted: {tree}");
+        for part in ["icons/slack.svg", "Direct messages", "slack-notify-dm", "slack-sound-C1", "slack-mute-hour"] {
+            assert!(tree.contains(part), "{part}: {tree}");
+        }
+        assert!(!tree.contains("slack-notify-D1"), "a DM is covered by Direct messages, not listed as a channel: {tree}");
+        let panel = &tree[tree.find("slack-alerts\"").unwrap()..];
+        assert!(panel.find("#prod-alerts").unwrap() < panel.find("#random").unwrap(), "switched-on channels come first: {panel}");
+        assert!(!tree.contains("slack-composer") && !tree.contains("slack-refresh"), "Alerts is not a chat: {tree}");
+    }
+    let mut p = props();
+    p["source"] = json!("slack");
+    let tree = describe(cx, &staged, "mods/toast", false, p, updates("current", "current"), None).unwrap();
+    assert!(tree.contains("icons/slack.svg"), "a Slack toast shows the Slack mark: {tree}");
 }
 
 #[gpui::test]
