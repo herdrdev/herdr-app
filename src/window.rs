@@ -2344,17 +2344,21 @@ impl AppWindow {
 
     /// Tells the person an agent needs them or finished: Herdr's sounds, and a
     /// toast (drawn by the `toast` mod; click it to go there) unless they're
-    /// looking at that agent.
+    /// looking at that agent. In quiet mode, with the window in front, only a
+    /// critical alert does; the rest wait in the agent lists.
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if settings::get().sounds.enabled {
-            crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
-        }
-        // Needing the person brings a settled tab back.
+        // Needing the person brings a settled tab back, quiet or not: that's how it gets listed.
         if let Some(ctx) = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.tab_of(&p)).map(|c| c.id.clone())
             && self.model.unsettle(&ctx)
         {
             self.save();
             self.publish(cx);
+        }
+        if !alert.rings(settings::get().quiet, self.window_active) {
+            return;
+        }
+        if settings::get().sounds.enabled {
+            crate::sound::play(if alert == model::Alert::Done { "done" } else { "blocked" });
         }
         if looking {
             return;
@@ -2371,12 +2375,15 @@ impl AppWindow {
             let (p, c) = (self.model.space_of(&pane)?, self.model.tab_of(&pane)?);
             Some(format!("{} / {}", self.model.space_name(p, &self::home()), Model::tab_name(p, c)))
         });
-        let (title, level) = match alert {
-            model::Alert::Blocked => (format!("{name} needs you"), "error"),
-            model::Alert::Done => (format!("{name} finished"), "info"),
+        let (title, level, kind) = match alert {
+            model::Alert::Blocked => (format!("{name} needs you"), "error", "blocked"),
+            model::Alert::Done => (format!("{name} finished"), "info", "done"),
+            model::Alert::Critical => (format!("{name} stopped with an error"), "error", "critical"),
         };
+        // The toast draws the agent's own icon with a mark for `kind`.
+        let program = rec.and_then(|r| r.get("program")).cloned().unwrap_or(Value::Null);
         let notification = json!({
-            "title": title, "body": place, "level": level, "source": "agent",
+            "title": title, "body": place, "level": level, "source": "agent", "kind": kind, "program": program,
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
         });
         self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
@@ -3745,6 +3752,10 @@ impl AppWindow {
                     _ => 0,
                 });
                 self.write_person(|p| p.zoom = zoom, window, cx);
+            }
+            "app.quiet" => {
+                let on = a.get("on").and_then(Value::as_bool).unwrap_or(!self.person.quiet);
+                self.write_person(|p| p.quiet = on, window, cx);
             }
             "app.quit" => cx.quit(),
             "app.update" => {

@@ -319,7 +319,8 @@ Properties any node can have:
   (Herdr's own and every `notify()`), in place of the shipped `toast`; an
   unknown mod logs a warning and falls back to `toast`. It gets the same
   `props()`: `{title, body, level, icon, action, timeout, overlay}` (`timeout`
-  is optional). A mod that hands them to the system instead
+  is optional). Herdr's agent alerts also carry `kind` (`"blocked"`, `"done"`
+  or `"critical"`) and `program` (the agent's `{name, icon, tint, tile}`). A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
   with `closeOverlay(props().overlay)`.
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
@@ -716,6 +717,7 @@ The main ones:
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
+  `app.quiet {on?}` (quiet mode: toggles, or sets `settings.json` `quiet`),
   `app.update` (restart into a downloaded update).
   Add machine lists all named ssh-config hosts in a scrollable list. Machines
   that need a password, a new host key or herdr-core installed show what to run
@@ -767,6 +769,12 @@ What's about the user, never a look:
   goes there when clicked. `done` / `blocked` replace the bundled MP3s
   (path absolute or relative to `~/.config/herdr-app`). Changes apply live,
   including the Play buttons in Settings > Alerts.
+- `quiet`: `true` turns on quiet mode. While the window is in front, an agent
+  that finishes or needs the person plays no sound and posts no toast; it
+  waits in the agent lists and the status bar's Waiting count (the Dock badge
+  on macOS). Only a critical alert (an agent stopped with an error) still
+  rings. With the window behind, alerts ring as usual. Default `false`;
+  `app.quiet` toggles it, as do the status bar and Settings > Alerts.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.

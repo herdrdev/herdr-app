@@ -741,8 +741,18 @@ export default class Settings extends View {
     const sounds = this.person.sounds ?? {};
     const on = sounds.enabled !== false;
     const file = (f) => (f ? f.split(/[\\/]/).pop() : "Herdr's sound");
+    const quiet = this.person.quiet === true;
     return v_flex()
       .w_full()
+      .child(this.heading(t, "Quiet mode"))
+      .child(
+        this.row(
+          t,
+          "Quiet while you work",
+          "Finished and blocked agents don't sound or pop up while Herdr is in front. They wait in the status bar's Waiting list. An agent that stops with an error still alerts you.",
+          this.toggle(t, "st-quiet", quiet, (_e, cx) => this.change((p) => (p.quiet = !quiet), cx)),
+        ),
+      )
       .child(this.heading(t, "Sounds"))
       .child(
         this.row(
