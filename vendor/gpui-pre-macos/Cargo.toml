@@ -179,6 +179,8 @@ features = [
     "NSWorkspace",
     "block2",
     "objc2-core-foundation",
+    # HERDR: from zed #67486 (NSView::displayLinkWithTarget_selector).
+    "objc2-quartz-core",
     "objc2-uniform-type-identifiers",
 ]
 default-features = false
@@ -235,17 +237,6 @@ features = [
     "NSValue",
     "objc2-core-foundation",
     "std",
-]
-default-features = false
-
-[target.'cfg(target_os = "macos")'.dependencies.objc2-quartz-core]
-version = "0.3.2"
-features = [
-    "std",
-    "CALayer",
-    "CAMetalDisplayLink",
-    "CAMetalLayer",
-    "objc2-metal",
 ]
 default-features = false
 

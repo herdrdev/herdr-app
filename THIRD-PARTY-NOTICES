@@ -56,11 +56,11 @@ Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 v
 Input-SHA256: 3e1539ae3870dd5f792baf21e904b726635c2ecab9ba82195a56187f38e4a36b vendor/gpui-kit/crates/base/Cargo.toml
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 vendor/gpui-kit/crates/base/LICENSE-APACHE
 Input-SHA256: 505ef2dd3cdc534e9e4297ff816c925035fdcae6dbd3152bf5a8faa78d14bb42 vendor/gpui-kit/crates/fps/Cargo.toml
-Input-SHA256: 890ed466279be81fd9ea332f926d367558fdae27027921a5cac8ba9d7129812a vendor/gpui-pre-apple/Cargo.toml
+Input-SHA256: 0838f0ded17ca74e141f90bbf19110d7d7d87962ab86dd036285edffc78a7451 vendor/gpui-pre-apple/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-apple/LICENSE-APACHE
 Input-SHA256: f67695a48ef64dc0004eb066e66e4104042baafb15ce0dbb1bca1f048cc65499 vendor/gpui-pre-linux/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-linux/LICENSE-APACHE
-Input-SHA256: 36b1147b52f29bb0f2e1783e52b54903802e0a32e43450b54fa2a0babb1d0072 vendor/gpui-pre-macos/Cargo.toml
+Input-SHA256: a44a0b76061443a484d3e1b193c62da9669c78c83cf37d24e2bd195e11cd3325 vendor/gpui-pre-macos/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-macos/LICENSE-APACHE
 Input-SHA256: b2215d5c02b7ceed263cb19a7fc87e25a4ea904b27e9570bab64888b0b9cf78e vendor/gpui-pre-wgpu/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-wgpu/LICENSE-APACHE

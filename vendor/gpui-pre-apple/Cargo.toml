@@ -247,15 +247,15 @@ default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-quartz-core]
 version = "0.3.2"
+# HERDR: from zed #67486 (CADisplayLink replaces CAMetalDisplayLink).
 features = [
     "std",
+    "CADisplayLink",
     "CALayer",
-    "CAMetalDisplayLink",
     "CAMetalLayer",
     "objc2-metal",
     "objc2-core-foundation",
     "objc2-core-graphics",
-    "objc2-metal",
 ]
 default-features = false
 
