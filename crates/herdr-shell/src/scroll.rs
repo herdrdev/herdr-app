@@ -166,9 +166,9 @@ where
             .lock_scroll_axis()
             .child(content);
 
+        // No `size_full()`: it made `max_h(N)` take N px instead of sizing to the content.
         div()
             .id(root_id)
-            .size_full()
             .refine_style(&root_style)
             .relative()
             .child(scroll_area)
@@ -343,6 +343,68 @@ mod tests {
         assert_eq!(
             footer_bounds.get().expect("footer was laid out").top(),
             px(80.)
+        );
+    }
+
+    struct MaxHeightScrollableTest {
+        short_footer: Rc<Cell<Option<Bounds<Pixels>>>>,
+        tall_footer: Rc<Cell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for MaxHeightScrollableTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let short_footer = self.short_footer.clone();
+            let tall_footer = self.tall_footer.clone();
+            let footer = move |marker: Rc<Cell<Option<Bounds<Pixels>>>>| {
+                div().h(px(10.)).flex_shrink_0().child(
+                    canvas(
+                        move |bounds, _, _| marker.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .size_full(),
+                )
+            };
+            gpui_base::v_flex()
+                .w(px(100.))
+                .h(px(400.))
+                .child(Scrollable::new(
+                    gpui_base::v_flex()
+                        .max_h(px(300.))
+                        .child(div().h(px(30.)).flex_shrink_0()),
+                    ScrollbarAxis::Vertical,
+                ))
+                .child(footer(short_footer))
+                .child(Scrollable::new(
+                    gpui_base::v_flex()
+                        .max_h(px(300.))
+                        .children((0..2).map(|_| div().h(px(300.)).flex_shrink_0())),
+                    ScrollbarAxis::Vertical,
+                ))
+                .child(footer(tall_footer))
+        }
+    }
+
+    #[gpui::test]
+    fn scrollable_with_only_a_max_height_is_as_tall_as_its_content(cx: &mut TestAppContext) {
+        let short_footer = Rc::new(Cell::new(None));
+        let tall_footer = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, _| MaxHeightScrollableTest {
+            short_footer: short_footer.clone(),
+            tall_footer: tall_footer.clone(),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+
+        assert_eq!(
+            short_footer.get().expect("short footer was laid out").top(),
+            px(30.)
+        );
+        assert_eq!(
+            tall_footer.get().expect("tall footer was laid out").top(),
+            px(340.)
         );
     }
 }
