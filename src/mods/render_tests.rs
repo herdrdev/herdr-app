@@ -255,6 +255,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                     if first == "git"
                         && [
                             json!(["rev-parse", "--show-toplevel"]),
+                            json!(["rev-parse", "--path-format=absolute", "--show-toplevel"]),
                             json!(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
                             json!(["status", "--porcelain=v2", "--branch"]),
                             json!(["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch"]),
@@ -598,7 +599,11 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
     let mut count = 0;
     for entry in &entries {
         for populated in [false, true] {
-            describe(cx, &staged, entry, populated, props(), updates("current", "current"), None)
+            let mut values = fixture(populated, props(), updates("current", "current"));
+            if matches!(entry.as_str(), "mods/sheet-side" | "mods/sheet-tabs") {
+                values.insert("checking".into(), json!(true));
+            }
+            describe_with_values(cx, &staged, entry, values, None)
                 .unwrap_or_else(|e| panic!("{entry}/{}: {e:#}", if populated { "populated" } else { "empty" }));
             count += 1;
         }
@@ -608,6 +613,25 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
         entries.len(),
         start.elapsed()
     );
+}
+
+#[gpui::test]
+fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (props, expected) in [
+        (json!({"part":"spaces"}), "Spaces"),
+        (json!({"part":"agents"}), "Agents"),
+        (json!({"part":"top"}), "Search"),
+        (json!({"part":"foot"}), "This computer"),
+        (json!({"menu":"machines"}), "Manage machines"),
+        (json!({"menu":"space","space":"s1"}), "Color"),
+    ] {
+        let mut values = fixture(true, props, updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        assert!(tree.contains(expected), "{tree}");
+    }
 }
 
 /// A mod's localStorage write lands on the executor; one that lands after the
@@ -665,6 +689,43 @@ fn tabs_leave_room_for_macos_traffic_lights(cx: &mut TestAppContext) {
         let root = tree.lines().next().unwrap();
         assert!(root.contains(&format!(".pl[Number({expected}.0)]")), "{platform}/{titlebar}/{fullscreen}/{width}/{lights}: {tree}");
         assert!(tree.contains("tab-tab1"), "first tab must remain visible: {tree}");
+    }
+}
+
+#[gpui::test]
+fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for platform in ["linux", "windows"] {
+        for (width, sidebar, panels) in [(640, 268, true), (530, 268, false), (420, 268, false), (420, 44, true)] {
+            let mut values = fixture(true, props(), updates("current", "current"));
+            values.insert("checking".into(), json!(true));
+            values.insert("window".into(), json!({"platform":platform,"buttons":true,"maximized":true}));
+            values.get_mut("settings").unwrap()["zoom"] = json!(1.6);
+            values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(sidebar);
+            let setup = format!("this.rowWidth = {} * 1.6;", width - sidebar);
+            let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, Some(&setup)).unwrap();
+            for visible in ["tab-tab1", "tab-new", "win-min.svg", "win-restore.svg", "win-close.svg"] {
+                assert!(tree.contains(visible), "{platform}, {width}, {sidebar}: {tree}");
+            }
+            assert_eq!(tree.contains("mods/files/file.svg"), panels, "{tree}");
+            assert_eq!(tree.contains("mods/changes/changes.svg"), panels, "{tree}");
+        }
+    }
+}
+
+#[gpui::test]
+fn herdr_tabs_clear_the_native_traffic_lights_on_a_rail(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (fullscreen, sidebar, inset) in [(false, 44, 32), (false, 268, 11), (true, 44, 11)] {
+        let mut values = fixture(true, props(), updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        values.insert("window".into(), json!({"platform":"macos","titlebar":"none","fullscreen":fullscreen,"buttons":false}));
+        values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(sidebar);
+        let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, None).unwrap();
+        assert!(tree.lines().next().unwrap().contains(&format!(".pl[Number({inset}.0)]")), "{tree}");
+        assert!(!tree.contains("mods/tabs/win-"), "{tree}");
     }
 }
 
