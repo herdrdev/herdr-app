@@ -77,6 +77,68 @@ fn divider_interaction(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn main_sidebar_drag_stops_before_the_header_clips() {
+    in_own_process("main_sidebar_drag");
+}
+
+#[gpui::test]
+fn main_sidebar_drag(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
+    use serde_json::json;
+    if !running_alone("main_sidebar_drag") { return; }
+
+    // Use Main's actual geometry without loading mods that start background work.
+    let mut layout = serde_json::to_value(super::default_layout("main")).unwrap();
+    layout["children"][0]["children"] = json!([]);
+    layout["children"][1]["children"] = json!([]);
+    let (view, cx) = open_window(cx, "drag-probe", "export default () => null;", layout.clone());
+    std::fs::write(crate::mods::app_dir().join("layouts/main.json"), layout.to_string()).unwrap();
+    cx.simulate_resize(size(px(800.0), px(400.0)));
+
+    let switch = |cx: &mut VisualTestContext, name| {
+        view.update_in(cx, |this, window, cx| this.switch_layout(Some(name), window, cx));
+    };
+    let width = |cx: &mut VisualTestContext| view.read_with(cx, |this, _| {
+        this.shown_chrome().find("sidebar").unwrap().size
+    });
+    let resize = |cx: &mut VisualTestContext, px| {
+        view.update_in(cx, |this, window, cx| this.run("layout.resize", json!({"id":"sidebar", "px":px}), window, cx));
+    };
+    let drag = |cx: &mut VisualTestContext, x| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let edge = view.read_with(cx, |this, _| this.bounds.borrow()["sidebar"].right());
+        let start = point(edge - px(1.0), px(140.0));
+        let end = point(px(x), px(140.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        let during = width(cx);
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        (during, width(cx))
+    };
+
+    switch(cx, "main");
+    let floor = cx.update(|window, _| super::main_sidebar_drag_min(window));
+    let wide = Some(super::Span::Px { px: floor });
+    assert_eq!(drag(cx, 90.0), (wide, wide), "drag stops even before mouse-up");
+    assert_eq!(drag(cx, 30.0), (wide, wide), "dragging harder never folds the sidebar");
+
+    // The buttons use layout.resize. It can still fold to the platform rail
+    // and restore the previous expanded width; the rail has no drag handle.
+    let rail = if cfg!(target_os = "macos") { 76.0 } else { 44.0 };
+    resize(cx, rail);
+    let folded = Some(super::Span::Px { px: rail });
+    assert_eq!(drag(cx, 230.0), (folded, folded));
+    resize(cx, floor);
+    assert_eq!(width(cx), wide);
+    resize(cx, 139.0);
+    assert_eq!(drag(cx, 150.0), (wide, wide), "old stretched rails can still be resized");
+
+    switch(cx, "test");
+    let custom = Some(super::Span::Px { px: 139.0 });
+    assert_eq!(drag(cx, 139.0), (custom, custom), "personal layouts keep their own minimum");
+}
+
+#[test]
 fn dragging_squeezed_layout_blocks_never_crashes() {
     in_own_process("squeezed_layout_drag");
 }
@@ -118,7 +180,7 @@ fn squeezed_layout_drag(cx: &mut gpui::TestAppContext) {
                         let total = f32::from(bounds[&a.id].size.height + bounds[&b.id].size.height) / super::settings::zoom();
                         drop(bounds);
                         let before = serde_json::to_value(parent).unwrap();
-                        this.drag = Some(super::Drag { container: container.into(), index, axis: super::Axis::Column });
+                        this.drag = Some(super::Drag { container: container.into(), index, axis: super::Axis::Column, min_px: None });
                         this.drag_to(point(px(100.0), px(y)));
                         let after = this.chrome.find(container).unwrap();
                         if container == "sidebar" || total <= 48.0 {

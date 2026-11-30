@@ -36,6 +36,19 @@ const HANDLE: f32 = 6.0;
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
 
+fn main_sidebar_drag_min(window: &Window) -> f32 {
+    // Match the expanded workspace-chrome header: padding, logo, wordmark,
+    // Search and Collapse. No rule about the header leaks into custom layouts.
+    let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { 76.0 } else { 14.0 };
+    let mut font = font(settings::get().ui_font_family.clone());
+    font.weight = FontWeight::SEMIBOLD;
+    let run = TextRun { len: "Herdr".len(), font, ..Default::default() };
+    let wordmark = window.text_system().shape_line("Herdr".into(), settings::z(13.5), &[run], None);
+    let header = left + 10.0 + 20.0 + 8.0 + f32::from(wordmark.width) / settings::zoom() + 2.0 * (4.0 + 26.0);
+    // Below 160 the shipped sidebar mods draw the rail, even if the header would fit.
+    header.ceil().max(160.0)
+}
+
 fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, zoom: f32) -> f32 {
     if !macos || axis != Axis::Row || n.titlebar != Some(crate::layout::Titlebar::Layout) {
         return 0.0;
@@ -425,6 +438,7 @@ struct Drag {
     container: String,
     index: usize,
     axis: Axis,
+    min_px: Option<f32>,
 }
 
 #[derive(Default)]
@@ -4106,7 +4120,7 @@ impl AppWindow {
             Axis::Row => point(b.right() + delta, b.top()),
             Axis::Column => point(b.left(), b.bottom() + delta),
         };
-        self.drag = Some(Drag { container, index, axis });
+        self.drag = Some(Drag { container, index, axis, min_px: None });
         self.drag_to(pos);
         self.drag = None;
         Ok(())
@@ -5122,7 +5136,8 @@ impl AppWindow {
     fn separator(&self, n: &Node, axis: Axis, gap: f32, index: usize, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         let row = axis == Axis::Row;
         let zoom = settings::zoom();
-        let resizable = self.resizable_divider(n, index).is_some();
+        let divider = self.resizable_divider(n, index);
+        let resizable = divider.is_some();
         let hover_key = (resizable && n.divider.as_ref().is_some_and(|d| d.hover.is_some()))
             .then(|| (n.id.clone(), index));
         let hovered = self.divider_window_hovered && self.drag.is_none()
@@ -5141,18 +5156,20 @@ impl AppWindow {
             }
             sep = sep.child(separator_line(row, w, color, top));
         }
-        if resizable {
+        if let Some((a, _, _)) = divider {
             let container = n.id.clone();
+            let main_sidebar = self.is_main_sidebar_divider(n, a);
             let hit = HANDLE.max(width);
             let tracks_drag_color = n.divider.as_ref().is_some_and(|d| d.hover.is_some() || d.active.is_some());
             let handle = div()
                 .absolute()
                 .when(row, |d| d.top_0().bottom_0().left(px((width - hit) / 2.0)).w(px(hit)).cursor_col_resize())
                 .when(!row, |d| d.left_0().right_0().top(px((width - hit) / 2.0)).h(px(hit)).cursor_row_resize())
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                     if let Some(space) = this.model.space_of(&container)
                         && this.require_document(space.machine.as_deref()).is_err() { return; }
-                    this.drag = Some(Drag { container: container.clone(), index, axis });
+                    let min_px = main_sidebar.then(|| main_sidebar_drag_min(window));
+                    this.drag = Some(Drag { container: container.clone(), index, axis, min_px });
                     cx.stop_propagation();
                     if tracks_drag_color {
                         cx.notify();
@@ -5192,11 +5209,22 @@ impl AppWindow {
         }
     }
 
+    fn is_main_sidebar_divider(&self, node: &Node, a: &Node) -> bool {
+        self.layout_name == "main" && node.id == self.chrome.id && node.axis() == Some(Axis::Row)
+            && a.id == "sidebar" && matches!(a.size, Some(Span::Px { .. }))
+    }
+
     fn resizable_divider<'a>(&self, node: &'a Node, index: usize) -> Option<(&'a Node, &'a Node, DividerResize)> {
         if !node.resizable() { return None; }
         let mut visible = node.children().iter().filter(|child| !child.hidden);
         let a = visible.nth(index)?;
         let b = visible.next()?;
+        // Use the button to reopen a folded Main sidebar. Old in-between widths
+        // are still draggable, so they can be brought back to the wide range.
+        let rail = if cfg!(target_os = "macos") { 76.0 } else { 44.0 };
+        if self.is_main_sidebar_divider(node, a) && matches!(a.size, Some(Span::Px { px }) if px <= rail) {
+            return None;
+        }
         let resize = match (a.size, b.size) {
             (Some(Span::Px { .. }), _) => DividerResize::Before,
             (_, Some(Span::Px { .. })) => DividerResize::After,
@@ -5212,7 +5240,7 @@ impl AppWindow {
 
     fn drag_to(&mut self, pos: Point<Pixels>) {
         let Some(d) = &self.drag else { return };
-        let (container, index, axis) = (d.container.clone(), d.index, d.axis);
+        let (container, index, axis, min_px) = (d.container.clone(), d.index, d.axis, d.min_px);
         let node = self.shown_chrome().find(&container)
             .or_else(|| self.model.tabs().find_map(|tab| tab.root.find(&container)));
         let Some(node) = node else { return };
@@ -5237,6 +5265,11 @@ impl AppWindow {
         let mut new_a = (p - start).clamp(24.0, total - 24.0);
         if let Some(min) = a.min {
             new_a = new_a.max(min);
+        }
+        if let Some(floor) = min_px {
+            // If the window is squeezed, don't turn a resize into a collapse.
+            if floor > total - 24.0 || a.max.is_some_and(|max| floor > max) { return; }
+            new_a = new_a.max(floor);
         }
         if let Some(max) = a.max {
             new_a = new_a.min(max);
