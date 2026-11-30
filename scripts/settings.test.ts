@@ -4,9 +4,103 @@ import { readFile } from "node:fs/promises";
 // What a click in the Settings window writes to settings.json, without a window or a core.
 const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
 // settings.json as the mod sees it through readTextFile / writeTextFile.
-const disk: { raw: string | null; writes: number; fail?: string; readFail?: string; toasts: any[] } = { raw: null, writes: 0, toasts: [] };
+const disk: {
+  raw: string | null;
+  writes: number;
+  fail?: string;
+  readFail?: string;
+  race?: string;
+  beforeWrite?: () => Promise<void>;
+  toasts: any[];
+} = { raw: null, writes: 0, toasts: [] };
+
+function resetDisk(raw: string | null, { fail, readFail, race }: Pick<typeof disk, "fail" | "readFail" | "race"> = {}) {
+  Object.assign(disk, { raw, writes: 0, fail, readFail, race, beforeWrite: undefined, toasts: [] });
+  shown.name = "example";
+}
+
+function delayNextWrite() {
+  let signalStarted!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  disk.beforeWrite = () => {
+    disk.beforeWrite = undefined;
+    signalStarted();
+    return released;
+  };
+  return { started, release };
+}
+const shown = {
+  name: "example",
+  options: {
+    zebra: { kind: "switch", label: "Zebra", default: false },
+    apple: { kind: "switch", label: "Apple", default: true },
+    mode: { kind: "choice", label: "Sidebar button", default: "rail", choices: [
+      { value: "rail", label: "Rail" }, { value: "hide", label: "Hide" },
+    ] },
+  },
+};
+const element: any = new Proxy({}, {
+  get: () => () => element,
+});
+type Rendered = {
+  items: (Rendered | string)[];
+  id?: string;
+  click?: (event: unknown, cx: unknown) => void;
+};
+
+function recordElement() {
+  const node: Rendered = { items: [] };
+  const proxy: any = new Proxy(node, {
+    get(target, method) {
+      if (method in target || method === "id" || method === "click") {
+        if (method === "id" && !target.id) return (id: string) => { target.id = id; return proxy; };
+        return Reflect.get(target, method);
+      }
+      if (method === "child") return (item: Rendered | string) => { node.items.push(item); return proxy; };
+      if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
+      if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
+      if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
+      return () => proxy;
+    },
+  });
+  return proxy;
+}
+
+function* renderedItems(node: Rendered | string): Iterable<Rendered | string> {
+  yield node;
+  if (typeof node !== "string") for (const child of node.items) yield* renderedItems(child);
+}
+
+function control(tree: Rendered | string, id: string) {
+  return Array.from(renderedItems(tree)).find((item): item is Rendered => typeof item !== "string" && item.id === id);
+}
+
+function activeLayout(tree: Rendered, name: string) {
+  const tile = `st-l-${name}`;
+  const section = tree.items.find((item) => control(item, tile));
+  expect(section).toBeDefined();
+  return section!;
+}
+
+let record = false;
+let otherLayouts: Record<string, { title?: string }> = {};
+const makeElement = () => record ? recordElement() : element;
+let unavailable: Record<string, unknown> = {};
 const values: Record<string, any> = {
   View: class {},
+  div: makeElement,
+  h_flex: makeElement,
+  v_flex: makeElement,
+  layout: () => otherLayouts[shown.name] ?? shown,
+  layouts: () => ["example", ...Object.keys(otherLayouts)],
+  run: (cmd: string, args: { name: string }) => {
+    if (cmd === "layout.switch") shown.name = args.name;
+  },
+  layoutOptions: () => ({}),
+  unavailableLayoutOptions: () => unavailable,
+  shared: () => shown.name,
   appHome: () => "/home",
   notify: (n: any) => { disk.toasts.push(n); },
   readTextFile: async () => {
@@ -15,7 +109,12 @@ const values: Record<string, any> = {
   },
   writeTextFile: async (_path: string, text: string, expected: string | null) => {
     disk.writes++;
+    if (disk.beforeWrite) await disk.beforeWrite();
     if (disk.fail) throw new Error(disk.fail);
+    if (disk.race !== undefined) {
+      disk.raw = disk.race;
+      disk.race = undefined;
+    }
     if (expected !== disk.raw) throw new Error("changed since read");
     disk.raw = text;
   },
@@ -24,22 +123,170 @@ const names = [...source.matchAll(/^import \{([^}]*)\}/gm)].flatMap(m => m[1].sp
 const args = names.map(name => values[name] ?? (() => undefined));
 const Settings = new Function(...names, source.replace(/^import .*;\n/gm, "").replace("export default class Settings", "return class Settings"))(...args);
 
-/** Runs `edit` through the Settings window's change() on `raw`; the toasts it posts. */
+function settled(invoke: (cx: unknown) => void) {
+  return new Promise<void>((done) => {
+    invoke({ spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: done }) });
+  });
+}
+
 async function change(raw: string | null, edit: (q: Record<string, any>) => void, fail?: string, readFail?: string) {
-  Object.assign(disk, { raw, writes: 0, fail, readFail, toasts: [] });
+  resetDisk(raw, { fail, readFail });
   const view = new Settings();
-  let done: () => void;
-  const finished = new Promise<void>((resolve) => (done = resolve));
-  view.change(edit, { spawn: (f: (cx: any) => Promise<void>) => f({ notify: () => done() }) });
-  await finished;
+  await settled((cx) => view.change(edit, cx));
   return { view, toasts: disk.toasts };
 }
+
+test("unavailable positions keep their row, explain why, and cannot be clicked", () => {
+  record = true;
+  unavailable = {
+    zebra: { blocked: { off: ["usage"] }, active: "on" },
+    mode: { blocked: { hide: ["panel"] }, active: "rail" },
+  };
+  try {
+    const view = new Settings();
+    const tree = view.layoutOptionRows({});
+    const strings = [...renderedItems(tree)].filter((item) => typeof item === "string");
+    expect(strings).toContain("Zebra");
+    expect(strings).toContain("Requires mod: usage.");
+    expect(strings).toContain("Requires mod: panel.");
+    expect(control(tree, "st-opt-zebra-0")).toBeDefined();
+    expect(control(tree, "st-opt-zebra-0")?.click).toBeUndefined();
+    expect(control(tree, "st-opt-zebra-1")?.click).toBeFunction();
+    expect(control(tree, "st-opt-mode-0")?.click).toBeFunction();
+    expect(control(tree, "st-opt-mode-1")?.click).toBeUndefined();
+  } finally {
+    record = false;
+    unavailable = {};
+  }
+});
 
 test("a change writes settings.json, keeping what else it holds", async () => {
   const { view, toasts } = await change('{"font_size": 15}', (q) => (q.dock_bounce = true));
   expect(JSON.parse(disk.raw!)).toEqual({ font_size: 15, dock_bounce: true });
   expect(view.person).toEqual({ font_size: 15, dock_bounce: true });
   expect(toasts).toEqual([]);
+});
+
+type Choice = (value: string, cx: unknown) => void;
+
+function captureChoice(view: InstanceType<typeof Settings>, render: () => void) {
+  let choose!: Choice;
+  view.layoutOptionPicker = (_t: unknown, _id: string, _options: unknown, _selected: unknown, action: Choice) => {
+    choose = action;
+    return element;
+  };
+  render();
+  return (value: string) => settled((cx) => choose(value, cx));
+}
+
+async function clickFirstOption(raw: string, race?: string, clicks = 1) {
+  resetDisk(raw, { race });
+  const view = new Settings();
+  const labels: string[] = [];
+  const actions: ((event: unknown, cx: unknown) => void)[] = [];
+  view.row = (_t: unknown, label: string) => { labels.push(label); return element; };
+  view.toggle = (_t: unknown, _id: string, _on: boolean, action: (event: unknown, cx: unknown) => void) => {
+    actions.push(action);
+    return element;
+  };
+  captureChoice(view, () => view.layoutOptionRows({}));
+  expect(labels).toEqual(["Zebra", "Apple", "Sidebar button"]);
+  await Promise.all(Array.from({ length: clicks }, () => settled((cx) => actions[0](null, cx))));
+}
+
+function layoutChoice(view: InstanceType<typeof Settings>) {
+  view.row = () => element;
+  view.toggle = () => element;
+  return captureChoice(view, () => view.layoutOptionRows({}));
+}
+
+test("the Layout card follows a pick and brings its options with it", () => {
+  resetDisk(null);
+  otherLayouts = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [
+    `other-${i}`, { title: `Other ${i}` },
+  ]));
+  record = true;
+  try {
+    const view = new Settings();
+    view.previews = {};
+    view.layoutTitles = Object.fromEntries(Object.entries(otherLayouts).map(([name, { title }]) => [name, title]));
+    const cx = { spawn() {}, notify() {} };
+    const first = view.layoutPicker({}, cx);
+    const firstActive = activeLayout(first, "example");
+    expect(Array.from(renderedItems(firstActive))).toContain("Zebra");
+    expect(control(firstActive, "st-opt-zebra")).toBeDefined();
+    expect(control(firstActive, "st-l-other-0")).toBeUndefined();
+    expect(Array.from(renderedItems(first))).toContain("11");
+    const next = control(first, "st-l-other-0");
+    expect(next).toBeDefined();
+    next!.click!(null, cx);
+
+    const second = view.layoutPicker({}, cx);
+    const active = activeLayout(second, "other-0");
+    expect(Array.from(renderedItems(active))).toContain("Other 0");
+    expect(Array.from(renderedItems(active))).toContain("This layout has no options.");
+    expect(control(second, "st-opt-zebra")).toBeUndefined();
+    expect(control(active, "st-l-example")).toBeUndefined();
+    expect(Array.from(renderedItems(second))).toContain("11");
+
+    otherLayouts = { "other-0": otherLayouts["other-0"], "other-1": otherLayouts["other-1"] };
+    const third = Array.from(renderedItems(view.layoutPicker({}, cx)));
+    expect(third).toContain("2");
+  } finally {
+    record = false;
+    otherLayouts = {};
+  }
+});
+
+test("an option click can save when settings.json is empty", async () => {
+  resetDisk("");
+  await layoutChoice(new Settings())("hide");
+  expect(JSON.parse(disk.raw!)).toEqual({ layouts: { example: { mode: "hide" } } });
+  expect(disk.toasts).toEqual([]);
+});
+
+test("overlapping clicks keep the layout each control was rendered for", async () => {
+  resetDisk('{"layouts":{"example":{"mode":"rail"},"other":{"mode":"hide"}},"keep":1}');
+  const view = new Settings();
+  const example = layoutChoice(view);
+  const write = delayNextWrite();
+  const pending = example("hide");
+  await write.started;
+  shown.name = "other";
+  const other = layoutChoice(view);
+  const second = other("rail");
+  write.release();
+  await Promise.all([pending, second]);
+  expect(JSON.parse(disk.raw!)).toEqual({ layouts: { example: { mode: "hide" }, other: { mode: "rail" } }, keep: 1 });
+  expect(disk.toasts).toEqual([]);
+});
+
+test("an option click retries a conflict and preserves unrelated choices", async () => {
+  const raw = '{"layouts":{"example":{"retired":"keep"},"other":{"mode":"full"}},"outside":1}';
+  const raced = '{"layouts":{"example":{"retired":"keep"},"other":{"mode":"full"}},"outside":2}';
+  await clickFirstOption(raw, raced);
+  expect(disk.writes).toBe(2);
+  expect(JSON.parse(disk.raw!)).toEqual({
+    layouts: { example: { retired: "keep", zebra: true }, other: { mode: "full" } },
+    outside: 2,
+  });
+  expect(disk.toasts).toEqual([]);
+});
+
+test("two switch clicks before reload flip the latest saved value twice", async () => {
+  await clickFirstOption('{"layouts":{"example":{"zebra":"retired","keep":1}}}', undefined, 2);
+  expect(JSON.parse(disk.raw!)).toEqual({ layouts: { example: { zebra: false, keep: 1 } } });
+  expect(disk.writes).toBeGreaterThanOrEqual(2);
+  expect(disk.toasts).toEqual([]);
+});
+
+test("an option click leaves malformed settings maps alone", async () => {
+  for (const raw of ['{"layouts":[]}', '{"layouts":{"example":[]}}']) {
+    await clickFirstOption(raw);
+    expect(disk.raw).toBe(raw);
+    expect(disk.writes).toBe(0);
+    expect(disk.toasts[0].body).toContain("must be an object");
+  }
 });
 
 test("a broken settings.json is never written over, and says so", async () => {
