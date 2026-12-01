@@ -3317,6 +3317,7 @@ impl Render for TerminalView {
 
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
+            .role(Role::Terminal)
             .track_focus(&self.focus)
             .key_context("Terminal")
             .size_full()
@@ -6670,5 +6671,59 @@ mod tests {
         assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0, "column 0 of the bottom row is logical column 3");
         assert_eq!(super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false), 5.0, "a blank row is unchanged");
         assert!(vt.viewport_row(2).is_none());
+    }
+
+    #[gpui::test]
+    fn an_idle_terminal_stays_the_focused_text_area(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Sibling;
+        impl Render for Sibling {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+        struct Root {
+            terminal: Entity<super::TerminalView>,
+            sibling: Entity<Sibling>,
+        }
+        impl Render for Root {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().flex().size_full()
+                    .child(div().w(px(320.0)).h(px(150.0)).child(crate::window::shown_terminal(&self.terminal, window.is_a11y_active(), cx)))
+                    .child(crate::window::cached(&self.sibling))
+            }
+        }
+        fn focuses_terminal(window: &Window) -> bool {
+            let Some(json) = window.debug_a11y_tree_json() else { return false };
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            tree["gpui_focus"].as_str().is_some_and(|focus| tree["nodes"][focus]["aria"]["role"] == "Terminal")
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            terminal: cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (32, 6), cx)),
+            sibling: cx.new(|_| Sibling),
+        });
+        cx.update(|window, app| {
+            let focus = root.read(app).terminal.read(app).focus.clone();
+            focus.focus(window, app);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| assert_eq!(window.debug_a11y_tree_json(), None, "no tree without an assistive app"));
+
+        cx.update(|window, _| window.activate_a11y_for_test());
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(focuses_terminal(window)));
+
+        // Only the sibling redraws: the idle terminal must stay in the tree, focused.
+        let frame = |window: &Window| serde_json::from_str::<serde_json::Value>(&window.debug_a11y_tree_json().unwrap()).unwrap()["frame"]["frame_number"].as_u64();
+        let before = cx.update(|window, _| frame(window));
+        let sibling = root.read_with(cx, |root, _| root.sibling.clone());
+        sibling.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(frame(window) > before, "no new frame was drawn"));
+        cx.update(|window, _| assert!(focuses_terminal(window), "the idle terminal left the tree"));
     }
 }
