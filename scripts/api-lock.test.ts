@@ -32,6 +32,7 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
   ["net::Socket.read", "TCP socket instance method; covered by herdr-shell network tests"],
   ["net::Socket.write", "TCP socket instance method; covered by herdr-shell network tests"],
   ["net::Socket.close", "TCP socket instance method; covered by herdr-shell network tests"],
+  ["gpui-kit::LiveImage.connect", "reads a real Unix socket on its own thread; covered by herdr-shell live_image tests"],
   ["websocket::WebSocket", "opens a real WebSocket; covered by herdr-shell network tests"],
   ["websocket::WebSocket.connect", "opens a real WebSocket; covered by herdr-shell network tests"],
   ["websocket::WebSocketSocket.read", "WebSocket instance method; covered by herdr-shell network tests"],

@@ -1134,8 +1134,8 @@ fn materialize_component(
         | Component::Select(_)
         | Component::Combobox(_)
         | Component::DatePicker(..) => materialize_overlay_component(runtime, component, parts),
-        Component::Svg(_) | Component::Image(_) | Component::Path { .. } => {
-            materialize_media_component(node, id, component, inherited, parts, window, cx)
+        Component::Svg(_) | Component::Image(_) | Component::LiveImage(_) | Component::Path { .. } => {
+            materialize_media_component(runtime, node, id, component, inherited, parts, window, cx)
         }
         Component::Accordion(_)
         | Component::AccordionItem
@@ -1754,6 +1754,7 @@ fn materialize_overlay_component(
 
 #[inline(never)]
 fn materialize_media_component(
+    runtime: &Rc<ShellRuntime>,
     node: &SpecNode,
     id: SpecId,
     component: Component,
@@ -1805,6 +1806,33 @@ fn materialize_media_component(
             let mut image = gpui::img(source).id(element_id(id, behavior.key.clone()));
             image.style().refine(&refinement);
             image.into_any_element()
+        }
+        Component::LiveImage(feed) => {
+            warn_unhonoured_a11y(&behavior, "live_image", &[]);
+            // A canvas, not an `img`: an `img` takes the frame's size, and frames may
+            // change size while the layout must not. The frame is fitted inside, as
+            // `object-fit: contain`.
+            let feed = feed.parse::<u64>().ok().and_then(|handle| runtime.entities().live_image(handle));
+            let frame = feed.and_then(|feed| crate::live_image::show(feed, window, cx));
+            let radii = refinement.corner_radii.clone();
+            let mut slot = gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let Some(frame) = frame else { return };
+                    let fitted = gpui::ObjectFit::Contain.get_bounds(bounds, frame.size(0));
+                    let rem = window.rem_size();
+                    let px = |r: Option<gpui::AbsoluteLength>| r.map_or(gpui::px(0.), |r| r.to_pixels(rem));
+                    let corners = gpui::Corners {
+                        top_left: px(radii.top_left),
+                        top_right: px(radii.top_right),
+                        bottom_right: px(radii.bottom_right),
+                        bottom_left: px(radii.bottom_left),
+                    };
+                    let _ = window.paint_image(fitted, fitted, corners, frame, 0, false);
+                },
+            );
+            slot.style().refine(&refinement);
+            slot.into_any_element()
         }
         Component::Path {
             fill,

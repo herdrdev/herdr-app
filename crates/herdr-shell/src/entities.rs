@@ -175,6 +175,12 @@ enum Record {
         layout_scale: Cell<f32>,
         application: Option<Rc<ApplicationGeneration>>,
     },
+    /// A `LiveImage` feed. Dropping the record ends it: its reader stops and its
+    /// frame leaves the atlas.
+    LiveImage {
+        feed: crate::live_image::FeedGuard,
+        application: Option<Rc<ApplicationGeneration>>,
+    },
 }
 
 /// A plain scroll area's position and a request consumed during its next layout.
@@ -328,6 +334,7 @@ impl EntityStore {
             Record::Dock { .. } => Some("DockArea"),
             Record::Scroll { .. } => Some("ScrollHandle"),
             Record::VirtualScroll { .. } => Some("VirtualListScrollHandle"),
+            Record::LiveImage { .. } => Some("LiveImage"),
         }
     }
 
@@ -826,6 +833,25 @@ impl EntityStore {
         })
     }
 
+    /// Creates a `LiveImage` feed and returns its handle.
+    pub(crate) fn create_live_image(
+        &mut self,
+        application: Option<Rc<ApplicationGeneration>>,
+    ) -> Result<EntityHandle, EntityLimitError> {
+        self.push(Record::LiveImage {
+            feed: crate::live_image::FeedGuard::new(),
+            application,
+        })
+    }
+
+    /// The feed behind a handle, if it is still live.
+    pub(crate) fn live_image(&self, handle: EntityHandle) -> Option<u64> {
+        match self.record(handle) {
+            Some(Record::LiveImage { feed, .. }) => Some(feed.id()),
+            _ => None,
+        }
+    }
+
     /// The scroll position behind a handle, if it is still live and belongs
     /// here.
     pub fn virtual_scroll(&self, handle: EntityHandle) -> Option<VirtualListScrollHandle> {
@@ -1087,6 +1113,9 @@ impl EntityStore {
                     application: owner, ..
                 }
                 | Record::VirtualScroll {
+                    application: owner, ..
+                }
+                | Record::LiveImage {
                     application: owner, ..
                 }
                 | Record::Dock {
