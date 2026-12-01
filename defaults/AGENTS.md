@@ -190,7 +190,9 @@ that starts a terminal or any installed agent, `new-menu`; panes as cards
 with a header; Files and Changes panels on the right, `files` and
 `changes`, opened from the tab bar and remembered per space (which ones:
 shared `"workspace.panels"`, set by the welcome); a status bar,
-`workspace-status`; a screens rail on the far left, `rail`, that switches
+`workspace-status`, which also shows CPU, memory and disk use on macOS and
+Linux (every 3 s, amber over 80%, red over 95%; a click opens a popup with
+a CPU chart, memory, disk and the busiest processes); a screens rail on the far left, `rail`, that switches
 the `screens` stack between `workspace` (all of the above) and `pulse`:
 the `pulse` mod, the person's GitHub PRs, reviews, blockers, lines
 changed (merged and open PRs) and daily activity (commits, PRs opened and
