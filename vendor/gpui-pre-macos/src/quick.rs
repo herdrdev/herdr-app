@@ -143,6 +143,7 @@ unsafe extern "C" {
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
     fn CGEventGetFlags(event: *mut c_void) -> u64;
     fn CGRequestListenEventAccess() -> bool;
+    fn CGPreflightListenEventAccess() -> bool;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -196,6 +197,11 @@ pub fn listen(on_input: Option<fn(Input)>) -> Result<(), String> {
         ON_INPUT.set(on_input);
         if on_input.is_none() {
             return Ok(());
+        }
+        // Without the grant (an ad-hoc signed rebuild voids it while its checkbox stays on) the tap still opens but only sees Herdr's own keys.
+        if !CGPreflightListenEventAccess() {
+            CGRequestListenEventAccess();
+            return Err("allow Herdr in System Settings > Privacy & Security > Input Monitoring (remove and add it again after a rebuild), then reopen Herdr".into());
         }
         // The session tap, at its head, listening only.
         let mask = (1 << KEY_DOWN) | (1 << FLAGS_CHANGED);

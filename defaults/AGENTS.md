@@ -308,7 +308,7 @@ Properties any node can have:
 - Root only, macOS: `"dropdown": true` makes the window a drop-down from the
   top of the screen (see `quick_terminal` in settings.json). A window can't
   change its kind while it's open, so switching into or out of such a layout
-  applies when Herdr restarts. The shipped `dropdown` layout has it.
+  reopens Herdr (terminals keep running). The shipped `dropdown` layout has it.
 - Root only: `"window_blur": true` blurs what's behind the window where the
   system can (macOS, Windows, some Wayland compositors). Colors with alpha
   then show the desktop through frosted glass: make `background` and

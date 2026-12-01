@@ -1297,7 +1297,13 @@ impl AppWindow {
             self.drop_layout_copies(window, cx);
         }
         self.load_layout(&next);
+        // A window can't change its kind while it's open: Herdr reopens as the other kind, and the terminals stay in the core.
         if cfg!(target_os = "macos") && other && self.chrome.dropdown != crate::quick::on() {
+            if crate::update::relaunch() {
+                self.drain_documents(window, cx);
+                cx.quit();
+                return;
+            }
             let title = if self.chrome.dropdown { "The drop-down starts with Herdr" } else { "Back to a normal window when Herdr restarts" };
             let note = json!({ "kind": "toast", "notification": { "title": title, "body": "A window can't change its kind while it's open: quit and reopen Herdr.", "level": "info", "timeout": 8000 } });
             self.open_overlay(mods::new_overlay_id(), note, window, cx);
@@ -4033,7 +4039,7 @@ impl AppWindow {
                     }
                 }
                 self.drain_documents(window, cx);
-                crate::update::relaunch();
+                let _ = crate::update::relaunch();
                 cx.quit();
             }
             "window.close" | "window.minimize" | "window.maximize" => return self.window_command(name, window, cx),

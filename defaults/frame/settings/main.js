@@ -838,7 +838,7 @@ export default class Settings extends View {
           "Drop down from the top of the screen",
           inUse
             ? "In use: the Drop-down layout. Herdr's window comes down over any app, on the Space you're in."
-            : "With the Drop-down layout, Herdr's window comes down over any app, on the Space you're in. Switching layouts in or out of it applies when Herdr restarts.",
+            : "With the Drop-down layout, Herdr's window comes down over any app, on the Space you're in. Switching layouts in or out of it reopens Herdr; your terminals keep running.",
           inUse ? div().text_size(13).text_color(t.muted).child("In use") : this.button(t, "st-qt-use", "Use Drop-down", () => run("layout.switch", { name: "dropdown" })),
         ),
       ]))

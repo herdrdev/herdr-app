@@ -512,9 +512,9 @@ fn swap(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Opens the app again once this process has exited (after `apply`).
-pub fn relaunch() {
-    relaunch_expected(None);
+/// Opens the app again once this process has exited; false when it can't (outside an app bundle, as under `cargo run`).
+pub fn relaunch() -> bool {
+    relaunch_expected(None)
 }
 
 #[cfg(windows)]
