@@ -75,7 +75,38 @@ async function directory(path, on) {
     return Array.isArray(result) ? result : [result];
   };
   if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
-  const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
+  const script = `
+    check_folder() {
+      if [ -d "$1" ]; then
+        [ -r "$1" ] && [ -x "$1" ] || exit 1
+        return
+      fi
+      # A failed -d can also mean an ancestor denies traversal.
+      # Check that the nearest existing directory is searchable before reporting a missing path.
+      ancestor=$1
+      while [ "$ancestor" != / ] && [ "$ancestor" != . ] && [ ! -d "$ancestor" ]; do
+        [ ! -L "$ancestor" ] || exit 1
+        case "$ancestor" in
+          */*) ancestor=\${ancestor%/*}; ancestor=\${ancestor:-/} ;;
+          *) ancestor=. ;;
+        esac
+      done
+      [ -d "$ancestor" ] && [ -x "$ancestor" ] || exit 1
+      exit ${MISSING_FOLDER_EXIT_CODE}
+    }
+    check_folder "$1"
+    n=0
+    for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+      [ -e "$p" ] || [ -L "$p" ] || continue
+      name=\${p##*/}
+      [ "$name" = .git ] && continue
+      if [ -d "$p" ]; then kind=d; else kind=f; fi
+      printf '%s\\0%s\\0' "$kind" "$name"
+      n=$((n+1))
+      [ "$n" -gt ${PER_FOLDER} ] && break
+    done
+    # Detect a folder removed during listing before returning any partial results.
+    check_folder "$1"`;
   let r;
   try { r = await exec("sh", ["-c", script, "files", path], { on }); }
   catch (e) {

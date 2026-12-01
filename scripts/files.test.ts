@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { readFile, mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
+import { chmod, readFile, mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -224,7 +224,7 @@ test("Files continues refreshing after an expanded folder is deleted", async () 
   }
 }, 15_000);
 
-test.skipIf(process.platform !== "win32")("Files recovers when an expanded folder disappears after its parent is listed", async () => {
+test("Files recovers when an expanded folder disappears after its parent is listed", async () => {
   const root = await mkdtemp(join(tmpdir(), "herdr-files-race-"));
   const removed = join(root, "removed"), kept = join(root, "kept");
   try {
@@ -251,13 +251,13 @@ test.skipIf(process.platform !== "win32")("Files recovers when an expanded folde
 
     await rm(root, { recursive: true });
     await panel.refresh();
-    expect(panel.error()).toContain("PathNotFound");
+    expect(panel.error()).toContain(platform === "windows" ? "PathNotFound" : "Cannot list this folder");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
 
-test.skipIf(process.platform !== "win32")("Files polls past a deleted expanded folder when its parent listing is capped", async () => {
+test("Files polls past a deleted expanded folder when its parent listing is capped", async () => {
   const root = await mkdtemp(join(tmpdir(), "herdr-files-poll-"));
   try {
     const parent = join(root, "project"), removed = join(parent, "test"), kept = join(root, "tests");
@@ -284,6 +284,48 @@ test.skipIf(process.platform !== "win32")("Files polls past a deleted expanded f
     expect(panel.children("tests")).toEqual(["new.txt"]);
     expect(panel.error()).toBeNull();
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test.skipIf(process.platform === "win32")("Files preserves a surviving expanded folder outside a capped POSIX listing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "herdr-files-capped-"));
+  try {
+    const hidden = join(root, ".test");
+    await mkdir(hidden);
+    const panel = await filesPanel(root);
+    await panel.expand(".test");
+    for (let i = 0; i <= 500; i++) await writeFile(join(root, `file-${i}.txt`), "");
+    await writeFile(join(hidden, "new.txt"), "new");
+
+    await panel.refresh();
+    expect(panel.children()).not.toContain(".test");
+    expect(panel.children(".test")).toEqual(["new.txt"]);
+    expect(panel.error()).toBeNull();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("Files reports an unreadable expanded POSIX folder and recovers when permission returns", async () => {
+  const root = await mkdtemp(join(tmpdir(), "herdr-files-denied-"));
+  const folder = join(root, "denied");
+  try {
+    await mkdir(folder);
+    const panel = await filesPanel(root);
+    await panel.expand("denied");
+    await writeFile(join(folder, "new.txt"), "new");
+
+    await chmod(folder, 0o000);
+    await panel.refresh();
+    expect(panel.error()).toContain("Cannot list this folder");
+
+    await chmod(folder, 0o700);
+    await panel.refresh();
+    expect(panel.children("denied")).toEqual(["new.txt"]);
+    expect(panel.error()).toBeNull();
+  } finally {
+    await chmod(folder, 0o700).catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
