@@ -2547,11 +2547,30 @@ impl AppWindow {
             let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
             let prev = self.model.agents.get(addr).and_then(|a| a.word.clone());
+            let screen_prev = self.model.agents.get(addr).and_then(|a| a.inferred.clone());
             let child = rec.get("parent").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
             if let Some(alert) = self.model.alert_for(addr, child, prev.as_deref(), word.as_deref(), looking) {
                 alerts.push((addr.clone(), alert, looking));
             }
-            changed |= self.model.set_word(addr, word, app, looking);
+            changed |= self.model.set_word(addr, word.clone(), app, looking);
+            // Cursor CLI never sends OSC 7501, so a report-only list misses it.
+            // The screen says working or blocked; otherwise the pane is idle.
+            // A report (the word above) wins, including for Claude, Codex and Droid.
+            let cursor = rec.as_object().is_some_and(|o| {
+                let program = program_of(o.get("report").unwrap_or(&Value::Null), running_argv(o));
+                let key = program["key"].as_str().unwrap_or("");
+                crate::screen_status::applies(key, word.as_deref())
+            });
+            if cursor {
+                let screen = self.terms.values().find(|t| t.address == *addr).map(|t| t.view.read(cx).active_lines().join("\n")).unwrap_or_default();
+                let next = crate::screen_status::cursor(&screen);
+                if let Some(alert) = self.model.alert_for(addr, child, screen_prev.as_deref(), Some(next), looking) {
+                    alerts.push((addr.clone(), alert, looking));
+                }
+                changed |= self.model.set_inferred(addr, Some(next.to_owned()), Some("cursor".into()), looking);
+            } else if screen_prev.is_some() {
+                changed |= self.model.set_inferred(addr, None, None, looking);
+            }
             let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
             let label = rec.pointer("/labels/herdr.seen").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok());
             changed |= self.model.set_turn(addr, turn, label.max(self.written_seen.get(addr).copied()));

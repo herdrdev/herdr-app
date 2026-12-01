@@ -589,6 +589,12 @@ impl TerminalView {
         }
     }
 
+    /// The program's screen, one row per line. Used to read Cursor's state
+    /// when it sends no OSC 7501.
+    pub(crate) fn active_lines(&self) -> Vec<String> {
+        self.grid.borrow().vt.active_lines()
+    }
+
     #[cfg(test)]
     pub(crate) fn dimensions(&self) -> (u16, u16) {
         let grid = self.grid.borrow();

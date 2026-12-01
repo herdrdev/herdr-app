@@ -1377,6 +1377,30 @@ impl Vt {
         self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, 0, y).is_some_and(|r| row_wraps(&r))
     }
 
+    /// Rows of the active screen, top to bottom, trailing blanks stripped.
+    /// Scrollback is left out: this is what the program has on screen now.
+    pub fn active_lines(&self) -> Vec<String> {
+        (0..self.rows)
+            .map(|y| {
+                let mut line = String::new();
+                for x in 0..self.cols {
+                    let Some(reference) = self.grid_ref(GHOSTTY_POINT_TAG_ACTIVE, x, u32::from(y)) else { continue };
+                    let mut cell: GhosttyCell = Default::default();
+                    let mut width = GHOSTTY_CELL_WIDE_NARROW;
+                    unsafe {
+                        ghostty_grid_ref_cell(&reference, &mut cell);
+                        ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &mut width as *mut _ as *mut c_void);
+                    }
+                    if matches!(width, GHOSTTY_CELL_WIDE_SPACER_HEAD | GHOSTTY_CELL_WIDE_SPACER_TAIL) {
+                        continue;
+                    }
+                    line.push_str(&cell_grapheme(&reference));
+                }
+                line.trim_end().to_string()
+            })
+            .collect()
+    }
+
     pub fn text_rows(&self, from: u64, count: u64) -> TextRows {
         let total = self.scrollbar().total;
         let end = total.min(from.saturating_add(count.min(MAX_TERMINAL_ROWS)));
@@ -2155,6 +2179,16 @@ mod tests {
         let alt = vt.text_rows(0, 1);
         assert_eq!(alt.total, 2);
         assert_eq!(alt.rows[0].cells[0].text, "a");
+    }
+
+    #[test]
+    fn the_active_screen_is_what_the_program_drew() {
+        let mut vt = Vt::new(40, 4);
+        vt.write(b"hello\r\nctrl+c to stop\r\n");
+        let lines = vt.active_lines();
+        assert!(lines.iter().any(|line| line.contains("hello")));
+        assert!(lines.iter().any(|line| line.contains("ctrl+c to stop")));
+        assert!(!lines.iter().any(|line| line.ends_with(' ')));
     }
 
     #[test]
