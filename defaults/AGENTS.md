@@ -945,12 +945,14 @@ What's about the user, never a look:
   Updating, resetting or re-syncing the layout keeps these settings.
 - `zoom` scales the whole app: terminals, mods, the layout's px sizes
   (0.5 to 3; the zoom keys change it). Write sizes as designed at zoom 1.
-- `sounds`: `{ "enabled": true, "done": "<file>", "blocked": "<file>" }`.
+- `sounds`: `{ "enabled": true, "volume": 1, "done": "<file>", "blocked": "<file>" }`.
   When an agent needs the person, or finishes while they aren't looking at
   it, Herdr plays a sound and (unless they're looking) posts a toast that
   goes there when clicked. `done` / `blocked` replace the bundled MP3s
-  (path absolute or relative to `~/.config/herdr-app`). Changes apply live,
-  including the Play buttons in Settings > Alerts.
+  (path absolute or relative to `~/.config/herdr-app`). `volume` runs from
+  0 (silent) to 1 (full, the default) and applies to every sound, including
+  `playSound()`; values outside that range are limited to it. Changes apply
+  live, including the Play buttons in Settings > Alerts.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
