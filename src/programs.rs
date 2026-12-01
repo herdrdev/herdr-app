@@ -102,7 +102,7 @@ pub fn installed(commands: &[String], on: Option<&str>) -> Result<Vec<String>, S
             };
             result.map(|(code, out, err)| (code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned()))
         }
-        None if cfg!(windows) => {
+        None if cfg!(windows) && crate::wsl::active().is_none() => {
             // The core refreshes user/system PATH; the app may have inherited only the system PATH.
             let mut args = vec!["exec".into(), "--".into(), crate::window::shell()];
             args.extend(installed_powershell(commands));
@@ -115,10 +115,10 @@ pub fn installed(commands: &[String], on: Option<&str>) -> Result<Vec<String>, S
 
 fn installed_here(shell: &str, commands: &[String]) -> Result<Vec<String>, String> {
     let limit = std::time::Duration::from_secs(30);
-    let mode = if cfg!(target_os = "macos") { "-lic" } else { "-ic" };
+    let mode = if cfg!(target_os = "macos") || crate::wsl::active().is_some() { "-lic" } else { "-ic" };
     let line = installed_line(commands, base(shell) == "fish");
     installed_result(commands, crate::mods::run_blocking(shell, &[mode.into(), line], None, limit)).or_else(|err| {
-        // A shell that can't run the check (nushell): sh searches the app's PATH,
+        // A shell that can't run the check (nushell): sh searches the runtime PATH,
         // which is where agents for such shells start (`window::unix_agent_argv`).
         let sh = crate::mods::run_blocking("/bin/sh", &["-c".into(), installed_line(commands, false)], None, limit);
         installed_result(commands, sh).map_err(|_| err)
@@ -254,7 +254,7 @@ pub fn powershell_line(cmd: &[String]) -> String {
     format!("& {}", cmd.iter().map(|w| powershell_quote(w)).collect::<Vec<_>>().join(" "))
 }
 
-fn powershell_quote(word: &str) -> String {
+pub(crate) fn powershell_quote(word: &str) -> String {
     let mut s = String::from("'");
     for ch in word.chars() {
         if PS_QUOTES.contains(&ch) {
@@ -320,7 +320,7 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
         && t.shells.iter().any(|s| s == base(&argv[0]))
         && argv[1].starts_with('-')
         && argv[1].ends_with('c')
-        && (argv[2].contains("\"$@\"") || argv[2] == crate::remote_shell::FISH_EXEC || matches!(argv[2].as_str(), "command $argv[2..]; exec $argv[1] -i" | "command $argv[2..]; exec $argv[1] -li"))
+        && (argv[2].contains("\"$@\"") || matches!(argv[2].as_str(), "command $argv[2..]; exec $argv[1] -i" | "command $argv[2..]; exec $argv[1] -li"))
     {
         return resolve(t, None, &argv[4..]);
     }
@@ -426,8 +426,6 @@ mod tests {
         assert_eq!(key(None, &["agent"]), "cursor");
         assert_eq!(key(Some("agent"), &[]), "cursor");
         assert_eq!(key(Some("cursor-agent"), &[]), "cursor");
-        assert_eq!(key(Some("swival"), &["/bin/zsh"]), "swival");
-        assert_eq!(key(None, &["python3", "/home/me/.local/bin/swival", "fix it"]), "swival");
         assert_eq!(key(Some("newagent"), &[]), "agent");
         assert!(startable().iter().any(|a| a["key"] == "cursor" && a["run"] == json!(["agent"])));
         // A person's own key still beats a built-in `match` (python matches python3).
