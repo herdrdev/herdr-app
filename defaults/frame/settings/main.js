@@ -910,7 +910,7 @@ export default class Settings extends View {
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.selectWsl(value, cx))
             .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(label))
-            .when(on, (el) => el.child(svg(I("check")).size(12).text_color(t.accent)));
+            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
         }),
       );
   }
