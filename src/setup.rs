@@ -163,6 +163,7 @@ impl Setup {
             cx.notify();
             return;
         }
+        crate::wsl::keep_awake(false);
         cx.quit();
     }
 

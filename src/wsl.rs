@@ -350,6 +350,53 @@ pub fn host_command() -> Command {
     c
 }
 
+pub fn keep_awake(start: bool) {
+    use base64::Engine as _;
+
+    let Some(distro) = active() else { return };
+    // Match the full marked argument list in this Windows login session.
+    // The launcher exits immediately, leaving only the WSL client.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$lock = [Threading.Mutex]::new($false, 'Local\HerdrAppWslKeepAwake')
+if (!$lock.WaitOne(5000)) { return }
+try {
+    $distro = $env:HERDR_WSL_DISTRO
+    if ($distro -match '[\s"]') {
+        $distro = '"' + ($distro -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+    }
+    $arguments = '-d ' + $distro + ' --exec sh -c "exec sleep infinity" herdr-app-keep-awake'
+    $session = (Get-Process -Id $PID).SessionId
+    $keepers = Get-CimInstance Win32_Process -Filter "Name = 'wsl.exe' AND SessionId = $session" |
+        Where-Object { $_.CommandLine -and $_.CommandLine.TrimEnd().EndsWith(" $arguments", [StringComparison]::OrdinalIgnoreCase) }
+    if ($env:HERDR_WSL_AWAKE -eq '1') {
+        if (!$keepers) {
+            Start-Process "$env:SystemRoot\System32\wsl.exe" -ArgumentList $arguments -WindowStyle Hidden
+        }
+    } else {
+        $keepers | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+    }
+} finally {
+    $lock.ReleaseMutex()
+    $lock.Dispose()
+}
+"#;
+    let script = base64::engine::general_purpose::STANDARD
+        .encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+    if let Err(error) = crate::spawn::command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
+        .env("HERDR_WSL_DISTRO", distro)
+        .env("HERDR_WSL_AWAKE", if start { "1" } else { "0" })
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        tracing::warn!("cannot manage the WSL keep-awake client: {error}");
+    }
+}
+
 /// Builds a command that runs `program` inside the active WSL distribution.
 pub fn command(program: impl AsRef<OsStr>, cwd: Option<&str>) -> Command {
     let distro = active().unwrap_or_default();

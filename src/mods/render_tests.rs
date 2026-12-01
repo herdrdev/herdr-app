@@ -1748,11 +1748,12 @@ fn status_bar_shows_the_real_palette_key(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
-    cx.update(gpui_shell::init);
+    cx.update(herdr_shell::init);
     let staged = Staged::new();
     let mut p = props();
     p["section"] = json!("machines");
     let mut values = fixture(true, p, updates("current", "current"));
+    values.insert("unavailableLayoutOptions".into(), json!({}));
     values.get_mut("window").unwrap()["platform"] = json!("windows");
     let calls = Rc::new(RefCell::new(Calls::default()));
     let policy = Policy::new().with_host_module(module(values, calls.clone())).unwrap();
@@ -1784,6 +1785,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     let mut p2 = props();
     p2["section"] = json!("machines");
     let mut values2 = fixture(true, p2, updates("current", "current"));
+    values2.insert("unavailableLayoutOptions".into(), json!({}));
     values2.get_mut("window").unwrap()["platform"] = json!("windows");
     let calls2 = Rc::new(RefCell::new(Calls::default()));
     let policy2 = Policy::new().with_host_module(module(values2, calls2.clone())).unwrap();
@@ -1813,6 +1815,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     let mut p3 = props();
     p3["section"] = json!("machines");
     let mut values3 = fixture(true, p3, updates("current", "current"));
+    values3.insert("unavailableLayoutOptions".into(), json!({}));
     values3.get_mut("window").unwrap()["platform"] = json!("windows");
     let calls3 = Rc::new(RefCell::new(Calls::default()));
     let policy3 = Policy::new().with_host_module(module(values3, calls3.clone())).unwrap();
@@ -1869,7 +1872,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn settings_wsl_list_error_keeps_selected_or_active_picker(cx: &mut TestAppContext) {
-    cx.update(gpui_shell::init);
+    cx.update(herdr_shell::init);
     let staged = Staged::new();
     for active in [false, true] {
         let mut p = props();
@@ -1886,7 +1889,7 @@ fn settings_wsl_list_error_keeps_selected_or_active_picker(cx: &mut TestAppConte
 
 #[gpui::test]
 fn settings_wsl_distinguishes_active_and_pending_distros(cx: &mut TestAppContext) {
-    cx.update(gpui_shell::init);
+    cx.update(herdr_shell::init);
     let staged = Staged::new();
     let mut p = props();
     p["section"] = json!("machines");

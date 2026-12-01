@@ -552,9 +552,12 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
 /// Opens the app again once this process has exited (after `apply`).
 #[cfg(unix)]
 fn relaunch_expected(expected: Option<&str>) -> bool {
-    let Some(exe) = relaunch_exe(root(), expected) else { return false };
-    // Execute the binary directly: LaunchServices need not preserve an isolated home.
-    let script = r#"while kill -0 "$0" 2>/dev/null; do sleep 0.1; done; exec "$1""#;
+    let root = root();
+    let bundle = cfg!(target_os = "macos") && expected.is_none() && root.is_some();
+    let target = if bundle { root } else { relaunch_exe(root, expected) };
+    let Some(target) = target else { return false };
+    let open = if bundle { r#"open "$1""# } else { r#"exec "$1""# };
+    let script = format!("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; {open}");
     let spawned = {
         use std::os::unix::process::CommandExt;
         let mut command = Command::new("sh");
@@ -565,7 +568,7 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
             .arg("-c")
             .arg(script)
             .arg(std::process::id().to_string())
-            .arg(exe)
+            .arg(target)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -8,9 +8,7 @@
 //! unrelated `hc`.
 
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "macos", all(test, unix)))]
-use std::process::Command;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 

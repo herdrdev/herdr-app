@@ -458,6 +458,7 @@ impl Core {
                 let _ = tx.send(Err(json!({"message": "lost the core"})));
             }
         })?;
+        crate::wsl::keep_awake(true);
         Ok(core)
     }
 

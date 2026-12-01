@@ -148,7 +148,6 @@ pub fn write_text(
             .await
             .map_err(|e| HostError::new(e.to_string()))?
             .map_err(HostError::new)?;
-        crate::mods::request(crate::mods::Request::Refresh);
         Ok(HostValue::Null)
     }
 }

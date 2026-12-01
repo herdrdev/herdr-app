@@ -949,7 +949,7 @@ export default class Settings extends View {
       : statusDot;
     const rows = [
       this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
-      ...(this.wslListError ? [this.row(t, "WSL", this.wslListError)] : []),
+      ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
       ...(this.machineList ?? []).map((m) => this.machineRow(t, m, version)),
     ];
     const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()

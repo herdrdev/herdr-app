@@ -1604,6 +1604,9 @@ fn capabilities() -> Capabilities {
 
 fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities {
     let mut read_roots = vec![home];
+    if crate::wsl::active().is_some() {
+        read_roots.push(os_home());
+    }
     if read_mods {
         read_roots.push(app.join("mods"));
     }

@@ -972,9 +972,9 @@ What's about the user, never a look:
   Settings reports distro-list failures without clearing your selection.
   After three failed WSL reconnects, a Waiting for WSL notification appears;
   retries back off from one to at most five seconds between attempts.
-  WSL stops an idle distribution after 15 seconds (`instanceIdleTimeout` in
-  `.wslconfig`; set it to -1 to keep one running), so closing the window ends
-  that distribution's terminals, like `wsl --shutdown`.
+  Herdr keeps the distribution running after closing the window. Switching
+  back to Windows releases Herdr's WSL client, so the distribution can stop
+  once its other clients disconnect. `wsl --shutdown` still ends WSL terminals.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or

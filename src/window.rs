@@ -3998,7 +3998,8 @@ impl AppWindow {
             }
             "app.quit" => cx.quit(),
             "app.update" | "app.restart" => {
-                if name == "app.update" {
+                let updating = name == "app.update";
+                if updating {
                     match crate::update::apply() {
                         Ok(true) => {}
                         Ok(false) => return self.fail("no update is ready yet"),
@@ -4007,10 +4008,15 @@ impl AppWindow {
                             return self.fail(if cfg!(windows) { format!("Close Herdr's terminals (or restart Windows) and try again. {reason}") } else { reason });
                         }
                     }
+                    self.drain_documents(window, cx);
                 }
-                // The quit hook drains documents. Keep saving if the relaunch can't start.
-                if !crate::update::relaunch() {
+                if !crate::update::relaunch() && !updating {
                     return self.fail("cannot restart Herdr; close and reopen it to switch");
+                }
+                if !updating && crate::wsl::active().is_some()
+                    && settings::load_person().is_ok_and(|person| person.wsl.is_none())
+                {
+                    crate::wsl::keep_awake(false);
                 }
                 cx.quit();
             }
@@ -4409,10 +4415,7 @@ impl AppWindow {
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
-            Request::Refresh => {
-                self.reload_config(window, cx);
-                self.refresh_mods(cx);
-            }
+            Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
             }
