@@ -2861,6 +2861,17 @@ fn paint_size_hatch(pane: Bounds<Pixels>, content: Bounds<Pixels>, window: &mut 
     }
 }
 
+/// Top-left of the cell grid: past the padding, rows centred in the height
+/// they don't fill, on a whole device pixel.
+fn grid_origin(bounds: Bounds<Pixels>, cell: Size<Pixels>, rows: usize, scale: f32) -> Point<Pixels> {
+    let (pad_x, pad_y) = pad();
+    // Rows rarely fill the height exactly: split what's left above and below.
+    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * rows as f32).max(0.0);
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
+    point(snap(origin.x), snap(origin.y))
+}
+
 fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) {
     #[derive(PartialEq)]
     enum ImageLayer {
@@ -2873,15 +2884,11 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let mut g = grid.borrow_mut();
     let cell = g.cell;
     let metrics = cell_metrics(window);
-    let (pad_x, pad_y) = pad();
-    // Rows rarely fill the height exactly: split what's left above and below.
-    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
-    let origin = point(snap(origin.x), snap(origin.y));
+    let origin = grid_origin(bounds, cell, g.vt.rows as usize, scale);
     g.origin = origin;
     let placements = g.vt.placements();
     let mut images = Vec::new();
@@ -3463,7 +3470,8 @@ impl Render for TerminalView {
                         // Assistive apps read the frame this canvas paints.
                         let frame = frame.unwrap_or_else(|| grid.vt.frame());
                         let wraps = grid.vt.frame_wraps();
-                        grid.a11y_text = Some(accessible::ScreenText::new(&frame, &wraps));
+                        let origin = grid_origin(content, cell, grid.vt.rows as usize, window.scale_factor());
+                        grid.a11y_text = Some(accessible::ScreenText::new(&frame, &wraps, origin, cell, window.scale_factor()));
                         (Some(frame), content, foreign)
                     },
                     move |bounds, (frame, content, foreign), window, cx| {

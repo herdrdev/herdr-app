@@ -167,12 +167,14 @@ pub struct Frame {
 }
 
 /// How a row of the last `frame()` ends: whether it soft-wraps onto the next
-/// row, and whether it ends in the spacer a wide character leaves when it
-/// doesn't fit at the right edge.
+/// row, whether it ends in the spacer a wide character leaves when it
+/// doesn't fit at the right edge, and whether the cursor waits past its last
+/// cell for the next character.
 #[derive(Clone, Copy, Default)]
 pub struct RowWrap {
     pub wrapped: bool,
     pub wide_pad: bool,
+    pub pending_wrap: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1941,6 +1943,11 @@ impl Vt {
     pub fn frame_wraps(&mut self) -> Vec<RowWrap> {
         unsafe {
             let mut wraps = Vec::with_capacity(self.rows as usize);
+            // The frame's cursor stays on the last cell; only the terminal knows it waits past it.
+            // A held frame is older than the terminal, so its caret stays on the frame's cursor cell.
+            let mut cur = GhosttyRenderStateCursor { size: std::mem::size_of::<GhosttyRenderStateCursor>(), ..Default::default() };
+            ghostty_render_state_get(self.shared.state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &mut cur as *mut _ as *mut c_void);
+            let pending_row = (self.shared.held_since.is_none() && cur.viewport_has_value && self.get_bool(GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP)).then_some(cur.viewport_y as usize);
             ghostty_render_state_get(self.shared.state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &mut self.rows_it as *mut _ as *mut c_void);
             while ghostty_render_state_row_iterator_next(self.rows_it) {
                 let mut raw: GhosttyRow = Default::default();
@@ -1949,7 +1956,7 @@ impl Vt {
                     && ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &mut wrapped as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
                     && wrapped;
                 let wide_pad = wrap && self.row_ends_in_wide_pad();
-                wraps.push(RowWrap { wrapped: wrap, wide_pad });
+                wraps.push(RowWrap { wrapped: wrap, wide_pad, pending_wrap: pending_row == Some(wraps.len()) });
             }
             wraps
         }
