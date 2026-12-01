@@ -61,6 +61,9 @@ Closing the window leaves them running; closing a pane or tab ends its terminals
 After a reboot or core crash, kept panes come back in their last folders.
 A program that tells the terminal how to resume it ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume), pi does) starts again there; other panes get a fresh shell.
 
+Open **Search Everywhere** from the command palette to search recent terminal text across open tabs and spaces.
+Select a result to open its pane and scroll to the match.
+
 ## Work on another machine
 
 Add an SSH machine from Settings → Machines or the sidebar's Add machine action.
