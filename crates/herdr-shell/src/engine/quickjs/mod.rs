@@ -1123,6 +1123,8 @@ pub(crate) mod exports {
         "div",
         "svg",
         "image",
+        "live_image",
+        "LiveImage",
         // GPUI's own lazy lists. Base's virtual lists live in `gpui-base`;
         // these are GPUI's, and are exported where `div` is.
         "list",
@@ -7158,6 +7160,24 @@ globalThis.__gpui = (() => {
     v_flex: () => element(__v_flex()),
     svg: (path) => element(__svg(String(path))),
     image: (path) => element(__image(String(path))),
+    live_image: (feed) => {
+      const id = feed?.__liveImage;
+      if (typeof id !== "number") throw new TypeError("live_image(feed) expects a LiveImage");
+      return element(__live_image(String(id)));
+    },
+    LiveImage: {
+      new: () => {
+        const id = __live_image_new();
+        return Object.freeze({
+          __liveImage: id,
+          put: (bytes, width, height, format = "bgra") => __live_image_put(id, bytes, Number(width ?? 0), Number(height ?? 0), String(format)),
+          connect: (path) => __live_image_connect(id, String(path)),
+          disconnect: () => __live_image_disconnect(id),
+          stats: () => { const [received, shown] = __live_image_stats(id); return { received, shown }; },
+          release: () => __live_image_release(id),
+        });
+      },
+    },
     PathBuilder: {
       fill: () => pathBuilder(true, 0),
       stroke: (width) => pathBuilder(false, finitePositive(width, "stroke width")),
@@ -7623,6 +7643,7 @@ impl ShellRuntime {
             )?;
             text_constructor(&globals, "__svg", runtime.clone(), Component::Svg)?;
             text_constructor(&globals, "__image", runtime.clone(), Component::Image)?;
+            text_constructor(&globals, "__live_image", runtime.clone(), Component::LiveImage)?;
             text_constructor(
                 &globals,
                 "__accordion",

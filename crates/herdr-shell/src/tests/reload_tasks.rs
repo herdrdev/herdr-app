@@ -16,7 +16,7 @@ impl gpui::Render for Empty {
     }
 }
 
-struct App {
+pub(super) struct App {
     runtime: Rc<ShellRuntime>,
     context: VisualTestContext,
     directory: PathBuf,
@@ -24,7 +24,7 @@ struct App {
 }
 
 impl App {
-    fn new(cx: &mut TestAppContext, name: &str, source: &str) -> Self {
+    pub(super) fn new(cx: &mut TestAppContext, name: &str, source: &str) -> Self {
         cx.update(crate::init);
         let runtime = ShellRuntime::new_isolated().expect("runtime");
         let revision = Rc::new(Cell::new(0));
@@ -41,7 +41,7 @@ impl App {
     }
 
     /// Copies of one loaded application, like one mod shown in several blocks.
-    fn copies(&mut self, count: usize) -> Vec<Entity<ScriptView>> {
+    pub(super) fn copies(&mut self, count: usize) -> Vec<Entity<ScriptView>> {
         let (runtime, directory) = (self.runtime.clone(), self.directory.clone());
         self.context.update(|window, cx| {
             (0..count)
@@ -53,7 +53,7 @@ impl App {
         })
     }
 
-    fn save(&mut self, view: &Entity<ScriptView>, source: &str) -> anyhow::Result<()> {
+    pub(super) fn save(&mut self, view: &Entity<ScriptView>, source: &str) -> anyhow::Result<()> {
         std::fs::write(self.directory.join("main.js"), source).expect("source");
         self.revision.set(self.revision.get() + 1);
         let (runtime, directory) = (self.runtime.clone(), self.directory.clone());
@@ -61,7 +61,7 @@ impl App {
             .update(|window, cx| crate::watch::reload(&runtime, view, &directory, "main.js", window, cx))
     }
 
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         self.context.executor().advance_clock(Duration::from_millis(50));
         self.context.run_until_parked();
     }
