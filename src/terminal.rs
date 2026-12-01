@@ -80,28 +80,6 @@ impl LinkQuery {
 }
 
 #[derive(Default)]
-struct LinkClick {
-    generation: u64,
-    query: Option<LinkQuery>,
-    target: Option<LinkTarget>,
-}
-
-impl LinkClick {
-    fn start(&mut self, query: LinkQuery, target: Option<LinkTarget>) -> u64 {
-        self.generation = self.generation.wrapping_add(1);
-        self.query = Some(query);
-        self.target = target;
-        self.generation
-    }
-
-    fn complete(&mut self, ticket: u64, query: &LinkQuery, current: &LinkQuery, target: Option<&LinkTarget>) -> bool {
-        if self.generation != ticket { return false; }
-        // A redraw can change the terminal fallback without changing the file candidates.
-        self.query.take().as_ref() == Some(query) && query == current && self.target.as_ref() == target
-    }
-}
-
-#[derive(Default)]
 struct LinkCache {
     query: Option<LinkQuery>,
     resolved: Option<HashMap<String, links::Resolved>>,
@@ -233,7 +211,6 @@ pub struct TerminalView {
     link_cache: LinkCache,
     link_generation: Arc<AtomicU64>,
     link_resolver: Option<Task<()>>,
-    link_click: LinkClick,
     link_click_resolver: Option<Task<()>>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
@@ -407,7 +384,6 @@ impl TerminalView {
             link_cache: LinkCache::default(),
             link_generation: Arc::new(AtomicU64::new(0)),
             link_resolver: None,
-            link_click: LinkClick::default(),
             link_click_resolver: None,
             right_click_to_program: false,
             sending: Vec::new(),
@@ -1317,8 +1293,7 @@ impl TerminalView {
     }
 
     /// WSL filesystem checks spawn processes; render only collects candidates and
-    /// reads a view-local result. One hover resolver runs at a time; clicks have
-    /// their own fresh resolution and never consume this display-only cache.
+    /// reads a view-local result. Clicks reuse it when the query matches.
     fn link_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(LinkTarget, vt::Spans)> {
         let remote = self.address.contains('/');
         if remote || crate::wsl::active().is_none() {
@@ -1367,28 +1342,34 @@ impl TerminalView {
             return false;
         }
         let (terminal, query) = self.link_query(pos);
-        let ticket = self.link_click.start(query.clone(), terminal.as_ref().map(|(target, _)| target.clone()));
         self.link_click_resolver = None;
         if query.paths.is_empty() {
-            self.link_click.complete(ticket, &query, &query, terminal.as_ref().map(|(target, _)| target));
             if let Some((target, _)) = terminal {
                 Self::open_link(target, cx);
                 return true;
             }
             return false;
         }
-        // A click is an action, not a hover lookup: even an in-flight hover may
-        // have checked the filesystem before the click. Resolve again off-thread.
+        if self.link_cache.query.as_ref() == Some(&query)
+            && let Some(resolved) = &self.link_cache.resolved
+        {
+            if let Some((target, _)) = self.link_at_with(pos, |path| resolved.get(path).cloned()) {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
         self.link_click_resolver = Some(cx.spawn(async move |this, cx| {
             let requested = query.clone();
             let resolved = cx.background_executor().spawn(async move { requested.resolve(|| true) }).await;
             let _ = this.update(cx, |this, cx| {
-                if this.link_click.generation != ticket { return; }
+                let (current_terminal, current) = this.link_query(pos);
                 this.link_click_resolver = None;
-                let (terminal, current) = this.link_query(pos);
-                if this.link_click.complete(ticket, &query, &current, terminal.as_ref().map(|(target, _)| target))
+                if current == query && current_terminal == terminal
                     && let Some((target, _)) = this.link_at_with(pos, |path| resolved.get(path).cloned())
-                { Self::open_link(target, cx); }
+                {
+                    Self::open_link(target, cx);
+                }
             });
         }));
         true
@@ -4249,99 +4230,6 @@ mod tests {
         cx.run_until_parked();
         root.read_with(cx, |root, cx| assert!(root.0.read(cx).search_open));
         assert!(cx.debug_bounds("find-bar").is_some());
-    }
-
-    #[test]
-    fn link_click_rejects_older_clicks_and_changed_content_or_folder() {
-        use super::*;
-        let first = LinkQuery { cwd: Some("/first".into()), paths: vec!["src/main.rs".into()] };
-        let second = LinkQuery { cwd: Some("/second".into()), paths: first.paths.clone() };
-        let changed = LinkQuery { paths: vec!["other.rs".into()], ..first.clone() };
-        let mut click = LinkClick::default();
-        let old = click.start(first.clone(), None);
-        let new = click.start(second.clone(), None);
-        assert!(!click.complete(old, &first, &first, None), "an older click cannot consume a newer request");
-        assert!(click.complete(new, &second, &second, None));
-        assert!(!click.complete(new, &second, &second, None), "a completed click cannot open twice");
-        let ticket = click.start(first.clone(), None);
-        assert!(!click.complete(ticket, &first, &changed, None), "terminal output changed under the clicked cell");
-        let ticket = click.start(first.clone(), None);
-        assert!(!click.complete(ticket, &first, &second, None), "the terminal changed folders");
-    }
-
-    #[test]
-    fn link_click_rejects_changed_terminal_with_identical_file_candidates() {
-        use super::*;
-        let identity = |text: &str| {
-            let path = &text[links::find(text, 10).unwrap()];
-            let word = &text[links::word(text, 10).unwrap()];
-            let address = links::terminal_address(word, "source", ["t1", "t2"]).unwrap();
-            (LinkQuery { cwd: Some("/same".into()), paths: vec![path.into()] }, Some(LinkTarget::Terminal(address)))
-        };
-        let (before, first) = identity("   /tmp/x t1 t2");
-        let (after, second) = identity("/tmp/x t1 t2");
-        assert_eq!(before, after, "the space-containing file candidate did not change");
-        assert_eq!(first, Some(LinkTarget::Terminal("t1".into())));
-        assert_eq!(second, Some(LinkTarget::Terminal("t2".into())));
-        let mut click = LinkClick::default();
-        let ticket = click.start(before.clone(), first.clone());
-        assert!(!click.complete(ticket, &before, &after, second.as_ref()), "the clicked terminal changed at the same cell");
-        let ticket = click.start(before.clone(), first.clone());
-        assert!(click.complete(ticket, &before, &before, first.as_ref()));
-        let old = click.start(before.clone(), first.clone());
-        let new = click.start(after.clone(), second.clone());
-        assert!(!click.complete(old, &before, &before, first.as_ref()), "an old identity cannot consume a newer click");
-        assert!(click.complete(new, &after, &after, second.as_ref()));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn link_click_resolves_files_again_after_hover_cache_or_inflight_hover() {
-        use super::*;
-        let root = std::env::temp_dir().join(format!("herdr-click-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-        let _cleanup = Cleanup(root.clone());
-        let plain = root.join("note");
-        let dotted = root.join("note.");
-        let created = root.join("created.rs");
-        std::fs::write(&plain, "plain").unwrap();
-        let query = LinkQuery { cwd: Some(root), paths: vec![dotted.to_str().unwrap().into(), created.to_str().unwrap().into()] };
-        let mut hover = LinkCache::default();
-        hover.request(Some(query.clone()));
-        let old = query.resolve(|| true);
-        assert_eq!(old[&query.paths[0]].native, Some(links::Target::File(plain.clone())));
-        assert_eq!(old[&query.paths[1]].native, None);
-        hover.complete(&query, old.clone());
-
-        // An earlier hover can still complete after the click without being its result.
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let previous = query.clone();
-        let inflight = std::thread::spawn(move || {
-            let resolved = previous.resolve(|| true);
-            ready_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            resolved
-        });
-        ready_rx.recv().unwrap();
-        let mut click = LinkClick::default();
-        let ticket = click.start(query.clone(), None);
-        std::fs::write(&dotted, "exact name").unwrap();
-        std::fs::write(&created, "created after hover").unwrap();
-        let fresh = query.resolve(|| true);
-        release_tx.send(()).unwrap();
-        hover.complete(&query, inflight.join().unwrap());
-        assert_eq!(hover.resolved.as_ref().unwrap(), &old);
-        assert!(click.complete(ticket, &query, &query, None));
-        assert_eq!(fresh[&query.paths[0]].native, Some(links::Target::File(dotted.clone())));
-        assert_eq!(fresh[&query.paths[1]].native, Some(links::Target::File(created.clone())));
-
-        let ticket = click.start(query.clone(), None);
-        for path in [&plain, &dotted, &created] { std::fs::remove_file(path).unwrap(); }
-        assert!(query.resolve(|| true).values().all(|link| link.native.is_none()), "deleted files must not open from hover cache");
-        assert!(click.complete(ticket, &query, &query, None));
     }
 
     #[test]

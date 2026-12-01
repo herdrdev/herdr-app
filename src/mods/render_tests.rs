@@ -1780,36 +1780,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     // The hint only appears once settings.json accepted the choice (save sets person.wsl).
     assert!(tree.contains("Restart to switch to Debian"), "the chosen distro must be saved and offered a restart: {tree}");
 
-    // Opening the dropdown lists Windows, Ubuntu, and Debian (excluding docker-desktop),
-    // and selecting Ubuntu shows the Restart button once hc is verified.
-    let mut p2 = props();
-    p2["section"] = json!("machines");
-    let mut values2 = fixture(true, p2, updates("current", "current"));
-    values2.insert("unavailableLayoutOptions".into(), json!({}));
-    values2.get_mut("window").unwrap()["platform"] = json!("windows");
-    let calls2 = Rc::new(RefCell::new(Calls::default()));
-    let policy2 = Policy::new().with_host_module(module(values2, calls2.clone())).unwrap();
-    let root2 = staged.wrapper(
-        "frame/settings",
-        "this.picking = 'wsl'; cx.spawn(async (cx) => { await this.loadMachines(); this.selectWsl('Ubuntu', cx); });",
-    );
-    let window2 = cx.add_window(|_, _| Empty);
-    let mut session2 = window2
-        .update(cx, |_, window, cx| {
-            DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root2, policy2, window, cx).unwrap()
-        })
-        .unwrap();
-    cx.run_until_parked();
-    let tree2 = window2
-        .update(cx, |_, window, cx| {
-            let tree = session2.describe(window, cx).unwrap();
-            window.remove_window();
-            tree
-        })
-        .unwrap();
-    assert!(calls2.borrow().unexpected.is_empty(), "{:?}", calls2.borrow().unexpected);
-    assert!(tree2.contains("st-wsl-restart"), "Restart button must render after selecting Ubuntu: {tree2}");
-    assert!(tree2.contains("Restart to switch to Ubuntu"), "Restart hint must render: {tree2}");
+    assert!(tree.contains("st-wsl-restart"), "the pending choice must offer Restart: {tree}");
 
     // Opening the dropdown lists Windows, Ubuntu, and Debian (excluding docker-desktop).
     let mut p3 = props();

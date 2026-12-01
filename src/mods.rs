@@ -1111,47 +1111,7 @@ fn known_agents(on: Option<String>, list: Vec<Value>) -> Result<Value, String> {
 
 /// A text file on this machine (or inside the active WSL distribution).
 fn read_local(path: &str) -> Result<Option<String>, String> {
-    if crate::wsl::active().is_some() && path.starts_with('/') {
-        return read_wsl_with(path, crate::wsl::host_path_if_active(Path::new(path)), |path| {
-            read_guest_with(guest_read_timeout(crate::wsl::command("timeout", None), 30), path)
-        });
-    }
-    crate::mod_files::read(Path::new(path))
-}
-
-fn read_wsl_with(path: &str, host: Result<PathBuf, String>, guest: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<Option<String>, String> {
-    // A policy rejection must never try a Windows read: preserve Linux spelling
-    // (including symlink/.. semantics) and go straight to the guest.
-    if let Ok(host) = host
-        && let Some(text) = crate::mod_files::read(&host)?
-    {
-        return Ok(Some(text));
-    }
-    guest(path)
-}
-
-// Limit the reader inside Linux, not just wsl.exe: the path may change before head opens it.
-fn guest_read_timeout(mut timeout: std::process::Command, seconds: u32) -> std::process::Command {
-    timeout.args(["-k", "1"]).arg(seconds.to_string()).arg("env");
-    timeout
-}
-
-// Keep raw bytes until UTF-8 validation; head bounds output even for a huge file.
-fn read_guest_with(mut command: std::process::Command, path: &str) -> Result<Option<String>, String> {
-    let script = r#"if test -e "$1" && ! test -f "$1"; then echo 'Not a regular file' >&2; exit 1; fi; exec head -c "$2" -- "$1""#;
-    let out = command.args(["LC_ALL=C", "sh", "-c", script, "sh", path, &(crate::mod_files::LIMIT + 1).to_string()])
-        .stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        if matches!(out.status.code(), Some(124 | 137)) { return Err(format!("Timed out reading {path} in WSL")); }
-        let error = String::from_utf8_lossy(&out.stderr);
-        // Check head's errno, not `test -e`: an inaccessible parent is not absence.
-        if out.status.code() == Some(1) && error.starts_with("head:") && error.trim_end().ends_with(": No such file or directory") {
-            return Ok(None);
-        }
-        return Err(if error.is_empty() { format!("Cannot read {path}: guest command failed") } else { error.into_owned() });
-    }
-    if out.stdout.len() as u64 > crate::mod_files::LIMIT { return Err("Text file exceeds 1 MiB".into()); }
-    String::from_utf8(out.stdout).map(Some).map_err(|e| e.to_string())
+    crate::mod_files::read(&crate::wsl::host_path_if_active(Path::new(path))?)
 }
 
 /// Only open regular files, and return at most one byte over the preview limit.
@@ -1552,7 +1512,20 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .cancellable_async_function("watchFolder", HostValue::Array(vec![]), |a| {
             let path = a.string(0)?.to_owned();
-            Ok(async move { crate::files::next_change(path).await.map(|v| to_host(&json!(v))).map_err(HostError::new) })
+            let executor = if crate::wsl::active().is_some() {
+                Some(herdr_shell::with_current_app(|cx| cx.background_executor().clone())
+                    .ok_or_else(|| HostError::new("no app to watch folders"))?)
+            } else {
+                None
+            };
+            Ok(async move {
+                let watch = crate::files::next_change(path);
+                let result = match executor {
+                    Some(executor) => executor.spawn(watch).await,
+                    None => watch.await,
+                };
+                result.map(|v| to_host(&json!(v))).map_err(HostError::new)
+            })
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
@@ -1726,60 +1699,6 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rejected_host_paths_go_directly_to_guest_read_unchanged() {
-        for path in ["/work/link/../file", "/work/literal\\name", "/work/note.", "/work/note "] {
-            let text = read_wsl_with(path, Err("Windows path policy".into()), |guest_path| {
-                assert_eq!(guest_path, path);
-                Ok(Some("guest text".into()))
-            }).unwrap();
-            assert_eq!(text.as_deref(), Some("guest text"));
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn guest_text_read_times_out_in_the_guest() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = crate::test_tmp().join(format!("herdr-guest-slow-read-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        // A slow reader fixture; no special files or timing-dependent replacement needed.
-        let head = root.join("head");
-        std::fs::write(&head, "#!/bin/sh\nexec sleep 10\n").unwrap();
-        std::fs::set_permissions(&head, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut command = guest_read_timeout(std::process::Command::new("timeout"), 1);
-        command.env("PATH", format!("{}:/usr/bin:/bin", root.display()));
-        let error = read_guest_with(command, head.to_str().unwrap()).unwrap_err();
-        std::fs::remove_dir_all(root).unwrap();
-        assert!(error.contains("Timed out"), "{error}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn guest_text_read_preserves_utf8_size_and_error_contract() {
-        let root = std::env::temp_dir().join(format!("herdr-guest-read-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let read = |path: &Path| read_guest_with(std::process::Command::new("env"), path.to_str().unwrap());
-        let file = root.join("literal\\name ");
-        std::fs::write(&file, "literal").unwrap();
-        assert_eq!(read(&file).unwrap().as_deref(), Some("literal"));
-        std::fs::write(&file, [0xff]).unwrap();
-        assert!(read(&file).is_err(), "invalid UTF-8 is not replacement text");
-        std::fs::write(&file, vec![b'x'; crate::mod_files::LIMIT as usize + 1]).unwrap();
-        assert!(read(&file).unwrap_err().contains("1 MiB"));
-        assert!(read(&root).is_err(), "directories are not absent");
-        assert_eq!(read(&root.join("absent")).unwrap(), None);
-        assert!(read(&file.join("child")).is_err(), "ENOTDIR is not absence");
-        use std::os::unix::fs::PermissionsExt;
-        let locked = root.join("locked");
-        std::fs::create_dir(&locked).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let inaccessible = read(&locked.join("absent"));
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(inaccessible.is_err(), "inaccessible parents are not absence");
-        std::fs::remove_dir_all(root).unwrap();
-    }
 
     #[test]
     fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {

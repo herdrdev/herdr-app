@@ -4014,7 +4014,7 @@ impl AppWindow {
                     return self.fail("cannot restart Herdr; close and reopen it to switch");
                 }
                 if !updating && crate::wsl::active().is_some()
-                    && settings::load_person().is_ok_and(|person| person.wsl.is_none())
+                    && settings::load_person().is_ok_and(|person| person.wsl.as_deref() != crate::wsl::active())
                 {
                     crate::wsl::keep_awake(false);
                 }

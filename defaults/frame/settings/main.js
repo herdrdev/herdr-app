@@ -707,8 +707,6 @@ export default class Settings extends View {
         const w = await exec("wsl.exe", ["--list", "--quiet"]);
         if (w.code !== 0) throw new Error(w.stderr || w.stdout || `wsl.exe exited with ${w.code}`);
         this.wslListError = null;
-        // Keep trimming, deduplication and Docker filtering in sync with
-        // src/wsl.rs::parse_distros; both test suites include Unicode names.
         this.wslDistros = w.stdout
           .split(/\r?\n/)
           .map((s) => s.replace(/\0/g, "").trim())

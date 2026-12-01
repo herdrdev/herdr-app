@@ -134,7 +134,8 @@ On Windows, Settings → Machines can run "This computer" inside a WSL
 distribution. Choose Restart or run `app.restart` to apply a selection; until
 then the current environment stays active. If the selected distribution lacks
 herdr-core, Setup offers to install it there. Herdr keeps WSL running after
-closing the window. Switching back to Windows lets WSL stop. `app.restart` saves layout
+closing the window. Switching environments lets the old distro stop.
+`app.restart` saves layout
 documents before relaunching and keeps terminals running; `app.update` requires
 a downloaded update. Local folders, shells, and commands use that distribution,
 while the app home stays on Windows.

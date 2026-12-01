@@ -126,12 +126,6 @@ fn local_file<'a>(link: &'a str, cwd: Option<&Path>, guest: bool, remote: bool) 
         return Some((host.clone(), full, link));
     }
     let full = full.to_str()?;
-    // An actual guest `note.` must never open the separate host-visible `note`.
-    if host.is_err() && full.ends_with('.')
-        && crate::wsl::command("test", None).args(["-e", full]).status().ok()?.success()
-    {
-        return None;
-    }
     // Strip punctuation in the original namespace, before converting to Windows.
     let bare = without_suffix(full, !remote);
     if bare == full { return None; }

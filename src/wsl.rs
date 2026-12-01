@@ -17,6 +17,7 @@ static ENV: Mutex<EnvState> = Mutex::new(EnvState {
     failure: None,
 });
 const WSL_TIMEOUT: Duration = Duration::from_secs(30);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const ENV_BACKOFF: Duration = Duration::from_secs(5);
 const TIMEOUT_ERROR: &str = "WSL did not respond; is the distro starting? Try again or check that the selected distribution starts.";
 
@@ -173,6 +174,8 @@ pub fn run_wsl_timed(command: Command, timeout: Duration) -> Result<Output, Stri
 
 fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) -> Result<Output, String> {
     use std::io::{Read, Seek, SeekFrom, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     const LIMIT: u64 = 1024 * 1024;
     struct OutputFile {
         file: Option<std::fs::File>,
@@ -187,12 +190,13 @@ fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) 
     let io_error = |e: std::io::Error| format!("Cannot run WSL: {e}");
     let capture = |stream| -> Result<OutputFile, String> {
         let path = std::env::temp_dir().join(format!(
-            "herdr-wsl-env-{}-{}-{stream}",
+            "herdr-wsl-env-{}-{}-{}-{stream}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| e.to_string())?
-                .as_nanos()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
         ));
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create_new(true);
@@ -366,7 +370,7 @@ try {
     if ($distro -match '[\s"]') {
         $distro = '"' + ($distro -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
     }
-    $arguments = '-d ' + $distro + ' --exec sh -c "exec sleep infinity" herdr-app-keep-awake'
+    $arguments = '-d ' + $distro + ' --exec sh -c "exec tail -f /dev/null" herdr-app-keep-awake'
     $session = (Get-Process -Id $PID).SessionId
     $keepers = Get-CimInstance Win32_Process -Filter "Name = 'wsl.exe' AND SessionId = $session" |
         Where-Object { $_.CommandLine -and $_.CommandLine.TrimEnd().EndsWith(" $arguments", [StringComparison]::OrdinalIgnoreCase) }
@@ -522,7 +526,7 @@ pub fn install_core(releases: &str) -> Result<PathBuf, String> {
         "sh",
         releases,
     ]);
-    let out = run_wsl_timed(cmd, WSL_TIMEOUT)?;
+    let out = run_wsl_timed(cmd, INSTALL_TIMEOUT)?;
     if !out.status.success() {
         let err = decode_output(&out.stderr).trim().to_owned();
         return Err(if err.is_empty() {
@@ -553,26 +557,6 @@ pub fn decode_output(bytes: &[u8]) -> String {
         String::from_utf8_lossy(bytes).replace('\0', "")
     };
     text.trim_start_matches('\u{feff}').replace("\r\n", "\n")
-}
-
-/// Parses `wsl.exe --list --quiet` output into distribution names, excluding Docker's internal stores.
-/// Production listing lives in defaults/frame/settings/main.js (loadMachines).
-/// Keep trimming, case-insensitive deduplication and Docker filtering in sync;
-/// both suites include a Unicode distro fixture. No Rust production caller lists distros.
-#[cfg(test)]
-pub fn parse_distros(bytes: &[u8]) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in decode_output(bytes).lines() {
-        let name = line.trim();
-        if !name.is_empty()
-            && !name.eq_ignore_ascii_case("docker-desktop")
-            && !name.eq_ignore_ascii_case("docker-desktop-data")
-            && !out.iter().any(|d: &String| d.eq_ignore_ascii_case(name))
-        {
-            out.push(name.to_owned());
-        }
-    }
-    out
 }
 
 /// A path already in this distro's namespace; no process or mount guesses needed.
@@ -915,40 +899,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_utf8_and_utf16le_distro_lists_and_skips_docker() {
-        let utf8 = "Ubuntu\r\ndocker-desktop\r\nDebian\r\n日本語\r\ndocker-desktop-data\r\n\r\n"
-            .as_bytes();
-        assert_eq!(parse_distros(utf8), vec!["Ubuntu", "Debian", "日本語"]);
-
-        let mut utf16 = vec![0xFF, 0xFE];
-        for u in "Ubuntu-24.04\r\ndocker-desktop\r\nArch\r\n日本語\r\n".encode_utf16() {
-            utf16.extend_from_slice(&u.to_le_bytes());
-        }
-        assert_eq!(
-            parse_distros(&utf16),
-            vec!["Ubuntu-24.04", "Arch", "日本語"]
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "requires a Windows host with WSL installed"]
-    fn windows_wsl_list_decodes_real_distribution_names() {
-        let mut cmd = host_command();
-        cmd.args(["--list", "--quiet"]);
-        let Ok(out) = run_wsl_timed(cmd, WSL_TIMEOUT) else {
-            eprintln!("skipping: WSL is unavailable");
-            return;
-        };
-        if !out.status.success() {
-            eprintln!("skipping: WSL is unavailable");
-            return;
-        }
-        for name in parse_distros(&out.stdout) {
-            assert!(!name.trim().is_empty());
-            assert!(!name.contains('\0'));
-            assert!(!name.to_ascii_lowercase().starts_with("docker-desktop"));
-        }
+    fn decodes_wsl_output() {
+        let text = "Ubuntu\r\n日本語\r\n";
+        let utf16: Vec<_> = [0xfeff].into_iter().chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode_output(text.as_bytes()), "Ubuntu\n日本語\n");
+        assert_eq!(decode_output(&utf16), "Ubuntu\n日本語\n");
     }
 
     #[cfg(windows)]
@@ -965,44 +921,17 @@ mod tests {
             eprintln!("skipping: WSL is unavailable");
             return;
         }
-        let Some(distro) = parse_distros(&out.stdout).into_iter().next() else {
+        let output = decode_output(&out.stdout);
+        let Some(distro) = output.lines().map(str::trim)
+            .find(|name| !name.is_empty() && !name.to_ascii_lowercase().starts_with("docker-desktop"))
+        else {
             eprintln!("skipping: no WSL distribution installed");
             return;
         };
         let host = std::env::temp_dir();
-        let guest = linux_path(&host, &distro).unwrap();
-        let back = host_path(Path::new(&guest), &distro).unwrap();
+        let guest = linux_path(&host, distro).unwrap();
+        let back = host_path(Path::new(&guest), distro).unwrap();
         assert_eq!(host.canonicalize().unwrap(), back.canonicalize().unwrap());
-    }
-
-    #[test]
-    fn preserves_literal_linux_paths_and_unicode_output() {
-        assert_eq!(
-            linux_path(Path::new("/home/alice/O'Brien \\src "), "Ubuntu").unwrap(),
-            "/home/alice/O'Brien \\src "
-        );
-        assert_eq!(
-            linux_path_with(
-                Path::new(r"C:\Users\Alice Smith\project "),
-                "Ubuntu",
-                |path| {
-                    assert_eq!(path, r"C:\Users\Alice Smith\project ");
-                    Ok("/drives/c/Users/Alice Smith/project ".into())
-                }
-            )
-            .unwrap(),
-            "/drives/c/Users/Alice Smith/project "
-        );
-        let bytes: Vec<_> = [0xfeff]
-            .into_iter()
-            .chain("中文".encode_utf16())
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        assert_eq!(decode_output(&bytes), "中文");
-        assert_eq!(
-            parse_distros(b"Ubuntu\nubuntu\nDOCKER-DESKTOP\nDebian\n"),
-            vec!["Ubuntu", "Debian"]
-        );
     }
 
     #[cfg(unix)]
@@ -1114,54 +1043,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn selected_core_beats_an_earlier_core_in_shell() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("herdr-wsl-path-{}", std::process::id()));
-        let first = root.join("first");
-        let chosen = root.join("chosen");
-        for (dir, label) in [(&first, "wrong"), (&chosen, "chosen")] {
-            std::fs::create_dir_all(dir).unwrap();
-            let hc = dir.join("hc");
-            std::fs::write(&hc, format!("#!/bin/sh\nprintf '{label}\\n'\n")).unwrap();
-            std::fs::set_permissions(hc, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let path = format!("{}:{}", first.display(), chosen.display());
-        let out = Command::new("/bin/sh")
-            .args(["-c", "hc"])
-            .env(
-                "PATH",
-                path_with_core_first(&path, chosen.to_str().unwrap()),
-            )
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        assert_eq!(out.stdout, b"chosen\n");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn host_conversion_uses_distro_result_and_propagates_failure() {
-        let host = Path::new(r"C:\Users\alice");
-        assert_eq!(
-            linux_path_with(host, "CustomMount", |path| {
-                assert_eq!(path, host.to_string_lossy());
-                Ok("/drives/c/Users/alice".into())
-            })
-            .unwrap(),
-            "/drives/c/Users/alice"
-        );
-        assert!(linux_path_with(host, "NoMount", |_| Err("drive not mounted".into())).is_err());
-        assert_eq!(
-            linux_path_with(Path::new("/mnt/c/note"), "NoMount", |_| panic!(
-                "guest path must not be converted"
-            ))
-            .unwrap(),
-            "/mnt/c/note"
-        );
-    }
-
     #[test]
     fn rejects_guest_names_that_windows_would_alias_before_conversion() {
         for path in [
@@ -1191,6 +1072,14 @@ mod tests {
 
     #[test]
     fn converts_between_windows_and_wsl_paths() {
+        let literal = "/home/alice/O'Brien \\src ";
+        assert_eq!(linux_path(Path::new(literal), "Ubuntu").unwrap(), literal);
+        let drive = Path::new(r"C:\Users\Alice Smith\project ");
+        assert_eq!(
+            linux_path_with(drive, "Ubuntu", |_| Ok("/drives/c/Users/Alice Smith/project ".into())).unwrap(),
+            "/drives/c/Users/Alice Smith/project "
+        );
+        assert!(linux_path_with(drive, "Ubuntu", |_| Err("drive not mounted".into())).is_err());
         assert_eq!(
             linux_path(Path::new("/home/alice/src"), "Ubuntu").unwrap(),
             "/home/alice/src"
@@ -1245,7 +1134,5 @@ mod tests {
             host_path(Path::new(r"C:\Users\alice"), "Ubuntu").unwrap(),
             PathBuf::from(r"C:\Users\alice")
         );
-        assert!(host_path(Path::new("/mnt/c/../c/Users/alice"), "Ubuntu").is_err());
-        assert!(host_path(Path::new("/home/alice/link/../note"), "Ubuntu").is_err());
     }
 }

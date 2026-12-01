@@ -954,27 +954,10 @@ What's about the user, never a look:
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
-- `wsl`: Windows only, the WSL distribution name (such as `"Ubuntu"`) that
-  runs "This computer": its herdr-core (`hc`), local spaces, terminals,
-  agents, shell and local mod commands (`home()`, `exec`, `files`). Absent
-  uses Windows itself. Available in Settings → Machines on the This computer
-  row. Choose Restart (or run `app.restart`) to apply a selection; no
-  downloaded update is needed. The selection is saved at once; until restart
-  the current environment stays active. The app and its configuration
-  (`appHome()`) stay on Windows.
-  If the distribution can't be reached, start it and choose Retry in Setup.
-  If `hc` is missing, choose Install it for me to install it there. Choose
-  Continue without WSL to go back to Windows. `herdr-app check` stops before
-  loading a mod if the selected distribution is unreachable or lacks a guest `hc`.
-  WSL file links expand only `$HOME` and `$PWD`, never Windows environment
-  variables. Local `file://` links resolve in the selected distribution too.
-  `HC_SESSION` is passed explicitly to guest commands, preserving the selected core session.
-  Settings reports distro-list failures without clearing your selection.
-  After three failed WSL reconnects, a Waiting for WSL notification appears;
-  retries back off from one to at most five seconds between attempts.
-  Herdr keeps the distribution running after closing the window. Switching
-  back to Windows releases Herdr's WSL client, so the distribution can stop
-  once its other clients disconnect. `wsl --shutdown` still ends WSL terminals.
+- `wsl`: Windows only. Choose the distro for **This computer** in Settings → Machines,
+  then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
+  Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
+  distro running after the window closes and releases it when you switch environments.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or
@@ -1472,15 +1455,8 @@ All of it is in `herdr.d.ts`. In short:
 - Files: `readTextFile(path, { on })` (here, or on that machine),
   `writeTextFile(path, text, expected)` (here only), and
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything
-  under `dir` changes. With WSL active, local guest paths stay Linux paths for reads,
-  writes, the folder picker and watch results; `appHome()` paths remain on Windows.
-  Host paths use the selected distro's actual mount configuration, not a guessed `/mnt/c`.
-  Guest writes run inside the distribution, preserving POSIX permission bits and symlinks
-  and rejecting stale editor contents. Guest paths containing a literal backslash, `..`,
-  or a name ending in a space or period cannot be watched through the Windows file API;
-  use `exec` in the guest for those watches.
-  Reads use a bounded guest command for those paths so Windows cannot redirect them to a different file;
-  invalid UTF-8 and read errors are reported rather than treated as missing files.
+  under `dir` changes. In WSL, use Linux paths for guest files and watch results.
+  `appHome()` stays on Windows.
   On Linux, Git-ignored directories and Git objects are skipped,
   and trees above 4096 non-ignored directories reject the watch; use a timer fallback.
   macOS and Windows watch recursively, including ignored directories.
