@@ -36,11 +36,11 @@ export default class WorkspaceStatus extends View {
     this.sample = p.sample ?? null;
     this.procs = [];
     if (checking() || p.waitingList) return;
-    const platform = window()?.platform, cmd = sampleCommand(platform);
-    if (!cmd) return; // Windows: no stats yet (see system.js).
     const panel = Boolean(p.systemPanel);
     const tick = (cx) => {
-      if (this.busy) return;
+      // Asked each time: window() can still be empty while the mod starts.
+      const platform = window()?.platform, cmd = sampleCommand(platform);
+      if (!cmd || this.busy) return; // Windows: no stats yet (see system.js).
       this.busy = true;
       cx.spawn(async (cx) => {
         try {
