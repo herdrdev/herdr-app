@@ -541,12 +541,13 @@ pub struct Settings {
 /// Attention sounds: when an agent needs you, and when one finished while you
 /// weren't looking. `done` / `blocked`: an MP3 file instead of the bundled one
 /// (absolute, or relative to ~/.config/herdr-app). `volume`: 0.0 (silent) to
-/// 1.0 (full, the default) for every sound.
+/// 1.0 (full) for every sound. Absent: the player's own level applies.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sounds {
     pub enabled: bool,
-    pub volume: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub done: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -555,14 +556,14 @@ pub struct Sounds {
 
 impl Default for Sounds {
     fn default() -> Self {
-        Sounds { enabled: true, volume: 1.0, done: None, blocked: None }
+        Sounds { enabled: true, volume: None, done: None, blocked: None }
     }
 }
 
 impl Sounds {
-    /// `volume` limited to 0.0..=1.0; a non-finite value plays at full volume.
-    pub fn level(&self) -> f32 {
-        if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { 1.0 }
+    /// `volume` limited to 0.0..=1.0. None when absent or not finite: no volume flag is passed.
+    pub fn level(&self) -> Option<f32> {
+        self.volume.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0))
     }
 }
 
@@ -994,20 +995,23 @@ pub const DEFAULT_FONT: &str = "JetBrains Mono";
 #[cfg(test)]
 mod tests {
     #[test]
-    fn sounds_volume_defaults_full_and_clamps() {
+    fn sounds_volume_is_unset_by_default_and_clamps() {
         use super::*;
         let person: Person = serde_json::from_str("{}").unwrap();
-        assert_eq!(person.sounds.level(), 1.0);
+        assert_eq!(person.sounds.level(), None);
         let person: Person = serde_json::from_str(r#"{"sounds":{"enabled":true}}"#).unwrap();
-        assert_eq!(person.sounds.level(), 1.0);
+        assert_eq!(person.sounds.level(), None);
         let person: Person = serde_json::from_str(r#"{"sounds":{"volume":0.3}}"#).unwrap();
-        assert_eq!(person.sounds.level(), 0.3);
+        assert_eq!(person.sounds.level(), Some(0.3));
+        let person: Person = serde_json::from_str(r#"{"sounds":{"volume":1}}"#).unwrap();
+        assert_eq!(person.sounds.level(), Some(1.0));
         let person: Person = serde_json::from_str(r#"{"sounds":{"volume":-1}}"#).unwrap();
-        assert_eq!(person.sounds.level(), 0.0);
+        assert_eq!(person.sounds.level(), Some(0.0));
         let person: Person = serde_json::from_str(r#"{"sounds":{"volume":5}}"#).unwrap();
-        assert_eq!(person.sounds.level(), 1.0);
-        let nan = Sounds { volume: f32::NAN, ..Sounds::default() };
-        assert_eq!(nan.level(), 1.0);
+        assert_eq!(person.sounds.level(), Some(1.0));
+        let nan = Sounds { volume: Some(f32::NAN), ..Sounds::default() };
+        assert_eq!(nan.level(), None);
+        assert!(!serde_json::to_string(&Sounds::default()).unwrap().contains("volume"));
         assert!(serde_json::from_str::<Person>(r#"{"sounds":{"volume":"loud"}}"#).is_err());
     }
 

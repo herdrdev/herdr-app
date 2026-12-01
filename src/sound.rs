@@ -32,7 +32,7 @@ pub fn play(sound: &str) {
         return;
     }
     let level = crate::settings::get().sounds.level();
-    if level <= 0.0 {
+    if level.is_some_and(|l| l <= 0.0) {
         return;
     }
     let sound = sound.to_owned();
@@ -77,7 +77,7 @@ fn bundled(sound: &str) -> Result<PathBuf, String> {
 
 /// Windows plays MP3 itself (MCI): no player to find.
 #[cfg(windows)]
-fn play_file(path: &Path, level: f32) -> Result<(), String> {
+fn play_file(path: &Path, level: Option<f32>) -> Result<(), String> {
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows_sys::Win32::Media::Multimedia::mciSendStringW;
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -92,19 +92,19 @@ fn play_file(path: &Path, level: f32) -> Result<(), String> {
     };
     mci(format!("open \"{}\" type mpegvideo alias {alias}", path.display()))?;
     // MCI volume runs 0..=1000.
-    let volumed = if level < 1.0 { mci(format!("setaudio {alias} volume to {}", (level * 1000.0).round() as u32)) } else { Ok(()) };
+    let volumed = match level {
+        Some(l) => mci(format!("setaudio {alias} volume to {}", (l * 1000.0).round() as u32)),
+        None => Ok(()),
+    };
     let played = volumed.and_then(|()| mci(format!("play {alias} wait")));
     let _ = mci(format!("close {alias}"));
     played
 }
 
-/// The player's own volume flag for `level` (0.0..1.0); none at full volume, so the
-/// default command line stays as it was. Each player scales differently.
+/// The player's own volume flag for `level` (0.0..1.0), also at 1.0: PipeWire and PulseAudio
+/// restore a level they stored for the player when no flag is given. Each player scales differently.
 #[cfg(not(windows))]
 fn volume_args(program: &str, level: f32) -> Vec<String> {
-    if level >= 1.0 {
-        return Vec::new();
-    }
     let scaled = |max: f32| (level * max).round() as u32;
     match program {
         "afplay" => vec!["-v".into(), format!("{level:.3}")],
@@ -118,11 +118,13 @@ fn volume_args(program: &str, level: f32) -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-fn play_file(path: &Path, level: f32) -> Result<(), String> {
+fn play_file(path: &Path, level: Option<f32>) -> Result<(), String> {
     let mut errors = Vec::new();
     for (program, args) in PLAYERS {
         let mut args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        args.extend(volume_args(program, level));
+        if let Some(level) = level {
+            args.extend(volume_args(program, level));
+        }
         match run(program, &args, path) {
             Ok(()) => return Ok(()),
             Err(e) => errors.push(format!("{program}: {e}")),
@@ -168,10 +170,13 @@ mod tests {
     use super::volume_args;
 
     #[test]
-    fn full_volume_adds_no_flag() {
-        for p in ["afplay", "paplay", "pw-play", "ffplay", "mpg123", "mpv"] {
-            assert!(volume_args(p, 1.0).is_empty(), "{p}");
-        }
+    fn full_volume_is_passed_explicitly() {
+        assert_eq!(volume_args("afplay", 1.0), ["-v", "1.000"]);
+        assert_eq!(volume_args("paplay", 1.0), ["--volume=65536"]);
+        assert_eq!(volume_args("pw-play", 1.0), ["--volume=1.000"]);
+        assert_eq!(volume_args("ffplay", 1.0), ["-volume", "100"]);
+        assert_eq!(volume_args("mpg123", 1.0), ["-f", "32768"]);
+        assert_eq!(volume_args("mpv", 1.0), ["--volume=100"]);
     }
 
     #[test]
