@@ -1,4 +1,4 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, theme, window, shared, setShared, checking } from "herdr";
 
@@ -245,6 +245,17 @@ export function summarize(accs, range, now = Date.now(), scope = "all", owners =
   };
 }
 
+// Y axis: a round step and a top that is a whole number of steps, about four gridlines.
+export function ticks(max) {
+  const raw = Math.max(1, max / 4), step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500].find((s) => s >= raw) ?? Math.ceil(raw);
+  return { top: step * Math.max(1, Math.ceil(max / step)), step };
+}
+
+// Trailing 7-day average; the first days average what they have.
+export function trend(values, span = 7) {
+  return values.map((_, i) => { const w = values.slice(Math.max(0, i - span + 1), i + 1); return w.reduce((a, b) => a + b, 0) / w.length; });
+}
+
 const fmt = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 function ago(iso, now = Date.now()) {
   const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60000));
@@ -267,6 +278,8 @@ export default class Pulse extends View {
     this.range = 30;
     try { this.scope = localStorage.getItem("pulse.scope") ?? "org"; } catch { this.scope = "org"; }
     try { this.page = localStorage.getItem("pulse.page") ?? "dashboard"; } catch { this.page = "dashboard"; }
+    // Which activity the timeline shows: "total" or one of TYPES.
+    try { this.actType = localStorage.getItem("pulse.activity") ?? "total"; } catch { this.actType = "total"; }
     // My PRs page: chosen merge method per PR, the action awaiting a second click, the one running.
     this.method = {}; this.confirm = null; this.busy = null; this.note = null;
     this.data = null;
@@ -462,23 +475,62 @@ export default class Pulse extends View {
         .child(h_flex().gap(4).items_center().child(this.dot(t.ansi1)).child(`−${fmt(s.del + s.odel)} removed`))));
   }
 
+  // Bars per day for everything or one chosen type, with a dashed 7-day average over them.
   activity(t, s) {
-    const A = s.activity, H = 110, max = Math.max(1, ...A.days.map((d) => d.total)), n = A.days.length;
-    const color = { commits: t.ansi2, opened: t.ansi4, merged: t.ansi5, reviews: t.ansi3, runs: t.ansi6, comments: t.ansi12 ?? t.ansi4, other: t.dim };
-    const short = (d) => d.key.slice(5).replace("-", "/");
-    const every = Math.ceil(n / 8);
-    const note = A.total ? `${A.total} events · ${(A.total / Math.max(1, A.active)).toFixed(1)} per active day · ${A.active} of ${n} days active` : "nothing yet";
-    return this.card(t, "Activity", note, v_flex().p(12).gap(6)
-      .child(h_flex().h(H).gap(n > 30 ? 1 : 3).items_end().children(A.days.map((d, i) => v_flex().id(`day-${i}`).flex_1().min_w(0).h_full().justify_end()
-        .tooltip(`${d.key}: ${d.total ? TYPES.filter(([k]) => d[k]).map(([k, label]) => `${d[k]} ${label.toLowerCase()}`).join(", ") : "nothing"}`)
-        .children(TYPES.filter(([k]) => d[k]).map(([k]) => div().w_full().h(Math.max(2, (d[k] / max) * H)).bg(color[k]))))))
-      .child(h_flex().gap(n > 30 ? 1 : 3).text_size(10).text_color(t.dim).children(A.days.map((d, i) =>
+    const A = s.activity, H = 140, AXIS = 28, n = A.days.length, gap = n > 30 ? 1 : 3;
+    const color = { total: t.accent, commits: t.ansi2, opened: t.ansi4, merged: t.ansi5, reviews: t.ansi3, runs: t.ansi6, comments: t.ansi12 ?? t.ansi4, other: t.dim };
+    const key = color[this.actType] ? this.actType : "total", c = color[key];
+    const values = A.days.map((d) => d[key]), avg = trend(values), { top, step } = ticks(Math.max(1, ...values));
+    const y = (v) => H - (v / top) * H;
+    const short = (d) => d.key.slice(5).replace("-", "/"), every = Math.ceil(n / 7);
+    let streak = 0, run = 0;
+    for (const d of A.days) { run = d.total ? run + 1 : 0; streak = Math.max(streak, run); }
+
+    // The average line in percent of the plot, so it lines up with the bars at any width.
+    const at = (i, v) => [`${((i + 0.5) / n) * 100}%`, `${(1 - v / top) * 100}%`];
+    let line = PathBuilder.stroke(1.5).dash_array([4, 3]).move_to(...at(0, avg[0]));
+    for (let i = 1; i < n; i++) {
+      const mid = `${(i / n) * 100}%`;
+      line = line.cubic_bezier_to(...at(i, avg[i]), mid, at(i - 1, avg[i - 1])[1], mid, at(i, avg[i])[1]);
+    }
+    const grid = [];
+    for (let v = 0; v <= top; v += step) grid.push(v);
+
+    const stat = (value, label) => v_flex().child(div().text_size(18).font_semibold().text_color(t.foreground).child(value))
+      .child(div().text_size(11).text_color(t.muted).child(label));
+    const chip = (k, label, count) => {
+      const on = key === k;
+      return h_flex().id(`act-${k}`).h(24).px(10).gap(6).items_center().rounded(12).cursor_pointer().text_size(11.5)
+        .border(1).border_color(on ? t.muted : t.border).bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted)
+        .hover((st) => st.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { this.actType = k; try { localStorage.setItem("pulse.activity", k); } catch {} cx.notify(); })
+        .child(this.dot(color[k])).child(label).child(div().font_semibold().text_color(t.foreground).child(String(count)));
+    };
+    const note = A.total ? `${A.total} events · ${A.active} of ${n} days active` : "nothing yet";
+
+    return this.card(t, "Activity", note, v_flex().p(12).gap(10)
+      .child(h_flex().flex_wrap().gap_x(28).gap_y(6)
+        .child(stat(String(A.total), "events"))
+        .child(stat((A.total / Math.max(1, A.active)).toFixed(1), "per active day"))
+        .child(stat(`${streak}d`, "longest streak"))
+        .child(stat(A.busiest ? String(A.busiest.total) : "–", A.busiest ? `busiest · ${short(A.busiest)}` : "busiest")))
+      .child(h_flex().h(H)
+        .child(div().w(AXIS).h_full().relative().flex_none().children(grid.map((v) =>
+          h_flex().absolute().left(0).w(AXIS - 6).top(y(v) - 6).justify_end().text_size(10).text_color(t.dim).child(String(v)))))
+        .child(div().flex_1().min_w(0).h_full().relative()
+          .children(grid.map((v) => div().absolute().left(0).top(y(v)).w_full().h(1).bg(v ? tint(t.border, "80") : t.border)))
+          .child(h_flex().absolute().top(0).left(0).size_full().gap(gap).items_end().children(A.days.map((d, i) =>
+            v_flex().id(`day-${i}`).flex_1().min_w(0).h_full().justify_end().items_center().rounded(3).hover((st) => st.bg(t.hover))
+              .tooltip(`${d.key}: ${d.total ? TYPES.filter(([k]) => d[k]).map(([k, label]) => `${d[k]} ${label.toLowerCase()}`).join(", ") : "nothing"}`)
+              .child(div().w_full().max_w(18).h(d[key] ? Math.max(2, (d[key] / top) * H) : 0).rounded_t(3).bg(i === n - 1 ? c : tint(c, "9e"))))))
+          .child(globalThis.window.paint_path(line.build(), tint(t.foreground, "b3")).absolute().top(0).left(0).size_full())))
+      .child(h_flex().pl(AXIS).gap(gap).text_size(10).text_color(t.dim).children(A.days.map((d, i) =>
         div().flex_1().min_w(0).child((n - 1 - i) % every === 0 ? (i === n - 1 ? "today" : short(d)) : ""))))
-      .child(h_flex().flex_wrap().gap_x(14).gap_y(4).pt(2).text_size(11).text_color(t.muted)
-        .children(TYPES.map(([k, label]) => h_flex().gap(4).items_center().child(this.dot(color[k])).child(`${label} ${A.totals[k]}`)))
-        .when(Boolean(A.busiest), (el) => el.child(div().text_color(t.dim).child(`busiest ${A.busiest.key} (${A.busiest.total})`))))
+      .child(h_flex().flex_wrap().gap(6)
+        .child(chip("total", "All", A.total))
+        .children(TYPES.map(([k, label]) => chip(k, label, A.totals[k]))))
       .child(div().text_size(10.5).text_color(t.dim).child(
-        `Commits count on default branches. Workflow runs you triggered in your 15 most active repos.${A.feedSince ? ` Comments and branches since ${new Date(A.feedSince).toDateString().slice(4, 10)}: GitHub keeps only your last 300 events.` : ""}`)));
+        `Dashed line: 7-day average. Commits count on default branches. Workflow runs you triggered in your 15 most active repos.${A.feedSince ? ` Comments and branches since ${new Date(A.feedSince).toDateString().slice(4, 10)}: GitHub keeps only your last 300 events.` : ""}`)));
   }
 
   table(t, head, rows, widths) {
