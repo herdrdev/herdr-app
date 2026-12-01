@@ -638,6 +638,19 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn herdr_sidebar_marks_spaces_whose_agents_are_working(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (width, spinners) in [(268, 1), (44, 1)] {
+        let mut values = fixture(true, json!({"part":"spaces"}), updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(width);
+        let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        assert_eq!(tree.matches("workspace-chrome/spinner.svg").count(), spinners, "width {width}: {tree}");
+    }
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]

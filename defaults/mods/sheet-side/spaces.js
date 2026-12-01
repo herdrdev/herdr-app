@@ -94,6 +94,13 @@ function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
 }
 
+// The same marks as the tab bar: a spinner while an agent works, a dot when one needs you.
+function statusMark(t, status) {
+  const slot = h_flex().w(14).flex_none().items_center().justify_center();
+  if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
+  return slot.when(status === "blocked" || status === "done", el => el.child(div().size(7).rounded_full().bg(t[status])));
+}
+
 function tone(t, status) {
   return t[status] ?? t.unknown;
 }
@@ -568,7 +575,8 @@ export class SpaceList {
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .child(statusMark(t, w.status)),
       );
   }
 
@@ -591,7 +599,9 @@ export class SpaceList {
       .child(lettersOn() ? letterMark(w.name, fill, 18, 10.5)
         : emoji ? div().text_size(14).child(emoji)
         : div().size(12).rounded(4).bg(fill).opacity(w.active ? 1 : 0.75))
-      .child(div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))));
+      .child(w.status === "working"
+        ? svg("mods/workspace-chrome/spinner.svg").absolute().top(2).right(1).size(10).text_color(t.working).spin(900)
+        : div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
   rows(t, collapsed, sp) {
