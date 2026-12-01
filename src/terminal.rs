@@ -1,6 +1,7 @@
 //! A pane showing one core terminal: bytes in from the core, frames drawn
 //! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
 
+mod accessible;
 mod drag_paths;
 
 use crate::hc::{Core, Stream};
@@ -189,6 +190,8 @@ struct Grid {
     painted: Vec<(Rc<Vec<vt::Cell>>, Vec<RowOp>, Option<usize>)>,
     /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    /// The screen as assistive apps read it, from this frame's prepaint (only while one is active).
+    a11y_text: Option<accessible::ScreenText>,
 }
 
 pub struct TerminalView {
@@ -442,6 +445,7 @@ impl TerminalView {
                 track: None,
                 painted: Vec::new(),
                 painted_with: (0, Size::default(), font(""), 0, 0, false, false),
+                a11y_text: None,
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -3296,6 +3300,7 @@ impl Render for TerminalView {
         self.grid.borrow_mut().link_spans = spans.unwrap_or_default();
         let grid = self.grid.clone();
         let grid_paint = self.grid.clone();
+        let grid_a11y = window.is_a11y_active().then(|| self.grid.clone());
         let fit_view = cx.entity().downgrade();
         let selection_view = fit_view.clone();
         let (input_focus, input_view) = (self.focus.clone(), cx.entity());
@@ -3318,6 +3323,13 @@ impl Render for TerminalView {
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
             .role(Role::Terminal)
+            .when_some(grid_a11y, |div, grid| {
+                div.a11y_synthetic_children(move |builder| {
+                    if let Some(text) = grid.borrow_mut().a11y_text.take() {
+                        text.write(builder);
+                    }
+                })
+            })
             .track_focus(&self.focus)
             .key_context("Terminal")
             .size_full()
@@ -3444,7 +3456,15 @@ impl Render for TerminalView {
                                 content.size.height = (cell.height * f32::from(grid.vt.rows) + px(2.0 * pad_y)).min(bounds.size.height);
                             }
                         }
-                        (grid.frame_for_padding(), content, foreign)
+                        let frame = grid.frame_for_padding();
+                        if !window.is_a11y_active() {
+                            return (frame, content, foreign);
+                        }
+                        // Assistive apps read the frame this canvas paints.
+                        let frame = frame.unwrap_or_else(|| grid.vt.frame());
+                        let wraps = grid.vt.frame_wraps();
+                        grid.a11y_text = Some(accessible::ScreenText::new(&frame, &wraps));
+                        (Some(frame), content, foreign)
                     },
                     move |bounds, (frame, content, foreign), window, cx| {
                         window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
@@ -6699,10 +6719,20 @@ mod tests {
             let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
             tree["gpui_focus"].as_str().is_some_and(|focus| tree["nodes"][focus]["aria"]["role"] == "Terminal")
         }
+        /// The focused node's text runs.
+        fn runs(window: &Window) -> Vec<String> {
+            let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let children = tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["children"].as_array().cloned().unwrap_or_default();
+            children.iter().map(|id| tree["nodes"][id.as_str().unwrap()]["aria"]["value"].as_str().unwrap().to_owned()).collect()
+        }
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root {
-            terminal: cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (32, 6), cx)),
+            terminal: cx.new(|cx| {
+                let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (32, 6), cx);
+                terminal.grid.borrow_mut().vt.write(b"hello");
+                terminal
+            }),
             sibling: cx.new(|_| Sibling),
         });
         cx.update(|window, app| {
@@ -6716,6 +6746,9 @@ mod tests {
         root.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
         cx.update(|window, _| assert!(focuses_terminal(window)));
+        // One run per row, as the screen reads.
+        let screen = cx.update(|window, _| runs(window));
+        assert_eq!(screen.first().map(String::as_str), Some("hello\n"));
 
         // Only the sibling redraws: the idle terminal must stay in the tree, focused.
         let frame = |window: &Window| serde_json::from_str::<serde_json::Value>(&window.debug_a11y_tree_json().unwrap()).unwrap()["frame"]["frame_number"].as_u64();
@@ -6725,5 +6758,6 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, _| assert!(frame(window) > before, "no new frame was drawn"));
         cx.update(|window, _| assert!(focuses_terminal(window), "the idle terminal left the tree"));
+        assert_eq!(cx.update(|window, _| runs(window)), screen);
     }
 }

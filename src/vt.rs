@@ -166,6 +166,15 @@ pub struct Frame {
     pub search_spans: Vec<SearchSpan>,
 }
 
+/// How a row of the last `frame()` ends: whether it soft-wraps onto the next
+/// row, and whether it ends in the spacer a wide character leaves when it
+/// doesn't fit at the right edge.
+#[derive(Clone, Copy, Default)]
+pub struct RowWrap {
+    pub wrapped: bool,
+    pub wide_pad: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchSpan {
     pub row: u16,
@@ -1925,6 +1934,40 @@ impl Vt {
             ghostty_render_state_clean(state);
             let cursor_cell = cur.viewport_has_value.then_some((cur.viewport_x, cur.viewport_y));
             Frame { rows, all, cursor, cursor_cell, bg: bg_default, alt_screen: self.shared.captured_alt, search_spans: self.search_spans.clone() }
+        }
+    }
+
+    /// How each row in the last `frame()` ends (see `RowWrap`). Call right after `frame()`.
+    pub fn frame_wraps(&mut self) -> Vec<RowWrap> {
+        unsafe {
+            let mut wraps = Vec::with_capacity(self.rows as usize);
+            ghostty_render_state_get(self.shared.state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &mut self.rows_it as *mut _ as *mut c_void);
+            while ghostty_render_state_row_iterator_next(self.rows_it) {
+                let mut raw: GhosttyRow = Default::default();
+                let mut wrapped = false;
+                let wrap = ghostty_render_state_row_get(self.rows_it, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &mut raw as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
+                    && ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &mut wrapped as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
+                    && wrapped;
+                let wide_pad = wrap && self.row_ends_in_wide_pad();
+                wraps.push(RowWrap { wrapped: wrap, wide_pad });
+            }
+            wraps
+        }
+    }
+
+    /// Whether the row `rows_it` is on ends in the spacer a wide character
+    /// leaves when it doesn't fit at the right edge. That spacer reads as a
+    /// blank cell, as concealed text does: only its kind in libghostty's
+    /// screen tells them apart.
+    unsafe fn row_ends_in_wide_pad(&mut self) -> bool {
+        unsafe {
+            let mut cell: GhosttyCell = Default::default();
+            let mut wide: GhosttyCellWide = GHOSTTY_CELL_WIDE_NARROW;
+            ghostty_render_state_row_get(self.rows_it, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &mut self.cells as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
+                && ghostty_render_state_row_cells_select(self.cells, self.cols - 1) == GHOSTTY_SUCCESS
+                && ghostty_render_state_row_cells_get(self.cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &mut cell as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
+                && ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &mut wide as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
+                && wide == GHOSTTY_CELL_WIDE_SPACER_HEAD
         }
     }
 
