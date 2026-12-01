@@ -892,7 +892,9 @@ The main ones:
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
-  `app.update` (restart into a downloaded update).
+  `app.update` (restart into a downloaded update),
+  `app.restart` (save layout documents and restart without requiring an update;
+  terminals keep running).
   Add machine lists all named ssh-config hosts in a scrollable list. Machines
   that need a password, a new host key or herdr-core installed show what to run
   in your own terminal; the picker updates once it is added. Other machines are
@@ -952,6 +954,10 @@ What's about the user, never a look:
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
+- `wsl`: Windows only. Choose the distro for **This computer** in Settings → Machines,
+  then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
+  Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
+  distro running after the window closes and releases it when you switch environments.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or
@@ -1187,8 +1193,10 @@ set `link.line` to the first line. A column needs a valid line. Herdr keeps a
 verified literal filename intact and can report coordinates even when
 `link.path` is null.
 File URIs have no coordinates. Herdr can verify their local paths when the
-host is empty or `localhost`. A link handler starts without opening a view
-and shares `localStorage` with views of the same mod with null props.
+host is empty or `localhost`. With WSL active, verified guest files give the
+handler a Linux path, even if Windows opens the file. A link handler starts
+without opening a view and shares `localStorage` with views of the same mod
+with null props.
 Return `"handled"` when done or `"pass"` to try the next matching mod.
 If all pass, a local terminal uses the usual opener target. A matched file
 from a remote terminal has no opener target. A handler has 30 seconds to
@@ -1447,7 +1455,9 @@ All of it is in `herdr.d.ts`. In short:
 - Files: `readTextFile(path, { on })` (here, or on that machine),
   `writeTextFile(path, text, expected)` (here only), and
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything
-  under `dir` changes. On Linux, Git-ignored directories and Git objects are skipped,
+  under `dir` changes. In WSL, use Linux paths for guest files and watch results.
+  `appHome()` stays on Windows.
+  On Linux, Git-ignored directories and Git objects are skipped,
   and trees above 4096 non-ignored directories reject the watch; use a timer fallback.
   macOS and Windows watch recursively, including ignored directories.
   A returned root path means refresh everything (the pending paths are bounded).

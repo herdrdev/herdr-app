@@ -67,6 +67,39 @@ enum LinkTarget {
     Terminal(String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct LinkQuery {
+    cwd: Option<PathBuf>,
+    paths: Vec<String>,
+}
+
+impl LinkQuery {
+    fn resolve(&self, current: impl Fn() -> bool) -> HashMap<String, links::Resolved> {
+        self.paths.iter().take_while(|_| current()).map(|path| (path.clone(), links::resolve(path, self.cwd.as_deref(), false))).collect()
+    }
+}
+
+#[derive(Default)]
+struct LinkCache {
+    query: Option<LinkQuery>,
+    resolved: Option<HashMap<String, links::Resolved>>,
+}
+
+impl LinkCache {
+    fn request(&mut self, query: Option<LinkQuery>) -> bool {
+        if self.query == query { return false; }
+        self.query = query;
+        self.resolved = None;
+        true
+    }
+
+    fn complete(&mut self, query: &LinkQuery, resolved: HashMap<String, links::Resolved>) -> bool {
+        if self.query.as_ref() != Some(query) { return false; }
+        self.resolved = Some(resolved);
+        true
+    }
+}
+
 pub enum TerminalEvent {
     Peek(String),
     Link(links::Click),
@@ -175,6 +208,10 @@ pub struct TerminalView {
     pub link_handlers: Rc<RefCell<links::Handlers>>,
     /// The link under the pointer while the link modifier is held.
     link: Option<LinkTarget>,
+    link_cache: LinkCache,
+    link_generation: Arc<AtomicU64>,
+    link_resolver: Option<Task<()>>,
+    link_click_resolver: Option<Task<()>>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
     /// Files on their way to this terminal's machine for over a second: what
@@ -344,6 +381,10 @@ impl TerminalView {
             cwd: None,
             link_handlers: Rc::default(),
             link: None,
+            link_cache: LinkCache::default(),
+            link_generation: Arc::new(AtomicU64::new(0)),
+            link_resolver: None,
+            link_click_resolver: None,
             right_click_to_program: false,
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
@@ -745,7 +786,9 @@ impl TerminalView {
     }
 
     fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
-        match drag_paths::quote_paths(paths, &self.address, cfg!(windows)) {
+        // Inside WSL the shell is a Unix one, whatever the window runs on.
+        let local_windows = cfg!(windows) && crate::wsl::active().is_none();
+        match drag_paths::quote_paths(paths, &self.address, local_windows) {
             Ok(text) => {
                 let bytes = self.grid.borrow().vt.paste_bytes(&text);
                 self.send(&bytes);
@@ -774,7 +817,21 @@ impl TerminalView {
     fn dropped(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         if !self.address.contains('/') {
             let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
-            return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+            if crate::wsl::active().is_none() {
+                return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+            }
+            // Guest paths: the shell is inside the distribution, and wslpath
+            // spawns a process, so convert off the UI thread.
+            cx.spawn(async move |this, cx| {
+                let paths = cx.background_executor().spawn(async move {
+                    paths.iter().map(|p| crate::wsl::linux_path_if_active(p)).collect::<Result<Vec<_>, _>>()
+                }).await;
+                let _ = this.update(cx, |this, _| match paths {
+                    Ok(paths) => this.paste_paths(paths),
+                    Err(e) => tracing::warn!("cannot paste dropped paths: {e}"),
+                });
+            }).detach();
+            return;
         }
         self.put_there(paths, false, cx);
     }
@@ -816,7 +873,15 @@ impl TerminalView {
                             refused.push((name(), why.to_owned()));
                             continue;
                         }
-                        let out = crate::spawn::command(crate::core_bin::path()).args(["put", "--json", &addr]).arg(p).output();
+                        let path = match crate::wsl::linux_path_if_active(p) {
+                            Ok(path) => path,
+                            Err(e) => {
+                                tracing::warn!("cannot send dropped path: {e}");
+                                refused.push((name(), e));
+                                continue;
+                            }
+                        };
+                        let out = crate::core_bin::command().args(["put", "--json", &addr]).arg(path).output();
                         if copies {
                             let _ = std::fs::remove_file(p);
                         }
@@ -1218,22 +1283,127 @@ impl TerminalView {
         self.grid.borrow().hover.is_some()
     }
 
-    /// The link at a window position, and where it shows.
-    fn link_at(&self, pos: Point<Pixels>) -> Option<(LinkTarget, vt::Spans)> {
+    fn link_query(&self, pos: Point<Pixels>) -> (Option<(LinkTarget, vt::Spans)>, LinkQuery) {
+        let mut paths = Vec::new();
+        let terminal = self.link_at_with(pos, |path| {
+            if !paths.iter().any(|p| p == path) { paths.push(path.to_owned()); }
+            None
+        });
+        (terminal, LinkQuery { cwd: self.cwd.clone(), paths })
+    }
+
+    /// WSL filesystem checks spawn processes; render only collects candidates and
+    /// reads a view-local result. Clicks reuse it when the query matches.
+    fn link_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(LinkTarget, vt::Spans)> {
+        let remote = self.address.contains('/');
+        if remote || crate::wsl::active().is_none() {
+            return self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote)));
+        }
+        let (terminal, query) = self.link_query(pos);
+        if query.paths.is_empty() { self.clear_link_query(); return terminal; }
+        if self.link_cache.request(Some(query.clone())) {
+            self.link_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(resolved) = &self.link_cache.resolved {
+            return self.link_at_with(pos, |path| resolved.get(path).cloned());
+        }
+        if self.link_resolver.is_none() {
+            let generation = self.link_generation.clone();
+            let ticket = generation.load(Ordering::Relaxed);
+            let requested = query.clone();
+            self.link_resolver = Some(cx.spawn(async move |this, cx| {
+                let completed = requested.clone();
+                let resolved = cx.background_executor().spawn(async move {
+                    requested.resolve(|| generation.load(Ordering::Relaxed) == ticket)
+                }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.link_resolver = None;
+                    if this.link_generation.load(Ordering::Relaxed) == ticket && this.cwd == completed.cwd {
+                        this.link_cache.complete(&completed, resolved);
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        None
+    }
+
+    fn clear_link_query(&mut self) {
+        if self.link_cache.request(None) { self.link_generation.fetch_add(1, Ordering::Relaxed); }
+    }
+
+    fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let remote = self.address.contains('/');
+        if remote || crate::wsl::active().is_none() {
+            if let Some((target, _)) = self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote))) {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
+        let (terminal, query) = self.link_query(pos);
+        self.link_click_resolver = None;
+        if query.paths.is_empty() {
+            if let Some((target, _)) = terminal {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
+        if self.link_cache.query.as_ref() == Some(&query)
+            && let Some(resolved) = &self.link_cache.resolved
+        {
+            if let Some((target, _)) = self.link_at_with(pos, |path| resolved.get(path).cloned()) {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
+        self.link_click_resolver = Some(cx.spawn(async move |this, cx| {
+            let requested = query.clone();
+            let resolved = cx.background_executor().spawn(async move { requested.resolve(|| true) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let (current_terminal, current) = this.link_query(pos);
+                this.link_click_resolver = None;
+                if current == query && current_terminal == terminal
+                    && let Some((target, _)) = this.link_at_with(pos, |path| resolved.get(path).cloned())
+                {
+                    Self::open_link(target, cx);
+                }
+            });
+        }));
+        true
+    }
+
+    fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
+        match target {
+            LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
+            LinkTarget::External(click) => {
+                if let Some(target) = click.native {
+                    links::open(&target);
+                }
+            }
+            LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
+        }
+    }
+
+    /// The link at a window position, and where it shows. A `None` from
+    /// `resolve` means the candidate has not been checked yet; a resolved
+    /// candidate without a native opener may still have a mod handler.
+    fn link_at_with(&self, pos: Point<Pixels>, mut resolve: impl FnMut(&str) -> Option<links::Resolved>) -> Option<(LinkTarget, vt::Spans)> {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
         let (col, row) = (x / f32::from(g.cell.width), y / f32::from(g.cell.height));
         let active = self.link_handlers.borrow();
-        let cwd = self.cwd.as_deref();
-        let remote = self.address.contains('/');
         let mut target = None;
         use vt::LinkScan;
         let hit = g.vt.link_at(col as u16, row as u16, |text, at, scan| {
             if scan == LinkScan::Unresolved && active.is_empty() {
                 return None;
             }
-            if let Some(range) = links::find(text, at) {
-                let link = links::resolve(&text[range.clone()], cwd, remote);
+            if let Some(range) = links::find(text, at)
+                && let Some(link) = resolve(&text[range.clone()])
+            {
                 let eligible = match scan {
                     LinkScan::Plain => link.native.is_some(),
                     LinkScan::Joined => matches!(link.native, Some(links::Target::File(_))),
@@ -1253,7 +1423,7 @@ impl TerminalView {
             Some(range)
         })?;
         // OSC 8 bypasses text detection. The URI is already the full destination.
-        let target = target.or_else(|| links::resolve(&hit.target, cwd, remote).click(&active).map(LinkTarget::External))?;
+        let target = target.or_else(|| resolve(&hit.target)?.click(&active).map(LinkTarget::External))?;
         Some((target, hit.spans))
     }
 
@@ -1453,6 +1623,7 @@ pub(crate) fn shown_title(title: &str) -> std::borrow::Cow<'_, str> {
         _ => Cow::Borrowed(title),
     }
 }
+
 
 /// A live macOS screenshot thumbnail, dropped before it saved.
 ///
@@ -2758,7 +2929,10 @@ impl Render for TerminalView {
         }
         let cell = cell_size(window);
         let hover = self.grid.borrow().hover;
-        let found = hover.filter(|_| link_mods(&window.modifiers())).and_then(|pos| self.link_at(pos));
+        let found = match hover.filter(|_| link_mods(&window.modifiers())) {
+            Some(pos) => self.link_at(pos, cx),
+            None => { self.clear_link_query(); None }
+        };
         let (link, spans) = found.unzip();
         self.link = link;
         self.grid.borrow_mut().link_spans = spans.unwrap_or_default();
@@ -2818,6 +2992,7 @@ impl Render for TerminalView {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
                     this.grid.borrow_mut().hover = None;
+                    this.clear_link_query();
                     if this.link.is_some() {
                         cx.notify();
                     }
@@ -2830,20 +3005,7 @@ impl Render for TerminalView {
                     g.core.resize(ch, g.vt.cols, g.vt.rows);
                 }
                 drop(g);
-                if link_mods(&ev.modifiers)
-                    && let Some((target, _)) = this.link_at(ev.position)
-                {
-                    match target {
-                        LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
-                        LinkTarget::External(click) => {
-                            if let Some(target) = click.native {
-                                links::open(&target);
-                            }
-                        }
-                        LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
-                    }
-                    return;
-                }
+                if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
                 let mut g = this.grid.borrow_mut();
                 if let (Some(track), Some(thumb)) = (g.track, g.thumb)
                     && track.contains(&ev.position)
@@ -3196,13 +3358,20 @@ mod tests {
             view.cwd = Some(cwd.clone());
             view.grid.borrow_mut().vt.write(b"./gone.png\r\npeer.test/t7\r\n  see ./abc/de\r\n  fg/x.png ok");
             let hit = |view: &TerminalView, col: f32, row: f32| {
-                view.link_at(point(px(9.0 * col + 1.0), px(18.0 * row + 1.0))).map(|(target, _)| target)
+                view.link_at_with(point(px(9.0 * col + 1.0), px(18.0 * row + 1.0)), |path| Some(links::resolve(path, view.cwd.as_deref(), view.address.contains('/'))))
+                    .map(|(target, _)| target)
             };
             assert!(hit(view, 6.0, 0.0).is_none());
 
             let rules: Vec<links::Rule> = serde_json::from_value(json!([{"kind":"file","pattern":"."}])).unwrap();
             view.link_handlers.borrow_mut().push(("viewer".into(), rules.into()));
-            let Some(LinkTarget::External(missing)) = hit(view, 6.0, 0.0) else { panic!("missing link handler") };
+            let pos = point(px(9.0 * 6.0 + 1.0), px(1.0));
+            let (pending, query) = view.link_query(pos);
+            assert!(pending.is_none(), "unverified candidates are not yet actionable");
+            let resolved = query.resolve(|| true);
+            let Some((LinkTarget::External(missing), _)) = view.link_at_with(pos, |path| resolved.get(path).cloned()) else {
+                panic!("missing link handler after resolution");
+            };
             assert_eq!(missing.handlers[0].1, json!({"kind":"file", "raw":"./gone.png", "path":null}));
             assert!(missing.native.is_none());
 
@@ -4061,6 +4230,24 @@ mod tests {
         cx.run_until_parked();
         root.read_with(cx, |root, cx| assert!(root.0.read(cx).search_open));
         assert!(cx.debug_bounds("find-bar").is_some());
+    }
+
+    #[test]
+    fn link_cache_never_applies_another_hover_or_folder_result() {
+        use super::*;
+        let first = LinkQuery { cwd: Some("/first".into()), paths: vec!["src/main.rs".into()] };
+        let second = LinkQuery { cwd: Some("/second".into()), paths: first.paths.clone() };
+        let mut cache = LinkCache::default();
+        assert!(first.resolve(|| false).is_empty(), "a stale hover must not start filesystem checks");
+        assert!(cache.request(Some(first.clone())));
+        assert!(cache.resolved.is_none());
+        assert!(cache.request(Some(second.clone())));
+        assert!(!cache.complete(&first, HashMap::new()));
+        assert!(cache.resolved.is_none());
+        assert!(cache.complete(&second, HashMap::new()));
+        assert!(!cache.request(Some(second)));
+        assert!(cache.request(None));
+        assert!(cache.resolved.is_none());
     }
 
     #[test]
