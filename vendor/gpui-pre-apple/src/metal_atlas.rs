@@ -99,7 +99,7 @@ impl AtlasBackend for MetalAtlasTextures {
         } else {
             let left = (padded_size.width.0 - size.width.0).min(1) as u32;
             let top = (padded_size.height.0 - size.height.0).min(1) as u32;
-            // Repeat edge texels so linear filtering never samples a neighboring image,
+            // HERDR: repeat edge texels so linear filtering never samples a neighboring image,
             // while cropped images can still interpolate across their crop boundary.
             let padded = image::RgbaImage::from_fn(
                 padded_size.width.0 as u32,
