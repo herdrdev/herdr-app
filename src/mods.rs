@@ -130,17 +130,40 @@ fn import_shipped_store(
         return Ok(());
     }
     let source = home.join("data").join(legacy).join("store.json");
-    let bytes = match std::fs::read(source) {
-        Ok(bytes) => bytes,
+    use std::io::Read as _;
+    // Match herdr-shell's storage limits so the new store can be opened.
+    const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_VALUE_BYTES: usize = 1024 * 1024;
+
+    let file = match std::fs::File::open(source) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    let too_large = || std::io::Error::other("store exceeds the 8 MiB limit");
+    if file.metadata()?.len() > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
     let mut old: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
     let values: serde_json::Map<String, Value> = keys.iter().filter_map(|&(from, to)| {
         old.remove(from).filter(Value::is_string).map(|value| (to.into(), value))
     }).collect();
+    for (key, value) in &values {
+        if serde_json::to_vec(value)?.len() > MAX_VALUE_BYTES {
+            return Err(std::io::Error::other(format!("store value {key} exceeds the 1 MiB limit")));
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&values)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
     std::fs::create_dir_all(path.parent().unwrap())?;
-    crate::persist::write_atomic(&path, serde_json::to_vec(&values)?)
+    crate::persist::write_atomic(&path, bytes)
 }
 
 static SYNC_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -2397,6 +2420,31 @@ mod tests {
         assert!(dir.join("main-edited.json").exists());
         assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
         assert_eq!(std::fs::read_to_string(path).unwrap(), oversized_copy);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversized_legacy_stores_do_not_create_a_replacement() {
+        let root = std::env::temp_dir().join(format!("herdr-legacy-store-size-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("data/tabs")).unwrap();
+        let source = root.join("data/tabs/store.json");
+        let destination = Instance { name: "sheet-tabs".into(), props: Value::Null };
+        let path = mod_store_path(&root, &destination);
+        let seed = || import_shipped_store(&root, "tabs", &destination, &[("panels", "panels")]);
+
+        for data in [
+            json!({"panels": "{}", "ignored": "x".repeat(8 * 1024 * 1024)}),
+            json!({"panels": "\"".repeat(512 * 1024)}),
+        ] {
+            std::fs::write(&source, data.to_string()).unwrap();
+            assert!(seed().is_err());
+            assert!(!path.exists());
+        }
+
+        let at_limit = json!({"panels": "x".repeat(1024 * 1024 - 2)});
+        std::fs::write(source, at_limit.to_string()).unwrap();
+        seed().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(), at_limit);
         std::fs::remove_dir_all(root).unwrap();
     }
 
