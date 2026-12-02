@@ -5,20 +5,73 @@ import { join } from "node:path";
 
 const source = await readFile(new URL("../defaults/mods/files/main.js", import.meta.url), "utf8");
 const directorySource = source.slice(source.indexOf("async function directory("), source.indexOf("\nexport default class"));
-const directory = new Function("exec", "window", `${directorySource}; return directory;`)(
+const loadDirectory = (exec: Function, platform: string, settings = {}) => new Function("exec", "window", "settings", `${directorySource}; return directory;`)(exec, () => ({ platform }), () => settings);
+const directory = loadDirectory(
   async (command: string, args: string[]) => {
     // Hidden like the app's spawns: a visible console would give PowerShell UTF-8 and hide code page bugs.
     const p = Bun.spawn([command, ...args], { stdout: "pipe", stderr: "pipe", windowsHide: true });
     const [code, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
     return { code, stdout, stderr };
   },
-  () => ({ platform: process.platform === "win32" ? "windows" : process.platform }),
+  process.platform === "win32" ? "windows" : process.platform,
 );
+
+test("Files previews guest files under / without constructing a UNC path", async () => {
+  const reads: string[] = [];
+  const Files = new Function("View", "readTextFile", `${source.replace(/^import .*;$/gm, "").replace("export default class", "class")}; return Files;`)(
+    class {}, async (path: string) => { reads.push(path); return null; },
+  );
+  const files = new Files();
+  files.root = "/";
+  files.current = () => true;
+  let pending: Promise<void> | undefined;
+  files.show("etc/hosts", { spawn: (f: (cx: { notify(): void }) => Promise<void>) => { pending = f({ notify() {} }); } });
+  await pending;
+  expect(reads).toEqual(["/etc/hosts"]);
+});
+
+test("Files retries a remote Windows directory with PowerShell on that machine", async () => {
+  const calls: { command: string; args: string[]; on: string }[] = [];
+  const list = loadDirectory(async (command: string, args: string[], options: { on: string }) => {
+    calls.push({ command, args, on: options.on });
+    if (command === "sh") throw new Error("herdr.exec: cannot start sh: program not found");
+    return { code: 0, stdout: '{"name":"中文.txt","dir":false}', stderr: "" };
+  }, "linux");
+  const path = "C:/O’Brien's $folder";
+  expect(await list(path, "winvm")).toEqual([{ name: "中文.txt", dir: false }]);
+  expect(calls.map(c => [c.command, c.on])).toEqual([["sh", "winvm"], ["powershell", "winvm"]]);
+  expect(calls[0].args.at(-1)).toBe(path);
+  expect(calls[1].args.at(-1)).toContain("'C:/O’’Brien''s $folder'");
+  expect(calls[1].args.at(-1)).toContain("[Console]::OutputEncoding");
+});
+
+test("Files does not mask remote command failures with PowerShell", async () => {
+  for (const failure of [new Error("connection lost"), new Error("cannot start sh: permission denied"), { code: 1, stdout: "", stderr: "folder denied" }]) {
+    const calls: string[] = [];
+    const list = loadDirectory(async (command: string) => {
+      calls.push(command);
+      if (failure instanceof Error) throw failure;
+      return failure;
+    }, "linux");
+    await expect(list("/folder", "linuxvm")).rejects.toThrow(failure instanceof Error ? failure.message : failure.stderr);
+    expect(calls).toEqual(["sh"]);
+  }
+});
+
+test("Files keeps remote POSIX directory listings on sh", async () => {
+  const calls: string[] = [];
+  const list = loadDirectory(async (command: string) => {
+    calls.push(command);
+    return { code: 0, stdout: "d\0folder\0f\0file.txt\0", stderr: "" };
+  }, "windows");
+  expect(await list("/folder", "linuxvm")).toEqual([{ name: "folder", dir: true }, { name: "file.txt", dir: false }]);
+  expect(calls).toEqual(["sh"]);
+});
 
 test("Files lists literal folder names, not shell expressions", async () => {
   const root = await mkdtemp(join(process.platform === "linux" ? "/var/tmp" : tmpdir(), "herdr-files-"));
   try {
-    for (const name of ["Test Folder (ACME)", "O'Brien $folder; (ACME)"]) {
+    for (const name of ["Test Folder (ACME)", "O'Brien $folder; (ACME)", "O’Brien ‘quoted’ ‚low‛"]) {
       const folder = join(root, name);
       await mkdir(join(folder, "child"), { recursive: true });
       await writeFile(join(folder, "hello.txt"), "hello");
@@ -86,5 +139,30 @@ test("Files follows directory links one level at a time", async () => {
     expect(await readFile(join(root, ".kb", "0.9.0", "STORY.md"), "utf8")).toBe("story preview");
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Files uses guest shell only for WSL or remote folders on Windows", async () => {
+  for (const [platform, wsl, on, command] of [
+    ["windows", null, null, "powershell"],
+    ["windows", "Ubuntu", null, "sh"],
+    ["windows", null, "remote", "sh"],
+    ["linux", null, null, "sh"],
+    ["macos", null, null, "sh"],
+  ]) {
+    const calls: [string, string[], unknown][] = [];
+    const list = loadDirectory(
+      async (name: string, args: string[], options: unknown) => {
+        calls.push([name, args, options]);
+        return { code: 0, stdout: name === "sh" ? "f\0note.txt\0" : '[{"name":"note.txt","dir":false}]', stderr: "" };
+      }, platform as string, { wsl },
+    );
+    const path = "/home/O'Brien [literal]/中文";
+    expect(await list(path, on)).toEqual([{ name: "note.txt", dir: false }]);
+    expect(calls[0][0]).toBe(command);
+    if (command === "sh") {
+      expect(calls[0][1].at(-1)).toBe(path);
+      expect(calls[0][2]).toEqual({ on });
+    }
   }
 });

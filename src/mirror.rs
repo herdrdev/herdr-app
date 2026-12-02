@@ -19,6 +19,9 @@ pub struct SharedSpace {
     name: String,
     folder: String,
     tabs: Vec<SharedTab>,
+    /// Fields this build doesn't read, kept so a newer build's survive this one's write.
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +32,9 @@ struct SharedTab {
     name: String,
     #[serde(default = "empty_root")]
     root: Node,
+    /// Fields this build doesn't read, kept so a newer build's survive this one's write.
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 fn empty_root() -> Node {
@@ -104,9 +110,10 @@ impl Document {
                         .map(|t| {
                             let mut root = t.root.clone();
                             map_node(&mut root, &map);
-                            SharedTab { id: map(&t.id), name: t.name.clone(), root }
+                            SharedTab { id: map(&t.id), name: t.name.clone(), root, rest: t.rest.clone() }
                         })
                         .collect(),
+                    rest: s.rest.clone(),
                 })
                 .collect(),
         }
@@ -129,9 +136,10 @@ impl Document {
                 .map(|t| {
                     let mut root = t.root.clone();
                     map_node(&mut root, &map);
-                    Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None }
+                    Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None, rest: t.rest.clone() }
                 })
                 .collect(),
+            rest: s.rest.clone(),
         });
         model.spaces.splice(at..at, spaces);
         model.order_spaces();
@@ -199,7 +207,7 @@ impl View {
             for t in &mut s.tabs {
                 if let Some(v) = self.tabs.get(&t.id) {
                     t.focused = v.focused.clone().filter(|id| t.root.find(id).is_some());
-                    t.zoomed = v.zoomed.clone().filter(|id| t.root.find(id).is_some());
+                    t.zoomed = v.zoomed.as_ref().filter(|id| t.root.panes().len() >= 2 && t.root.find(id).is_some()).cloned();
                     t.before = v.before.iter().filter(|id| t.root.find(id).is_some()).cloned().collect();
                     t.settled = v.settled;
                 }
@@ -228,8 +236,9 @@ mod tests {
     #[test]
     fn focus_zoom_and_settle_are_private() {
         let mut m = model();
+        m.split("p", Axis::Row, "p2", "t2");
         let before = Document::capture(&m, None);
-        m.tab_mut("t").unwrap().zoomed = Some("p".into());
+        assert!(m.toggle_zoom("p"));
         m.settle("t", 12);
         assert_eq!(before, Document::capture(&m, None));
         let view = View::capture(&m);
@@ -239,6 +248,19 @@ mod tests {
         view.apply(&mut other);
         assert_eq!(other.tab("t").unwrap().zoomed.as_deref(), Some("p"));
         assert_eq!(other.tab("t").unwrap().settled, Some(12));
+    }
+    #[test]
+    fn a_single_pane_does_not_restore_zoom() {
+        let mut m = model();
+        m.split("p", Axis::Row, "p2", "t2");
+        assert!(m.toggle_zoom("p"));
+        let saved = View::capture(&m);
+
+        Document::capture(&model(), None).replace(&mut m, None);
+        assert_eq!(m.tab("t").unwrap().zoomed, None);
+
+        saved.apply_machine(&mut m, None);
+        assert_eq!(m.tab("t").unwrap().zoomed, None);
     }
     #[test]
     fn remote_roundtrip_qualifies_only_identity_not_mod_props() {
@@ -268,7 +290,8 @@ mod tests {
     fn late_remote_load_restores_only_that_machines_view() {
         let mut m = model();
         Document::capture(&m, None).replace(&mut m, Some("mac"));
-        m.tab_mut("mac/t").unwrap().zoomed = Some("mac/p".into());
+        m.split("mac/p", Axis::Row, "mac/p2", "mac/t2");
+        assert!(m.toggle_zoom("mac/p"));
         m.active = Some("mac/s".into());
         let saved = View::capture(&m);
         let doc = Document::capture(&m, Some("mac"));
@@ -294,6 +317,30 @@ mod tests {
         saved.apply_machine(&mut m, None);
         assert!(m.agents["t1"].seen);
     }
+    /// A newer build may add fields to a space or tab (#718's `floating`): this
+    /// build writes them back as they were, so a mixed-version machine keeps them.
+    #[test]
+    fn unknown_space_and_tab_fields_survive_a_read_and_write() {
+        let text = serde_json::json!({"spaces":[{"id":"s","name":"work","folder":"/w","color":"teal","tabs":[{"id":"t","name":"","root":
+            {"id":"t","type":"row","children":[{"id":"p","type":"block","content":{"terminal":"t1"}}]},
+            "floating":[{"pane":{"id":"q","type":"block","content":{"terminal":"t2"}},"rect":[0.2,0.2,0.6,0.6]}]}]}]});
+        let read: Document = serde_json::from_value(text.clone()).unwrap();
+        for machine in [None, Some("mac")] {
+            let mut m = Model::default();
+            read.replace(&mut m, machine);
+            let id = |s: &str| qualify(s, machine);
+            m.split(&id("p"), Axis::Row, &id("p2"), &id("t3"));
+            let written = serde_json::to_value(Document::capture(&m, machine)).unwrap();
+            assert_eq!(written["spaces"][0]["color"], "teal", "{machine:?}");
+            assert_eq!(written["spaces"][0]["tabs"][0]["floating"], text["spaces"][0]["tabs"][0]["floating"], "{machine:?}");
+        }
+        // Read and written alone: the same document.
+        let mut m = Model::default();
+        read.replace(&mut m, None);
+        assert_eq!(serde_json::to_value(Document::capture(&m, None)).unwrap(), text);
+        assert!(!serde_json::to_string(&Document::capture(&model(), None)).unwrap().contains("rest"), "nothing extra: no field");
+    }
+
     #[test]
     fn shared_fields_can_be_omitted() {
         let doc: Document = serde_json::from_value(serde_json::json!({"spaces":[{"id":"s","tabs":[{"id":"t"}]}]})).unwrap();
