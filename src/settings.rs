@@ -761,14 +761,22 @@ pub fn write_person(person: &Person) -> std::io::Result<()> {
     edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
 }
 
-fn layout_settings(text: &str) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+pub fn remember_core(core: &str) -> std::io::Result<()> {
+    edit_person_file(&path(), |previous| {
+        let mut raw = validated_person_map(previous.unwrap_or("{}"))?;
+        raw.insert("core".into(), core.into());
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    })
+}
+
+fn validated_person_map(text: &str) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
     parse_person(text).map_err(std::io::Error::other)?;
     Ok(serde_json::from_str(text)?)
 }
 
 pub fn saved_layout_names(home: &std::path::Path) -> Option<std::collections::BTreeSet<String>> {
     let text = crate::mod_files::read(&home.join("settings.json")).ok()??;
-    let settings = layout_settings(&text).ok()?;
+    let settings = validated_person_map(&text).ok()?;
     Some(settings.get("layouts").and_then(serde_json::Value::as_object)
         .into_iter().flat_map(|layouts| layouts.keys().cloned()).collect())
 }
@@ -789,7 +797,7 @@ pub fn copy_layout_options(home: &std::path::Path, from: &str, to: &str) -> Resu
     let mut has_choices = None;
     edit_person_file(&home.join("settings.json"), |previous| {
         let Some(previous) = previous else { return Ok(None) };
-        let mut raw = layout_settings(previous)?;
+        let mut raw = validated_person_map(previous)?;
         let Some(layouts) = raw.get_mut("layouts").and_then(serde_json::Value::as_object_mut) else { return Ok(None) };
         if layouts.contains_key(to) {
             return Err(layout_options_taken(to));

@@ -90,29 +90,42 @@ pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App
 impl Setup {
     /// All discovery, version probes and connection handshakes run off the UI thread.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run("Connecting to herdr-core…", || Ok(None), window, cx);
+        self.run("Connecting to herdr-core…", || Ok((None, None)), window, cx);
     }
 
     /// Runs `work` and reconnects off the UI thread, then applies the result once.
-    fn run(&mut self, label: &'static str, work: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    fn run(&mut self, label: &'static str, work: impl FnOnce() -> Result<(Option<PathBuf>, Option<String>), String> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.state, State::Busy(_)) { return; }
         self.state = State::Busy(label);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move {
-                work().map(connect)
+                work().map(|(bin, warning)| (connect(bin), warning))
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(Ok(core)) => {
+                    Ok((Ok(core), warning)) => {
                         let Some(requests) = this.requests.take() else { return; };
                         window.remove_window();
                         crate::open_main(core, requests, cx);
+                        if let Some(error) = warning {
+                            crate::mods::request(Request::OpenOverlay {
+                                id: crate::mods::new_overlay_id(),
+                                spec: serde_json::json!({
+                                    "kind": "toast",
+                                    "notification": {
+                                        "title": "Core choice could not be saved",
+                                        "body": format!("Herdr is using the selected core for this launch. {error}"),
+                                        "level": "warning",
+                                    }
+                                }),
+                            });
+                        }
                         return;
                     }
-                    Ok(Err(need)) => {
+                    Ok((Err(need), warning)) => {
                         this.need = need;
-                        this.state = State::Ready;
+                        this.state = warning.map_or(State::Ready, State::Failed);
                     }
                     Err(error) => this.state = State::Failed(error),
                 }
@@ -123,11 +136,11 @@ impl Setup {
     }
 
     fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run("Installing herdr-core…", || crate::core_bin::install().map(Some), window, cx);
+        self.run("Installing herdr-core…", || crate::core_bin::install().map(|bin| (Some(bin), None)), window, cx);
     }
 
     fn update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run("Updating herdr-core… your terminals keep running.", || crate::core_bin::update().map(|_| None), window, cx);
+        self.run("Updating herdr-core… your terminals keep running.", || crate::core_bin::update().map(|_| (None, None)), window, cx);
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -142,7 +155,7 @@ impl Setup {
                 cx.notify();
                 let Ok(Ok(Some(paths))) = paths else { return; };
                 let Some(bin) = paths.into_iter().next() else { return; };
-                this.run("Checking herdr-core…", move || choose_core(bin).map(Some), window, cx);
+                this.run("Checking herdr-core…", move || choose_core(bin).map(|(bin, warning)| (Some(bin), warning)), window, cx);
             });
         })
         .detach();
@@ -222,7 +235,7 @@ fn connect(bin: Option<PathBuf>) -> Result<Arc<Core>, Need> {
     Ok(core)
 }
 
-fn choose_core(bin: PathBuf) -> Result<PathBuf, String> {
+fn choose_core(bin: PathBuf) -> Result<(PathBuf, Option<String>), String> {
     let bin = PathBuf::from(crate::wsl::linux_path_if_active(&bin)?);
     let version = if crate::wsl::active().is_some() {
         crate::wsl::version(&bin)?
@@ -232,12 +245,11 @@ fn choose_core(bin: PathBuf) -> Result<PathBuf, String> {
     if version.is_none() {
         return Err(format!("{} isn't herdr-core (it should answer `--version` with `hc …`)", bin.display()));
     }
-    // Remember only a validated executable, leaving the previous choice on failure.
-    settings::load_person().and_then(|mut person| {
-        person.core = Some(bin.to_string_lossy().into_owned());
-        settings::write_person(&person).map_err(|e| e.to_string())
-    }).map_err(|e| format!("Cannot save settings: {e}"))?;
-    Ok(bin)
+    let warning = settings::remember_core(&bin.to_string_lossy()).err().map(|e| format!("Cannot save settings: {e}"));
+    if cfg!(windows) && let Some(error) = warning {
+        return Err(error);
+    }
+    Ok((bin, warning))
 }
 
 fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
