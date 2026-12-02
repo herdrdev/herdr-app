@@ -679,7 +679,7 @@ pub fn file_link_host_path(path: &Path) -> Result<PathBuf, String> {
     // Resolve in the guest first so that a symlink followed by ".." keeps
     // its Linux meaning when handed to the Windows opener.
     let mut cmd = host_command();
-    cmd.args(["-d", distro, "-e", "realpath", "-e", "--", &guest]);
+    cmd.args(["-d", distro, "-e", "realpath", &guest]);
     let out = run_wsl_timed(cmd, WSL_TIMEOUT)?;
     require_success(&out, "Cannot resolve file link in WSL")?;
     let resolved = std::str::from_utf8(&out.stdout)
