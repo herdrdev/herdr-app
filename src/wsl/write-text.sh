@@ -43,8 +43,13 @@ else
         cp --attributes-only --preserve=mode,ownership,xattr -- "$target" "$temp"
         copied=$(stat -c '%u:%g:%a' -- "$temp")
         if [ "$metadata" != "$copied" ]; then
-            echo 'Cannot preserve WSL file ownership or permissions' >&2
-            exit 1
+            uid=$(id -u)
+            # An owner may edit the file even if they cannot assign its group.
+            if [ "$uid" -eq 0 ] || [ "${metadata%%:*}" != "$uid" ] ||
+                [ "${copied%%:*}" != "$uid" ] || [ "${metadata##*:}" != "${copied##*:}" ]; then
+                echo 'Cannot preserve WSL file ownership or permissions' >&2
+                exit 1
+            fi
         fi
         cmp -s -- "$target" "$work/expected" || stale
         mv -fT -- "$temp" "$target"
