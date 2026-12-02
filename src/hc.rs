@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const HEADER: usize = 9;
+const WSL_HELLO_TIMEOUT: Duration = Duration::from_secs(45);
 pub const DATA: u8 = 0;
 pub const CREDIT: u8 = 1;
 pub const CLOSE: u8 = 2;
@@ -353,6 +354,13 @@ fn connect_error(stderr: &str) -> Option<ConnectError> {
     }))
 }
 
+fn read_hello(stdin: &mut impl Write, stdout: &mut impl BufRead) -> Result<Value> {
+    stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n")?;
+    let mut line = String::new();
+    stdout.read_line(&mut line)?;
+    serde_json::from_str(&line).context("bad hello reply from core")
+}
+
 impl Core {
     /// Connects to the user's core (starting it if needed) and switches to framed mode.
     pub fn connect() -> Result<Arc<Core>> {
@@ -377,17 +385,31 @@ impl Core {
         })?;
         let mut stdin = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let hello = (|| -> Result<Value> {
-            stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n")?;
-            let mut line = String::new();
-            reader.read_line(&mut line)?;
-            serde_json::from_str(&line).context("bad hello reply from core")
-        })();
-        let hello = match hello {
-            Ok(hello) => hello,
+        let hello = if let Some(distro) = crate::wsl::active() {
+            let (send, receive) = mpsc::channel();
+            match std::thread::Builder::new().name("hc-wsl-hello".into()).spawn(move || {
+                let result = read_hello(&mut stdin, &mut reader).map(|hello| (stdin, reader, hello));
+                let _ = send.send(result);
+            }) {
+                Ok(_) => match receive.recv_timeout(WSL_HELLO_TIMEOUT) {
+                    Ok(result) => result,
+                    Err(mpsc::RecvTimeoutError::Timeout) => Err(ConnectError(format!(
+                        "herdr-core in WSL ({distro}) did not respond within {} seconds. Try again once the distribution is ready.",
+                        WSL_HELLO_TIMEOUT.as_secs(),
+                    )).into()),
+                    Err(error) => Err(error.into()),
+                },
+                Err(error) => Err(error.into()),
+            }
+        } else {
+            read_hello(&mut stdin, &mut reader).map(|hello| (stdin, reader, hello))
+        };
+        let (mut stdin, mut reader, hello) = match hello {
+            Ok(connected) => connected,
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if error.is::<ConnectError>() { return Err(error); }
                 if let Some(error) = connect_error(&errors.recv_timeout(Duration::from_secs(1)).unwrap_or_default()) { return Err(error.into()); }
                 return Err(error);
             }
