@@ -137,3 +137,51 @@ fn squeezed_layout_drag(cx: &mut gpui::TestAppContext) {
         });
     }
 }
+
+#[test]
+fn divider_drags_respect_only_the_sizes_they_write() {
+    in_own_process("divider_option_sizes");
+}
+
+#[gpui::test]
+fn divider_option_sizes(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
+    use serde_json::json;
+    if !running_alone("divider_option_sizes") { return; }
+
+    let layout = json!({
+        "id":"split", "type":"row", "titlebar":"none",
+        "options":{"panel":{"kind":"switch","label":"Panel width","default":true,
+            "set":{"on":{"panel":{"size":{"px":100}}}}}},
+        "children":[
+            {"id":"sidebar","type":"block","size":{"px":120},"content":{"mod":"divider-probe"}},
+            {"id":"panel","type":"block","size":{"px":80},"content":{"mod":"divider-probe"}},
+            {"id":"main","type":"block","content":{"mod":"divider-probe"}}
+        ]
+    });
+    let (view, cx) = open_window(cx, "divider-probe", "export default () => null;", layout);
+    cx.simulate_resize(size(px(600.0), px(240.0)));
+    let drag = |cx: &mut VisualTestContext, id| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let edge = view.read_with(cx, |this, _| this.bounds.borrow()[id].right());
+        let start = point(edge - px(1.0), px(90.0));
+        let end = point(edge + px(40.0), px(90.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    };
+
+    // Both sides are fixed widths. The divider writes the earlier one.
+    drag(cx, "sidebar");
+    let changed = super::read_state("test");
+    assert_eq!(changed.nodes["sidebar"].size, Some(super::Span::Px { px: 160.0 }));
+    assert!(!changed.nodes.contains_key("panel"));
+    view.read_with(cx, |this, _| {
+        assert_eq!(this.shown_chrome().find("panel").unwrap().size, Some(super::Span::Px { px: 100.0 }));
+        assert_eq!(this.chrome.find("panel").unwrap().size, Some(super::Span::Px { px: 80.0 }));
+    });
+
+    // The next divider would write the bound panel's width.
+    drag(cx, "panel");
+    assert_eq!(super::read_state("test"), changed);
+}
