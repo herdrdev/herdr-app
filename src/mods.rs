@@ -198,7 +198,7 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
     let dropped: Vec<String> = installed.keys().filter(|k| k.strip_prefix("layout:").is_some_and(|n| !layouts.iter().any(|(name, _)| *name == n))).cloned().collect();
     for key in dropped {
         let path = dir.join(format!("{}.json", &key["layout:".len()..]));
-        if path.exists() && installed[&key].get("json").is_some_and(|hash| std::fs::read_to_string(&path).is_ok_and(|text| layout_fingerprint(&text) == *hash)) {
+        if std::fs::read_to_string(&path).is_ok_and(|text| layout_fingerprint(&text).matches(&installed[&key])) {
             std::fs::remove_file(path)?;
             let _ = std::fs::remove_file(dir.join(".state").join(format!("{}.json", &key["layout:".len()..])));
         }
@@ -210,49 +210,72 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
         let path = dir.join(format!("{name}.json"));
         if path.exists() {
             let current = layout_fingerprint(&std::fs::read_to_string(&path)?);
-            let Some(was) = installed.get(&key).and_then(|f| f.get("json")) else {
-                // From 0.1.x, which recorded no layouts: whether it was edited is
-                // unknowable, so no rescue copy and no toast; kept aside, quietly.
-                if current != hash {
-                    std::fs::rename(&path, dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))))?;
+            if current != hash {
+                match installed.get(&key).filter(|entry| entry.contains_key("json")) {
+                    None => {
+                        // Without an installed fingerprint there is no way to tell
+                        // if the layout was edited. Keep it aside quietly.
+                        std::fs::rename(&path, dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))))?;
+                    }
+                    Some(was) if !current.matches(was) => {
+                        let reserved = crate::settings::saved_layout_names(home);
+                        let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| {
+                            reserved.as_ref().is_some_and(|names| names.contains(name))
+                        });
+                        copy_layout_state(home, name, &clone)?;
+                        std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
+                        if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
+                            tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
+                        }
+                        edited_note(&clone);
+                    }
+                    Some(_) => {}
                 }
-                std::fs::write(&path, text)?;
-                installed.insert(key, [("json".into(), hash)].into());
-                continue;
-            };
-            if current != *was && current != hash {
-                let reserved = crate::settings::saved_layout_names(home);
-                let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| {
-                    reserved.as_ref().is_some_and(|names| names.contains(name))
-                });
-                copy_layout_state(home, name, &clone)?;
-                std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
-                if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
-                    tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
-                }
-                edited_note(&clone);
             }
         }
         std::fs::write(&path, text)?;
-        installed.insert(key, [("json".into(), hash)].into());
+        installed.insert(key, [("json".into(), hash.sorted), ("json_ordered".into(), hash.ordered)].into());
     }
     write_if_changed(&record, serde_json::to_string_pretty(&installed).unwrap() + "\n")
 }
 
-fn layout_fingerprint(text: &str) -> String {
-    let canonical = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok().map(|mut v| {
-        crate::layout_sync::normalize(&mut v);
-        let options = v.get("options").and_then(Value::as_object).cloned();
-        v.sort_all_objects();
-        if let Some(options) = options {
-            v["options"] = Value::Object(options.into_iter().map(|(key, mut option)| {
-                option.sort_all_objects();
-                (key, option)
-            }).collect());
+#[derive(PartialEq, Eq)]
+struct LayoutFingerprint {
+    sorted: String,
+    ordered: String,
+}
+
+impl LayoutFingerprint {
+    fn matches(&self, installed: &Files) -> bool {
+        // 0.1.18 knows only the fully sorted "json" hash. With the newer
+        // hash, reordering options still counts as an edit.
+        if let Some(ordered) = installed.get("json_ordered") {
+            ordered == &self.ordered
+        } else {
+            installed.get("json") == Some(&self.sorted)
         }
-        v.to_string()
-    });
-    fingerprint(canonical.as_deref().unwrap_or(text).as_bytes())
+    }
+}
+
+fn layout_fingerprint(text: &str) -> LayoutFingerprint {
+    let Ok(mut value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+        let sorted = fingerprint(text.as_bytes());
+        return LayoutFingerprint { ordered: sorted.clone(), sorted };
+    };
+    crate::layout_sync::normalize(&mut value);
+    let options = value.get("options").and_then(Value::as_object).cloned();
+    value.sort_all_objects();
+    let sorted = fingerprint(value.to_string().as_bytes());
+    let ordered = if let Some(options) = options {
+        value["options"] = Value::Object(options.into_iter().map(|(key, mut option)| {
+            option.sort_all_objects();
+            (key, option)
+        }).collect());
+        fingerprint(value.to_string().as_bytes())
+    } else {
+        sorted.clone()
+    };
+    LayoutFingerprint { sorted, ordered }
 }
 
 pub fn copy_layout_state(home: &Path, name: &str, to: &str) -> std::io::Result<()> {

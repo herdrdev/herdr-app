@@ -128,6 +128,7 @@ try {
     assert.equal(newStores.find(value => "machines.folded" in value)?.["machines.folded"], "[null]");
   });
   assert.equal((await read("layouts/main.json")).preview, "mods/sheet-tabs/preview.svg");
+  assert.equal(await file("layouts/main-edited.json").exists(), false);
   const spacesStore = (await sidebarStores()).find(value => "machines.reconnecting" in value);
   assert.deepEqual(JSON.parse(spacesStore?.["machines.reconnecting"] ?? "{}"), repair);
   assert.equal((await read("shared.json"))["space.colors"][second.space], "#8b5cf6");
@@ -170,6 +171,39 @@ try {
   assert.deepEqual(await store("tabs"), oldTabs);
   assertPinned(first.terminal);
   console.log("Layout clicks, shared colors and core pins survived the update. The old and new mods kept separate stores.");
+
+  // Real edits are still rescued when crossing the version boundary either way.
+  await stop();
+  const editedCandidate = { ...await read("layouts/main.json"), padding: 31 };
+  await write("layouts/main.json", editedCandidate);
+  start(released);
+  await until(async () => {
+    shown();
+    assert.deepEqual(await read("layouts/main-edited.json"), editedCandidate);
+    assert.equal((await read("layouts/main.json")).preview, undefined);
+  });
+  await stop();
+  const editedRelease = { ...await read("layouts/main.json"), padding: 37 };
+  await write("layouts/main.json", editedRelease);
+  start(candidate);
+  await until(async () => {
+    shown();
+    assert.deepEqual(await read("layouts/main-edited-2.json"), editedRelease);
+    assert.equal((await read("layouts/main.json")).preview, "mods/sheet-tabs/preview.svg");
+  });
+
+  // Option order is meaningful to the candidate's Settings and layout.
+  await stop();
+  const reordered = await read("layouts/main.json");
+  reordered.options = Object.fromEntries(Object.entries(reordered.options).reverse());
+  await write("layouts/main.json", reordered);
+  start(candidate);
+  await until(async () => {
+    shown();
+    const editedOptions = (await read("layouts/main-edited-3.json")).options;
+    assert.deepEqual(Object.keys(editedOptions), Object.keys(reordered.options));
+  });
+  console.log("Stock layouts upgraded and downgraded without rescue copies. Actual edits, including option order, were rescued.");
 
   // A selected personal layout can mount a mod as soon as saved options apply.
   await stop();
