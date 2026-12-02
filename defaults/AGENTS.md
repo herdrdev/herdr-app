@@ -1045,7 +1045,7 @@ What's about the user, never a look:
   key act as Alt; the other types characters. Changes apply immediately, including layout
   switches. Linux and Windows are unchanged.
 - `quick_terminal`: macOS only, a drop-down terminal like iTerm2's hotkey
-  window: `{ "key": "cmd-.", "height": 0.5, "fullscreen": false, "slide": true, "auto_hide": false, "opacity": 1, "blur": 50 }`. The window
+  window: `{ "key": "cmd-.", "height": 0.5, "fullscreen": false, "slide": true, "auto_hide": false, "opacity": 1, "blur": 50, "sidebar_opacity": 1, "tabs_opacity": 1 }`. The window
   drops down from the top of the screen under the pointer, on the current
   Space (also over full screen apps); when it goes up, the app you were in
   has the keys again. `key` (keys.json's form) works from any app and
@@ -1055,8 +1055,10 @@ What's about the user, never a look:
   (bind it in keys.json). `slide: false` makes it appear and go at once.
   `auto_hide` puts it away when another window takes the keys. `opacity`
   (0 to 1) below 1 makes it see-through: it replaces the layout's
-  `terminal_opacity`, the layout's `background` and `canvas` are clear,
-  and the desktop behind is blurred. `active_opacity` (0 to 1, default
+  `terminal_opacity`, every color the layout fills its nodes with is
+  clear, and the desktop behind is blurred. `sidebar_opacity` and
+  `tabs_opacity` (0 to 1, default 1: solid) keep the layout's `sidebar`
+  and `tabs` in the color they show without it. `active_opacity` (0 to 1, default
   `opacity`) is the terminal with the cursor's, for example
   `"opacity": 0.6, "active_opacity": 0.9` to keep it easy to read.
   `blur` (0 to 100, default 50) is how far the desktop behind is blurred,

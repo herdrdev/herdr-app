@@ -485,7 +485,9 @@ impl OptionAsAlt {
 /// too), `slide` animates it, `auto_hide` puts it away when it loses the keys,
 /// `opacity` below 1 lets the blurred desktop show through its terminals,
 /// `active_opacity` (default `opacity`) through the one with the cursor,
-/// `blur` is how far the desktop behind is blurred, in px (0: not at all).
+/// `blur` is how far the desktop behind is blurred, in px (0: not at all),
+/// `sidebar_opacity` and `tabs_opacity` keep the layout's `sidebar` and
+/// `tabs` (default: solid) while the rest is see-through.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickTerminal {
@@ -499,11 +501,13 @@ pub struct QuickTerminal {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_opacity: Option<f32>,
     pub blur: f32,
+    pub sidebar_opacity: f32,
+    pub tabs_opacity: f32,
 }
 
 impl Default for QuickTerminal {
     fn default() -> Self {
-        QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0 }
+        QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0, sidebar_opacity: 1.0, tabs_opacity: 1.0 }
     }
 }
 
@@ -786,6 +790,11 @@ impl Settings {
             }
             if let Some(a) = q.active_opacity.filter(|a| !(0.0..=1.0).contains(a)) {
                 out.push(format!("quick_terminal.active_opacity {a} is outside 0..1"));
+            }
+            for (name, value) in [("sidebar_opacity", q.sidebar_opacity), ("tabs_opacity", q.tabs_opacity)] {
+                if !(0.0..=1.0).contains(&value) {
+                    out.push(format!("quick_terminal.{name} {value} is outside 0..1"));
+                }
             }
             if !(0.0..=100.0).contains(&q.blur) {
                 out.push(format!("quick_terminal.blur {} is outside 0..100", q.blur));
@@ -1405,10 +1414,10 @@ mod tests {
         assert_eq!(default.quick_terminal, None);
         assert!(!serde_json::to_value(&default).unwrap().as_object().unwrap().contains_key("quick_terminal"));
         let bare: Person = serde_json::from_str(r#"{"quick_terminal":{}}"#).unwrap();
-        assert_eq!(bare.quick_terminal, Some(QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0 }));
+        assert_eq!(bare.quick_terminal, Some(QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0, sidebar_opacity: 1.0, tabs_opacity: 1.0 }));
         let person: Person = serde_json::from_str(r#"{"quick_terminal":{"key":"cmd-.","height":0.4,"fullscreen":true,"slide":false,"auto_hide":true,"opacity":0.8}}"#).unwrap();
         let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
-        assert_eq!(settings.quick_terminal, Some(QuickTerminal { key: Some("cmd-.".into()), height: 0.4, fullscreen: true, slide: false, auto_hide: true, opacity: 0.8, active_opacity: None, blur: 50.0 }));
+        assert_eq!(settings.quick_terminal, Some(QuickTerminal { key: Some("cmd-.".into()), height: 0.4, fullscreen: true, slide: false, auto_hide: true, opacity: 0.8, active_opacity: None, blur: 50.0, sidebar_opacity: 1.0, tabs_opacity: 1.0 }));
         assert_eq!(serde_json::to_value(&person).unwrap()["quick_terminal"]["key"], "cmd-.");
         let mac_only = usize::from(!cfg!(target_os = "macos"));
         assert_eq!(settings.problems().len(), mac_only);
@@ -1424,6 +1433,12 @@ mod tests {
             let q = QuickTerminal { active_opacity: Some(opacity), ..QuickTerminal::default() };
             let settings = Settings { quick_terminal: Some(q), ..Settings::default() };
             assert_eq!(settings.problems().len(), problems + mac_only, "active_opacity {opacity}");
+            let q = QuickTerminal { sidebar_opacity: opacity, ..QuickTerminal::default() };
+            let settings = Settings { quick_terminal: Some(q), ..Settings::default() };
+            assert_eq!(settings.problems().len(), problems + mac_only, "sidebar_opacity {opacity}");
+            let q = QuickTerminal { tabs_opacity: opacity, ..QuickTerminal::default() };
+            let settings = Settings { quick_terminal: Some(q), ..Settings::default() };
+            assert_eq!(settings.problems().len(), problems + mac_only, "tabs_opacity {opacity}");
         }
         for (blur, problems) in [(0.0, 0), (1.0, 0), (100.0, 0), (-1.0, 1), (101.0, 1)] {
             let q = QuickTerminal { blur, ..QuickTerminal::default() };

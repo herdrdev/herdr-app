@@ -73,14 +73,42 @@ fn c(name: &str) -> Hsla {
     settings::color_or_literal(name)
 }
 
-/// A color the layout paints behind its blocks. A see-through quick terminal
-/// clears the backdrop ones, so only the terminals' own opacity is left
-/// between the text and the desktop; mods and panels keep `c`'s solid colors.
+/// A color the layout fills its nodes with. A see-through quick terminal
+/// clears every one, whatever the layout calls its backdrop, so only the
+/// terminals' own opacity is left between the text and the desktop; text,
+/// lines, mods and panels keep `c`'s solid colors.
 fn layout_color(name: &str) -> Hsla {
-    if settings::get().glass && matches!(name, "background" | "canvas") {
+    if settings::get().glass {
         return gpui::transparent_black();
     }
     c(name)
+}
+
+/// What a see-through quick terminal keeps behind the layout's `sidebar`
+/// and `tabs`: the color they show without it, at `sidebar_opacity` and
+/// `tabs_opacity` (solid by default). `None`: nothing, like the rest.
+fn glass_backdrop(root: &Node, id: &str, s: &settings::Settings) -> Option<Hsla> {
+    let q = s.quick_terminal.as_ref().filter(|_| s.glass)?;
+    let opacity = match id {
+        "sidebar" => q.sidebar_opacity,
+        "tabs" => q.tabs_opacity,
+        _ => return None,
+    };
+    let name = fill_behind(root, id, None)?;
+    (opacity > 0.).then(|| c(&name).opacity(opacity))
+}
+
+/// The color a node shows behind it: its own fill, else the nearest one
+/// around it (`around`, from the nodes above).
+fn fill_behind(n: &Node, id: &str, around: Option<&str>) -> Option<String> {
+    let own = match &n.background {
+        Some(Paint::Color(name)) => Some(name.as_str()),
+        _ => around,
+    };
+    if n.id == id {
+        return own.map(str::to_owned);
+    }
+    n.children().iter().find_map(|child| fill_behind(child, id, own))
 }
 
 fn file(name: &str) -> PathBuf {
@@ -5284,6 +5312,9 @@ impl AppWindow {
         let id = n.id.clone();
         el = el.child(canvas(move |b, _, _| { bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
         el = apply_look(el, n, focused.contains(&n.id));
+        if let Some(color) = glass_backdrop(self.shown_chrome(), &n.id, &settings::get()) {
+            el = el.bg(color);
+        }
         if let Some(cover) = scope.active()
             && corners::conflicting_look(n)
         {
@@ -6645,21 +6676,62 @@ mod tests {
         assert_eq!(window_background(true, &glass(0.0)), (Blurred, None), "the layout asks for blur");
     }
 
+    /// Every color a layout file fills its nodes with.
+    fn layout_fills(node: &serde_json::Value, out: &mut Vec<String>) {
+        match node {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    if key == "background" && let Some(name) = value.as_str() {
+                        out.push(name.into());
+                    }
+                    layout_fills(value, out);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| layout_fills(item, out)),
+            _ => {}
+        }
+    }
+
     #[test]
-    fn a_see_through_quick_terminal_clears_the_layouts_backdrop_only() {
+    fn a_see_through_quick_terminal_keeps_the_sidebar_and_tabs_at_their_own_opacity() {
+        use super::{c, glass_backdrop};
+        use crate::settings::{QuickTerminal, Settings};
+        let root: crate::layout::Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        let glass = |sidebar_opacity, tabs_opacity| Settings {
+            glass: true,
+            quick_terminal: Some(QuickTerminal { opacity: 0.5, sidebar_opacity, tabs_opacity, ..QuickTerminal::default() }),
+            ..Settings::default()
+        };
+        // Neither fills itself: both show the root's `chrome`.
+        let chrome = c("chrome");
+        assert_eq!(glass_backdrop(&root, "sidebar", &glass(1.0, 1.0)), Some(chrome), "solid by default");
+        assert_eq!(glass_backdrop(&root, "tabs", &glass(1.0, 1.0)), Some(chrome), "solid by default");
+        assert_eq!(glass_backdrop(&root, "sidebar", &glass(0.4, 1.0)), Some(chrome.opacity(0.4)));
+        assert_eq!(glass_backdrop(&root, "tabs", &glass(1.0, 0.7)), Some(chrome.opacity(0.7)));
+        assert_eq!(glass_backdrop(&root, "tabs", &glass(1.0, 0.0)), None, "0: clear like the rest");
+        assert_eq!(glass_backdrop(&root, "main", &glass(1.0, 1.0)), None, "the panes' backdrop stays clear");
+        let solid = Settings { glass: false, ..glass(1.0, 1.0) };
+        assert_eq!(glass_backdrop(&root, "sidebar", &solid), None, "without glass the layout paints as it is");
+    }
+
+    #[test]
+    fn a_see_through_quick_terminal_clears_every_layout_fill() {
         use super::{c, layout_color};
         use crate::settings::{self, Settings};
+        // Whatever a layout calls its backdrop: the shipped one fills its root
+        // with `chrome` and the panes' block with `border`.
+        let mut names = vec!["background".to_string(), "canvas".into(), "surface".into(), "#ff0000".into()];
+        layout_fills(&serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap(), &mut names);
+        assert!(names.iter().any(|n| n == "border") && names.iter().any(|n| n == "chrome"), "{names:?}");
         settings::set(Settings::default());
-        for name in ["background", "canvas", "chrome", "#ff0000"] {
-            assert_eq!(layout_color(name), c(name), "{name} solid without glass");
+        let solid: Vec<_> = names.iter().map(|name| c(name)).collect();
+        for (name, color) in names.iter().zip(&solid) {
+            assert_eq!(layout_color(name), *color, "{name} solid without glass");
         }
         settings::set(Settings { glass: true, ..Settings::default() });
-        for name in ["background", "canvas"] {
+        for (name, color) in names.iter().zip(&solid) {
             assert_eq!(layout_color(name).a, 0.0, "{name} clear with glass");
-            assert_eq!(c(name).a, 1.0, "{name} stays solid for mods and panels");
-        }
-        for name in ["chrome", "surface", "#ff0000"] {
-            assert_eq!(layout_color(name), c(name), "{name} untouched with glass");
+            assert_eq!(c(name), *color, "{name} unchanged for mods and panels");
         }
     }
 
