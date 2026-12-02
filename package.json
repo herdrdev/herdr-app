@@ -1,0 +1,7 @@
+{
+  "name": "herdr-app-scripts",
+  "private": true,
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
