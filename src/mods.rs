@@ -107,7 +107,21 @@ pub fn write_workspace() -> std::io::Result<()> {
         std::fs::create_dir_all(file.parent().unwrap())?;
         std::fs::write(&file, bytes)?;
     }
+    if let Err(error) = import_legacy_agents(&dir) {
+        tracing::warn!("cannot import the old agents store: {error}");
+    }
     sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS)
+}
+
+fn import_legacy_agents(home: &Path) -> std::io::Result<()> {
+    let destination = Instance { name: "sheet-side".into(), props: json!({"part": "agents"}) };
+    import_shipped_store(home, "agents", &destination, |mut old| {
+        let mut seed = serde_json::Map::new();
+        if let Some(pins) = old.remove("pins").filter(Value::is_string) {
+            seed.insert("agents.pendingPins".into(), pins);
+        }
+        seed
+    })
 }
 
 // Seed a shipped replacement before any view can open its store. A store the

@@ -9,6 +9,7 @@ assert(released && candidate, "Pass the 0.1.18 release binary and the candidate 
 assert(process.platform === "linux", "This test needs the Linux sandbox.");
 const name = "default-upgrade-" + process.pid;
 const home = "/var/tmp/herdr-app-" + name + "/home";
+const offlineSession = name + "-offline";
 const env = { ...process.env, HERDR_APP_SANDBOX: name, HERDR_APP_HOME: home };
 let binary = released;
 
@@ -20,6 +21,15 @@ function sandbox(...args: string[]) {
   const stdout = out.stdout?.toString() ?? "";
   assert.equal(out.exitCode, 0, args.join(" ") + (stdout ? "\n" + stdout : ""));
   return stdout;
+}
+function offlineHc(...args: string[]) {
+  const out = Bun.spawnSync(["hc", ...args], {
+    env: { ...env, HC_SESSION: offlineSession, XDG_STATE_HOME: resolve(home, "../state") },
+    stderr: "inherit",
+    stdout: "pipe",
+  });
+  assert.equal(out.exitCode, 0, args.join(" "));
+  return out.stdout.toString();
 }
 const run = (action: string, args = {}) => JSON.parse(sandbox("do", action, JSON.stringify(args)));
 const file = (path: string) => Bun.file(home + "/" + path);
@@ -98,7 +108,9 @@ try {
   await stop();
 
   const oldTabs = await store("tabs");
-  const oldAgents = { changed: JSON.stringify({ [first.terminal]: { s: "working", at: 123 } }), pins: '["offline/t999"]' };
+  const offline = JSON.parse(offlineHc("run", "--bg", "--no-parent", "--json", ...argv));
+  const pendingPin = "agent-offline/" + offline.address;
+  const oldAgents = { changed: JSON.stringify({ [first.terminal]: { s: "working", at: 123 } }), pins: JSON.stringify([pendingPin]) };
   const repair = {
     offline: {
       machine: { name: "offline", target: "ssh-wrapper", via: true, session: "dev", state: "unreachable" },
@@ -134,6 +146,25 @@ try {
   assert.equal((await read("shared.json"))["space.colors"][second.space], "#8b5cf6");
   assert.equal((await read("shared.json"))['["sidebar.width","main"]'], 390);
   assert.deepEqual(await store("agents"), oldAgents);
+  const pendingPins = async () => {
+    const store = (await sidebarStores()).find(value => "agents.pendingPins" in value);
+    return JSON.parse(store?.["agents.pendingPins"] ?? "null");
+  };
+  assert.deepEqual(await pendingPins(), [pendingPin]);
+  sandbox("hc", "machine", "add", "--name", "agent-offline", "--via", "sh -c", "--session", offlineSession);
+  await until(async () => {
+    assertPinned(pendingPin);
+    assert.deepEqual(await pendingPins(), []);
+  });
+  run("terminal.pin", { terminal: pendingPin, pinned: false });
+  const pinLabel = () => JSON.parse(sandbox("hc", "get", pendingPin, "--json")).labels?.["herdr.pinned"];
+  await until(async () => assert(!pinLabel()));
+  start(candidate);
+  await until(async () => assert.equal(shown().space, second.space));
+  assert.deepEqual(await pendingPins(), []);
+  assert(!pinLabel());
+  assert.deepEqual(await store("agents"), oldAgents);
+  console.log("The offline pin was restored on reconnect and stayed unpinned after removal and restart.");
   assert.deepEqual(await store("spaces"), oldSpaces);
   assert.deepEqual(await store("tabs"), oldTabs);
 
@@ -253,5 +284,6 @@ try {
   });
   console.log("The personal layout's mod saw the user's configuration and program table at init.");
 } finally {
-  sandbox("down");
+  try { sandbox("down"); }
+  finally { offlineHc("server", "stop"); }
 }
