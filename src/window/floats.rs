@@ -242,7 +242,7 @@ impl AppWindow {
         layer.child(outer).into_any_element()
     }
 
-    fn float_press(&mut self, id: &str, owner: &str, at: Point<Pixels>) {
+    pub(super) fn float_press(&mut self, id: &str, owner: &str, at: Point<Pixels>) {
         let b = self.bounds.borrow().get(&slot(id)).copied();
         let share = |v: Pixels, start: Pixels, len: Pixels| if len > px(0.0) { f32::from(v - start) / f32::from(len) } else { 0.5 };
         let grab = b.map_or((0.5, 0.5), |b| (share(at.x, b.origin.x, b.size.width), share(at.y, b.origin.y, b.size.height)));
@@ -250,7 +250,7 @@ impl AppWindow {
         self.float_drag = Some(FloatDrag { id: id.to_owned(), owner: owner.to_owned(), down: at, pointer: at, grab, moving: false, target });
     }
 
-    fn float_move(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
+    pub(super) fn float_move(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
         let Some(d) = &mut self.float_drag else { return };
         if !pressed {
             self.float_drag = None;
@@ -278,7 +278,7 @@ impl AppWindow {
 
     /// Ends a press. A drag drops and springs into place (returns true so the
     /// release doesn't also click what's under it); a plain press was a click.
-    fn float_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn float_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(d) = self.float_drag.take() else { return false };
         cx.defer_in(window, |this, window, cx| this.refocus(window, cx));
         if !d.moving {
@@ -294,14 +294,15 @@ impl AppWindow {
             _ => None,
         };
         drop(bounds);
-        if let Some(f) = self.chrome.find_float_mut(&d.id) {
+        if let Some(f) = self.chrome_mut().find_float_mut(&d.id) {
             (f.edge, f.align) = d.target;
         }
+        self.refresh_option_projection();
         if let Some(a) = anim {
             self.float_anims.insert(d.id, a);
         }
         self.save();
-        if mods::publish_floats(self.float_placements()) {
+        if mods::publish_layout(&self.chrome) | mods::publish_floats(self.float_placements()) {
             self.refresh_mods(cx);
         }
         cx.notify();

@@ -246,6 +246,9 @@ export interface PaneInfo {
   movable: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
+  /** Solid program background as #rrggbb under an opted-in header, including
+   *  the pane's veil. Null when the app draws the usual header. Live. */
+  program_background: string | null;
 }
 
 /** Every pane in every tab. A pane header mod finds its own with
@@ -299,12 +302,21 @@ export interface TerminalSelectionState {
  *  terminal commands (including a shown replacement or peek). Live. */
 export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null } & TerminalSelectionState) | null;
 
-/** The shown layout (layouts/<name>.json). Its name is shared("layout").
+/** The layout as written with saved clicks. Option sets affect the window, not this tree.
+ *  Its name is shared("layout").
  *  Root `terminal_menu?: string` chooses a terminal right-click menu mod (default: "menu").
  *  Unknown names warn and fall back to "menu". This replaces the menu, not its items.
  *  Opens a pointer popup with mod.json overlay width/height (default 220×260).
- *  Root `link_handlers?: string[]` selects terminal link mods in order. */
+ *  Root `link_handlers?: string[]` selects terminal link mods in order.
+ *  Root `options` declares options for Settings > Look in file order.
+ *  A tab block's `content.pane.corners` takes `{ radii: [number, number, number, number], outside: string }`.
+ *  The outside color must match the tab block's opaque solid background. */
 export function layout(): unknown;
+
+/** The active layout's declared defaults with valid choices from settings.json
+ *  applied. Only declared keys of supported kinds are returned.
+ *  Live, without reloading the mod. */
+export function layoutOptions(): Record<string, boolean | string>;
 
 /** The names of every layout in layouts/ (main first). */
 export function layouts(): string[];

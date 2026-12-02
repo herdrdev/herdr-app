@@ -101,6 +101,9 @@ jobs:
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --no-run
+          if [ "$RUNNER_OS" = Linux ]; then
+            bash scripts/test-base --no-opt --no-run
+          fi
       - name: Note the sources the cache was built from
         if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record
@@ -140,12 +143,20 @@ jobs:
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --test shot_pixels
+      - name: Test vendored gpui-base
+        if: matrix.platform == 'linux-x86_64'
+        run: bash scripts/test-base --no-opt -- --test-threads 4
       - name: Check release packaging
         if: matrix.platform == 'linux-x86_64'
         run: python3 -m unittest discover -s scripts -p test_distribution.py
       - name: Install Bun
         if: matrix.platform == 'linux-x86_64'
         run: curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.4"
+      - name: Check mod API lock
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          ~/.bun/bin/bun install --frozen-lockfile
+          ~/.bun/bin/bun test scripts/api-lock.test.ts
       - name: Check documentation
         if: matrix.platform == 'linux-x86_64'
         run: |
