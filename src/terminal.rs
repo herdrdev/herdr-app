@@ -67,6 +67,39 @@ enum LinkTarget {
     Terminal(String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct LinkQuery {
+    cwd: Option<PathBuf>,
+    paths: Vec<String>,
+}
+
+impl LinkQuery {
+    fn resolve(&self, current: impl Fn() -> bool) -> HashMap<String, links::Resolved> {
+        self.paths.iter().take_while(|_| current()).map(|path| (path.clone(), links::resolve(path, self.cwd.as_deref(), false))).collect()
+    }
+}
+
+#[derive(Default)]
+struct LinkCache {
+    query: Option<LinkQuery>,
+    resolved: Option<HashMap<String, links::Resolved>>,
+}
+
+impl LinkCache {
+    fn request(&mut self, query: Option<LinkQuery>) -> bool {
+        if self.query == query { return false; }
+        self.query = query;
+        self.resolved = None;
+        true
+    }
+
+    fn complete(&mut self, query: &LinkQuery, resolved: HashMap<String, links::Resolved>) -> bool {
+        if self.query.as_ref() != Some(query) { return false; }
+        self.resolved = Some(resolved);
+        true
+    }
+}
+
 pub enum TerminalEvent {
     Peek(String),
     Link(links::Click),
@@ -107,8 +140,16 @@ fn scroll_state_changed(previous: Option<u64>, current: Option<u64>) -> bool {
     previous.map(|n| n > 0) != current.map(|n| n > 0)
 }
 
+#[derive(Default)]
+struct ProgramPadding {
+    /// The chosen cell background, or no dominant color.
+    choice: Option<Option<Rgb>>,
+    background: Option<Rgb>,
+}
+
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
+    padding: Option<ProgramPadding>,
     vt: Vt,
     core: Arc<Core>,
     channel: Option<u32>,
@@ -167,6 +208,10 @@ pub struct TerminalView {
     pub link_handlers: Rc<RefCell<links::Handlers>>,
     /// The link under the pointer while the link modifier is held.
     link: Option<LinkTarget>,
+    link_cache: LinkCache,
+    link_generation: Arc<AtomicU64>,
+    link_resolver: Option<Task<()>>,
+    link_click_resolver: Option<Task<()>>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
     /// Files on their way to this terminal's machine for over a second: what
@@ -258,6 +303,22 @@ impl Grid {
         }
     }
 
+    /// Resolve the color from the resized frame that this canvas will paint.
+    fn frame_for_padding(&mut self) -> Option<vt::Frame> {
+        let padding = self.padding.as_mut()?;
+        if padding.background.is_none() && !self.vt.might_render_alt() {
+            return None;
+        }
+        let frame = self.vt.frame();
+        padding.choice = frame.alt_screen.then(|| padding_background(&frame, padding.choice)).flatten();
+        padding.background = match padding.choice {
+            Some(Some(color)) => Some(color),
+            Some(None) if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. => Some(frame.bg),
+            _ => None,
+        };
+        Some(frame)
+    }
+
     /// Sizes the screen to `cols` x `rows` of `cell` at `scale`; the program hears of a change.
     fn fit(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         self.cell = cell;
@@ -320,9 +381,14 @@ impl TerminalView {
             cwd: None,
             link_handlers: Rc::default(),
             link: None,
+            link_cache: LinkCache::default(),
+            link_generation: Arc::new(AtomicU64::new(0)),
+            link_resolver: None,
+            link_click_resolver: None,
             right_click_to_program: false,
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
+                padding: None,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
                 core: core.clone(),
                 channel: None,
@@ -622,7 +688,7 @@ impl TerminalView {
             self._render_hold = deadline.map(|deadline| (deadline, cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.shown_in.get() == FRAME.load(Ordering::Relaxed) {
+                    if this.on_screen_this_frame() {
                         cx.notify();
                     }
                 });
@@ -632,7 +698,7 @@ impl TerminalView {
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).
-        if self.shown_in.get() == FRAME.load(Ordering::Relaxed) && self.grid.borrow_mut().vt.shows_change() {
+        if self.on_screen_this_frame() && self.grid.borrow_mut().vt.shows_change() {
             self.redraw_soon(cx);
         }
         open
@@ -660,6 +726,27 @@ impl TerminalView {
             })
             .detach();
         }
+    }
+
+    pub(crate) fn set_padding_extension(view: &Entity<Self>, extend: bool, cx: &mut App) -> Option<Rgb> {
+        let (background, redraw) = {
+            let mut grid = view.read(cx).grid.borrow_mut();
+            let changed = grid.padding.is_some() != extend;
+            if changed {
+                grid.padding = extend.then(ProgramPadding::default);
+            }
+            let redraw = changed && grid.vt.rendered_alt_screen();
+            (grid.padding.as_ref().and_then(|padding| padding.background), redraw)
+        };
+        if redraw {
+            let id = view.entity_id();
+            cx.defer(move |cx| cx.notify(id));
+        }
+        background
+    }
+
+    pub(crate) fn program_background(&self) -> Option<Rgb> {
+        self.grid.borrow().padding.as_ref().and_then(|padding| padding.background)
     }
 
     /// The window puts this terminal on screen in the frame it's building.
@@ -699,7 +786,9 @@ impl TerminalView {
     }
 
     fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
-        match drag_paths::quote_paths(paths, &self.address, cfg!(windows)) {
+        // Inside WSL the shell is a Unix one, whatever the window runs on.
+        let local_windows = cfg!(windows) && crate::wsl::active().is_none();
+        match drag_paths::quote_paths(paths, &self.address, local_windows) {
             Ok(text) => {
                 let bytes = self.grid.borrow().vt.paste_bytes(&text);
                 self.send(&bytes);
@@ -728,7 +817,21 @@ impl TerminalView {
     fn dropped(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         if !self.address.contains('/') {
             let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
-            return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+            if crate::wsl::active().is_none() {
+                return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+            }
+            // Guest paths: the shell is inside the distribution, and wslpath
+            // spawns a process, so convert off the UI thread.
+            cx.spawn(async move |this, cx| {
+                let paths = cx.background_executor().spawn(async move {
+                    paths.iter().map(|p| crate::wsl::linux_path_if_active(p)).collect::<Result<Vec<_>, _>>()
+                }).await;
+                let _ = this.update(cx, |this, _| match paths {
+                    Ok(paths) => this.paste_paths(paths),
+                    Err(e) => tracing::warn!("cannot paste dropped paths: {e}"),
+                });
+            }).detach();
+            return;
         }
         self.put_there(paths, false, cx);
     }
@@ -770,7 +873,15 @@ impl TerminalView {
                             refused.push((name(), why.to_owned()));
                             continue;
                         }
-                        let out = crate::spawn::command(crate::core_bin::path()).args(["put", "--json", &addr]).arg(p).output();
+                        let path = match crate::wsl::linux_path_if_active(p) {
+                            Ok(path) => path,
+                            Err(e) => {
+                                tracing::warn!("cannot send dropped path: {e}");
+                                refused.push((name(), e));
+                                continue;
+                            }
+                        };
+                        let out = crate::core_bin::command().args(["put", "--json", &addr]).arg(path).output();
                         if copies {
                             let _ = std::fs::remove_file(p);
                         }
@@ -1064,7 +1175,7 @@ impl TerminalView {
         false
     }
 
-    fn scroll(&mut self, ev: &ScrollWheelEvent, _w: &mut Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let mut g = self.grid.borrow_mut();
         let steps = scroll_delta_steps(&mut self.scrolled, ev.delta, ev.touch_phase, g.cell, g.vt.cols, g.vt.rows, crate::settings::get().terminal_scroll_speed);
@@ -1172,22 +1283,127 @@ impl TerminalView {
         self.grid.borrow().hover.is_some()
     }
 
-    /// The link at a window position, and where it shows.
-    fn link_at(&self, pos: Point<Pixels>) -> Option<(LinkTarget, vt::Spans)> {
+    fn link_query(&self, pos: Point<Pixels>) -> (Option<(LinkTarget, vt::Spans)>, LinkQuery) {
+        let mut paths = Vec::new();
+        let terminal = self.link_at_with(pos, |path| {
+            if !paths.iter().any(|p| p == path) { paths.push(path.to_owned()); }
+            None
+        });
+        (terminal, LinkQuery { cwd: self.cwd.clone(), paths })
+    }
+
+    /// WSL filesystem checks spawn processes; render only collects candidates and
+    /// reads a view-local result. Clicks reuse it when the query matches.
+    fn link_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(LinkTarget, vt::Spans)> {
+        let remote = self.address.contains('/');
+        if remote || crate::wsl::active().is_none() {
+            return self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote)));
+        }
+        let (terminal, query) = self.link_query(pos);
+        if query.paths.is_empty() { self.clear_link_query(); return terminal; }
+        if self.link_cache.request(Some(query.clone())) {
+            self.link_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(resolved) = &self.link_cache.resolved {
+            return self.link_at_with(pos, |path| resolved.get(path).cloned());
+        }
+        if self.link_resolver.is_none() {
+            let generation = self.link_generation.clone();
+            let ticket = generation.load(Ordering::Relaxed);
+            let requested = query.clone();
+            self.link_resolver = Some(cx.spawn(async move |this, cx| {
+                let completed = requested.clone();
+                let resolved = cx.background_executor().spawn(async move {
+                    requested.resolve(|| generation.load(Ordering::Relaxed) == ticket)
+                }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.link_resolver = None;
+                    if this.link_generation.load(Ordering::Relaxed) == ticket && this.cwd == completed.cwd {
+                        this.link_cache.complete(&completed, resolved);
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        None
+    }
+
+    fn clear_link_query(&mut self) {
+        if self.link_cache.request(None) { self.link_generation.fetch_add(1, Ordering::Relaxed); }
+    }
+
+    fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let remote = self.address.contains('/');
+        if remote || crate::wsl::active().is_none() {
+            if let Some((target, _)) = self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote))) {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
+        let (terminal, query) = self.link_query(pos);
+        self.link_click_resolver = None;
+        if query.paths.is_empty() {
+            if let Some((target, _)) = terminal {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
+        if self.link_cache.query.as_ref() == Some(&query)
+            && let Some(resolved) = &self.link_cache.resolved
+        {
+            if let Some((target, _)) = self.link_at_with(pos, |path| resolved.get(path).cloned()) {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
+        self.link_click_resolver = Some(cx.spawn(async move |this, cx| {
+            let requested = query.clone();
+            let resolved = cx.background_executor().spawn(async move { requested.resolve(|| true) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let (current_terminal, current) = this.link_query(pos);
+                this.link_click_resolver = None;
+                if current == query && current_terminal == terminal
+                    && let Some((target, _)) = this.link_at_with(pos, |path| resolved.get(path).cloned())
+                {
+                    Self::open_link(target, cx);
+                }
+            });
+        }));
+        true
+    }
+
+    fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
+        match target {
+            LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
+            LinkTarget::External(click) => {
+                if let Some(target) = click.native {
+                    links::open(&target);
+                }
+            }
+            LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
+        }
+    }
+
+    /// The link at a window position, and where it shows. A `None` from
+    /// `resolve` means the candidate has not been checked yet; a resolved
+    /// candidate without a native opener may still have a mod handler.
+    fn link_at_with(&self, pos: Point<Pixels>, mut resolve: impl FnMut(&str) -> Option<links::Resolved>) -> Option<(LinkTarget, vt::Spans)> {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
         let (col, row) = (x / f32::from(g.cell.width), y / f32::from(g.cell.height));
         let active = self.link_handlers.borrow();
-        let cwd = self.cwd.as_deref();
-        let remote = self.address.contains('/');
         let mut target = None;
         use vt::LinkScan;
         let hit = g.vt.link_at(col as u16, row as u16, |text, at, scan| {
             if scan == LinkScan::Unresolved && active.is_empty() {
                 return None;
             }
-            if let Some(range) = links::find(text, at) {
-                let link = links::resolve(&text[range.clone()], cwd, remote);
+            if let Some(range) = links::find(text, at)
+                && let Some(link) = resolve(&text[range.clone()])
+            {
                 let eligible = match scan {
                     LinkScan::Plain => link.native.is_some(),
                     LinkScan::Joined => matches!(link.native, Some(links::Target::File(_))),
@@ -1207,7 +1423,7 @@ impl TerminalView {
             Some(range)
         })?;
         // OSC 8 bypasses text detection. The URI is already the full destination.
-        let target = target.or_else(|| links::resolve(&hit.target, cwd, remote).click(&active).map(LinkTarget::External))?;
+        let target = target.or_else(|| resolve(&hit.target)?.click(&active).map(LinkTarget::External))?;
         Some((target, hit.spans))
     }
 
@@ -1407,6 +1623,7 @@ pub(crate) fn shown_title(title: &str) -> std::borrow::Cow<'_, str> {
         _ => Cow::Borrowed(title),
     }
 }
+
 
 /// A live macOS screenshot thumbnail, dropped before it saved.
 ///
@@ -1673,7 +1890,14 @@ fn paste_image_fallback(vt: &mut vt::Vt, text: Option<&str>) -> Option<Vec<u8>> 
 
 fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
     let invalid = || format!("unknown terminal key {keys:?}; use one key in keys.json syntax");
-    let mut keystroke = Keystroke::parse(keys).map_err(|_| invalid())?;
+    let os = if cfg!(target_os = "macos") {
+        gpui::OperatingSystem::Mac
+    } else if cfg!(target_os = "windows") {
+        gpui::OperatingSystem::Windows
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    let mut keystroke = Keystroke::parse_with_os(keys, os).map_err(|_| invalid())?;
     let (key, shifted, base) = map_key(&keystroke.key).ok_or_else(invalid)?;
     if key == GHOSTTY_KEY_UNIDENTIFIED || keystroke.key_char.is_some() {
         return Err(invalid());
@@ -2048,13 +2272,13 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
     let mut ops = Vec::new();
     let mut x = 0;
     while x < row.len() {
-        let Some(bg) = row[x].bg else {
+        let Some(bg) = row[x].painted_bg() else {
             x += 1;
             continue;
         };
         let start = x;
-        let selected = row[x].selected;
-        while x < row.len() && row[x].bg == Some(bg) && row[x].selected == selected {
+        let selected = row[x].selection_bg.is_some();
+        while x < row.len() && row[x].painted_bg() == Some(bg) && row[x].selection_bg.is_some() == selected {
             x += 1;
         }
         ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg), selected });
@@ -2102,7 +2326,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             while x < row.len() {
                 let d = &row[x];
                 let same = !d.wide
-                    && (!ligatures || d.bg == c.bg)
+                    && (!ligatures || d.painted_bg() == c.painted_bg())
                     && d.fg == c.fg
                     && d.bold == c.bold
                     && d.italic == c.italic
@@ -2180,7 +2404,130 @@ fn find_input_style() -> InputEditorStyle {
     }
 }
 
-fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, window: &mut Window, cx: &mut App) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GridEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+const BAND_CELLS: usize = 4;
+
+#[cfg(test)]
+mod padding_tests;
+
+fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
+    let (top, rest) = frame.rows.split_first()?;
+    if let Some(previous) = previous {
+        let (bottom, middle) = rest.split_last().map_or((&[][..], rest), |(row, rest)| (row.as_slice(), rest));
+        let perimeter = top.iter().chain(bottom).chain(middle.iter().flat_map(|row| {
+            row.first().into_iter().chain(row.last().filter(|_| row.len() > 1))
+        }));
+        let (matches, total) = perimeter.fold((0, 0), |(matches, total), cell| {
+            (matches + usize::from(cell.bg == previous), total + 1)
+        });
+        // A popup can cover the interior without changing the surrounding surface.
+        if matches >= BAND_CELLS && matches * 5 >= total * 4 {
+            return Some(previous);
+        }
+    }
+
+    let cells = || frame.rows.iter().flat_map(|row| row.iter());
+    let (mut candidate, mut votes, mut retained, mut total) = (None, 0, 0, 0);
+    for cell in cells() {
+        total += 1;
+        retained += usize::from(Some(cell.bg) == previous);
+        if votes == 0 {
+            (candidate, votes) = (cell.bg, 1);
+        } else if cell.bg == candidate {
+            votes += 1;
+        } else {
+            votes -= 1;
+        }
+    }
+    if retained >= BAND_CELLS && retained * 10 >= total * 7 {
+        return previous;
+    }
+    let matches = cells().filter(|cell| cell.bg == candidate).count();
+    (matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
+}
+
+fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla)) {
+    use GridEdge::*;
+    let Some(first) = frame.rows.first().filter(|row| !row.is_empty()) else { return };
+    let rows = frame.rows.len();
+    let cols = first.len();
+    let mut corners = [None; 4];
+    for (edge, len, depth, first_corner, last_corner) in [
+        (Top, cols, rows, 0, 1), (Bottom, cols, rows, 2, 3),
+        (Left, rows, cols, 0, 2), (Right, rows, cols, 1, 3),
+    ] {
+        let cell = |i: usize, inward: usize| {
+            let (x, y) = match edge {
+                Top => (i, inward),
+                Bottom => (i, rows - 1 - inward),
+                Left => (inward, i),
+                Right => (cols - 1 - inward, i),
+            };
+            frame.rows[y].get(x)
+        };
+        let background = |i| cell(i, 0).and_then(|cell| cell.bg);
+        let mut pending: Option<(usize, Option<Rgb>)> = None;
+        let mut fill_cell = |i, color| {
+            if let Some((start, previous)) = pending {
+                if previous == color {
+                    return;
+                }
+                if let Some(previous) = previous {
+                    paint(edge, start..i, hsla(previous));
+                }
+            }
+            pending = Some((i, color));
+        };
+        let mut from = 0;
+        let mut previous_band = None;
+        while from < len {
+            let color = background(from);
+            let mut end = from + 1;
+            while end < len && background(end) == color {
+                end += 1;
+            }
+            let along = end - from >= BAND_CELLS;
+            // Leave default gaps between adjacent controls. A short colored accent
+            // can interrupt a continuous band, including at the end of a bar.
+            let continuation = if !along && color.is_some() {
+                let next_band = (end + BAND_CELLS <= len
+                    && (end + 1..end + BAND_CELLS).all(|i| background(i) == background(end)))
+                    .then(|| background(end));
+                if from == 0 { next_band }
+                else if end == len || previous_band == next_band { previous_band }
+                else { None }
+            } else { None };
+            for i in from..end {
+                let band = color != base && (along || (depth >= BAND_CELLS
+                    && (1..BAND_CELLS).all(|n| cell(i, n).is_some_and(|c| c.bg == color))));
+                let corner = if i == 0 { Some(first_corner) }
+                    else if i + 1 == len { Some(last_corner) }
+                    else { None };
+                let mut fill = if band { color } else { continuation.unwrap_or(base) };
+                if let Some(corner) = corner {
+                    if matches!(edge, Top | Bottom) && !band {
+                        corners[corner] = continuation;
+                    } else if matches!(edge, Left | Right) && let Some(color) = corners[corner] {
+                        fill = color;
+                    }
+                }
+                fill_cell(i, fill);
+            }
+            previous_band = along.then_some(color);
+            from = end;
+        }
+        fill_cell(len, None);
+    }
+}
+
+fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) {
     #[derive(PartialEq)]
     enum ImageLayer {
         BelowBackground,
@@ -2196,11 +2543,12 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     // Rows rarely fill the height exactly: split what's left above and below.
     let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
+    let frame = frame.unwrap_or_else(|| g.vt.frame());
+    let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
-    let frame = g.vt.frame();
     let placements = g.vt.placements();
     let mut images = Vec::new();
     let mut keep = std::collections::HashSet::new();
@@ -2248,6 +2596,37 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         }
     };
     paint_images(ImageLayer::BelowBackground, window);
+    if let Some(padding_base) = padding {
+        // Match the base quad at the pane edges and the cell quads at the grid edges.
+        let snap_outer = |v: Pixels| {
+            let device = f32::from(v) * scale;
+            px((device.abs() - 0.5).ceil().copysign(device) / scale)
+        };
+        let pane = Bounds::from_corners(
+            point(snap_outer(bounds.left()), snap_outer(bounds.top())),
+            point(snap_outer(bounds.right()), snap_outer(bounds.bottom())),
+        );
+        let cols = frame.rows.first().map_or(0, |row| row.len());
+        let grid_end = at(cols, frame.rows.len());
+        let (left, right, top, bottom) = (pane.left(), pane.right(), pane.top(), pane.bottom());
+        padding_runs(&frame, padding_base, |edge, run, color| {
+            let (start, end) = (run.start, run.end);
+            let (a, b) = match edge {
+                GridEdge::Top | GridEdge::Bottom => {
+                    let x0 = if start == 0 { left } else { at(start, 0).x };
+                    let x1 = if end == cols { right } else { at(end, 0).x };
+                    let (y0, y1) = if edge == GridEdge::Top { (top, origin.y) } else { (grid_end.y, bottom) };
+                    (point(x0, y0), point(x1, y1))
+                }
+                GridEdge::Left => (point(left, at(0, start).y), point(origin.x, at(0, end).y)),
+                GridEdge::Right => (point(grid_end.x, at(0, start).y), point(right, at(0, end).y)),
+            };
+            if a.x < b.x && a.y < b.y {
+                let b = snap_box(Bounds::from_corners(a, b)).intersect(&pane);
+                window.paint_quad(fill(b, color));
+            }
+        });
+    }
 
     // Each row's drawing is built once and painted again while the row is the
     // same (`Vt::frame` keeps a row libghostty didn't change): an agent's spinner
@@ -2550,7 +2929,10 @@ impl Render for TerminalView {
         }
         let cell = cell_size(window);
         let hover = self.grid.borrow().hover;
-        let found = hover.filter(|_| link_mods(&window.modifiers())).and_then(|pos| self.link_at(pos));
+        let found = match hover.filter(|_| link_mods(&window.modifiers())) {
+            Some(pos) => self.link_at(pos, cx),
+            None => { self.clear_link_query(); None }
+        };
         let (link, spans) = found.unzip();
         self.link = link;
         self.grid.borrow_mut().link_spans = spans.unwrap_or_default();
@@ -2605,11 +2987,12 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths.paths().to_vec(), cx)))
             .on_drop(cx.listener(Self::dropped_from_mod))
-            .on_scroll_wheel(cx.listener(Self::scroll))
+            .on_scroll(cx.listener(Self::scroll))
             .when(self.link.is_some(), |d| d.cursor_pointer())
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
                     this.grid.borrow_mut().hover = None;
+                    this.clear_link_query();
                     if this.link.is_some() {
                         cx.notify();
                     }
@@ -2622,20 +3005,7 @@ impl Render for TerminalView {
                     g.core.resize(ch, g.vt.cols, g.vt.rows);
                 }
                 drop(g);
-                if link_mods(&ev.modifiers)
-                    && let Some((target, _)) = this.link_at(ev.position)
-                {
-                    match target {
-                        LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
-                        LinkTarget::External(click) => {
-                            if let Some(target) = click.native {
-                                links::open(&target);
-                            }
-                        }
-                        LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
-                    }
-                    return;
-                }
+                if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
                 let mut g = this.grid.borrow_mut();
                 if let (Some(track), Some(thumb)) = (g.track, g.thumb)
                     && track.contains(&ev.position)
@@ -2698,10 +3068,12 @@ impl Render for TerminalView {
                 canvas(
                     move |bounds, window, _cx| {
                         let (cols, rows) = grid_size(bounds.size, cell);
-                        grid.borrow_mut().fit(cols, rows, cell, window.scale_factor());
+                        let mut grid = grid.borrow_mut();
+                        grid.fit(cols, rows, cell, window.scale_factor());
+                        grid.frame_for_padding()
                     },
-                    move |bounds, _, window, cx| {
-                        paint_grid(bounds, &grid_paint, focused, window, cx);
+                    move |bounds, frame, window, cx| {
+                        paint_grid(bounds, &grid_paint, focused, frame, window, cx);
                         let view = selection_view.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
@@ -2986,13 +3358,20 @@ mod tests {
             view.cwd = Some(cwd.clone());
             view.grid.borrow_mut().vt.write(b"./gone.png\r\npeer.test/t7\r\n  see ./abc/de\r\n  fg/x.png ok");
             let hit = |view: &TerminalView, col: f32, row: f32| {
-                view.link_at(point(px(9.0 * col + 1.0), px(18.0 * row + 1.0))).map(|(target, _)| target)
+                view.link_at_with(point(px(9.0 * col + 1.0), px(18.0 * row + 1.0)), |path| Some(links::resolve(path, view.cwd.as_deref(), view.address.contains('/'))))
+                    .map(|(target, _)| target)
             };
             assert!(hit(view, 6.0, 0.0).is_none());
 
             let rules: Vec<links::Rule> = serde_json::from_value(json!([{"kind":"file","pattern":"."}])).unwrap();
             view.link_handlers.borrow_mut().push(("viewer".into(), rules.into()));
-            let Some(LinkTarget::External(missing)) = hit(view, 6.0, 0.0) else { panic!("missing link handler") };
+            let pos = point(px(9.0 * 6.0 + 1.0), px(1.0));
+            let (pending, query) = view.link_query(pos);
+            assert!(pending.is_none(), "unverified candidates are not yet actionable");
+            let resolved = query.resolve(|| true);
+            let Some((LinkTarget::External(missing), _)) = view.link_at_with(pos, |path| resolved.get(path).cloned()) else {
+                panic!("missing link handler after resolution");
+            };
             assert_eq!(missing.handlers[0].1, json!({"kind":"file", "raw":"./gone.png", "path":null}));
             assert!(missing.native.is_none());
 
@@ -3558,7 +3937,7 @@ mod tests {
         }
 
         cx.update(gpui_base::init);
-        let bindings = crate::keys::parse(crate::keys::DEFAULTS).expect("shipped keys parse");
+        let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
             Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)))
@@ -3828,7 +4207,7 @@ mod tests {
         }
 
         cx.update(gpui_base::init);
-        let bindings = crate::keys::parse(crate::keys::DEFAULTS).expect("shipped keys parse");
+        let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
             Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)))
@@ -3851,6 +4230,24 @@ mod tests {
         cx.run_until_parked();
         root.read_with(cx, |root, cx| assert!(root.0.read(cx).search_open));
         assert!(cx.debug_bounds("find-bar").is_some());
+    }
+
+    #[test]
+    fn link_cache_never_applies_another_hover_or_folder_result() {
+        use super::*;
+        let first = LinkQuery { cwd: Some("/first".into()), paths: vec!["src/main.rs".into()] };
+        let second = LinkQuery { cwd: Some("/second".into()), paths: first.paths.clone() };
+        let mut cache = LinkCache::default();
+        assert!(first.resolve(|| false).is_empty(), "a stale hover must not start filesystem checks");
+        assert!(cache.request(Some(first.clone())));
+        assert!(cache.resolved.is_none());
+        assert!(cache.request(Some(second.clone())));
+        assert!(!cache.complete(&first, HashMap::new()));
+        assert!(cache.resolved.is_none());
+        assert!(cache.complete(&second, HashMap::new()));
+        assert!(!cache.request(Some(second)));
+        assert!(cache.request(None));
+        assert!(cache.resolved.is_none());
     }
 
     #[test]
@@ -4062,7 +4459,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let grid = self.0.clone();
                 canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-                    paint_grid(bounds, &grid, false, window, cx);
+                    paint_grid(bounds, &grid, false, None, window, cx);
                 }).size_full()
             }
         }
@@ -4760,6 +5157,159 @@ mod tests {
     }
 
     #[test]
+    fn alternate_screen_padding_ignores_short_highlights_and_preserves_bands() {
+        use super::*;
+        use GridEdge::*;
+        let mut vt = Vt::new(12, 10);
+        let base = Rgb(24, 87, 149);
+        let band = Rgb(65, 43, 21);
+        let full = [(Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(base)), (Left, 0..10, hsla(base)), (Right, 0..10, hsla(base))];
+        let runs = |vt: &mut Vt| {
+            let frame = vt.frame();
+            let mut runs = Vec::new();
+            if frame.alt_screen {
+                padding_runs(&frame, padding_background(&frame, None).flatten(), |edge, cells, color| runs.push((edge, cells, color)));
+            }
+            runs
+        };
+        assert!(runs(&mut vt).is_empty());
+
+        vt.write(b"\x1b[?1049h");
+        let fill = |vt: &mut Vt| {
+            for row in 1..=10 {
+                vt.write(format!("\x1b[{row};1H\x1b[48;2;24;87;149m\x1b[2K").as_bytes());
+            }
+            vt.write(b"\x1b[0m");
+        };
+        for (row, col) in [(1, 1), (4, 1), (7, 1), (5, 12), (1, 8), (10, 8)] {
+            fill(&mut vt);
+            vt.write(format!("\x1b[{row};{col}H\x1b[38;2;65;43;21;7m \x1b[0m").as_bytes());
+            assert_eq!(runs(&mut vt), full);
+        }
+        vt.write(b"\x1b[1;5H\x1b[48;2;65;43;21m   \x1b[0m");
+        assert_eq!(runs(&mut vt), full);
+        vt.select_at(Some(vt::CellPosition { row: 0, col: 0 }), None, "cell").unwrap();
+        assert!(vt.frame().rows[0][0].selection_bg.is_some());
+        assert_eq!(runs(&mut vt), full);
+
+        fill(&mut vt);
+        vt.write(b"\x1b[10;1H\x1b[48;2;65;43;21m\x1b[2K\x1b[0m");
+        assert_eq!(runs(&mut vt), [
+            (Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(band)),
+            (Left, 0..9, hsla(base)), (Left, 9..10, hsla(band)),
+            (Right, 0..9, hsla(base)), (Right, 9..10, hsla(band)),
+        ]);
+        vt.write(b"\x1b[?1049l");
+        assert!(runs(&mut vt).is_empty());
+    }
+
+    #[test]
+    fn the_base_color_stays_through_small_changes_in_coverage() {
+        use super::*;
+        let mut vt = Vt::new(10, 10);
+        let blue = Some(Rgb(24, 87, 149));
+        vt.write(b"\x1b[?1049h");
+        for row in 1..=7 {
+            vt.write(format!("\x1b[{row};1H\x1b[48;2;24;87;149m\x1b[2K").as_bytes());
+        }
+        let mut base = padding_background(&vt.frame(), None);
+        assert_eq!(base, None);
+        vt.write(b"\x1b[8;1H\x1b[48;2;24;87;149m\x1b[2K");
+        base = padding_background(&vt.frame(), base);
+        assert_eq!(base, Some(blue));
+        for _ in 0..3 {
+            vt.write(b"\x1b[8;1H\x1b[49m\x1b[2K");
+            base = padding_background(&vt.frame(), base);
+            assert_eq!(base, Some(blue));
+            vt.write(b"\x1b[8;1H\x1b[48;2;24;87;149m\x1b[2K");
+            base = padding_background(&vt.frame(), base);
+            assert_eq!(base, Some(blue));
+        }
+        vt.write(b"\x1b[7;1H\x1b[49m\x1b[2K\x1b[8;1H\x1b[2K");
+        base = padding_background(&vt.frame(), base);
+        assert_eq!(base, None);
+        vt.write(b"\x1b[7;1H\x1b[48;2;24;87;149m\x1b[2K");
+        assert_eq!(padding_background(&vt.frame(), base), None);
+    }
+
+    #[test]
+    fn periodic_scrolling_rows_keep_the_majority_background() {
+        use super::*;
+        let mut vt = Vt::new(100, 80);
+        vt.write(b"\x1b[?1049h");
+        let draw_row = |vt: &mut Vt, row, logical_row| {
+            let sgr = if logical_row % 5 == 3 { "173;55;79" } else { "24;87;149" };
+            vt.write(format!("\x1b[{row};1H\x1b[48;2;{sgr}m\x1b[2K").as_bytes());
+        };
+        for row in 1..=80 {
+            draw_row(&mut vt, row, row);
+        }
+        let blue = Some(Some(Rgb(24, 87, 149)));
+        assert_eq!(padding_background(&vt.frame(), None), blue);
+        for offset in 1..=5 {
+            vt.write(b"\x1b[1S");
+            draw_row(&mut vt, 80, 80 + offset);
+            assert_eq!(padding_background(&vt.frame(), blue), blue);
+            assert_eq!(padding_background(&vt.frame(), None), blue);
+        }
+    }
+
+    #[test]
+    fn a_centered_popup_keeps_the_color_around_it() {
+        use super::*;
+        let mut vt = Vt::new(100, 40);
+        vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J");
+        let blue = Some(Some(Rgb(24, 87, 149)));
+        let base = padding_background(&vt.frame(), None);
+        assert_eq!(base, blue);
+        let popup = " ".repeat(90);
+        for row in 4..=37 {
+            vt.write(format!("\x1b[{row};6H\x1b[48;2;173;55;79m{popup}").as_bytes());
+        }
+        let frame = vt.frame();
+        assert_eq!(padding_background(&frame, None), None);
+        assert_eq!(padding_background(&frame, base), blue);
+    }
+
+    #[test]
+    fn a_tab_line_continues_around_short_accents_and_into_the_corner() {
+        use super::*;
+        use GridEdge::*;
+        let mut vt = Vt::new(14, 8);
+        vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J\x1b[1;1H\x1b[48;2;173;55;79m\x1b[2K");
+        vt.write(b"\x1b[1;7H\x1b[48;2;232;174;59m \x1b[1;14H\x1b[48;2;232;174;59mX");
+        let frame = vt.frame();
+        let blue = Rgb(24, 87, 149);
+        let pink = hsla(Rgb(173, 55, 79));
+        let mut runs = Vec::new();
+        padding_runs(&frame, Some(blue), |edge, cells, color| runs.push((edge, cells, color)));
+        assert_eq!(runs, [
+            (Top, 0..14, pink), (Bottom, 0..14, hsla(blue)),
+            (Left, 0..1, pink), (Left, 1..8, hsla(blue)),
+            (Right, 0..1, pink), (Right, 1..8, hsla(blue)),
+        ]);
+    }
+
+    #[test]
+    fn a_mixed_screen_keeps_the_default_background() {
+        use super::*;
+        let mut vt = Vt::new(8, 6);
+        vt.write(b"\x1b[?1049h\x1b[1;1H\x1b[42m\x1b[2K\x1b[6;1H\x1b[41m\x1b[2K\x1b[0m");
+        let frame = vt.frame();
+        assert_eq!(padding_background(&frame, None), None);
+        let mut runs = Vec::new();
+        padding_runs(&frame, None, |edge, cells, color| runs.push((edge, cells, color)));
+        assert_eq!(runs, [
+            (GridEdge::Top, 0..8, hsla(vt::theme().palette16[2])),
+            (GridEdge::Bottom, 0..8, hsla(vt::theme().palette16[1])),
+            (GridEdge::Left, 0..1, hsla(vt::theme().palette16[2])),
+            (GridEdge::Left, 5..6, hsla(vt::theme().palette16[1])),
+            (GridEdge::Right, 0..1, hsla(vt::theme().palette16[2])),
+            (GridEdge::Right, 5..6, hsla(vt::theme().palette16[1])),
+        ]);
+    }
+
+    #[test]
     fn the_scroll_thumb_maps_the_viewport_into_its_track() {
         use super::scrollbar_thumb as thumb;
         // No scrollback: no thumb.
@@ -5374,7 +5924,7 @@ mod tests {
         use gpui::{Font, FontStyle, PlatformTextSystem, font, px};
         use std::borrow::Cow;
 
-        let system = gpui_macos::MacTextSystem::new();
+        let system = gpui_macos::AppleTextSystem::new();
         system.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/Geist.ttf"))]).unwrap();
         let normal = font("Geist");
         let italic = Font { style: FontStyle::Italic, ..normal.clone() };

@@ -186,6 +186,11 @@ impl Storage {
         self.persisted && self.revision > self.written
     }
 
+    /// Whether every write so far has already reached the disk.
+    pub fn is_settled(&self) -> bool {
+        !self.is_dirty() && self.in_flight.is_none()
+    }
+
     /// Reads the file. A missing one is an empty store — a first run is not an
     /// error. A malformed one is an error, because silently discarding a user's
     /// settings is worse than refusing to start.
