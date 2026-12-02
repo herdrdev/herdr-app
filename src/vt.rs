@@ -1292,10 +1292,13 @@ impl Vt {
                 ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &mut wide as *mut _ as *mut c_void);
                 cell.wide = wide == GHOSTTY_CELL_WIDE_WIDE;
                 if wide != GHOSTTY_CELL_WIDE_SPACER_TAIL && wide != GHOSTTY_CELL_WIDE_SPACER_HEAD {
-                    let mut cps = [0u32; 16];
-                    let mut len = 0usize;
-                    ghostty_grid_ref_graphemes(&r, cps.as_mut_ptr(), cps.len(), &mut len);
-                    cell.text.extend(cps[..len.min(cps.len())].iter().filter_map(|c| char::from_u32(*c)));
+                    let text = cell_grapheme(&r);
+                    if !text.is_empty() && !text.starts_with('\u{10eeee}') {
+                        let mut style = GhosttyStyle { size: std::mem::size_of::<GhosttyStyle>(), ..Default::default() };
+                        if ghostty_grid_ref_style(&r, &mut style) == GHOSTTY_SUCCESS && !style.invisible {
+                            cell.text = text;
+                        }
+                    }
                 }
             }
             cells.push(cell);
@@ -2165,6 +2168,19 @@ fn cell_grapheme(reference: &GhosttyGridRef) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_row_matches_rendered_graphemes() {
+        let mut vt = Vt::new(12, 2);
+        let long = format!("ב{}", "\u{301}".repeat(18));
+        vt.write(format!("A\x1b[8mא\x1b[0m{long}界").as_bytes());
+        let frame = vt.frame();
+        let viewport = vt.viewport_row(0).unwrap();
+
+        assert_eq!(frame.rows[0][2].text, long);
+        let columns = |row: &[Cell]| row.iter().map(|c| (c.text.clone(), c.wide)).collect::<Vec<_>>();
+        assert_eq!(columns(&frame.rows[0]), columns(&viewport));
+    }
 
     #[test]
     fn terminal_rows_read_history_graphemes_and_wrap_without_spacer_cells() {
