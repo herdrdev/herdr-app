@@ -93,7 +93,7 @@ fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
 
 fn prepare_wsl_check() -> Result<(), String> {
     if !cfg!(windows) || !settings::path().try_exists().map_err(|e| e.to_string())? { return Ok(()); }
-    let person = settings::load_person()?;
+    let Ok(person) = settings::load_person() else { return Ok(()) };
     wsl::init(person.wsl);
     if let Some(distro) = wsl::active() {
         // A check runs real mod operations. Never fall back to an unvalidated `hc`.

@@ -4861,16 +4861,55 @@ impl AppWindow {
         if let Some(l) = line {
             el = el.border(settings::z(l.width)).border_color(c(&l.color));
         }
+        // A resting border in the frame's own opaque color is spacing, not a line. While a
+        // program colors the header, that strip takes the program's color too, so nothing
+        // shows between the tab, the header and the terminal. Drawn over the border only,
+        // and only then: otherwise the frame draws exactly as before.
+        let rim = match (&f.background, &f.border, &f.header, line) {
+            (Some(Paint::Color(bg)), Some(border), Some(h), Some(l)) if *bg == border.color && l == border && border.width > 0.
+                && h.program_background && c(bg).a >= 1. && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0. =>
+                self.pane_term(&n.id).map(|term| (term.view.clone(), border.width)),
+            _ => None,
+        };
         if let Some(cover) = cover {
-            el = cover.with_frame(el, f, line);
+            // The rim's corners are cut with the rest; a line in the frame color has no arc to draw.
+            el = cover.with_frame(el, f, if rim.is_some() { None } else { line });
         }
-        let finish = |el: Div| match own_cover {
-            Some(cover) => cover.wrap(el),
-            None => el.into_any_element(),
+        let veil = self.veil(f.veil, &n.id);
+        let finish = |el: Div| {
+            let el = match rim {
+                // After the frame, so the terminal has fitted this frame's grid when its color is read.
+                Some((terminal, width)) => div().size_full().relative().child(el).child(canvas(
+                    move |_, _, cx| terminal.read(cx).program_background(),
+                    move |b, color, window, _| {
+                        use crate::terminal::hsla;
+                        let Some(color) = color else { return };
+                        let scale = window.scale_factor();
+                        // GPUI's own border rounding, so the strip is exactly the border.
+                        let w = gpui::px((corners::stroke_pixels(settings::z(width), scale) / scale).min(f32::from(b.size.width) / 2.));
+                        let edges = [
+                            gpui::Bounds::new(b.origin, gpui::size(b.size.width, w)),
+                            gpui::Bounds::new(gpui::point(b.origin.x, b.origin.y + b.size.height - w), gpui::size(b.size.width, w)),
+                            gpui::Bounds::new(gpui::point(b.origin.x, b.origin.y + w), gpui::size(w, b.size.height - w - w)),
+                            gpui::Bounds::new(gpui::point(b.origin.x + b.size.width - w, b.origin.y + w), gpui::size(w, b.size.height - w - w)),
+                        ];
+                        for edge in edges {
+                            window.paint_quad(gpui::fill(edge, hsla(color)));
+                            if let Some(v) = veil {
+                                window.paint_quad(gpui::fill(edge, hsla(crate::vt::theme().bg).opacity(v)));
+                            }
+                        }
+                    },
+                ).absolute().inset_0()),
+                None => el,
+            };
+            match own_cover {
+                Some(cover) => cover.wrap(el),
+                None => el.into_any_element(),
+            }
         };
         el = shadow(el, f.shadow.as_deref());
         let mut body = div().flex_1().min_h_0().flex().relative().child(inner);
-        let veil = self.veil(f.veil, &n.id);
         // No listeners, so no hitbox: clicks still reach the terminal below.
         // Use the terminal's opaque theme color even for transparent layouts.
         let veil_layer = |v| div().absolute().inset_0().bg(crate::terminal::hsla(crate::vt::theme().bg).opacity(v));
