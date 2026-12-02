@@ -78,19 +78,26 @@ const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
 /// mods. Shipped mods are replaced whole; edits are first moved to a clone.
 pub fn write_workspace() -> std::io::Result<()> {
     let dir = app_dir();
-    let spaces = Instance { name: "sheet-side".into(), props: json!({"part": "spaces"}) };
-    if let Err(error) = import_shipped_store(&dir, "spaces", &spaces, |mut legacy| {
-        legacy.retain(|key, _| matches!(key.as_str(), "machines.reconnecting" | "machines.folded"));
-        legacy
-    }) {
-        tracing::warn!("cannot import the old spaces store: {error}");
-    }
-    let tabs = Instance { name: "sheet-tabs".into(), props: Value::Null };
-    if let Err(error) = import_shipped_store(&dir, "tabs", &tabs, |mut legacy| {
-        legacy.retain(|key, _| key == "panels");
-        legacy
-    }) {
-        tracing::warn!("cannot import the old tabs store: {error}");
+    for (legacy, destination, keys) in [
+        (
+            "spaces",
+            Instance { name: "sheet-side".into(), props: json!({"part": "spaces"}) },
+            &[("machines.reconnecting", "machines.reconnecting"), ("machines.folded", "machines.folded")][..],
+        ),
+        (
+            "tabs",
+            Instance { name: "sheet-tabs".into(), props: Value::Null },
+            &[("panels", "panels")][..],
+        ),
+        (
+            "agents",
+            Instance { name: "sheet-side".into(), props: json!({"part": "agents"}) },
+            &[("pins", "agents.pendingPins"), ("changed", "agents.changed")][..],
+        ),
+    ] {
+        if let Err(error) = import_shipped_store(&dir, legacy, &destination, keys) {
+            tracing::warn!("cannot import the old {legacy} store: {error}");
+        }
     }
     std::fs::create_dir_all(mods_dir())?;
     write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;
@@ -107,22 +114,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         std::fs::create_dir_all(file.parent().unwrap())?;
         std::fs::write(&file, bytes)?;
     }
-    if let Err(error) = import_legacy_agents(&dir) {
-        tracing::warn!("cannot import the old agents store: {error}");
-    }
     sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS)
-}
-
-fn import_legacy_agents(home: &Path) -> std::io::Result<()> {
-    let destination = Instance { name: "sheet-side".into(), props: json!({"part": "agents"}) };
-    import_shipped_store(home, "agents", &destination, |mut old| {
-        [("pins", "agents.pendingPins"), ("changed", "agents.changed")]
-            .into_iter()
-            .filter_map(|(from, to)| {
-                old.remove(from).filter(Value::is_string).map(|value| (to.into(), value))
-            })
-            .collect()
-    })
 }
 
 // Seed a shipped replacement before any view can open its store. A store the
@@ -131,7 +123,7 @@ fn import_shipped_store(
     home: &Path,
     legacy: &str,
     destination: &Instance,
-    seed: impl FnOnce(serde_json::Map<String, Value>) -> serde_json::Map<String, Value>,
+    keys: &[(&str, &str)],
 ) -> std::io::Result<()> {
     let path = mod_store_path(home, destination);
     if path.try_exists()? {
@@ -143,7 +135,10 @@ fn import_shipped_store(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    let values = seed(serde_json::from_slice(&bytes)?);
+    let mut old: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
+    let values: serde_json::Map<String, Value> = keys.iter().filter_map(|&(from, to)| {
+        old.remove(from).filter(Value::is_string).map(|value| (to.into(), value))
+    }).collect();
     std::fs::create_dir_all(path.parent().unwrap())?;
     crate::persist::write_atomic(&path, serde_json::to_vec(&values)?)
 }
