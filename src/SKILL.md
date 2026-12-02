@@ -121,6 +121,8 @@ with cell text, wide-character flags, and soft-wrap boundaries.
 terminal's screen and scrollback; Enter and Shift-Enter move between matches,
 Escape closes the bar while its find field has focus, and each terminal keeps its own query (reopening selects it, so typing replaces it).
 Clicking the terminal while the bar is open puts typing, including Escape, back in the program; the bar and its matches stay.
+Use **Search Everywhere** in the command palette, or `herdr-app do mod.open:search-everywhere`,
+to search recent terminal text across open tabs and spaces. It does not search files or closed sessions.
 
 It prints the created IDs (for example `{ "pane": "...", "terminal": "..." }`)
 or `{ "error": "..." }` and exits 1. Read the result, then inspect `ls` or

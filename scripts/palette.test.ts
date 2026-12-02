@@ -165,6 +165,15 @@ test("a mod's palette entry is listed under Mod and found by its words", async (
   expect((await listed(spec, "agents")).map((x: any) => x.title)).toEqual(["TUI sessions"]);
 });
 
+test("the shipped Search Everywhere dialog appears in Terminal search results", async () => {
+  const manifest = await readFile(new URL("../defaults/mods/search-everywhere/mod.json", import.meta.url), "utf8");
+  const [search] = await listed({ "search-everywhere": manifest }, "search everywhere");
+  expect(search).toMatchObject({
+    title: "Search Everywhere", group: "Terminal",
+    name: "mod.open", args: { name: "search-everywhere" },
+  });
+});
+
 test("a mod's palette entry defaults args and words, and may pick a group", async () => {
   const found = await listed({
     a: { palette: [{ title: "New tab here", command: "tab.new", args: { name: "work" }, group: "Tab" }] },

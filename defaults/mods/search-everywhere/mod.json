@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Search Everywhere",
+  "overlay": { "kind": "dialog", "width": 620, "height": 430 },
+  "palette": [
+    { "title": "Search Everywhere", "command": "mod.open", "args": { "name": "search-everywhere" }, "group": "Terminal", "words": "find terminal text scrollback" }
+  ]
+}

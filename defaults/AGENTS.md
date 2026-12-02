@@ -761,6 +761,10 @@ shortcuts must then be added by hand.
   has focus. Clicking the terminal puts typing, including Escape, back in the program;
   the bar and its matches stay.
   Each terminal keeps its own query, and reopening selects it so typing replaces it. Search covers the screen and scrollback without replacing text selection.
+- **Search Everywhere** in the command palette searches recent terminal text across open tabs and spaces.
+  It reads up to 512 retained rows per pane and shows up to 40 matching rows. It does not index files or closed sessions.
+  Use Up and Down to select a result, then Enter to open the pane and scroll to the match.
+  To open it from a script, use `herdr-app do mod.open:search-everywhere`.
 
 ## Commands
 
