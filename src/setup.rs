@@ -162,11 +162,7 @@ impl Setup {
     }
 
     fn use_windows(&mut self, cx: &mut Context<Self>) {
-        let result = settings::load_person().and_then(|mut person| {
-            person.wsl = None;
-            settings::write_person(&person).map_err(|e| e.to_string())
-        });
-        if let Err(e) = result {
+        if let Err(e) = settings::clear_wsl() {
             self.state = State::Failed(format!("Cannot save settings: {e}"));
             cx.notify();
             return;

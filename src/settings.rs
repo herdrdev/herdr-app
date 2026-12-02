@@ -782,6 +782,15 @@ pub fn write_person(person: &Person) -> std::io::Result<()> {
     edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
 }
 
+pub fn clear_wsl() -> std::io::Result<()> {
+    edit_person_file(&path(), |previous| {
+        let Some(previous) = previous else { return Ok(None) };
+        let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous)?;
+        if raw.remove("wsl").is_none() { return Ok(None); }
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    })
+}
+
 pub fn remember_core(core: &str) -> std::io::Result<()> {
     edit_person_file(&path(), |previous| {
         let mut raw = validated_person_map(previous.unwrap_or("{}"))?;
