@@ -80,10 +80,17 @@ pub fn write_workspace() -> std::io::Result<()> {
     let dir = app_dir();
     let spaces = Instance { name: "sheet-side".into(), props: json!({"part": "spaces"}) };
     if let Err(error) = import_shipped_store(&dir, "spaces", &spaces, |mut legacy| {
-        legacy.retain(|key, _| key == "machines.reconnecting");
+        legacy.retain(|key, _| matches!(key.as_str(), "machines.reconnecting" | "machines.folded"));
         legacy
     }) {
         tracing::warn!("cannot import the old spaces store: {error}");
+    }
+    let tabs = Instance { name: "sheet-tabs".into(), props: Value::Null };
+    if let Err(error) = import_shipped_store(&dir, "tabs", &tabs, |mut legacy| {
+        legacy.retain(|key, _| key == "panels");
+        legacy
+    }) {
+        tracing::warn!("cannot import the old tabs store: {error}");
     }
     std::fs::create_dir_all(mods_dir())?;
     write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;

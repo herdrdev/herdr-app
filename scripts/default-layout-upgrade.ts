@@ -121,11 +121,11 @@ try {
     const nodes = await clicks();
     assert.equal(nodes.sidebar.size.px, 44);
     assert.equal(nodes.panel.size.px, 411);
-    assert.deepEqual(await panelChoices(), { [second.space]: "changes" });
+    assert.deepEqual(await panelChoices(), { [first.space]: "files", [second.space]: "changes" });
     const newStores = await sidebarStores();
     const ages = newStores.find(value => "agents.changed" in value);
     assert(JSON.parse(ages["agents.changed"])[first.terminal].at > 123);
-    assert(newStores.every(value => !("machines.folded" in value)));
+    assert.equal(newStores.find(value => "machines.folded" in value)?.["machines.folded"], "[null]");
   });
   assert.equal((await read("layouts/main.json")).preview, "mods/sheet-tabs/preview.svg");
   const spacesStore = (await sidebarStores()).find(value => "machines.reconnecting" in value);
@@ -137,10 +137,10 @@ try {
   assert.deepEqual(await store("tabs"), oldTabs);
 
   run("space.select", { id: first.space });
-  await until(async () => assert.equal((await panelChoices())[first.space], null));
-  run("layout.select", { stack: "panel-body", child: "files" });
-  run("layout.show", { id: "panel" });
-  await until(async () => assert.equal((await panelChoices())[first.space], "files"));
+  await until(async () => {
+    assert.equal(shown().space, first.space);
+    await hasPanel("files");
+  });
   const newTabs = await panelChoices();
 
   start(released);
