@@ -1,0 +1,1 @@
+{ "place": "none", "title": "New terminal in…", "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 640, "height": 0.8 }, "palette": [{ "title": "New Terminal in Space…", "command": "mod.open", "args": { "name": "new-terminal" }, "words": "tab instance machine fuzzy" }] }
