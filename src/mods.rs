@@ -280,12 +280,12 @@ struct LayoutFingerprint {
 
 impl LayoutFingerprint {
     fn matches(&self, installed: &Files) -> bool {
-        // 0.1.18 knows only the fully sorted "json" hash. With the newer
-        // hash, reordering options still counts as an edit.
+        // 0.1.18 used the sorted hash and preview builds used the ordered
+        // hash. Once both are recorded, reordering options counts as an edit.
         if let Some(ordered) = installed.get("json_ordered") {
             ordered == &self.ordered
         } else {
-            installed.get("json") == Some(&self.sorted)
+            installed.get("json").is_some_and(|hash| hash == &self.sorted || hash == &self.ordered)
         }
     }
 }
@@ -2445,6 +2445,23 @@ mod tests {
         std::fs::write(source, at_limit.to_string()).unwrap();
         seed().unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(), at_limit);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_untouched_preview_layout_is_upgraded_without_a_rescue_copy() {
+        let root = std::env::temp_dir().join(format!("herdr-preview-layout-{}", std::process::id()));
+        let dir = root.join("layouts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let preview = r#"{"id":"root","type":"block","options":{"z":{"kind":"switch","label":"Z","default":false},"a":{"kind":"switch","label":"A","default":false}}}"#;
+        let shipped = r#"{"id":"root","type":"block","padding":8}"#;
+        let hash = layout_fingerprint(preview);
+        assert_ne!(hash.sorted, hash.ordered);
+        std::fs::write(dir.join("main.json"), preview).unwrap();
+        std::fs::write(root.join("installed.json"), json!({"layout:main": {"json": hash.ordered}}).to_string()).unwrap();
+        sync_layouts(&root, &[("main", shipped)]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
+        assert!(!dir.join("main-edited.json").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
