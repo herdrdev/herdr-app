@@ -34,7 +34,14 @@ else
     parent=${parent%?}
     temp=$(mktemp "$parent/.herdr-app-write.XXXXXX")
     cat "$work/new" > "$temp"
-    chmod "$(stat -c %a -- "$target")" "$temp"
+    metadata=$(stat -c '%u:%g:%a' -- "$target")
+    # Explicit attributes make GNU cp report ACL and xattr copy failures.
+    cp --attributes-only --preserve=mode,ownership,xattr -- "$target" "$temp"
+    copied=$(stat -c '%u:%g:%a' -- "$temp")
+    if [ "$metadata" != "$copied" ]; then
+        echo 'Cannot preserve WSL file ownership or permissions' >&2
+        exit 1
+    fi
     cmp -s -- "$target" "$work/expected" || stale
     mv -fT -- "$temp" "$target"
 fi
