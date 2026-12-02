@@ -246,9 +246,6 @@ fn choose_core(bin: PathBuf) -> Result<(PathBuf, Option<String>), String> {
         return Err(format!("{} isn't herdr-core (it should answer `--version` with `hc …`)", bin.display()));
     }
     let warning = settings::remember_core(&bin.to_string_lossy()).err().map(|e| format!("Cannot save settings: {e}"));
-    if cfg!(windows) && let Some(error) = warning {
-        return Err(error);
-    }
     Ok((bin, warning))
 }
 
