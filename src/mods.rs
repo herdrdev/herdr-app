@@ -29,9 +29,13 @@ pub fn frame_dir() -> PathBuf {
     app_dir().join("frame")
 }
 
-pub fn home() -> PathBuf {
+fn os_home() -> PathBuf {
     // HOME, or the profile folder on Windows.
     std::env::home_dir().unwrap_or_else(|| "/".into())
+}
+
+pub fn home() -> PathBuf {
+    crate::wsl::home().unwrap_or_else(os_home)
 }
 
 thread_local! {
@@ -61,7 +65,7 @@ pub fn note_fonts(cx: &gpui::App) {
 /// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
 pub fn app_dir() -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config")).join("herdr-app"))
+    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("herdr-app"))
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -986,26 +990,53 @@ fn exec_limit(options: Option<&HostValue>) -> Result<Duration, HostError> {
     }
 }
 
+fn wsl_host_command(args: &[String], cwd: Option<&str>) -> Result<std::process::Command, String> {
+    let cwd = match cwd {
+        Some(path) => crate::wsl::host_path_if_active(Path::new(path))?,
+        None => os_home(),
+    };
+    let mut c = crate::wsl::host_command();
+    c.args(args).current_dir(cwd);
+    Ok(c)
+}
+
+fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
+    if wsl_list { crate::wsl::decode_output(bytes) } else { String::from_utf8_lossy(bytes).into_owned() }
+}
+
 pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
     use std::io::Read;
+    let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
     let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
-    let mut child = crate::spawn::detached_command(program)
-        .args(args)
-        .current_dir(cwd.map(PathBuf::from).unwrap_or_else(home))
+    let mut cmd = if wsl_host {
+        wsl_host_command(args, cwd.as_deref())?
+    } else if crate::wsl::active().is_some() {
+        let mut c = crate::wsl::command(program, cwd.as_deref());
+        c.args(args);
+        c
+    } else {
+        let mut c = crate::spawn::detached_command(program);
+        c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home));
+        c
+    };
+    // Only distro listings use wsl.exe's legacy UTF-16 output. Guest programs
+    // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
+    let wsl_list = wsl_host && args.first().is_some_and(|a| a == "--list" || a == "-l");
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {command}: {e}"))?;
     // Bounded: a chatty command can't fill memory; the rest is drained and dropped.
-    let drain = |r: Box<dyn Read + Send>| {
+    let drain = move |r: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let mut r = r;
             let _ = (&mut r).take(EXEC_OUTPUT).read_to_end(&mut buf);
             let _ = std::io::copy(&mut r, &mut std::io::sink());
-            String::from_utf8_lossy(&buf).into_owned()
+            exec_output(&buf, wsl_list)
         })
     };
     let out = drain(Box::new(child.stdout.take().unwrap()));
@@ -1076,6 +1107,11 @@ fn known_agents(on: Option<String>, list: Vec<Value>) -> Result<Value, String> {
             })
             .collect(),
     ))
+}
+
+/// A text file on this machine (or inside the active WSL distribution).
+fn read_local(path: &str) -> Result<Option<String>, String> {
+    crate::mod_files::read(&crate::wsl::host_path_if_active(Path::new(path))?)
 }
 
 /// Only open regular files, and return at most one byte over the preview limit.
@@ -1248,7 +1284,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let on = opt_str(a.get(1), "on");
             let read = crate::mod_files::read_with(on, path, |on, path| match on {
                 Some(m) => read_remote(m, path),
-                None => crate::mod_files::read(Path::new(path)),
+                None => read_local(path),
             });
             Ok(async move {
                 let text = read.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
@@ -1329,7 +1365,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
                 let path = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
-                Ok(path.map(|p| HostValue::Str(p.to_string_lossy().into_owned())).unwrap_or(HostValue::Null))
+                let Some(path) = path else { return Ok(HostValue::Null) };
+                let (tx, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || { let _ = tx.send_blocking(crate::wsl::linux_path_if_active(&path)); });
+                let path = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(HostValue::Str(path))
             })
         })
         .async_function("pickFiles", |a| {
@@ -1472,7 +1512,20 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .cancellable_async_function("watchFolder", HostValue::Array(vec![]), |a| {
             let path = a.string(0)?.to_owned();
-            Ok(async move { crate::files::next_change(path).await.map(|v| to_host(&json!(v))).map_err(HostError::new) })
+            let executor = if crate::wsl::active().is_some() {
+                Some(herdr_shell::with_current_app(|cx| cx.background_executor().clone())
+                    .ok_or_else(|| HostError::new("no app to watch folders"))?)
+            } else {
+                None
+            };
+            Ok(async move {
+                let watch = crate::files::next_change(path);
+                let result = match executor {
+                    Some(executor) => executor.spawn(watch).await,
+                    None => watch.await,
+                };
+                result.map(|v| to_host(&json!(v))).map_err(HostError::new)
+            })
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
@@ -1524,6 +1577,9 @@ fn capabilities() -> Capabilities {
 
 fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities {
     let mut read_roots = vec![home];
+    if crate::wsl::active().is_some() {
+        read_roots.push(os_home());
+    }
     if read_mods {
         read_roots.push(app.join("mods"));
     }
@@ -1643,6 +1699,16 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {
+        let cwd = Path::new(r"C:\Users\Alice Smith\repo");
+        let command = wsl_host_command(&["-e".into(), "pwd".into()], Some(cwd.to_str().unwrap())).unwrap();
+        assert_eq!(command.get_current_dir(), Some(cwd));
+        assert_eq!(exec_output(b"a\0b\r\n", false), "a\0b\r\n");
+        let list: Vec<u8> = "Ubuntu\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(exec_output(&list, true), "Ubuntu\n");
+    }
 
     #[test]
     fn link_check_requires_the_named_export_without_running_the_module() {

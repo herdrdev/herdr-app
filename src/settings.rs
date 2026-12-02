@@ -337,7 +337,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("border", border),
         ("input", input),
         ("muted", hex(mix(bg, fg, if light { 0.66 } else { 0.6 }))),
-        ("dim", hex(mix(bg, fg, if light { 0.46 } else { 0.38 }))),
+        ("dim", hex(mix(bg, fg, if light { 0.56 } else { 0.38 }))),
         ("accent", hex(p.ansi[4])),
         ("accent_foreground", hex(bg)),
         ("solid", hex(fg)),
@@ -373,6 +373,9 @@ pub struct Person {
     /// The herdr-core to use, when it isn't where Herdr looks (core_bin.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
+    /// Windows only: the WSL distribution that runs "This computer" (wsl.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<String>,
     /// Fonts for layouts that don't set their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
@@ -545,6 +548,7 @@ impl Default for Person {
             zoom: 1.0,
             sounds: Sounds::default(),
             core: None,
+            wsl: None,
             font: None,
             font_size: None,
             font_weight: None,
@@ -613,6 +617,8 @@ pub struct Settings {
     pub copy_on_select: bool,
     pub minimum_contrast: f32,
     pub option_as_alt: OptionAsAlt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<String>,
     pub sounds: Sounds,
 }
 
@@ -663,6 +669,7 @@ impl Default for Settings {
             copy_on_select: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
+            wsl: crate::wsl::active().map(str::to_owned),
             sounds: Sounds::default(),
         }
     }
@@ -710,6 +717,7 @@ impl Settings {
             copy_on_select: person.copy_on_select,
             minimum_contrast: person.minimum_contrast,
             option_as_alt: person.option_as_alt,
+            wsl: d.wsl,
         }
     }
 }
@@ -821,7 +829,8 @@ pub fn load_person() -> Result<Person, String> {
 }
 
 fn parse_person(text: &str) -> Result<Person, String> {
-    let person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    person.wsl = person.wsl.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty());
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
@@ -1123,6 +1132,24 @@ mod tests {
     }
 
     #[test]
+    fn dim_text_uses_a_stronger_light_theme_color_and_respects_overrides() {
+        let contrast = |palette| {
+            let theme = resolve(palette, &BTreeMap::new());
+            let rgb = |name: &str| {
+                let color = u32::from_str_radix(&theme[name][1..], 16).unwrap();
+                crate::vt::Rgb((color >> 16) as u8, (color >> 8) as u8, color as u8)
+            };
+            crate::vt::contrast(rgb("dim"), rgb("chrome"))
+        };
+        let light = contrast(&PAPER);
+        let dark = contrast(&GRAPHITE);
+        assert!(light >= dark, "light sidebar contrast {light:.2} is below dark {dark:.2}");
+
+        let overrides = BTreeMap::from([("dim".into(), "#123456".into())]);
+        assert_eq!(resolve(&PAPER, &overrides)["dim"], "#123456");
+    }
+
+    #[test]
     fn retrying_a_settings_edit_preserves_an_intervening_change() {
         let root = crate::test_tmp().join(format!("herdr-settings-cas-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1308,7 +1335,7 @@ mod tests {
         let main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         assert!(main.look.theme.is_none() && main.look.colors.is_none() && main.look.font.is_none() && main.look.font_size.is_none() && main.look.ui_font.is_none());
         assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, 14.0);
-        assert_eq!(main.look.terminal_padding, Some([14.0, 12.0]));
+        assert_eq!(main.look.terminal_padding, Some([6.0, 18.0]));
         let terminals: Node = serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
         assert_eq!(Settings::compose(&person, &terminals.look, true).font_size, 15.0);
         let main_settings = Settings::compose(&person, &main.look, true);
@@ -1326,7 +1353,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), font_thicken: Thicken::Off, font_thicken_strength: 30, ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), font_thicken: Thicken::Off, font_thicken_strength: 30, ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
