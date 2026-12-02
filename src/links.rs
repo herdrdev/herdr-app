@@ -99,7 +99,7 @@ pub struct Resolved {
 pub fn resolve(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
     let guest = !remote && crate::wsl::active().is_some();
     if guest && has_scheme(link) {
-        return resolve_guest_url(link, |path| crate::wsl::host_path_if_active(path));
+        return resolve_guest_url(link, crate::wsl::file_link_host_path);
     }
     let (native, spelling, guest_file) = if has_scheme(link) {
         let native = existing_file_url(link, remote)
@@ -116,7 +116,7 @@ pub fn resolve(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
 fn local_file<'a>(link: &'a str, cwd: Option<&Path>, guest: bool, remote: bool) -> Option<(PathBuf, PathBuf, &'a str)> {
     let full = expand_file(link, cwd, guest)?;
     let to_host = |path: &Path| {
-        if guest { crate::wsl::host_path_if_active(path) } else { Ok(path.to_path_buf()) }
+        if guest { crate::wsl::file_link_host_path(path) } else { Ok(path.to_path_buf()) }
     };
     let host = to_host(&full);
     // Windows ignores a trailing period when checking whether a path exists.

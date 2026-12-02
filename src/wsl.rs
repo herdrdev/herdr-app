@@ -670,6 +670,26 @@ pub fn host_path_if_active(path: &Path) -> Result<PathBuf, String> {
     active().map_or_else(|| Ok(path.to_path_buf()), |d| host_path(path, d))
 }
 
+pub fn file_link_host_path(path: &Path) -> Result<PathBuf, String> {
+    let Some(distro) = active() else { return Ok(path.to_path_buf()) };
+    let guest = path.to_string_lossy();
+    if !guest.starts_with('/') || guest.starts_with("//") || !guest.split('/').any(|part| part == "..") {
+        return host_path(path, distro);
+    }
+    // Resolve in the guest first so that a symlink followed by ".." keeps
+    // its Linux meaning when handed to the Windows opener.
+    let mut cmd = host_command();
+    cmd.args(["-d", distro, "-e", "realpath", "-e", "--", &guest]);
+    let out = run_wsl_timed(cmd, WSL_TIMEOUT)?;
+    require_success(&out, "Cannot resolve file link in WSL")?;
+    let resolved = std::str::from_utf8(&out.stdout)
+        .ok()
+        .and_then(|path| path.strip_suffix('\n'))
+        .filter(|path| path.starts_with('/'))
+        .ok_or("WSL did not return an absolute UTF-8 path for the file link")?;
+    host_path(Path::new(resolved), distro)
+}
+
 pub fn linux_path_if_active(path: &Path) -> Result<String, String> {
     active().map_or_else(
         || Ok(path.to_string_lossy().into_owned()),
