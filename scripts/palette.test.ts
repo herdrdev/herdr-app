@@ -55,7 +55,7 @@ const body = source
   .replace(/^import .*;\n/gm, "")
   .replace("export default class Palette", "class Palette")
   .replace("export async function modPalettes", "async function modPalettes");
-const { Palette, modPalettes, keyOf } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, keyOf };`)(...Object.values(values));
+const { Palette, modPalettes, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, keyOf, formatShortcut };`)(...Object.values(values));
 function find(root: Element, id: string): Element | undefined {
   if (root?.calls?.id?.[0] === id) return root;
   for (const child of root?.nodes ?? []) {
@@ -63,6 +63,31 @@ function find(root: Element, id: string): Element | undefined {
     if (found) return found;
   }
 }
+
+test("shortcut labels follow the key grammar on both platforms", () => {
+  for (const [keys, linux, mac] of [
+    ["ctrl-shift-t", "Ctrl ⇧ T", "⌃⇧T"],
+    ["sHiFt-cTrL->", "Ctrl ⇧ >", "⌃⇧>"],
+    ["ctrl->", "Ctrl >", "⌃>"],
+    ["ctrl-a->ä", "Ctrl A", "⌃A"],
+    ["ctrl--", "Ctrl -", "⌃-"],
+    ["-", "-", "-"],
+    ["f2", "F2", "F2"],
+    ["ctrl-shift", "Ctrl ⇧", "⌃⇧"],
+    ["shift-ctrl", "Ctrl ⇧", "⌃⇧"],
+    ["cmd-alt-shift-ctrl-fn", "Ctrl Alt Super Fn ⇧", "⌃⌥⌘Fn⇧"],
+    ["secondary-T f2 ctrl--", "Ctrl ⇧ T, F2, Ctrl -", "⇧⌘T, F2, ⌃-"],
+    ["ctrl-a", "Ctrl A", "⌃A"],
+    ["ctrl a", "Ctrl, A", "⌃, A"],
+    ["shift-a", "⇧ A", "⇧A"],
+    ["shift a", "⇧, A", "⇧, A"],
+    ["shift-pageup win-]", "⇧ Page Up, Super ]", "⇧Page Up, ⌘]"],
+    ["   ", "", ""],
+  ]) {
+    expect(formatShortcut(keys, false)).toBe(linux);
+    expect(formatShortcut(keys, true)).toBe(mac);
+  }
+});
 
 test("palette follows small pixel movements and converted wheel deltas", () => {
   for (const delta of [-1, -3.9, -4, -48]) {

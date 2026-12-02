@@ -1,0 +1,215 @@
+// Run on Linux from the repository root:
+// bun scripts/default-layout-upgrade.ts /path/to/released-0.1.18 /path/to/candidate
+import assert from "node:assert/strict";
+import { mkdir, readdir } from "node:fs/promises";
+import { resolve } from "node:path";
+
+const [released, candidate] = process.argv.slice(2).map(path => resolve(path));
+assert(released && candidate, "Pass the 0.1.18 release binary and the candidate binary.");
+assert(process.platform === "linux", "This test needs the Linux sandbox.");
+const name = "default-upgrade-" + process.pid;
+const home = "/var/tmp/herdr-app-" + name + "/home";
+const env = { ...process.env, HERDR_APP_SANDBOX: name, HERDR_APP_HOME: home };
+let binary = released;
+
+function sandbox(...args: string[]) {
+  const out = Bun.spawnSync(["scripts/sandbox", ...args], {
+    env: { ...env, HERDR_APP_BIN: binary }, stderr: "inherit",
+    stdout: args[0] === "restart" || args[0] === "down" ? "inherit" : "pipe",
+  });
+  const stdout = out.stdout?.toString() ?? "";
+  assert.equal(out.exitCode, 0, args.join(" ") + (stdout ? "\n" + stdout : ""));
+  return stdout;
+}
+const run = (action: string, args = {}) => JSON.parse(sandbox("do", action, JSON.stringify(args)));
+const file = (path: string) => Bun.file(home + "/" + path);
+const read = (path: string) => file(path).json();
+const write = (path: string, value: unknown) => Bun.write(file(path), JSON.stringify(value));
+const store = (mod: string) => read("data/" + mod + "/store.json");
+const clicks = async () => (await read("layouts/.state/main.json")).nodes;
+const panelChoices = async () => JSON.parse((await store("sheet-tabs")).panels);
+
+async function sidebarStores() {
+  const dir = "data/sheet-side";
+  const files = await readdir(home + "/" + dir);
+  return Promise.all(files.filter(name => name.endsWith(".json")).map(name => read(dir + "/" + name)));
+}
+async function until(check: () => Promise<void>) {
+  for (let i = 0; ; i++) {
+    try { await check(); return; }
+    catch (error) {
+      if (i === 79) throw error;
+      await Bun.sleep(125);
+    }
+  }
+}
+function start(next: string) {
+  binary = next;
+  sandbox("restart");
+}
+function shown() {
+  const status = JSON.parse(sandbox("status"));
+  assert.equal(status.layout, "main");
+  assert.deepEqual(status.errors, []);
+  return status;
+}
+async function hasPanel(id: string) {
+  const nodes = await clicks();
+  assert.equal(nodes.panel.hidden, false);
+  assert.equal(nodes["panel-body"]?.active ?? "files", id);
+}
+function assertPinned(address: string) {
+  const record = JSON.parse(sandbox("hc", "get", address, "--json"));
+  assert.equal(record.labels["herdr.pinned"], "1");
+}
+async function stop() {
+  run("window.close");
+  await until(async () => assert.notEqual(Bun.spawnSync([binary, "status"], {
+    env, stdout: "ignore", stderr: "ignore",
+  }).exitCode, 0));
+}
+
+try {
+  await mkdir(home, { recursive: true });
+  await write("shared.json", { "frame.welcomed": "skipped" });
+  start(released);
+  const argv = ["sh", "-c", "printf '\\033]7501;state=working:app=codex\\033\\\\'; exec sleep 10000"];
+  const first = run("space.new", { name: "Files", argv });
+  await until(async () => assert.equal(shown().space, first.space));
+  run("layout.show", { id: "panel" });
+  await until(async () => {
+    await hasPanel("files");
+    assert.equal(JSON.parse((await store("tabs")).panels)[first.space], "files");
+  });
+  const second = run("space.new", { name: "Changes" });
+  await until(async () => assert.equal(shown().space, second.space));
+  run("layout.select", { stack: "panel-body", child: "changes" });
+  run("layout.show", { id: "panel" });
+  run("layout.resize", { id: "panel", px: 411 });
+  run("layout.resize", { id: "sidebar", px: 44 });
+  await until(async () => assert.equal(JSON.parse((await store("agents")).changed)[first.terminal]?.s, "working"));
+  run("terminal.pin", { terminal: first.terminal, pinned: true });
+  await until(async () => {
+    await hasPanel("changes");
+    assertPinned(first.terminal);
+    assert.equal((await clicks()).sidebar.size.px, 44);
+    assert.equal(JSON.parse((await store("tabs")).panels)[second.space], "changes");
+  });
+  await stop();
+
+  const oldTabs = await store("tabs");
+  const oldAgents = { changed: JSON.stringify({ [first.terminal]: { s: "working", at: 123 } }), pins: '["offline/t999"]' };
+  const oldSpaces = { "machines.folded": "[null]" };
+  await write("data/agents/store.json", oldAgents);
+  await write("data/spaces/store.json", oldSpaces);
+  const shared = await read("shared.json");
+  shared["sidebar.width"] = 390;
+  shared["space.colors"][second.space] = "#8b5cf6";
+  await write("shared.json", shared);
+
+  start(candidate);
+  await until(async () => {
+    assert.equal(shown().space, second.space);
+    await hasPanel("changes");
+    assertPinned(first.terminal);
+    const nodes = await clicks();
+    assert.equal(nodes.sidebar.size.px, 44);
+    assert.equal(nodes.panel.size.px, 411);
+    assert.deepEqual(await panelChoices(), { [second.space]: "changes" });
+    const newStores = await sidebarStores();
+    const ages = newStores.find(value => "agents.changed" in value);
+    assert(JSON.parse(ages["agents.changed"])[first.terminal].at > 123);
+    assert(newStores.every(value => !("machines.folded" in value)));
+  });
+  assert.equal((await read("layouts/main.json")).preview, "mods/sheet-tabs/preview.svg");
+  assert.equal((await read("shared.json"))["space.colors"][second.space], "#8b5cf6");
+  assert.equal((await read("shared.json"))['["sidebar.width","main"]'], 390);
+  assert.deepEqual(await store("agents"), oldAgents);
+  assert.deepEqual(await store("spaces"), oldSpaces);
+  assert.deepEqual(await store("tabs"), oldTabs);
+
+  run("space.select", { id: first.space });
+  await until(async () => assert.equal((await panelChoices())[first.space], null));
+  run("layout.select", { stack: "panel-body", child: "files" });
+  run("layout.show", { id: "panel" });
+  await until(async () => assert.equal((await panelChoices())[first.space], "files"));
+  const newTabs = await panelChoices();
+
+  start(released);
+  await until(() => hasPanel("files"));
+  assert.equal((await read("layouts/main.json")).preview, undefined);
+  assert.equal(await file("layouts/main-edited.json").exists(), false);
+  assert.deepEqual(await panelChoices(), newTabs);
+  assertPinned(first.terminal);
+
+  for (let restart = 0; restart < 3; restart++) {
+    start(candidate);
+    await until(async () => {
+      assert.equal(shown().space, first.space);
+      await hasPanel("files");
+      assert.deepEqual(await panelChoices(), newTabs);
+    });
+    assert.equal(await file("layouts/main-edited.json").exists(), false);
+  }
+  run("layout.reset", { name: "main" });
+  await until(async () => {
+    assert.equal((await clicks().catch(() => ({}))).sidebar, undefined);
+    assert.deepEqual(await panelChoices(), { ...newTabs, [first.space]: null });
+  });
+  start(candidate);
+  await until(async () => assert.equal(shown().space, first.space));
+  assert.deepEqual(await panelChoices(), { ...newTabs, [first.space]: null });
+  assert.deepEqual(await store("tabs"), oldTabs);
+  assertPinned(first.terminal);
+  console.log("Layout clicks, shared colors and core pins survived the update. The old and new mods kept separate stores.");
+
+  // A selected personal layout can mount a mod as soon as saved options apply.
+  await stop();
+  await mkdir(home + "/mods/startup-probe", { recursive: true });
+  await write("mods/startup-probe/mod.json", { place: "none" });
+  await Bun.write(file("mods/startup-probe/main.js"), `
+    import { View } from "gpui-kit";
+    import { keys, knownAgents, layoutOptions, machines, settings, shared, setShared, theme } from "herdr";
+    export default class StartupProbe extends View {
+      init(_props, cx) {
+        const initial = {
+          compact: layoutOptions().compact,
+          key: keys().find(binding => binding.keys === "ctrl-shift-f8")?.action,
+          local: machines().some(machine => machine.name === null),
+          zoom: settings().zoom,
+          accent: theme().accent,
+          shared: shared("startup.seed"),
+        };
+        cx.spawn(async () => {
+          const agent = (await knownAgents()).find(agent => agent.key === "startup-agent");
+          setShared("startup.probe", { ...initial, run: agent?.run });
+        });
+      }
+      render() { return null; }
+    }
+  `);
+  await write("layouts/personal.json", {
+    id: "root", type: "block", content: { mod: "startup-probe" },
+    options: { compact: { kind: "switch", label: "Compact", default: false, set: { on: { root: { padding: 6 } } } } },
+  });
+  await write("programs.json", { programs: { "startup-agent": { name: "Startup agent", run: ["sh", "--version"] } } });
+  await write("keys.json", { global: { "ctrl-shift-f8": "app.settings" } });
+  const prefs = await read("settings.json");
+  prefs.layouts = { ...prefs.layouts, personal: { compact: true } };
+  prefs.zoom = 1.25;
+  prefs.colors = { ...prefs.colors, accent: "#5b3cc4" };
+  await write("settings.json", prefs);
+  await write("shared.json", { ...await read("shared.json"), layout: "personal", "startup.seed": "saved" });
+
+  start(candidate);
+  await until(async () => {
+    assert.equal(JSON.parse(sandbox("status")).layout, "personal");
+    assert.deepEqual((await read("shared.json"))["startup.probe"], {
+      compact: true, key: "app.settings", local: true, zoom: 1.25, accent: "#5b3cc4", shared: "saved",
+      run: ["sh", "--version"],
+    });
+  });
+  console.log("The personal layout's mod saw the user's configuration and program table at init.");
+} finally {
+  sandbox("down");
+}
