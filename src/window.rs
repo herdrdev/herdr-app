@@ -7022,6 +7022,90 @@ mod tests {
     }
 
     #[test]
+    fn a_multi_click_reports_its_selection_beside_one_pane() {
+        in_own_process("multi_click_beside_one_pane");
+    }
+
+    #[test]
+    fn a_multi_click_reports_its_selection_beside_many_panes() {
+        in_own_process("multi_click_beside_many_panes");
+    }
+
+    #[gpui::test]
+    fn multi_click_beside_one_pane(cx: &mut gpui::TestAppContext) {
+        if !running_alone("multi_click_beside_one_pane") { return; }
+        multi_click_report(cx, 1);
+    }
+
+    #[gpui::test]
+    fn multi_click_beside_many_panes(cx: &mut gpui::TestAppContext) {
+        if !running_alone("multi_click_beside_many_panes") { return; }
+        multi_click_report(cx, 10);
+    }
+
+    /// A selectable TextView reports a double or triple click however many
+    /// other panes with selectable text share the window (#1640). Each of
+    /// those panes' selection layers focuses the clicked view again.
+    fn multi_click_report(cx: &mut gpui::TestAppContext, panes: usize) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, point, px};
+        use serde_json::json;
+        let filler = crate::mods::app_dir().join("mods").join("filler");
+        std::fs::create_dir_all(&filler).unwrap();
+        std::fs::write(filler.join("mod.json"), r#"{ "place": "none" }"#).unwrap();
+        std::fs::write(filler.join("main.js"), r#"
+import { View } from "gpui-kit";
+import { TextView, v_flex } from "gpui-base";
+export default class Filler extends View {
+  render() { return v_flex().size_full().child(TextView.markdown("filler", "Other text.").selectable(true).on_selection_change(() => {})); }
+}
+"#).unwrap();
+        let probe = r#"
+import { View } from "gpui-kit";
+import { TextView, v_flex } from "gpui-base";
+import { setShared } from "herdr";
+const reports = [];
+export default class Probe extends View {
+  render() {
+    return v_flex().size_full().child(TextView.markdown("probe", "word ".repeat(600).trim()).selectable(true)
+      .on_selection_change((s) => { reports.push(s ? s.text : null); setShared("probe.reports", [...reports]); }));
+  }
+}
+"#;
+        let mut children = vec![json!({"id": "probe", "type": "block", "content": {"mod": "probe"}, "size": {"px": 400}})];
+        children.extend((0..panes).map(|i| json!({"id": format!("filler-{i}"), "type": "block", "content": {"mod": "filler"}, "size": {"weight": 1}})));
+        let (_, cx) = open_window(cx, "probe", probe, json!({"id": "root", "type": "row", "children": children}));
+        let last_report = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            crate::mods::shared("probe.reports").and_then(|r| r.as_array()?.last().cloned())
+        };
+        let press = |at: Point<Pixels>, clicks: usize, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(MouseMoveEvent { position: at, pressed_button: None, modifiers: Modifiers::default() });
+            cx.simulate_event(MouseDownEvent { position: at, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: clicks, first_mouse: false });
+        };
+        let release = |at: Point<Pixels>, clicks: usize, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(MouseUpEvent { position: at, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: clicks });
+        };
+        cx.run_until_parked();
+        assert_eq!(last_report(cx), None);
+
+        let at = point(px(200.), px(200.));
+        press(point(px(30.), px(150.)), 1, cx);
+        cx.simulate_event(MouseMoveEvent { position: at, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::default() });
+        release(at, 1, cx);
+        assert!(last_report(cx).and_then(|r| r.as_str().map(|r| r.contains("word word"))).unwrap_or(false), "a drag reports ({panes} other panes)");
+
+        for clicks in 1..=3 {
+            press(at, clicks, cx);
+            release(at, clicks, cx);
+            if clicks == 2 {
+                assert_eq!(last_report(cx), Some(json!("word")), "a double click reports its word ({panes} other panes)");
+            }
+        }
+        assert_eq!(last_report(cx), Some(json!("word ".repeat(600).trim())), "a triple click reports its paragraph ({panes} other panes)");
+    }
+
+    #[test]
     fn initial_mods_see_saved_options_and_snapshot() {
         in_own_process("startup_mod_inputs");
     }
