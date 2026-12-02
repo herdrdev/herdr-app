@@ -99,7 +99,13 @@ try {
 
   const oldTabs = await store("tabs");
   const oldAgents = { changed: JSON.stringify({ [first.terminal]: { s: "working", at: 123 } }), pins: '["offline/t999"]' };
-  const oldSpaces = { "machines.folded": "[null]" };
+  const repair = {
+    offline: {
+      machine: { name: "offline", target: "ssh-wrapper", via: true, session: "dev", state: "unreachable" },
+      removed: true, busy: false, error: "Couldn't connect.",
+    },
+  };
+  const oldSpaces = { "machines.folded": "[null]", "machines.reconnecting": JSON.stringify(repair) };
   await write("data/agents/store.json", oldAgents);
   await write("data/spaces/store.json", oldSpaces);
   const shared = await read("shared.json");
@@ -122,6 +128,8 @@ try {
     assert(newStores.every(value => !("machines.folded" in value)));
   });
   assert.equal((await read("layouts/main.json")).preview, "mods/sheet-tabs/preview.svg");
+  const spacesStore = (await sidebarStores()).find(value => "machines.reconnecting" in value);
+  assert.deepEqual(JSON.parse(spacesStore?.["machines.reconnecting"] ?? "{}"), repair);
   assert.equal((await read("shared.json"))["space.colors"][second.space], "#8b5cf6");
   assert.equal((await read("shared.json"))['["sidebar.width","main"]'], 390);
   assert.deepEqual(await store("agents"), oldAgents);

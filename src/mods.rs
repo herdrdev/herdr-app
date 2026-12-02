@@ -78,6 +78,13 @@ const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
 /// mods. Shipped mods are replaced whole; edits are first moved to a clone.
 pub fn write_workspace() -> std::io::Result<()> {
     let dir = app_dir();
+    let spaces = Instance { name: "sheet-side".into(), props: json!({"part": "spaces"}) };
+    if let Err(error) = import_shipped_store(&dir, "spaces", &spaces, |mut legacy| {
+        legacy.retain(|key, _| key == "machines.reconnecting");
+        legacy
+    }) {
+        tracing::warn!("cannot import the old spaces store: {error}");
+    }
     std::fs::create_dir_all(mods_dir())?;
     write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;
     // Agents read AGENTS.md now; the pointer file we used to write goes (only ours).
@@ -94,6 +101,29 @@ pub fn write_workspace() -> std::io::Result<()> {
         std::fs::write(&file, bytes)?;
     }
     sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS)
+}
+
+// Seed a shipped replacement before any view can open its store. A store the
+// replacement has already written stays authoritative across downgrades.
+fn import_shipped_store(
+    home: &Path,
+    legacy: &str,
+    destination: &Instance,
+    seed: impl FnOnce(serde_json::Map<String, Value>) -> serde_json::Map<String, Value>,
+) -> std::io::Result<()> {
+    let path = mod_store_path(home, destination);
+    if path.try_exists()? {
+        return Ok(());
+    }
+    let source = home.join("data").join(legacy).join("store.json");
+    let bytes = match std::fs::read(source) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let values = seed(serde_json::from_slice(&bytes)?);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    crate::persist::write_atomic(&path, serde_json::to_vec(&values)?)
 }
 
 static SYNC_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -1630,8 +1660,19 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         s.set(s.get() + 1);
         s.get()
     });
-    let dir = app_dir().join("data").join(&inst.name);
-    let _ = std::fs::create_dir_all(&dir);
+    let path = mod_store_path(&app_dir(), inst);
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    let policy = herdr_shell::policy::Policy::new()
+        .with_application(inst.key())
+        // The shipped palette reads manifests even when the app home is outside the login home.
+        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
+        .with_shared_storage_path(path)
+        .with_host_module(module(inst.clone(), copy))
+        .expect("herdr module is valid");
+    (copy, policy)
+}
+
+fn mod_store_path(home: &Path, inst: &Instance) -> PathBuf {
     let file = if inst.props.is_null() {
         "store.json".to_owned()
     } else {
@@ -1640,14 +1681,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         inst.props.to_string().hash(&mut h);
         format!("store-{:016x}.json", h.finish())
     };
-    let policy = herdr_shell::policy::Policy::new()
-        .with_application(inst.key())
-        // The shipped palette reads manifests even when the app home is outside the login home.
-        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
-        .with_shared_storage_path(dir.join(file))
-        .with_host_module(module(inst.clone(), copy))
-        .expect("herdr module is valid");
-    (copy, policy)
+    home.join("data").join(&inst.name).join(file)
 }
 
 pub fn handle_link(
