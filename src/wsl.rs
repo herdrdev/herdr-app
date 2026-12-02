@@ -670,11 +670,11 @@ pub fn host_path_if_active(path: &Path) -> Result<PathBuf, String> {
     active().map_or_else(|| Ok(path.to_path_buf()), |d| host_path(path, d))
 }
 
-pub fn file_link_host_path(path: &Path) -> Result<PathBuf, String> {
-    let Some(distro) = active() else { return Ok(path.to_path_buf()) };
+pub fn file_link_paths(path: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let Some(distro) = active() else { return Ok((path.to_path_buf(), path.to_path_buf())) };
     let guest = path.to_string_lossy();
     if !guest.starts_with('/') || guest.starts_with("//") || !guest.split('/').any(|part| part == "..") {
-        return host_path(path, distro);
+        return Ok((host_path(path, distro)?, path.to_path_buf()));
     }
     // Resolve in the guest first so that a symlink followed by ".." keeps
     // its Linux meaning when handed to the Windows opener.
@@ -687,7 +687,8 @@ pub fn file_link_host_path(path: &Path) -> Result<PathBuf, String> {
         .and_then(|path| path.strip_suffix('\n'))
         .filter(|path| path.starts_with('/'))
         .ok_or("WSL did not return an absolute UTF-8 path for the file link")?;
-    host_path(Path::new(resolved), distro)
+    let resolved = PathBuf::from(resolved);
+    Ok((host_path(&resolved, distro)?, resolved))
 }
 
 pub fn linux_path_if_active(path: &Path) -> Result<String, String> {
