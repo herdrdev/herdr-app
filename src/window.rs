@@ -1278,7 +1278,7 @@ impl AppWindow {
             self.drop_layout_copies(window, cx);
         }
         self.load_layout(&next);
-        if carried.is_some() && carried != self.picked_theme {
+        if carried.is_some() && self.picked_theme.is_none() {
             self.chrome_mut().look.theme = carried.clone();
             self.picked_theme = carried;
             self.save();
@@ -6999,8 +6999,15 @@ mod tests {
         let home = crate::mods::app_dir();
         std::fs::write(home.join("layouts/plain.json"), json!({"id":"root","type":"row","children":[]}).to_string()).unwrap();
         std::fs::write(home.join("layouts/themed.json"), json!({"id":"root","type":"row","theme":"moss","children":[]}).to_string()).unwrap();
+        std::fs::write(home.join("layouts/own.json"), json!({"id":"root","type":"row","children":[]}).to_string()).unwrap();
         let picked = || Some(crate::layout::ThemeChoice::Pair { light: "paper".into(), dark: "ink".into() });
+        let own = || Some(crate::layout::ThemeChoice::One("graphite".into()));
         view.update_in(cx, |this, window, cx| {
+            this.switch_layout(Some("own"), window, cx);
+            this.chrome_mut().look.theme = own();
+            this.picked_theme = own();
+            this.save();
+            this.switch_layout(Some("test"), window, cx);
             this.chrome_mut().look.theme = picked();
             this.picked_theme = picked();
             this.save();
@@ -7011,6 +7018,9 @@ mod tests {
                 assert_eq!(super::read_state(next).theme, picked(), "{next} saves the pick");
             }
             assert_eq!(super::read_state("test").theme, picked(), "the layout left keeps its pick");
+            this.switch_layout(Some("own"), window, cx);
+            assert_eq!(this.picked_theme, own(), "a layout with its own pick keeps it");
+            assert_eq!(this.chrome.look.theme, own());
             this.switch_layout(Some("test"), window, cx);
             assert_eq!(this.picked_theme, picked());
         });
