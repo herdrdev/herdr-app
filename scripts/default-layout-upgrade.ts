@@ -110,7 +110,8 @@ try {
   const oldTabs = await store("tabs");
   const offline = JSON.parse(offlineHc("run", "--bg", "--no-parent", "--json", ...argv));
   const pendingPin = "agent-offline/" + offline.address;
-  const oldAgents = { changed: JSON.stringify({ [first.terminal]: { s: "working", at: 123 } }), pins: JSON.stringify([pendingPin]) };
+  const oldAge = { s: "working", at: Date.now() - 42 * 60 * 1000 };
+  const oldAgents = { changed: JSON.stringify({ [first.terminal]: oldAge }), pins: JSON.stringify([pendingPin]) };
   const repair = {
     offline: {
       machine: { name: "offline", target: "ssh-wrapper", via: true, session: "dev", state: "unreachable" },
@@ -136,7 +137,7 @@ try {
     assert.deepEqual(await panelChoices(), { [first.space]: "files", [second.space]: "changes" });
     const newStores = await sidebarStores();
     const ages = newStores.find(value => "agents.changed" in value);
-    assert(JSON.parse(ages["agents.changed"])[first.terminal].at > 123);
+    assert.deepEqual(JSON.parse(ages["agents.changed"])[first.terminal], oldAge);
     assert.equal(newStores.find(value => "machines.folded" in value)?.["machines.folded"], "[null]");
   });
   assert.equal((await read("layouts/main.json")).preview, "mods/sheet-tabs/preview.svg");

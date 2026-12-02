@@ -116,11 +116,12 @@ pub fn write_workspace() -> std::io::Result<()> {
 fn import_legacy_agents(home: &Path) -> std::io::Result<()> {
     let destination = Instance { name: "sheet-side".into(), props: json!({"part": "agents"}) };
     import_shipped_store(home, "agents", &destination, |mut old| {
-        let mut seed = serde_json::Map::new();
-        if let Some(pins) = old.remove("pins").filter(Value::is_string) {
-            seed.insert("agents.pendingPins".into(), pins);
-        }
-        seed
+        [("pins", "agents.pendingPins"), ("changed", "agents.changed")]
+            .into_iter()
+            .filter_map(|(from, to)| {
+                old.remove(from).filter(Value::is_string).map(|value| (to.into(), value))
+            })
+            .collect()
     })
 }
 
