@@ -3785,7 +3785,7 @@ mod tests {
     fn macos_find_menu_opens_a_focused_editors_find_bar(cx: &mut gpui::TestAppContext) {
         use gpui::*;
         use gpui_base::input::{Editor, EditorState};
-        use gpui_shell::action::ShellAction;
+        use herdr_shell::action::ShellAction;
 
         struct Root {
             terminal: Entity<super::TerminalView>,
