@@ -225,7 +225,7 @@ fn connect(bin: Option<PathBuf>) -> Result<Arc<Core>, Need> {
     if let Some(bin) = bin {
         crate::core_bin::use_core(bin);
     } else if crate::wsl::active().is_some() {
-        let configured = settings::load_person().ok().and_then(|p| p.core);
+        let configured = settings::load_connection_choices().ok().and_then(|p| p.core);
         let bin = crate::core_bin::find(configured.as_deref())
             .map_err(Need::Connect)?.ok_or(Need::Install)?;
         crate::core_bin::use_core(bin);

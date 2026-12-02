@@ -736,9 +736,30 @@ pub fn load_person() -> Result<Person, String> {
     parse_person(&text)
 }
 
+#[derive(Default, Deserialize)]
+pub struct ConnectionChoices {
+    pub wsl: Option<String>,
+    pub core: Option<String>,
+}
+
+pub fn load_connection_choices() -> Result<ConnectionChoices, String> {
+    let text = std::fs::read_to_string(path()).map_err(|e| e.to_string())?;
+    parse_connection_choices(&text)
+}
+
+fn parse_connection_choices(text: &str) -> Result<ConnectionChoices, String> {
+    let mut choices: ConnectionChoices = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    choices.wsl = normalize_wsl(choices.wsl);
+    Ok(choices)
+}
+
+fn normalize_wsl(wsl: Option<String>) -> Option<String> {
+    wsl.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty())
+}
+
 fn parse_person(text: &str) -> Result<Person, String> {
     let mut person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    person.wsl = person.wsl.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty());
+    person.wsl = normalize_wsl(person.wsl);
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
@@ -1235,5 +1256,14 @@ mod tests {
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn invalid_appearance_keeps_connection_choices() {
+        let settings = r#"{"wsl":" Ubuntu ","core":"/opt/herdr/hc","zoom":4}"#;
+        assert!(super::parse_person(settings).unwrap_err().contains("zoom 4"));
+        let choices = super::parse_connection_choices(settings).unwrap();
+        assert_eq!(choices.wsl.as_deref(), Some("Ubuntu"));
+        assert_eq!(choices.core.as_deref(), Some("/opt/herdr/hc"));
     }
 }
