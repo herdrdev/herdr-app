@@ -42,6 +42,12 @@ use std::{
     time::Duration,
 };
 
+thread_local! {
+    /// HERDR: set once a scroll box moved for the wheel event being dispatched,
+    /// so the scroll boxes and lists around it leave that event alone (#1157).
+    pub(crate) static SCROLL_TAKEN: Cell<bool> = const { Cell::new(false) };
+}
+
 use super::ImageCacheProvider;
 
 #[cfg(feature = "stacker")]
@@ -3467,7 +3473,14 @@ impl Interactivity {
             let current_view = window.current_view();
             let scroll_max = self.scroll_max.get();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                // HERDR: a new event starts with no box having taken it.
+                if phase == DispatchPhase::Capture {
+                    SCROLL_TAKEN.set(false);
+                }
+                if phase == DispatchPhase::Bubble
+                    && hitbox.should_handle_scroll(window)
+                    && !SCROLL_TAKEN.get()
+                {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
                     let mut delta = event.delta.pixel_delta(line_height);
@@ -3505,12 +3518,13 @@ impl Interactivity {
                     }
                     // HERDR: stop at the box's ends, and keep an event that moved the
                     // box from also scrolling the boxes around it. One at an end
-                    // passes the event on (#1157).
+                    // passes the event on (#1157). Handlers still get the event,
+                    // as in a browser: only the scrolling stops here.
                     scroll_offset.y = (scroll_offset.y + delta_y).clamp(-scroll_max.y, px(0.));
                     scroll_offset.x = (scroll_offset.x + delta_x).clamp(-scroll_max.x, px(0.));
                     if *scroll_offset != old_scroll_offset {
                         cx.notify(current_view);
-                        cx.stop_propagation();
+                        SCROLL_TAKEN.set(true);
                     }
                 }
             });
