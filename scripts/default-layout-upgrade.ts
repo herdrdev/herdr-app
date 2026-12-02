@@ -39,10 +39,13 @@ const store = (mod: string) => read("data/" + mod + "/store.json");
 const clicks = async () => (await read("layouts/.state/main.json")).nodes;
 const panelChoices = async () => JSON.parse((await store("sheet-tabs")).panels);
 
-async function sidebarStores() {
+async function sidebarStorePath(key: string) {
   const dir = "data/sheet-side";
-  const files = await readdir(home + "/" + dir);
-  return Promise.all(files.filter(name => name.endsWith(".json")).map(name => read(dir + "/" + name)));
+  for (const name of await readdir(home + "/" + dir)) {
+    const path = dir + "/" + name;
+    if (name.endsWith(".json") && key in await read(path)) return path;
+  }
+  throw new Error("No sidebar store contains " + key);
 }
 async function until(check: () => Promise<void>) {
   for (let i = 0; ; i++) {
@@ -135,22 +138,18 @@ try {
     assert.equal(nodes.sidebar.size.px, 44);
     assert.equal(nodes.panel.size.px, 411);
     assert.deepEqual(await panelChoices(), { [first.space]: "files", [second.space]: "changes" });
-    const newStores = await sidebarStores();
-    const ages = newStores.find(value => "agents.changed" in value);
+    const ages = await read(await sidebarStorePath("agents.changed"));
     assert.deepEqual(JSON.parse(ages["agents.changed"])[first.terminal], oldAge);
-    assert.equal(newStores.find(value => "machines.folded" in value)?.["machines.folded"], "[null]");
   });
   assert.equal((await read("layouts/main.json")).preview, "mods/sheet-tabs/preview.svg");
   assert.equal(await file("layouts/main-edited.json").exists(), false);
-  const spacesStore = (await sidebarStores()).find(value => "machines.reconnecting" in value);
-  assert.deepEqual(JSON.parse(spacesStore?.["machines.reconnecting"] ?? "{}"), repair);
+  const spacesStorePath = await sidebarStorePath("machines.reconnecting");
+  assert.deepEqual(await read(spacesStorePath), oldSpaces);
   assert.equal((await read("shared.json"))["space.colors"][second.space], "#8b5cf6");
   assert.equal((await read("shared.json"))['["sidebar.width","main"]'], 390);
   assert.deepEqual(await store("agents"), oldAgents);
-  const pendingPins = async () => {
-    const store = (await sidebarStores()).find(value => "agents.pendingPins" in value);
-    return JSON.parse(store?.["agents.pendingPins"] ?? "null");
-  };
+  const pinsStorePath = await sidebarStorePath("agents.pendingPins");
+  const pendingPins = async () => JSON.parse((await read(pinsStorePath))["agents.pendingPins"]);
   assert.deepEqual(await pendingPins(), [pendingPin]);
   sandbox("hc", "machine", "add", "--name", "agent-offline", "--via", "sh -c", "--session", offlineSession);
   await until(async () => {
@@ -183,6 +182,11 @@ try {
   assert.deepEqual(await panelChoices(), newTabs);
   assertPinned(first.terminal);
 
+  // Re-pair while on the old layout. The live new Spaces list must clear its own
+  // stale repair in the same file that received the imported fold and repair.
+  sandbox("hc", "machine", "rm", "agent-offline");
+  sandbox("hc", "machine", "add", "--name", "offline", "--via", "sh -c", "--session", offlineSession);
+
   for (let restart = 0; restart < 3; restart++) {
     start(candidate);
     await until(async () => {
@@ -192,6 +196,12 @@ try {
     });
     assert.equal(await file("layouts/main-edited.json").exists(), false);
   }
+  await until(async () => assert.deepEqual(await read(spacesStorePath), {
+    "machines.folded": "[null]",
+    "machines.reconnecting": "{}",
+  }));
+  assert.deepEqual(await store("spaces"), oldSpaces);
+  console.log("The live Spaces list cleared the saved repair after reconnect and kept the imported machine fold.");
   run("layout.reset", { name: "main" });
   await until(async () => {
     assert.equal((await clicks().catch(() => ({}))).sidebar, undefined);
