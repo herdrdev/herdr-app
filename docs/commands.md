@@ -422,7 +422,7 @@ Show a layout (layouts/<name>.json), or the next one.
 
 ## `layout.clone`
 
-Duplicate a layout as <name>-copy (or as), then show it.
+Duplicate and show a layout, using the requested destination or the next available copy name.
 
 | Argument | Required |
 |---|---|
@@ -601,6 +601,12 @@ No arguments.
 ## `app.update`
 
 Restart into the update Herdr downloaded (your terminals keep running).
+
+No arguments.
+
+## `app.restart`
+
+Restart Herdr without requiring a downloaded update (your terminals keep running).
 
 No arguments.
 
