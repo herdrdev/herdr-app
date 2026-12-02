@@ -171,7 +171,6 @@ impl Setup {
             cx.notify();
             return;
         }
-        crate::wsl::keep_awake(false);
         if !crate::update::relaunch() {
             self.state = State::Failed("Cannot restart Herdr. Close and reopen it to continue without WSL.".into());
             cx.notify();

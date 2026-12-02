@@ -4033,11 +4033,6 @@ impl AppWindow {
                     }
                     self.drain_documents(window, cx);
                 }
-                if !updating && crate::wsl::active().is_some()
-                    && settings::load_person().is_ok_and(|person| person.wsl.as_deref() != crate::wsl::active())
-                {
-                    crate::wsl::keep_awake(false);
-                }
                 if !crate::update::relaunch() && !updating {
                     return self.fail("cannot restart Herdr; close and reopen it to switch");
                 }

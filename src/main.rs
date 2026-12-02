@@ -214,6 +214,11 @@ fn main() {
             mods::init(cx);
             // Not restarted for it: the update goes in when the app quits.
             cx.on_app_quit(|cx| {
+                if let Some(active) = wsl::active()
+                    && settings::load_connection_choices().is_ok_and(|choices| choices.wsl.as_deref() != Some(active))
+                {
+                    wsl::keep_awake(false);
+                }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
                 // Where the window was, for the next start (a quit never asks the window).
                 for w in cx.windows() {
