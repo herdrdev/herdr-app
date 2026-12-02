@@ -3,16 +3,15 @@
     "Cargo.lock",
     "Cargo.toml",
     "crates/ghostty-sys/Cargo.toml",
+    "crates/herdr-shell/Cargo.toml",
+    "crates/herdr-shell/LICENSE-APACHE",
+    "crates/herdr-shell/rquickjs-compat/Cargo.toml",
     "defaults/icons/LICENSES.md",
     "vendor/gpui-kit/Cargo.toml",
     "vendor/gpui-kit/LICENSE-APACHE",
     "vendor/gpui-kit/crates/base/Cargo.toml",
     "vendor/gpui-kit/crates/base/LICENSE-APACHE",
-    "vendor/gpui-kit/crates/base/examples/native/Cargo.toml",
-    "vendor/gpui-kit/crates/base/examples/wasm/Cargo.toml",
     "vendor/gpui-kit/crates/fps/Cargo.toml",
-    "vendor/gpui-kit/crates/shell/Cargo.toml",
-    "vendor/gpui-kit/crates/shell/rquickjs-compat/Cargo.toml",
     "vendor/gpui-pre-apple/Cargo.toml",
     "vendor/gpui-pre-apple/LICENSE-APACHE",
     "vendor/gpui-pre-linux/Cargo.toml",
@@ -27,7 +26,6 @@
     "vendor/gpui-pre/LICENSE-APACHE",
     "vendor/quickjs-jit-runtime/Cargo.toml",
     "vendor/quickjs-jit-runtime/LICENSE",
-    "vendor/taffy/Cargo.toml",
     "about.toml",
     "scripts/notices.ts",
     "scripts/notices.hbs",
@@ -52,6 +50,13 @@
       ]
     },
     {
+      "name": "gpui-kit shell (origin of crates/herdr-shell)",
+      "source": "https://github.com/longbridge/gpui-kit/tree/1ccf011/crates/shell",
+      "files": [
+        "crates/herdr-shell/LICENSE-APACHE"
+      ]
+    },
+    {
       "name": "QuickJS / quickjs-ng (embedded by quickjs-jit-sys)",
       "source": "https://github.com/longbridge/quickjs-jit/tree/96593cd7a54440ac060a391b8baea7e9a3cf1393/sys/quickjs",
       "files": [
@@ -68,9 +73,9 @@
     },
     {
       "name": "Taffy",
-      "source": "https://github.com/DioxusLabs/taffy/tree/v0.13.0",
+      "source": "https://github.com/DioxusLabs/taffy/tree/v0.15.1",
       "files": [
-        "vendor/taffy/LICENSE"
+        "licenses/Taffy-LICENSE.txt"
       ]
     },
     {
