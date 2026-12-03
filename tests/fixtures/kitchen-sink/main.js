@@ -307,6 +307,7 @@ export default class KitchenSink extends View {
     this.editor.set_soft_wrap(true);
     this.editor.set_selected_range({ start: 0, end: 0 });
     this.editor.selected_range();
+    this.editor.visible_range();
     this.editor.replace("// ");
     this.editor.set_value("const x = 1;\n");
     this.editor.value();
