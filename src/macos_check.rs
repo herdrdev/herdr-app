@@ -363,12 +363,14 @@ fn submit(args: &[String]) -> io::Result<i32> {
     }
 }
 
+/// The checker's one-shot job. Its caller waits for it, so it keeps launchd's default
+/// (Standard) scheduling: `Background` is meant for work nobody asked for.
 fn plist(executable: &str, label: &str, dir: &Path, target: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
          <key>Label</key><string>{label}</string>\
          <key>ProgramArguments</key><array><string>{}</string><string>{SENTINEL}</string><string>{}</string><string>{}</string></array>\
-         <key>RunAtLoad</key><false/><key>ProcessType</key><string>Background</string>\
+         <key>RunAtLoad</key><false/><key>ProcessType</key><string>Standard</string>\
          <key>StandardErrorPath</key><string>{}/worker-stderr</string></dict></plist>",
         xml(executable), xml(dir.to_str().unwrap()), xml(target), xml(dir.to_str().unwrap()),
     )
@@ -423,6 +425,13 @@ mod tests {
         let _client = UnixStream::connect(&path).unwrap();
         wait_for_connection(&listener, Instant::now() + Duration::from_secs(1)).unwrap();
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn checker_job_runs_at_standard_priority() {
+        let plist = plist("/x/herdr-app", "dev.herdr.check.1.2", Path::new("/tmp/herdr-check-1-2"), "gui/501/dev.herdr.check.1.2");
+        assert!(plist.contains("<key>ProcessType</key><string>Standard</string>"), "{plist}");
+        assert!(!plist.contains("Background"), "{plist}");
     }
 
     #[test]
