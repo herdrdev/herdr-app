@@ -1,12 +1,17 @@
-// New terminal in a space you pick. Opens over the window (popup, at: "top"):
-// type to fuzzy-match a space by its name, machine, branch or folder,
-// ↑/↓ (or ctrl+p / ctrl+n) and Enter to open a new tab there, Esc to leave.
+// New terminal (or new space) in a place you pick. Opens over the window
+// (popup, at: "top"): type to fuzzy-match a space by its name, machine,
+// branch or folder, ↑/↓ (or ctrl+p / ctrl+n) to choose, Esc to leave.
+// - Enter: a new tab in that space.
+// - Cmd+Enter (Ctrl+Enter off macOS): a new space in that space's folder on
+//   its machine.
+// The last rows (this computer, each connected machine) make a new space at
+// that machine's home.
 // The fuzzy match takes each word you type on its own, so "api prod" finds
 // the space "api" on the machine "prod-box".
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, shared, setShared } from "herdr";
+import { spaces, run, hc, theme, props, closeOverlay, shared, setShared, window } from "herdr";
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -121,44 +126,63 @@ function matchSpace(query, s) {
 const ROW = 40;
 const VISIBLE = 8;
 
+// A machine's home, as a new-space row. Shaped like a space so the same
+// match and row apply.
+function home(machine) {
+  return { id: `home:${machine ?? ""}`, name: "home", folder: "", machine, branch: null, tabs: [] };
+}
+
 export default class NewTerminal extends View {
   init(_props, cx) {
     this.filter = "";
-    this.input = InputState.new({ placeholder: "New terminal in… (space, machine, branch or folder)" });
+    this.machines = [];
+    this.input = InputState.new({ placeholder: "Space, machine, branch or folder…" });
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value();
       this.at = 0;
       this.top = 0;
       cx.notify();
     });
-    this.input.on("submit", (_e, cx) => this.go(this.rows()[this.at], cx));
+    this.input.on("submit", (e, cx) => this.go(this.rows()[this.at], !!e?.secondary));
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
     this.at = null;
     this.top = 0;
     this.wheel = 0;
     this.handle = cx.focus_handle();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hc(["machine", "ls", "--json"]);
+        if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => m.state === "connected" && !m.temporary).map((m) => m.name);
+      } catch {}
+      cx.notify();
+    });
   }
 
   close() {
     closeOverlay(props().overlay);
   }
 
-  // Spaces in their order with no filter; best match first with one.
+  // Spaces in their order, then each machine's home, with no filter; best
+  // match first with one.
   rows() {
-    const all = spaces();
-    if (!this.filter.trim()) return all.map((s) => ({ s, hits: {} }));
+    const all = spaces().map((s) => ({ kind: "space", s }));
+    for (const m of [null, ...this.machines]) all.push({ kind: "home", s: home(m) });
+    if (!this.filter.trim()) return all.map((r) => ({ ...r, hits: {} }));
     return all
-      .map((s, i) => ({ s, i, m: matchSpace(this.filter, s) }))
+      .map((r, i) => ({ ...r, i, m: matchSpace(this.filter, r.s) }))
       .filter((r) => r.m)
       .sort((a, b) => b.m.score - a.m.score || a.i - b.i)
-      .map((r) => ({ s: r.s, hits: r.m.hits }));
+      .map((r) => ({ kind: r.kind, s: r.s, hits: r.m.hits }));
   }
 
-  go(r) {
+  // newSpace: Cmd+Enter, a new space where the row's space is.
+  go(r, newSpace = false) {
     if (!r) return;
     this.close();
-    run("tab.new", { space: r.s.id });
+    if (r.kind === "home") run("space.new", { machine: r.s.machine ?? "" });
+    else if (newSpace) run("space.new", { machine: r.s.machine ?? "", folder: r.s.folder });
+    else run("tab.new", { space: r.s.id });
   }
 
   // Text with the matched characters in the accent color.
@@ -205,7 +229,11 @@ export default class NewTerminal extends View {
         .when(on, (el) => el.bg(t.hover))
         .hover((st) => st.bg(t.hover))
         .on_click(() => this.go(r))
-        .child(h_flex().size(22).flex_none().rounded(6).bg(spaceColor(t, s)).items_center().justify_center().text_size(11.5).font_bold().text_color("#ffffff").child(spaceAvatar(s.name)))
+        .child(
+          r.kind === "home"
+            ? h_flex().size(22).flex_none().rounded(6).border_1().border_color(t.border).items_center().justify_center().text_size(13).text_color(t.dim).child("+")
+            : h_flex().size(22).flex_none().rounded(6).bg(spaceColor(t, s)).items_center().justify_center().text_size(11.5).font_bold().text_color("#ffffff").child(spaceAvatar(s.name)),
+        )
         .child(
           v_flex()
             .flex_1()
@@ -218,8 +246,8 @@ export default class NewTerminal extends View {
             )
             .child(h_flex().text_size(11).overflow_hidden().child(this.marked(t, f.folder, r.hits.folder, t.dim))),
         )
-        .when(remote || !!r.hits.machine, (el) => el.child(h_flex().flex_none().text_size(11).child(this.marked(t, f.machine, r.hits.machine, t.muted))))
-        .child(div().flex_none().w(52).text_size(11).text_color(t.dim).text_right().child(`${s.tabs.length} tab${s.tabs.length === 1 ? "" : "s"}`));
+        .when(remote || r.kind === "home" || !!r.hits.machine, (el) => el.child(h_flex().flex_none().text_size(11).child(this.marked(t, f.machine, r.hits.machine, t.muted))))
+        .child(div().flex_none().w(64).text_size(11).text_color(t.dim).text_right().child(r.kind === "home" ? "new space" : `${s.tabs.length} tab${s.tabs.length === 1 ? "" : "s"}`));
     };
 
     return v_flex()
@@ -270,6 +298,6 @@ export default class NewTerminal extends View {
           .when(!rows.length, (el) => el.child(div().id("nt-none").px(14).h(ROW).flex().items_center().text_color(t.dim).child("No space matches")))
           .children(shown.map((r, k) => row(r, this.top + k))),
       )
-      .child(div().text_size(11).text_color(t.dim).child("↑↓ choose · Enter opens a new tab there · Esc closes"));
+      .child(div().text_size(11).text_color(t.dim).child(`↑↓ choose · Enter new terminal there · ${(window()?.platform ?? "macos") === "macos" ? "⌘" : "Ctrl+"}Enter new space there · Esc closes`));
   }
 }

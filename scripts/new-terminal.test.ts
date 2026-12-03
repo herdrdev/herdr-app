@@ -28,7 +28,7 @@ const values: Record<string, any> = {
   Input: { new: element }, InputState: { new: () => ({ handlers: {} as Record<string, any>, on(name: string, handler: any) { this.handlers[name] = handler; }, focus() {}, value: () => "" }) },
   spaces: () => testSpaces, theme: () => ({ hover: "hover", accent: "accent", dim: "dim", muted: "muted", foreground: "fg" }),
   props: () => ({}), shared: () => ({}),
-  setShared() {}, closeOverlay() { closed++; }, run(...args: unknown[]) { commands.push(args); },
+  hc() {}, window: () => null, setShared() {}, closeOverlay() { closed++; }, run(...args: unknown[]) { commands.push(args); },
 };
 const { NewTerminal, fuzzy } = new Function(
   ...Object.keys(values),
@@ -106,7 +106,7 @@ test("each word may match the name, machine, branch or folder", () => {
   type(v, "src web");
   expect(ids(v)).toEqual(["w"]);
   type(v, "this computer");
-  expect(ids(v).sort()).toEqual(["l", "w"]);
+  expect(ids(v).sort()).toEqual(["home:", "l", "w"]);
 });
 
 test("no match shows a note and Enter does nothing", () => {
@@ -122,12 +122,13 @@ test("no match shows a note and Enter does nothing", () => {
 test("arrows and ctrl+n/p wrap, Escape closes", () => {
   const v = view([space("a", "alpha"), space("b", "beta")]);
   let tree = v.render();
+  // a, b, then the new-space row for this computer.
   tree.calls.on_key_down[0]({ key: "up", modifiers: {} }, cx);
-  expect(v.at).toBe(1);
+  expect(v.at).toBe(2);
   tree.calls.on_key_down[0]({ key: "n", modifiers: { control: true } }, cx);
   expect(v.at).toBe(0);
   tree.calls.on_key_down[0]({ key: "p", modifiers: { control: true } }, cx);
-  expect(v.at).toBe(1);
+  expect(v.at).toBe(2);
   tree.calls.on_key_down[0]({ key: "escape", modifiers: {} }, cx);
   expect(closed).toBe(1);
 });
@@ -137,6 +138,7 @@ test("long lists show a window that follows the selection and the wheel", () => 
   let tree = v.render();
   expect(find(tree, "nt-s0")).toBeDefined();
   expect(find(tree, "nt-s8")).toBeUndefined();
+  tree.calls.on_key_down[0]({ key: "up", modifiers: {} }, cx);
   tree.calls.on_key_down[0]({ key: "up", modifiers: {} }, cx);
   tree = v.render();
   expect(find(tree, "nt-s19").calls.bg).toEqual(["hover"]);
@@ -163,4 +165,30 @@ test("matched characters are marked in the row", () => {
   };
   walk(find(tree, "nt-a"));
   expect(marked).toEqual(["app"]);
+});
+
+test("Cmd+Enter opens a new space in the picked space's folder and machine", () => {
+  const v = view([space("a", "alpha"), space("r", "api", { machine: "prod-box", folder: "/srv/api", active: true })]);
+  v.render();
+  v.input.handlers.submit({ secondary: true }, cx);
+  expect(commands).toEqual([["space.new", { machine: "prod-box", folder: "/srv/api" }]]);
+  expect(closed).toBe(1);
+});
+
+test("the last rows start a new space at each machine's home", () => {
+  const v = view([space("a", "alpha")]);
+  v.machines = ["prod-box"];
+  expect(ids(v)).toEqual(["a", "home:", "home:prod-box"]);
+  type(v, "home prod");
+  expect(ids(v)).toEqual(["home:prod-box"]);
+  v.render();
+  v.input.handlers.submit({}, cx);
+  expect(commands).toEqual([["space.new", { machine: "prod-box" }]]);
+  commands.length = 0;
+  v.go(v.rows().find((r: any) => r.kind === "home"), true);
+  expect(commands).toEqual([["space.new", { machine: "prod-box" }]]);
+  commands.length = 0;
+  type(v, "home");
+  v.go(v.rows().find((r: any) => r.s.id === "home:"));
+  expect(commands).toEqual([["space.new", { machine: "" }]]);
 });
