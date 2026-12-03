@@ -156,6 +156,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
         ("settings".into(), serde_json::to_value(crate::settings::Settings::default()).unwrap()),
         ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),  ("fonts".into(), json!(["Monospace", "Sans"])),
+        ("measureText".into(), json!([])),
         ("updates".into(), update),
         ("telemetry".into(), json!({"enabled":true,"setting":true,"sends":true,"off_because":null,"endpoint":"https://invalid.example", "draft":{},"queued":[],"last_sent":null})),
         ("window".into(), json!({"platform":"linux","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true})),
@@ -1897,4 +1898,103 @@ fn status_bar_counts_agents_in_the_singular_and_the_plural(cx: &mut TestAppConte
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", two, None).unwrap();
     assert!(tree.contains("2 agents"), "two agents are plural: {tree}");
     assert!(tree.contains("2 need you") && !tree.contains("2 needs you"), "two blocked agents need you: {tree}");
+}
+
+/// measureText against text drawn in a test window, where every BMP char is 0.6 em.
+#[gpui::test]
+fn measure_text_matches_drawn_text(cx: &mut TestAppContext) {
+    use gpui::*;
+    use gpui_base::{TextView, TextViewState};
+    cx.update(herdr_shell::init);
+    let cx = cx.add_empty_window();
+    let line_height = |i: usize| [None, Some(LineHeight::Mul(1.4)), Some(LineHeight::Px(18.))].into_iter().nth(i).unwrap();
+    let measure = |cx: &mut VisualTestContext, pieces: Vec<Piece>, o: &MeasureOpts, zoom: f32| cx.update(|window, _| {
+        let window = &*window;
+        measure_items(window.text_system(), &|v| window.pixel_snap(v), window.rem_size(), zoom, "Sans".into(), &[pieces], o).unwrap().remove(0)
+    });
+    // The text box as a block child (its height) and as a shrink-to-fit child (its width).
+    let drawn = |cx: &mut VisualTestContext, child: &dyn Fn() -> AnyElement, o: &MeasureOpts, zoom: f32, fit: bool| {
+        let got = Rc::new(Cell::new(None));
+        let set = got.clone();
+        let lh: DefiniteLength = match o.line_height {
+            None => phi(),
+            Some(LineHeight::Mul(m)) => relative(m),
+            Some(LineHeight::Px(n)) => px(n * zoom).into(),
+        };
+        cx.draw(point(px(0.), px(0.)), size(px(2000.), px(2000.)), |_, _| {
+            let outer = div().w(px(o.width.unwrap() * zoom)).font_family("Sans").text_size(px(o.size * zoom)).line_height(lh);
+            let inner = div().on_children_prepainted(move |b, _, _| set.set(b.first().copied())).child(child());
+            if fit { outer.flex().flex_col().items_start().child(inner) } else { outer.child(inner) }
+        });
+        let b = got.get().unwrap();
+        (written_px(b.size.width, zoom), written_px(b.size.height, zoom))
+    };
+
+    let long = "x".repeat(140);
+    let texts = [
+        "", "hello", "a\n", "one\ntwo\n\nfour", long.as_str(),
+        "the quick brown fox jumps over the lazy dog and keeps running far away",
+        "spaces   between  words   and trailing   ", "日本語のテキストを測る 混在 mixed text",
+    ];
+    let (mut cases, mut exact, mut worst_w, mut worst_h) = (0, 0, 0f64, 0f64);
+    for scale in [1., 1.5, 2.] {
+        cx.simulate_scale_factor_change(scale);
+        for zoom in [1., 1.25] {
+            let device = 1. / f64::from(zoom * scale) + 0.011;
+            for size in [11., 13., 16.] {
+                for width in [120., 333., 600.] {
+                    for lh in 0..3 {
+                        for text in texts {
+                            let o = MeasureOpts { size, width: Some(width), font: None, weight: 400., italic: false, line_height: line_height(lh) };
+                            let m = measure(cx, vec![Piece { text: text.into(), weight: None, italic: None }], &o, zoom);
+                            let child = || text.to_string().into_any_element();
+                            let (block_w, block_h) = drawn(cx, &child, &o, zoom, false);
+                            let (fit_w, fit_h) = drawn(cx, &child, &o, zoom, true);
+                            let at = format!("scale {scale} zoom {zoom} size {size} width {width} line_height {:?} {text:?}: {m:?}", o.line_height);
+                            assert!((block_h - m.height).abs() <= device, "block height {block_h}, {at}");
+                            assert!((fit_h - m.height).abs() <= device, "fit height {fit_h}, {at}");
+                            assert!((block_w - written_px(px(width * zoom), zoom)).abs() <= device, "block width {block_w}, {at}");
+                            assert!((fit_w - m.width).abs() <= device, "fit width {fit_w}, {at}");
+                            worst_w = worst_w.max((fit_w - m.width).abs() * f64::from(zoom * scale));
+                            cases += 1;
+                            exact += usize::from(fit_w == m.width && block_h == m.height);
+                            worst_h = worst_h.max((block_h - m.height).abs() * f64::from(zoom * scale));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("measureText vs drawn: {cases} cases, {exact} exact; worst width {worst_w:.2} device px, worst height {worst_h:.2} device px");
+
+    // A TextView paragraph with only bold and italic is the same as its runs; `code` is not.
+    cx.simulate_scale_factor_change(2.);
+    struct Paragraph(Entity<TextViewState>);
+    impl Render for Paragraph {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            TextView::new(&self.0).scrollable(false)
+        }
+    }
+    let paragraph = |cx: &mut VisualTestContext, markdown: &str, o: &MeasureOpts| {
+        let view = cx.update(|_, cx| cx.new(|cx| Paragraph(cx.new(|cx| TextViewState::markdown(markdown, cx)))));
+        cx.run_until_parked();
+        let view = || view.clone().into_any_element();
+        drawn(cx, &view, o, 1., false);
+        drawn(cx, &view, o, 1., false).1
+    };
+    let piece = |text: &str, weight: Option<f32>, italic: Option<bool>| Piece { text: text.into(), weight, italic };
+    for (width, lh) in [(120., 0), (333., 1), (600., 2)] {
+        let o = MeasureOpts { size: 13., width: Some(width), font: None, weight: 400., italic: false, line_height: line_height(lh) };
+        let runs = vec![
+            piece("Some ", None, None), piece("bold words", Some(700.), None), piece(" and ", None, None),
+            piece("italic words", None, Some(true)), piece(" in a paragraph long enough to wrap at least once.", None, None),
+        ];
+        let m = measure(cx, runs, &o, 1.);
+        let h = paragraph(cx, "Some **bold words** and *italic words* in a paragraph long enough to wrap at least once.", &o);
+        assert!((h - m.height).abs() <= 0.51, "TextView {h} at width {width}: {m:?}");
+        if width == 600. {
+            let code = "Some bold words and italic words `in a paragraph long enough to wrap at least once.`";
+            assert_ne!(paragraph(cx, code, &o), m.height, "a `code` span is drawn by InlineFlow, which measureText does not cover");
+        }
+    }
 }

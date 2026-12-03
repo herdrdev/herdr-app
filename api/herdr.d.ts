@@ -381,6 +381,50 @@ export function themes(): { name: string; light: boolean; colors: Record<string,
 /** The font families on this machine, by name. */
 export function fonts(): string[];
 
+/** One piece of a paragraph. The pieces are joined in order; each can change only weight and slant. */
+export interface MeasureTextRun {
+  text: string;
+  /** 100..900, as `font_weight`. TextView draws **bold** at 700. Default: the call's `weight`. */
+  weight?: number;
+  /** TextView draws *emphasis* italic. Default: the call's `italic`. */
+  italic?: boolean;
+}
+
+/** Lays out plain text the way a text child with these styles is drawn, without drawing it, so a
+ *  `v_virtual_list` can size rows before they exist. All lengths, in and out, are the px a mod
+ *  writes (as `text_size(n)` and the `v_virtual_list` sizes take, at any zoom), not the window px
+ *  `on_size_change` reports; divide those by `settings().zoom` first.
+ *  `size` = `text_size` (required; text with no `text_size` is 16 / zoom), `font` = `font_family`
+ *  (default: `settings().ui_font_family`), `weight` = `font_weight` (default 400),
+ *  `italic` = `italic()`, `line_height` = `line_height` (a bare number multiplies `size`, "18px"
+ *  is a length; default 1.618, the app's).
+ *  `width` is the text's content width, inside padding and border. Omit it or pass null for text
+ *  that does not wrap (`whitespace_nowrap`, `truncate`): only "\n" breaks lines then, and `width`
+ *  comes back as the natural width.
+ *  Each result has `lines` (each "\n" and each wrap adds one; "" is 1), `line_height` as drawn
+ *  (rounded to device pixels), `height` (all lines; use it rather than lines * line_height) and
+ *  `width` (the widest line; a wrapped line counts as the full width). A laid-out box can still
+ *  differ by about one device pixel.
+ *  Not covered: Markdown and HTML blocks (paragraph gaps, headings, lists, quotes, tables,
+ *  images), inline `code` and code blocks, links, ellipsis truncation, padding and borders. A
+ *  TextView paragraph whose only marks are bold and italic matches a `{ runs }` item built from
+ *  the text it draws.
+ *  Runs on the UI thread: at most 100 items and 32 KB of text per call (about
+ *  0.1 ms an item for text not drawn recently). Keep the results, but measure again when the
+ *  width, zoom, font or the window's display changes: line heights snap to device pixels.
+ *  Throws on a bad or unknown option, and outside render, init, an event handler or a task. */
+export function measureText(
+  items: (string | { runs: MeasureTextRun[] })[],
+  opts: {
+    size: number;
+    width?: number | null;
+    font?: string;
+    weight?: number;
+    italic?: boolean;
+    line_height?: number | `${number}px`;
+  },
+): { lines: number; line_height: number; height: number; width: number }[];
+
 /** Herdr's and herdr-core's versions and what's waiting. `app.updates`: false for a build from
  *  source (it never updates). `core.managed`: the package manager that owns the core (homebrew,
  *  nix, mise), which the app never updates. `checked`: unix seconds of the last successful
