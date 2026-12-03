@@ -227,7 +227,7 @@ jobs:
 
   sign-macos:
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.triggering_actor == 'ogulcancelik'
     environment: release
     runs-on: macos-15
     timeout-minutes: 15
@@ -244,10 +244,7 @@ jobs:
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: |
-          : "${APPLE_CERTIFICATE_P12:?missing release certificate}"
-          : "${APPLE_CERTIFICATE_PASSWORD:?missing release certificate password}"
-          scripts/mac-sign dist/Herdr.app
+        run: scripts/mac-sign dist/Herdr.app
       - run: tar -czf dist/herdr-app-macos-aarch64.tar.gz -C dist Herdr.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -43,6 +43,14 @@ jobs:
           command: check
           arguments: --locked
           rust-version: ${{ env.RUST_TOOLCHAIN }}
+      - name: Prepare locked GPUI test workspace
+        run: bash scripts/test-base --prepare
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          command: check
+          arguments: --locked --config deny.toml
+          manifest-path: target/gpui-base-test-ws/Cargo.toml
+          rust-version: ${{ env.RUST_TOOLCHAIN }}
 
   platform-tests:
     strategy:
