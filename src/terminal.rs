@@ -3185,7 +3185,7 @@ impl Render for TerminalView {
         // attention to the terminal itself. Keep core focus/cursor state, while
         // only installing the terminal's IME handler when its own focus handle
         // owns keyboard input.
-        let focused = terminal_focused || search_focused;
+        let focused = (terminal_focused || search_focused) && window.is_window_active();
         if focused != self.was_focused {
             self.was_focused = focused;
             let g = self.grid.borrow();
