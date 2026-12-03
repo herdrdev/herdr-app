@@ -396,6 +396,8 @@ pub struct Person {
     /// How much `font_thicken` thickens, 0 to 255.
     #[serde(skip_serializing_if = "is_full_strength")]
     pub font_thicken_strength: u16,
+    /// Reorder right-to-left text in terminal panes.
+    pub terminal_rtl: bool,
     /// Cell height multiplier, 0.8..2.
     pub terminal_line_height: f32,
     /// Cell width multiplier, 0.8..2.
@@ -556,6 +558,7 @@ impl Default for Person {
             font_ligatures: false,
             font_thicken: Thicken::Auto,
             font_thicken_strength: THICKEN_STRENGTH_DEFAULT,
+            terminal_rtl: false,
             terminal_line_height: 1.0,
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
@@ -588,6 +591,7 @@ pub struct Settings {
     pub font_ligatures: bool,
     pub font_thicken: Thicken,
     pub font_thicken_strength: u16,
+    pub terminal_rtl: bool,
     /// Cell height multiplier, 0.8..2.
     pub terminal_line_height: f32,
     /// Cell width multiplier, 0.8..2.
@@ -651,6 +655,7 @@ impl Default for Settings {
             font_ligatures: false,
             font_thicken: Thicken::Auto,
             font_thicken_strength: THICKEN_STRENGTH_DEFAULT,
+            terminal_rtl: false,
             terminal_line_height: 1.0,
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
@@ -698,6 +703,7 @@ impl Settings {
             font_ligatures: person.font_ligatures,
             font_thicken: person.font_thicken.clone(),
             font_thicken_strength: person.font_thicken_strength,
+            terminal_rtl: person.terminal_rtl,
             terminal_line_height: look.terminal_line_height.unwrap_or(person.terminal_line_height).clamp(0.8, 2.0),
             terminal_cell_width: look.terminal_cell_width.unwrap_or(person.terminal_cell_width).clamp(0.8, 2.0),
             terminal_scroll_speed: look.terminal_scroll_speed.unwrap_or(person.terminal_scroll_speed).clamp(0.1, 5.0),
@@ -828,9 +834,30 @@ pub fn load_person() -> Result<Person, String> {
     parse_person(&text)
 }
 
+#[derive(Default, Deserialize)]
+pub struct ConnectionChoices {
+    pub wsl: Option<String>,
+    pub core: Option<String>,
+}
+
+pub fn load_connection_choices() -> Result<ConnectionChoices, String> {
+    let text = std::fs::read_to_string(path()).map_err(|e| e.to_string())?;
+    parse_connection_choices(&text)
+}
+
+fn parse_connection_choices(text: &str) -> Result<ConnectionChoices, String> {
+    let mut choices: ConnectionChoices = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    choices.wsl = normalize_wsl(choices.wsl);
+    Ok(choices)
+}
+
+fn normalize_wsl(wsl: Option<String>) -> Option<String> {
+    wsl.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty())
+}
+
 fn parse_person(text: &str) -> Result<Person, String> {
     let mut person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    person.wsl = person.wsl.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty());
+    person.wsl = normalize_wsl(person.wsl);
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
@@ -853,14 +880,31 @@ pub fn write_person(person: &Person) -> std::io::Result<()> {
     edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
 }
 
-fn layout_settings(text: &str) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+pub fn clear_wsl() -> std::io::Result<()> {
+    edit_person_file(&path(), |previous| {
+        let Some(previous) = previous else { return Ok(None) };
+        let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous)?;
+        if raw.remove("wsl").is_none() { return Ok(None); }
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    })
+}
+
+pub fn remember_core(core: &str) -> std::io::Result<()> {
+    edit_person_file(&path(), |previous| {
+        let mut raw = validated_person_map(previous.unwrap_or("{}"))?;
+        raw.insert("core".into(), core.into());
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    })
+}
+
+fn validated_person_map(text: &str) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
     parse_person(text).map_err(std::io::Error::other)?;
     Ok(serde_json::from_str(text)?)
 }
 
 pub fn saved_layout_names(home: &std::path::Path) -> Option<std::collections::BTreeSet<String>> {
     let text = crate::mod_files::read(&home.join("settings.json")).ok()??;
-    let settings = layout_settings(&text).ok()?;
+    let settings = validated_person_map(&text).ok()?;
     Some(settings.get("layouts").and_then(serde_json::Value::as_object)
         .into_iter().flat_map(|layouts| layouts.keys().cloned()).collect())
 }
@@ -881,7 +925,7 @@ pub fn copy_layout_options(home: &std::path::Path, from: &str, to: &str) -> Resu
     let mut has_choices = None;
     edit_person_file(&home.join("settings.json"), |previous| {
         let Some(previous) = previous else { return Ok(None) };
-        let mut raw = layout_settings(previous)?;
+        let mut raw = validated_person_map(previous)?;
         let Some(layouts) = raw.get_mut("layouts").and_then(serde_json::Value::as_object_mut) else { return Ok(None) };
         if layouts.contains_key(to) {
             return Err(layout_options_taken(to));
@@ -1132,6 +1176,18 @@ mod tests {
     }
 
     #[test]
+    fn terminal_rtl_defaults_off_and_can_be_enabled() {
+        let person: Person = serde_json::from_str("{}").unwrap();
+        assert!(!Settings::compose(&person, &crate::layout::Look::default(), true).terminal_rtl);
+        assert!(!Settings::default().terminal_rtl);
+        let person: Person = serde_json::from_str(r#"{"terminal_rtl":true}"#).unwrap();
+        let saved = serde_json::to_string(&person).unwrap();
+        let restored: Person = serde_json::from_str(&saved).unwrap();
+        assert!(Settings::compose(&restored, &crate::layout::Look::default(), true).terminal_rtl);
+        assert!(serde_json::from_str::<Person>(r#"{"terminal_rtl":"yes"}"#).is_err());
+    }
+
+    #[test]
     fn dim_text_uses_a_stronger_light_theme_color_and_respects_overrides() {
         let contrast = |palette| {
             let theme = resolve(palette, &BTreeMap::new());
@@ -1359,5 +1415,14 @@ mod tests {
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn invalid_appearance_keeps_connection_choices() {
+        let settings = r#"{"wsl":" Ubuntu ","core":"/opt/herdr/hc","zoom":4}"#;
+        assert!(super::parse_person(settings).unwrap_err().contains("zoom 4"));
+        let choices = super::parse_connection_choices(settings).unwrap();
+        assert_eq!(choices.wsl.as_deref(), Some("Ubuntu"));
+        assert_eq!(choices.core.as_deref(), Some("/opt/herdr/hc"));
     }
 }
