@@ -428,6 +428,78 @@ enum DividerResize {
     Both,
 }
 
+/// The sizes a divider drag writes for the pane before it and the pane after
+/// it, once the earlier one takes `new_a` of the `total` room the two share.
+/// Only that pair may change size, so a fixed pane takes its new size in px
+/// and its neighbor takes the rest of the pair's room: in px when it is fixed
+/// too, otherwise as the weight that keeps it in step with the row's other
+/// weighted panes (`others`: their summed weight and summed size on screen).
+/// Weights share what fixed panes leave, so an unchanged weight would move
+/// every weighted pane in the row. None leaves a size as it is.
+fn divider_spans(a: Option<Span>, b: Option<Span>, new_a: f32, total: f32, others: (f32, f32)) -> (Option<Span>, Option<Span>) {
+    let fixed = |span: Option<Span>| matches!(span, Some(Span::Px { .. }));
+    let rest = |size: f32| {
+        let (weight, shown) = others;
+        // No other weighted pane: this one takes what is left at any weight.
+        (weight > 0.0 && shown > 0.0).then(|| Span::Weight { weight: weight * size.max(0.0) / shown })
+    };
+    match (fixed(a), fixed(b)) {
+        (true, true) => {
+            let px = new_a.round();
+            // A later pane collapsed to no size stays collapsed: a drag does not open it.
+            let collapsed = matches!(b, Some(Span::Px { px }) if px <= 0.0);
+            (Some(Span::Px { px }), (!collapsed).then(|| Span::Px { px: (total - px).round() }))
+        }
+        (true, false) => (Some(Span::Px { px: new_a.round() }), rest(total - new_a.round())),
+        (false, true) => {
+            let px = (total - new_a).round();
+            (rest(total - px), Some(Span::Px { px }))
+        }
+        (false, false) => {
+            let weight_of = |span: Option<Span>| match span { Some(Span::Weight { weight }) => weight, _ => 1.0 };
+            let sum = weight_of(a) + weight_of(b);
+            (Some(Span::Weight { weight: sum * new_a / total }),
+                Some(Span::Weight { weight: sum * (total - new_a) / total }))
+        }
+    }
+}
+
+/// The size a divider drag gives the earlier pane of a pair that shares
+/// `total`, for a pointer that asks for `asked`. Each pane keeps the 24 px a
+/// drag leaves it and its own (min, max), since a size outside them would be
+/// clamped on screen and a pane outside the pair would take the difference.
+/// Where the two panes' limits cannot both hold, the earlier pane's win.
+fn divider_reach(asked: f32, total: f32, a: (Option<f32>, Option<f32>), b: (Option<f32>, Option<f32>)) -> f32 {
+    let mut new_a = asked.clamp(24.0, total - 24.0);
+    if let Some(max) = b.1 {
+        new_a = new_a.max(total - max);
+    }
+    if let Some(min) = b.0 {
+        new_a = new_a.min(total - min);
+    }
+    if let Some(min) = a.0 {
+        new_a = new_a.max(min);
+    }
+    if let Some(max) = a.1 {
+        new_a = new_a.min(max);
+    }
+    new_a.min(total - 24.0)
+}
+
+/// The summed weight and summed designed size of a row's other weighted
+/// panes, each given as (weight, size on screen, min, max). A pane held at its
+/// min or max does not follow its weight, so it is left out, as is a fixed
+/// pane (weight 0) and one with no size on screen.
+fn free_weights(panes: impl Iterator<Item = (f32, f32, Option<f32>, Option<f32>)>, zoom: f32) -> (f32, f32) {
+    panes
+        .filter_map(|(weight, shown, min, max)| {
+            let size = shown / zoom;
+            let held = min.is_some_and(|min| size <= min + 0.5) || max.is_some_and(|max| size >= max - 0.5);
+            (weight > 0.0 && size > 0.0 && !held).then_some((weight, size))
+        })
+        .fold((0.0, 0.0), |sum, other| (sum.0 + other.0, sum.1 + other.1))
+}
+
 struct Drag {
     container: String,
     index: usize,
@@ -5326,6 +5398,16 @@ impl AppWindow {
         let Some((a, b, resize)) = self.resizable_divider(node, index) else { return };
         let bounds = self.bounds.borrow();
         let (Some(ba), Some(bb)) = (bounds.get(&a.id).copied(), bounds.get(&b.id).copied()) else { return };
+        // Measured on screen; sizes are stored as designed (unzoomed).
+        let zoom = settings::zoom();
+        // The row's other weighted panes that follow their weight, as (weight, size).
+        let others = free_weights(node.children().iter()
+            .filter(|child| !child.hidden && child.id != a.id && child.id != b.id)
+            .filter_map(|child| {
+                let shown = bounds.get(&child.id)?;
+                let size = f32::from(if axis == Axis::Row { shown.size.width } else { shown.size.height });
+                Some((pane_size::weight(child), size, child.min, child.max))
+            }), zoom);
         drop(bounds);
         let (start, p) = match axis {
             Axis::Row => (f32::from(ba.left()), f32::from(pos.x)),
@@ -5335,32 +5417,18 @@ impl AppWindow {
             Axis::Row => (f32::from(ba.size.width), f32::from(bb.size.width)),
             Axis::Column => (f32::from(ba.size.height), f32::from(bb.size.height)),
         };
-        // Measured on screen; sizes are stored as designed (unzoomed).
-        let zoom = settings::zoom();
         let (la, lb, start, p) = (la / zoom, lb / zoom, start / zoom, p / zoom);
         let total = la + lb;
         // Squeezed and zero-size siblings cannot both keep the drag minimum.
         if total <= 48.0 { return; }
-        let mut new_a = (p - start).clamp(24.0, total - 24.0);
-        if let Some(min) = a.min {
-            new_a = new_a.max(min);
+        let new_a = divider_reach(p - start, total, (a.min, a.max), (b.min, b.max));
+        let (mut a_size, mut b_size) = divider_spans(a.size, b.size, new_a, total, others);
+        // The neighbor of a fixed pane follows the drag unless an option holds its size.
+        match resize {
+            DividerResize::Before if self.option_binds(&b.id, "size") => b_size = None,
+            DividerResize::After if self.option_binds(&a.id, "size") => a_size = None,
+            _ => {}
         }
-        if let Some(max) = a.max {
-            new_a = new_a.min(max);
-        }
-        let new_a = new_a.min(total - 24.0);
-        let (sa, sb) = (a.size, b.size);
-        let (a_size, b_size) = match resize {
-            DividerResize::Before => (Some(Span::Px { px: new_a.round() }), None),
-            DividerResize::After => (None, Some(Span::Px { px: (total - new_a).round() })),
-            DividerResize::Both => {
-                let wa = match sa { Some(Span::Weight { weight }) => weight, _ => 1.0 };
-                let wb = match sb { Some(Span::Weight { weight }) => weight, _ => 1.0 };
-                let sum = wa + wb;
-                (Some(Span::Weight { weight: sum * new_a / total }),
-                    Some(Span::Weight { weight: sum * (total - new_a) / total }))
-            }
-        };
         let (a_id, b_id) = (a.id.clone(), b.id.clone());
         let resize = |parent: &mut Node| {
             if let Some(children) = parent.children_mut() {
