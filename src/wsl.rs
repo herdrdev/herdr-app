@@ -401,30 +401,32 @@ try {
     }
 }
 
+// wsl.exe --cd can print a chdir error and still run the program in `/`.
+const EXEC_IN_DIR: &str = r#"
+dir=$1
+shift
+case "$dir" in
+    '~') dir=$HOME ;;
+    '~/'*) dir=$HOME/${dir#??} ;;
+    [A-Za-z]:*|'\\'*|//*) dir=$(command -p wslpath -a -u "$dir") || exit ;;
+    /*) ;;
+    *) printf 'WSL working directory must be absolute: %s\n' "$dir" >&2; exit 1 ;;
+esac
+CDPATH= cd -P -- "$dir" || exit
+exec "$@"
+"#;
+
 /// Builds a command that runs `program` inside the active WSL distribution.
 pub fn command(program: impl AsRef<OsStr>, cwd: Option<&str>) -> Command {
     let distro = active().unwrap_or_default();
-    let dir = match cwd.filter(|d| !d.is_empty()) {
-        None | Some("~") => {
-            env().map_or_else(|| "~".into(), |e| e.home.to_string_lossy().into_owned())
-        }
-        Some(d) if d.starts_with("~/") => match env() {
-            Some(e) => format!(
-                "{}/{}",
-                e.home.to_string_lossy().trim_end_matches('/'),
-                &d[2..]
-            ),
-            None => d.to_owned(),
-        },
-        // --cd accepts Windows paths itself, using this distro's actual mounts.
-        Some(d) => guest_path(Path::new(d), distro).unwrap_or_else(|| d.to_owned()),
-    };
+    let env = env();
+    let home = env.as_ref().map_or_else(|| "~".into(), |e| e.home.to_string_lossy());
     let mut c = host_command();
     if !distro.is_empty() {
         c.args(["-d", distro]);
     }
-    c.args(["--cd", &dir, "-e", "env", "--"]);
-    if let Some(e) = env() {
+    c.args(["--cd", &home, "-e", "env", "--"]);
+    if let Some(e) = env {
         let path = match EXTRA_PATH
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -438,6 +440,10 @@ pub fn command(program: impl AsRef<OsStr>, cwd: Option<&str>) -> Command {
     // WSL does not inherit arbitrary host variables. Preserve the core session
     // explicitly, without replacing the guest's HOME or other Linux settings.
     append_session(&mut c, std::env::var_os("HC_SESSION"));
+    if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
+        let dir = guest_path(Path::new(dir), distro).unwrap_or_else(|| dir.to_owned());
+        c.args(["/bin/sh", "-c", EXEC_IN_DIR, "sh", &dir]);
+    }
     c.arg(program);
     c
 }
@@ -703,6 +709,26 @@ mod tests {
     use super::*;
     // The cleanup assertion inventories this process's capture files.
     static CAPTURE_TESTS: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
+    #[test]
+    fn guest_exec_requires_the_working_directory() {
+        let run = |dir: &Path| {
+            Command::new("sh").args(["-c", EXEC_IN_DIR, "sh"]).arg(dir)
+                .args(["printf", "%s", "literal $HOME; *"])
+                .output().unwrap()
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let valid = run(root);
+        assert!(valid.status.success());
+        assert_eq!(valid.stdout, b"literal $HOME; *");
+
+        let missing = root.join("Cargo.toml/missing");
+        let invalid = run(&missing);
+        assert!(!invalid.status.success());
+        assert!(invalid.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains(&*missing.to_string_lossy()));
+    }
 
     #[test]
     fn session_is_a_literal_environment_assignment() {
