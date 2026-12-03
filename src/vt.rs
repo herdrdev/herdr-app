@@ -1743,9 +1743,11 @@ impl Vt {
     }
 
     /// Wraps pasted text the way the program asked (bracketed paste or not).
+    /// A CRLF from the Windows clipboard is one line break in either mode,
+    /// not a CR and then an LF.
     pub fn paste_bytes(&self, text: &str) -> Vec<u8> {
         if self.mode(BRACKETED_PASTE) {
-            let clean = text.replace("\x1b[201~", "");
+            let clean = text.replace("\x1b[201~", "").replace("\r\n", "\r");
             [b"\x1b[200~".as_slice(), clean.as_bytes(), b"\x1b[201~"].concat()
         } else {
             text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
@@ -2135,6 +2137,16 @@ fn cell_grapheme(reference: &GhosttyGridRef) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasted_crlf_is_one_line_break_in_either_paste_mode() {
+        let mut vt = Vt::new(20, 3);
+        let text = "a\r\nb\nc\rd\r\n";
+        assert_eq!(vt.paste_bytes(text), b"a\rb\rc\rd\r");
+        // Bracketed paste keeps lone LF and CR as they came.
+        vt.write(b"\x1b[?2004h");
+        assert_eq!(vt.paste_bytes(text), b"\x1b[200~a\rb\nc\rd\r\x1b[201~");
+    }
 
     #[test]
     fn terminal_rows_read_history_graphemes_and_wrap_without_spacer_cells() {
