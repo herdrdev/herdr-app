@@ -879,6 +879,8 @@ The main ones:
   (hold Shift to select text instead). A drag stays with the terminal where it
   started, including its release outside the pane; other panes don't receive it.
   Shift+click with a selection moves its end to the clicked cell, keeping its start.
+  Ctrl+Alt+drag (Option+drag on macOS) selects a block of columns instead of whole
+  lines. A terminal's `selection` gives a block only as its two opposite corners.
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.

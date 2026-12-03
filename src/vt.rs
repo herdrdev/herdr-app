@@ -679,7 +679,8 @@ fn is_wide(r: &GhosttyGridRef) -> bool {
 #[derive(Clone, Copy)]
 pub enum Select {
     Press,
-    Drag,
+    /// `rectangle` makes the selection a block: the press and the pointer are opposite corners.
+    Drag { rectangle: bool },
     Release,
 }
 
@@ -1083,7 +1084,7 @@ impl Vt {
             let pos = GhosttySurfacePosition { x: (x * SUBPIXEL) as f64, y: (y * SUBPIXEL) as f64 };
             let e = match step {
                 Select::Press => self.press,
-                Select::Drag => self.drag,
+                Select::Drag { .. } => self.drag,
                 Select::Release => self.release,
             };
             ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &r as *const _ as *const c_void);
@@ -1098,7 +1099,8 @@ impl Vt {
                     ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_INTERVAL_NS, &interval as *const _ as *const c_void);
                     ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_DISTANCE, &distance as *const _ as *const c_void);
                 }
-                Select::Drag => {
+                Select::Drag { rectangle } => {
+                    ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE, &rectangle as *const bool as *const c_void);
                     let g = GhosttySelectionGestureGeometry {
                         columns: self.cols as u32,
                         cell_width: (cell_w.max(1.0) * SUBPIXEL).round() as u32,
@@ -2391,11 +2393,25 @@ mod tests {
     }
 
     #[test]
+    fn rectangle_drag_selects_a_block_and_plain_drag_selects_lines() {
+        let drag = |rectangle| {
+            let mut vt = Vt::new(10, 3);
+            vt.write(b"abcdef\r\nghijkl\r\nmnopqr");
+            vt.select(Select::Press, 1, 0, 15.0, 5.0, 10.0, 60.0);
+            vt.select(Select::Drag { rectangle }, 3, 2, 38.0, 45.0, 10.0, 60.0);
+            vt.select(Select::Release, 3, 2, 38.0, 45.0, 10.0, 60.0);
+            vt.selection_text()
+        };
+        assert_eq!(drag(true).as_deref(), Some("bcd\nhij\nnop"));
+        assert_eq!(drag(false).as_deref(), Some("bcdef\nghijkl\nmnop"));
+    }
+
+    #[test]
     fn terminal_search_matches_case_insensitively_and_wraps_navigation() {
         let mut vt = Vt::new(32, 4);
         vt.write(b"Needle here\r\nnot this\r\nneedle again");
         vt.select(Select::Press, 0, 0, 1.0, 5.0, 10.0, 40.0);
-        vt.select(Select::Drag, 5, 0, 60.0, 5.0, 10.0, 40.0);
+        vt.select(Select::Drag { rectangle: false }, 5, 0, 60.0, 5.0, 10.0, 40.0);
         vt.select(Select::Release, 5, 0, 60.0, 5.0, 10.0, 40.0);
         let clipboard_selection = vt.selection_text();
         assert!(clipboard_selection.is_some());
@@ -2484,7 +2500,7 @@ mod tests {
         assert!((1..4).all(|y| Rc::ptr_eq(&edited.rows[y], &scrolled.rows[y])));
 
         vt.select(Select::Press, 0, 1, 1.0, 25.0, 10.0, 20.0);
-        vt.select(Select::Drag, 2, 1, 25.0, 25.0, 10.0, 20.0);
+        vt.select(Select::Drag { rectangle: false }, 2, 1, 25.0, 25.0, 10.0, 20.0);
         let selected = vt.frame();
         assert!(!Rc::ptr_eq(&selected.rows[1], &edited.rows[1]), "a row selected");
         assert!(Rc::ptr_eq(&selected.rows[2], &edited.rows[2]));
@@ -2717,10 +2733,10 @@ mod tests {
         vt.frame();
         vt.select(Select::Press, 0, 0, 1.0, 5.0, 10.0, 20.0);
         for row in 1..5 {
-            vt.select(Select::Drag, 2, row, 25.0, row as f32 * 20.0 + 5.0, 10.0, 20.0);
+            vt.select(Select::Drag { rectangle: false }, 2, row, 25.0, row as f32 * 20.0 + 5.0, 10.0, 20.0);
             vt.frame();
         }
-        vt.select(Select::Drag, 2, 1, 25.0, 25.0, 10.0, 20.0);
+        vt.select(Select::Drag { rectangle: false }, 2, 1, 25.0, 25.0, 10.0, 20.0);
         assert_eq!(highlighted(&vt.frame()), [true, true, false, false, false, false], "back up to row 1");
     }
 
@@ -2734,7 +2750,7 @@ mod tests {
         let cw = 9.75;
         let x = 39.0 * cw + 6.0; // past the middle of column 39
         vt.select(Select::Press, 0, 0, 1.0, 5.0, cw, 40.0);
-        vt.select(Select::Drag, 39, 0, x, 5.0, cw, 40.0);
+        vt.select(Select::Drag { rectangle: false }, 39, 0, x, 5.0, cw, 40.0);
         vt.select(Select::Release, 39, 0, x, 5.0, cw, 40.0);
         assert_eq!(vt.selection_text().as_deref(), Some(&line[..40]));
     }
@@ -2750,7 +2766,7 @@ mod tests {
         let cw = 9.75;
         let x = 39.0 * cw + 4.0;
         vt.select(Select::Press, 0, 0, 1.0, 5.0, cw, 40.0);
-        vt.select(Select::Drag, 39, 0, x, 5.0, cw, 40.0);
+        vt.select(Select::Drag { rectangle: false }, 39, 0, x, 5.0, cw, 40.0);
         vt.select(Select::Release, 39, 0, x, 5.0, cw, 40.0);
         assert_eq!(vt.selection_text().as_deref(), Some(&line[..39]));
     }
@@ -2884,7 +2900,7 @@ mod tests {
         let mut vt = Vt::new(20, 3);
         vt.write(b"hello world\r\nsecond");
         vt.select(Select::Press, 0, 0, 2.0, 5.0, 10.0, 60.0);
-        vt.select(Select::Drag, 4, 0, 46.0, 5.0, 10.0, 60.0);
+        vt.select(Select::Drag { rectangle: false }, 4, 0, 46.0, 5.0, 10.0, 60.0);
         vt.select(Select::Release, 4, 0, 46.0, 5.0, 10.0, 60.0);
         assert_eq!(vt.selection_text().as_deref(), Some("hello"));
         vt.clear_selection();
