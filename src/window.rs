@@ -2494,14 +2494,19 @@ impl AppWindow {
         self.link_tasks.insert(id, task);
     }
 
-    /// What a terminal view takes from the core's facts: its folder, where right-clicks go.
     fn tell_term(&self, view: &Entity<TerminalView>, addr: &str, cx: &mut Context<Self>) {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
-        let to_program = self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
-        view.update(cx, |v, _| {
+        let record = self.live.get(addr);
+        let to_program = record.and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
+        let actual_size = record.and_then(|r| {
+            let dim = |k| u16::try_from(r.get(k)?.as_u64()?).ok().filter(|&n| n > 0);
+            Some((dim("cols")?, dim("rows")?))
+        });
+        view.update(cx, |v, cx| {
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
             v.right_click_to_program = to_program;
+            v.report_size(actual_size, cx);
         });
     }
 
