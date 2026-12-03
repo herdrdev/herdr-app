@@ -185,7 +185,7 @@ struct Grid {
     /// Each row's drawing by position, kept while the row is the same (`Rc`).
     painted: Vec<(Rc<Vec<vt::Cell>>, Vec<RowOp>, Option<usize>)>,
     /// Font size, cell size, cell font, bold weight, loaded fonts and ligature setting used to draw.
-    painted_with: (u32, Size<Pixels>, Font, u16, u64, bool),
+    painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
 }
 
 pub struct TerminalView {
@@ -408,7 +408,7 @@ impl TerminalView {
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
-                painted_with: (0, Size::default(), font(""), 0, 0, false),
+                painted_with: (0, Size::default(), font(""), 0, 0, false, false),
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -1271,7 +1271,9 @@ impl TerminalView {
         });
         let ((mut x, y), size) = mouse_at(&g, pos);
         // The program reports cells as it laid them out, not as they show reordered.
-        if let Some(cells) = g.vt.viewport_row((y / size.3) as u16) {
+        if crate::settings::get().terminal_rtl
+            && let Some(cells) = g.vt.viewport_row((y / size.3) as u16)
+        {
             x = bidi_shift_x(&cells, x, size.2);
         }
         let any = !g.buttons_down.is_empty();
@@ -1399,7 +1401,13 @@ impl TerminalView {
         let (x, y) = local(&g, pos);
         let (col, row) = (x / f32::from(g.cell.width), y / f32::from(g.cell.height));
         // The link is in logical columns, the pointer in visual ones.
-        let col = g.vt.viewport_row(row as u16).map_or(col, |cells| bidi_logical_column(&cells, col as usize) as f32);
+        let col = if crate::settings::get().terminal_rtl
+            && let Some(cells) = g.vt.viewport_row(row as u16)
+        {
+            bidi_logical_column(&cells, col as usize) as f32
+        } else {
+            col
+        };
         let active = self.link_handlers.borrow();
         let mut target = None;
         use vt::LinkScan;
@@ -1496,7 +1504,13 @@ impl TerminalView {
         // A right-to-left row shows its cells reordered: the pointer is over a visual
         // column, the selection wants the logical cell shown there. The row is read
         // from the screen now, as the autoscroll tick has just moved it.
-        let x = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1))).map_or(x, |cells| bidi_shift_x(&cells, x, cw));
+        let x = if crate::settings::get().terminal_rtl
+            && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1)))
+        {
+            bidi_shift_x(&cells, x, cw)
+        } else {
+            x
+        };
         let col = (x / cw) as u16;
         if self.extending {
             g.vt.extend_selection(col, row);
@@ -2460,13 +2474,14 @@ enum RowOp {
 fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: &mut Window) -> Vec<RowOp> {
     crate::bench::count(&crate::bench::ROWS);
     // Right-to-left text is drawn in visual order; the cursor follows its cell.
-    let visual = bidi_row(row);
+    let settings = crate::settings::get();
+    let visual = if settings.terminal_rtl { bidi_row(row) } else { None };
     let (row, cursor) = match &visual {
         Some((cells, map)) => (cells.as_slice(), cursor.and_then(|c| map.iter().position(|&l| l == c))),
         None => (row, cursor),
     };
     let map = visual.as_ref().map(|(_, map)| map.as_slice());
-    let ligatures = crate::settings::get().font_ligatures;
+    let ligatures = settings.font_ligatures;
     let mut ops = Vec::new();
     let mut x = 0;
     while x < row.len() {
@@ -2842,10 +2857,11 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     // Each row's drawing is built once and painted again while the row is the
     // same (`Vt::frame` keeps a row libghostty didn't change): an agent's spinner
     // line rebuilds one row, not the whole screen.
-    let ligatures = crate::settings::get().font_ligatures;
+    let settings = crate::settings::get();
+    let ligatures = settings.font_ligatures;
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font and the bold weight, so a weight change redraws kept rows too.
-    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), crate::settings::get().font_weight_bold, crate::settings::fonts_added(), ligatures);
+    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl);
     // When every row changed (output scrolling), nothing is kept: the next
     // frame would find none of them the same.
     let mut painted = std::mem::take(&mut grid.borrow_mut().painted);
@@ -2886,7 +2902,9 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         window.paint_quad(quad);
     }
     // Cells and columns in the frame are logical; a right-to-left row shows them reordered.
-    let visual_row = |y: usize| frame.rows.get(y).and_then(|row| bidi_row(row));
+    let visual_row = |y: usize| {
+        if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
+    };
     let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|(_, map)| map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
     for selected in [false, true] {
         for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
@@ -2899,8 +2917,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
             let opacity = if selected { 0.55 } else { 0.28 };
             let highlight = crate::settings::color("accent").opacity(opacity);
-            let visual = visual_row(y);
-            for (from, to) in bidi_visual_runs(visual.as_ref().map(|v| v.1.as_slice()), start, end - 1) {
+            let runs = visual_row(y).map(|(_, map)| bidi_visual_runs(Some(&map), start, end - 1));
+            for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
                 let b = Bounds::new(at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
                 window.paint_quad(fill(snap_box(b), highlight));
             }
@@ -2978,8 +2996,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         if x0 >= x1 {
             continue;
         }
-        let visual = visual_row(y as usize);
-        for (from, to) in bidi_visual_runs(visual.as_ref().map(|v| v.1.as_slice()), x0, x1 - 1) {
+        let runs = visual_row(y as usize).map(|(_, map)| bidi_visual_runs(Some(&map), x0, x1 - 1));
+        for &(from, to) in runs.as_deref().unwrap_or(&[(x0, x1 - 1)]) {
             let line = Bounds::new(at(from, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (to + 1 - from) as f32, metrics.underline_thickness));
             window.paint_quad(fill(snap_box(line), color));
         }
