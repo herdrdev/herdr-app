@@ -389,6 +389,8 @@ pub struct Person {
     pub font_weight_bold: Option<u16>,
     /// Enable programming ligatures in terminal fonts.
     pub font_ligatures: bool,
+    /// Reorder right-to-left text in terminal panes.
+    pub terminal_rtl: bool,
     /// Cell height multiplier, 0.8..2.
     pub terminal_line_height: f32,
     /// Cell width multiplier, 0.8..2.
@@ -474,6 +476,7 @@ impl Default for Person {
             font_weight: None,
             font_weight_bold: None,
             font_ligatures: false,
+            terminal_rtl: false,
             terminal_line_height: 1.0,
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
@@ -504,6 +507,7 @@ pub struct Settings {
     /// The terminals' bold text weight.
     pub font_weight_bold: u16,
     pub font_ligatures: bool,
+    pub terminal_rtl: bool,
     /// Cell height multiplier, 0.8..2.
     pub terminal_line_height: f32,
     /// Cell width multiplier, 0.8..2.
@@ -565,6 +569,7 @@ impl Default for Settings {
             font_weight: 500,
             font_weight_bold: 700,
             font_ligatures: false,
+            terminal_rtl: false,
             terminal_line_height: 1.0,
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
@@ -610,6 +615,7 @@ impl Settings {
             font_weight: look.font_weight.or(person.font_weight).unwrap_or(d.font_weight),
             font_weight_bold: look.font_weight_bold.or(person.font_weight_bold).unwrap_or(d.font_weight_bold),
             font_ligatures: person.font_ligatures,
+            terminal_rtl: person.terminal_rtl,
             terminal_line_height: look.terminal_line_height.unwrap_or(person.terminal_line_height).clamp(0.8, 2.0),
             terminal_cell_width: look.terminal_cell_width.unwrap_or(person.terminal_cell_width).clamp(0.8, 2.0),
             terminal_scroll_speed: look.terminal_scroll_speed.unwrap_or(person.terminal_scroll_speed).clamp(0.1, 5.0),
@@ -1036,6 +1042,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn terminal_rtl_defaults_off_and_can_be_enabled() {
+        let person: Person = serde_json::from_str("{}").unwrap();
+        assert!(!Settings::compose(&person, &crate::layout::Look::default(), true).terminal_rtl);
+        assert!(!Settings::default().terminal_rtl);
+        let person: Person = serde_json::from_str(r#"{"terminal_rtl":true}"#).unwrap();
+        let saved = serde_json::to_string(&person).unwrap();
+        let restored: Person = serde_json::from_str(&saved).unwrap();
+        assert!(Settings::compose(&restored, &crate::layout::Look::default(), true).terminal_rtl);
+        assert!(serde_json::from_str::<Person>(r#"{"terminal_rtl":"yes"}"#).is_err());
+    }
 
     #[test]
     fn dim_text_uses_a_stronger_light_theme_color_and_respects_overrides() {
