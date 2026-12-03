@@ -1274,7 +1274,7 @@ impl TerminalView {
         if crate::settings::get().terminal_rtl
             && let Some(cells) = g.vt.viewport_row((y / size.3) as u16)
         {
-            x = bidi_shift_x(&cells, x, size.2);
+            x = bidi_shift_x(&cells, x, size.2, false);
         }
         let any = !g.buttons_down.is_empty();
         let bytes = g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
@@ -1507,7 +1507,7 @@ impl TerminalView {
         let x = if crate::settings::get().terminal_rtl
             && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1)))
         {
-            bidi_shift_x(&cells, x, cw)
+            bidi_shift_x(&cells, x, cw, true)
         } else {
             x
         };
@@ -2278,17 +2278,24 @@ fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowText
     (line.width() > width).then(|| size * f32::from(width) / f32::from(line.width()))
 }
 
-/// Visual order of a row that holds right-to-left text: the reordered cells and,
-/// per visual column, the logical column it shows. `None` when nothing moves.
+struct BidiRow {
+    cells: Vec<vt::Cell>,
+    map: Vec<usize>,
+    rtl: Vec<bool>,
+}
+
+/// Visual order of a row with right-to-left text. The map and direction are
+/// indexed by visual column.
 /// Each paragraph between runs of box-drawing characters has a left-to-right
 /// base direction (as WezTerm's AutoLeftToRight), and those runs never move, so
 /// table frames keep their columns. A wide character moves with its tail cell.
-fn bidi_row(row: &[vt::Cell]) -> Option<(Vec<vt::Cell>, Vec<usize>)> {
+fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
     if !row.iter().any(|c| c.text.chars().any(|ch| !ch.is_ascii() && starts_right_to_left(ch))) {
         return None;
     }
     let mut cells = row.to_vec();
     let mut map: Vec<usize> = (0..row.len()).collect();
+    let mut rtl = vec![false; row.len()];
     let mut changed = false;
     let mut start = 0;
     while start < row.len() {
@@ -2300,30 +2307,30 @@ fn bidi_row(row: &[vt::Cell]) -> Option<(Vec<vt::Cell>, Vec<usize>)> {
         while end < row.len() && !is_box_drawing(&row[end]) {
             end += 1;
         }
-        changed |= reorder_paragraph(row, &mut cells, start..end, &mut map);
+        changed |= reorder_paragraph(row, &mut cells, start..end, &mut map, &mut rtl);
         start = end;
     }
-    if !changed {
+    if !changed && !rtl.contains(&true) {
         return None;
     }
-    let out = map.iter().map(|&logical| cells[logical].clone()).collect();
-    Some((out, map))
+    let cells = map.iter().map(|&logical| cells[logical].clone()).collect();
+    Some(BidiRow { cells, map, rtl })
 }
 
 /// Resolves one paragraph of `row`: mirrors single brackets at right-to-left
-/// levels in `cells`, and writes its visual order into `map`. Returns whether
-/// anything changed.
-fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::Range<usize>, map: &mut [usize]) -> bool {
+/// levels in `cells`, and writes its visual order and directions. Returns
+/// whether the displayed cells changed.
+fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::Range<usize>, map: &mut [usize], rtl: &mut [bool]) -> bool {
     // Each unit is the cell range of one grapheme; a wide tail joins its head.
     let mut units: Vec<(usize, usize)> = Vec::new();
     let mut offsets = Vec::new();
     let mut text = String::new();
     for index in range.clone() {
-        if index > range.start && row[index - 1].wide && row[index].text.is_empty() {
-            if let Some(unit) = units.last_mut() {
-                unit.1 = index + 1;
-                continue;
-            }
+        if index > range.start && row[index - 1].wide && row[index].text.is_empty()
+            && let Some(unit) = units.last_mut()
+        {
+            unit.1 = index + 1;
+            continue;
         }
         offsets.push(text.len());
         units.push((index, index + 1));
@@ -2343,11 +2350,11 @@ fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::
             continue;
         }
         let mut chars = row[first].text.chars();
-        if let (Some(c), None) = (chars.next(), chars.next()) {
-            if let Some(mirror) = mirrored_bracket(c) {
-                cells[first].text = mirror.to_string();
-                mirrored = true;
-            }
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && let Some(mirror) = mirrored_bracket(c)
+        {
+            cells[first].text = mirror.to_string();
+            mirrored = true;
         }
     }
 
@@ -2358,6 +2365,7 @@ fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::
         for cell in first..end {
             moved |= cell != column;
             map[column] = cell;
+            rtl[column] = unit_levels[logical].is_rtl();
             column += 1;
         }
     }
@@ -2394,17 +2402,25 @@ fn mirrored_bracket(c: char) -> Option<char> {
 
 /// The logical column that shows at visual column `col` of a row.
 fn bidi_logical_column(row: &[vt::Cell], col: usize) -> usize {
-    bidi_row(row).and_then(|(_, map)| map.get(col).copied()).unwrap_or(col)
+    bidi_row(row).and_then(|visual| visual.map.get(col).copied()).unwrap_or(col)
 }
 
 /// Moves a pointer's x (in any unit; `cell_w` is one cell) from the visual column
-/// it is over to the logical cell shown there, keeping its place inside the cell.
-fn bidi_shift_x(row: &[vt::Cell], x: f32, cell_w: f32) -> f32 {
+/// it is over to the logical cell shown there. Selection reflects the offset
+/// in RTL cells because their leading and trailing edges swap.
+fn bidi_shift_x(row: &[vt::Cell], x: f32, cell_w: f32, mirror_fraction: bool) -> f32 {
     if cell_w <= 0.0 || x < 0.0 {
         return x;
     }
     let col = (x / cell_w) as usize;
-    let logical = bidi_logical_column(row, col);
+    let Some(visual) = bidi_row(row) else { return x };
+    let Some(&logical) = visual.map.get(col) else { return x };
+    if mirror_fraction && visual.rtl[col] {
+        let offset = x - col as f32 * cell_w;
+        let end = (logical + 1) as f32 * cell_w;
+        // A pointer on the left edge still belongs to this logical cell.
+        return (end - offset).min(end.next_down());
+    }
     x + (logical as f32 - col as f32) * cell_w
 }
 
@@ -2477,10 +2493,10 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
     let settings = crate::settings::get();
     let visual = if settings.terminal_rtl { bidi_row(row) } else { None };
     let (row, cursor) = match &visual {
-        Some((cells, map)) => (cells.as_slice(), cursor.and_then(|c| map.iter().position(|&l| l == c))),
+        Some(BidiRow { cells, map, .. }) => (cells.as_slice(), cursor.and_then(|c| map.iter().position(|&l| l == c))),
         None => (row, cursor),
     };
-    let map = visual.as_ref().map(|(_, map)| map.as_slice());
+    let map = visual.as_ref().map(|visual| visual.map.as_slice());
     let ligatures = settings.font_ligatures;
     let mut ops = Vec::new();
     let mut x = 0;
@@ -2905,7 +2921,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let visual_row = |y: usize| {
         if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
     };
-    let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|(_, map)| map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
+    let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|visual| visual.map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
     for selected in [false, true] {
         for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
             let y = span.row as usize;
@@ -2917,7 +2933,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
             let opacity = if selected { 0.55 } else { 0.28 };
             let highlight = crate::settings::color("accent").opacity(opacity);
-            let runs = visual_row(y).map(|(_, map)| bidi_visual_runs(Some(&map), start, end - 1));
+            let runs = visual_row(y).map(|visual| bidi_visual_runs(Some(&visual.map), start, end - 1));
             for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
                 let b = Bounds::new(at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
                 window.paint_quad(fill(snap_box(b), highlight));
@@ -2996,7 +3012,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         if x0 >= x1 {
             continue;
         }
-        let runs = visual_row(y as usize).map(|(_, map)| bidi_visual_runs(Some(&map), x0, x1 - 1));
+        let runs = visual_row(y as usize).map(|visual| bidi_visual_runs(Some(&visual.map), x0, x1 - 1));
         for &(from, to) in runs.as_deref().unwrap_or(&[(x0, x1 - 1)]) {
             let line = Bounds::new(at(from, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (to + 1 - from) as f32, metrics.underline_thickness));
             window.paint_quad(fill(snap_box(line), color));
@@ -3010,7 +3026,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         // The cursor stays on its logical cell, wherever that shows.
         let shown = visual_row(y);
         let (x, row) = match &shown {
-            Some((cells, map)) => (map.iter().position(|&l| l == x).unwrap_or(x), Some(cells.as_slice())),
+            Some(BidiRow { cells, map, .. }) => (map.iter().position(|&l| l == x).unwrap_or(x), Some(cells.as_slice())),
             None => (x, frame.rows.get(y).map(|r| r.as_slice())),
         };
         let wide = row.and_then(|r| r.get(x)).is_some_and(|c| c.wide);
@@ -6175,7 +6191,7 @@ mod tests {
     #[test]
     fn bidi_row_reverses_pure_hebrew() {
         let row: Vec<_> = "שלום".chars().map(|c| bidi_cell(&c.to_string())).collect();
-        let (out, map) = super::bidi_row(&row).expect("a Hebrew row moves");
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("a Hebrew row moves");
         assert_eq!(map, vec![3, 2, 1, 0]);
         assert_eq!(bidi_texts(&out), vec!["ם", "ו", "ל", "ש"]);
     }
@@ -6183,7 +6199,7 @@ mod tests {
     #[test]
     fn bidi_row_keeps_latin_and_digits_left_to_right_around_hebrew() {
         let row: Vec<_> = "abc שלום 12".chars().map(|c| bidi_cell(&c.to_string())).collect();
-        let (out, map) = super::bidi_row(&row).expect("mixed row moves its Hebrew run");
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("mixed row moves its Hebrew run");
         // The space and the digits after Hebrew resolve to the right-to-left run (UAX#9 N1),
         // so "שלום 12" displays as "12 םולש".
         assert_eq!(map, vec![0, 1, 2, 3, 9, 10, 8, 7, 6, 5, 4]);
@@ -6193,7 +6209,7 @@ mod tests {
     #[test]
     fn bidi_row_never_moves_box_drawing_cells() {
         let row: Vec<_> = "שלום│ab".chars().map(|c| bidi_cell(&c.to_string())).collect();
-        let (out, map) = super::bidi_row(&row).expect("the Hebrew paragraph moves");
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("the Hebrew paragraph moves");
         assert_eq!(map, vec![3, 2, 1, 0, 4, 5, 6], "the box cell keeps its column and the Latin paragraph stays");
         assert_eq!(bidi_texts(&out), vec!["ם", "ו", "ל", "ש", "│", "a", "b"]);
     }
@@ -6201,7 +6217,7 @@ mod tests {
     #[test]
     fn bidi_row_mirrors_brackets_between_right_to_left_letters() {
         let row: Vec<_> = "א(ב)ג".chars().map(|c| bidi_cell(&c.to_string())).collect();
-        let (out, map) = super::bidi_row(&row).expect("a Hebrew row moves");
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("a Hebrew row moves");
         assert_eq!(map, vec![4, 3, 2, 1, 0]);
         assert_eq!(bidi_texts(&out), vec!["ג", "(", "ב", ")", "א"], "brackets in a right-to-left run are mirrored");
     }
@@ -6211,7 +6227,7 @@ mod tests {
         let mut wide = bidi_cell("（");
         wide.wide = true;
         let row = vec![bidi_cell("א"), wide, bidi_cell(""), bidi_cell("ב")];
-        let (out, map) = super::bidi_row(&row).expect("the right-to-left run moves");
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("the right-to-left run moves");
         assert_eq!(map, vec![3, 1, 2, 0], "the wide head and its empty tail move together");
         assert_eq!(bidi_texts(&out), vec!["ב", "（", "", "א"]);
         assert!(out[1].wide, "the head keeps its wide flag");
@@ -6231,19 +6247,37 @@ mod tests {
     fn bidi_shift_x_maps_the_pointer_to_the_logical_cell() {
         // "אבגד" shows as "דגבא": visual column 0 holds logical column 3.
         let row = bidi_cells("אבגד");
-        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0), 35.0);
-        assert_eq!(super::bidi_shift_x(&row, 35.0, 10.0), 5.0);
+        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0);
+        assert_eq!(super::bidi_shift_x(&row, 35.0, 10.0, false), 5.0);
         // The place inside the cell is kept, up to its last pixel (no clamping needed).
-        assert_eq!(super::bidi_shift_x(&row, 9.75, 10.0), 39.75);
-        assert_eq!(super::bidi_shift_x(&row, 39.75, 10.0), 9.75);
+        assert_eq!(super::bidi_shift_x(&row, 9.75, 10.0, false), 39.75);
+        assert_eq!(super::bidi_shift_x(&row, 39.75, 10.0, false), 9.75);
+    }
+
+    #[test]
+    fn bidi_drag_includes_both_rtl_endpoints() {
+        let mut vt = crate::vt::Vt::new(30, 1);
+        vt.write("SEL: אבגדה וזחטי כלמנס".as_bytes());
+        let row = vt.viewport_row(0).unwrap();
+        for (step, x) in [(super::Select::Press, 208.0), (super::Select::Drag, 182.0)] {
+            let x = super::bidi_shift_x(&row, x, 10.0, true);
+            vt.select(step, (x / 10.0) as u16, 0, x, 5.0, 10.0, 10.0);
+        }
+        assert_eq!(vt.selection_text().as_deref(), Some("בגד"));
+
+        // An RTL cell can keep its column and still have reversed edges.
+        let row = bidi_cells("a א b");
+        assert_eq!(super::bidi_shift_x(&row, 22.0, 10.0, true), 28.0);
+        assert_eq!(super::bidi_shift_x(&row, 30.0, 10.0, true), 30.0);
+        assert!(super::bidi_shift_x(&row, 20.0, 10.0, true) < 30.0);
     }
 
     #[test]
     fn bidi_shift_x_leaves_other_pointers_alone() {
-        assert_eq!(super::bidi_shift_x(&bidi_cells("abcd"), 5.0, 10.0), 5.0);
+        assert_eq!(super::bidi_shift_x(&bidi_cells("abcd"), 5.0, 10.0, false), 5.0);
         // Past the last cell of a Hebrew row (padding) nothing maps.
-        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), 45.0, 10.0), 45.0);
-        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), -1.0, 10.0), -1.0);
+        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), 45.0, 10.0, false), 45.0);
+        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), -1.0, 10.0, false), -1.0);
     }
 
     /// Lays out `input` (one cell per char) and returns the visual text, after
@@ -6251,7 +6285,7 @@ mod tests {
     fn bidi_visual(input: &str) -> String {
         let row = bidi_cells(input);
         match super::bidi_row(&row) {
-            Some((out, map)) => {
+            Some(super::BidiRow { cells: out, map, .. }) => {
                 let mut sorted = map.clone();
                 sorted.sort_unstable();
                 assert!(sorted.iter().enumerate().all(|(i, &v)| i == v), "{input}: map is a permutation");
@@ -6275,10 +6309,10 @@ mod tests {
     #[test]
     fn bidi_row_keeps_combining_marks_on_their_base_cell() {
         let row: Vec<_> = ["a", " ", "שָׁ", "לוֹ", "ם"].iter().map(|t| bidi_cell(t)).collect();
-        let (out, _) = super::bidi_row(&row).expect("hebrew moves");
+        let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("hebrew moves");
         assert_eq!(bidi_texts(&out), vec!["a", " ", "ם", "לוֹ", "שָׁ"]);
         let row: Vec<_> = ["x", " ", "بِ", "سْ", "م"].iter().map(|t| bidi_cell(t)).collect();
-        let (out, _) = super::bidi_row(&row).expect("arabic moves");
+        let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("arabic moves");
         assert_eq!(bidi_texts(&out), vec!["x", " ", "م", "سْ", "بِ"]);
     }
 
@@ -6287,14 +6321,14 @@ mod tests {
         let mut emoji = bidi_cell("😀");
         emoji.wide = true;
         let row = vec![bidi_cell("א"), emoji, bidi_cell(""), bidi_cell("ב")];
-        let (out, map) = super::bidi_row(&row).expect("reordered");
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("reordered");
         assert_eq!(bidi_texts(&out), vec!["ב", "😀", "", "א"]);
         assert_eq!(map, vec![3, 1, 2, 0]);
 
         let mut cjk = bidi_cell("中");
         cjk.wide = true;
         let row = vec![cjk, bidi_cell(""), bidi_cell(" "), bidi_cell("א"), bidi_cell("ב")];
-        let (out, _) = super::bidi_row(&row).expect("reordered");
+        let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("reordered");
         assert_eq!(bidi_texts(&out), vec!["中", "", " ", "ב", "א"]);
     }
 
@@ -6324,7 +6358,7 @@ mod tests {
     #[test]
     fn bidi_row_keeps_a_leading_orphan_tail_cell() {
         let row = vec![bidi_cell(""), bidi_cell("א"), bidi_cell("ב")];
-        let (out, _) = super::bidi_row(&row).expect("reordered");
+        let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("reordered");
         assert_eq!(bidi_texts(&out), vec!["", "ב", "א"]);
     }
 
@@ -6334,16 +6368,16 @@ mod tests {
         wide.wide = true;
         let row = vec![bidi_cell("א"), wide, bidi_cell(""), bidi_cell("ב")];
         // Visual order is ב, wide head, wide tail, א: the tail stays right of its head.
-        assert_eq!(super::bidi_shift_x(&row, 15.0, 10.0), 15.0, "the wide head");
-        assert_eq!(super::bidi_shift_x(&row, 25.0, 10.0), 25.0, "the wide tail");
-        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0), 35.0);
-        assert_eq!(super::bidi_shift_x(&row, 35.0, 10.0), 5.0);
+        assert_eq!(super::bidi_shift_x(&row, 15.0, 10.0, false), 15.0, "the wide head");
+        assert_eq!(super::bidi_shift_x(&row, 25.0, 10.0, false), 25.0, "the wide tail");
+        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0);
+        assert_eq!(super::bidi_shift_x(&row, 35.0, 10.0, false), 5.0);
     }
 
     #[test]
     fn bidi_visual_runs_follow_a_logical_range() {
         let row = bidi_cells("abc שלום 12");
-        let (_, map) = super::bidi_row(&row).unwrap();
+        let super::BidiRow { map, .. } = super::bidi_row(&row).unwrap();
         // Logical 4..=7 ("שלום") shows reversed in one run; logical 3..=5 splits around it.
         assert_eq!(super::bidi_visual_runs(Some(&map), 4, 7), vec![(7, 10)]);
         assert_eq!(super::bidi_visual_runs(Some(&map), 3, 5), vec![(3, 3), (9, 10)]);
@@ -6353,7 +6387,7 @@ mod tests {
     #[test]
     fn bidi_shaping_order_puts_arabic_letters_in_reading_order() {
         let row = bidi_cells("سلام");
-        let (visual, map) = super::bidi_row(&row).unwrap();
+        let super::BidiRow { cells: visual, map, .. } = super::bidi_row(&row).unwrap();
         // The cells show reversed; the shaper still gets the word as typed, so letters join.
         let order = super::bidi_shaping_order(&visual, 0..4, Some(&map));
         assert_eq!(order, vec![3, 2, 1, 0]);
@@ -6364,7 +6398,7 @@ mod tests {
     #[test]
     fn bidi_shaping_order_stops_at_neutral_and_left_to_right_cells() {
         let row = bidi_cells("سلام (دنیا) ab");
-        let (visual, map) = super::bidi_row(&row).unwrap();
+        let super::BidiRow { cells: visual, map, .. } = super::bidi_row(&row).unwrap();
         let order = super::bidi_shaping_order(&visual, 0..visual.len(), Some(&map));
         let shaped: String = order.iter().map(|&i| visual[i].text.as_str()).collect();
         // The brackets keep the visual order (and their mirrored form); only letter stretches turn.
@@ -6384,8 +6418,8 @@ mod tests {
         let row = vt.viewport_row(1).expect("row 1 exists");
         assert_eq!(row.len(), 10);
         assert_eq!(bidi_texts(&row[..4]), vec!["א", "ב", "ג", "ד"]);
-        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0), 35.0, "column 0 of the bottom row is logical column 3");
-        assert_eq!(super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0), 5.0, "a blank row is unchanged");
+        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0, "column 0 of the bottom row is logical column 3");
+        assert_eq!(super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false), 5.0, "a blank row is unchanged");
         assert!(vt.viewport_row(2).is_none());
     }
 }
