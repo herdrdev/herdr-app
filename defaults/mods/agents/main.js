@@ -2,7 +2,9 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, machines, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import * as B from "./buckets.js";
+import { BucketUI, openBucketUI } from "./buckets.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -88,8 +90,12 @@ function icon(p, size, color) {
 
 export default class Agents extends View {
   init(_props, cx) {
-    if (props()?.sortMenu) return;
+    const p = props();
+    if (p?.buckets) { this.ui = new BucketUI(p.buckets, cx); return; }
+    if (p?.sortMenu) return;
     this.folded = new Set();
+    this.pressed = null; // the agent being dragged
+    this.over = null; // where it would land: { zone: bucket id, null for the sections; key: the element }
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
@@ -135,6 +141,58 @@ export default class Agents extends View {
     this.pendingPins = pending;
     if (pending.length) localStorage.setItem("pins", JSON.stringify(pending));
     else localStorage.removeItem("pins");
+  }
+
+  // Buckets keep up with the agents: forget ones that ended on a machine whose layout is
+  // loaded; a machine that's away keeps its agents' buckets.
+  tidyBuckets(all) {
+    const d = B.load(shared(B.KEY));
+    const ids = new Set(all.map((x) => x.address));
+    const ready = new Set(machines().filter((k) => k.layout === "ready").map((k) => k.name ?? null));
+    const machineOf = (address) => (address.includes("/") ? address.slice(0, address.indexOf("/")) : null);
+    const next = B.prune(d, (address) => ids.has(address) || !ready.has(machineOf(address)));
+    if (next !== d) setShared(B.KEY, next);
+    return next;
+  }
+
+  bucketOf(address) {
+    return this.buckets?.of[address] ?? null;
+  }
+
+  // Where a dragged agent can land: a bucket (zone: its id) or back among the sections (null).
+  // `key` names the element that lights up.
+  dropZone(el, zone, key) {
+    return el
+      .on_mouse_move((_e, cx) => {
+        if (this.pressed === null) return;
+        const over = this.bucketOf(this.pressed) === zone ? null : { zone, key };
+        if (over?.key !== this.over?.key) {
+          this.over = over;
+          cx.notify();
+        }
+      })
+      .on_mouse_up("left", (_e, cx) => this.drop(cx));
+  }
+
+  target(key) {
+    return this.pressed !== null && this.over?.key === key;
+  }
+
+  drop(cx) {
+    const from = this.pressed;
+    const over = this.over;
+    this.pressed = null;
+    this.over = null;
+    if (from !== null && over) setShared(B.KEY, B.place(this.buckets, from, over.zone));
+    cx.notify();
+  }
+
+  // A press ends wherever it's let go: one outside a drop zone puts nothing anywhere.
+  release(cx) {
+    if (this.pressed === null) return;
+    this.pressed = null;
+    this.over = null;
+    cx.notify();
   }
 
   since(a) {
@@ -225,6 +283,7 @@ export default class Agents extends View {
   }
 
   render(cx) {
+    if (this.ui) return this.ui.render(cx);
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
     const collapsed = narrow();
@@ -236,10 +295,13 @@ export default class Agents extends View {
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
+    const buckets = this.tidyBuckets(all);
+    this.buckets = buckets;
+    const bucketOf = (a) => buckets.of[a.address] ?? null;
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
-    // it, it gets no row of its own, unless it's pinned.
+    // it, it gets no row of its own, unless it's pinned or in a bucket.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
-    list = list.filter((a) => a.pinned || !nested.has(a.address));
+    list = list.filter((a) => a.pinned || bucketOf(a) || !nested.has(a.address));
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = sort.id === "priority";
@@ -248,16 +310,39 @@ export default class Agents extends View {
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
-    const pinned = list.filter((a) => a.pinned);
-    const rest = list.filter((a) => !a.pinned);
-    list = [...pinned, ...rest];
+    // A bucket wins over a pin: it's where someone put the agent on purpose.
+    const pinned = list.filter((a) => a.pinned && !bucketOf(a));
+    const rest = list.filter((a) => !a.pinned && !bucketOf(a));
+    // Buckets in their own order, each keeping the list's order inside.
+    const bucketGroups = buckets.buckets.map((b) => ({ id: `bk-${b.id}`, label: b.name, status: null, bucket: b, members: list.filter((a) => bucketOf(a) === b.id) }));
+    list = [...pinned, ...bucketGroups.flatMap((g) => g.members), ...rest];
     setAgentOrder(list.map((a) => a.address));
+    const at = new Map(list.map((a, i) => [a.address, i]));
 
-    const withKids = (a, i) => {
+    // An agent's note in its bucket, under its row; a click edits it.
+    const noteRow = (a) => this.dropZone(h_flex()
+      .id(`note-${a.address}`)
+      .pl(33)
+      .pr(8)
+      .h(20)
+      .mt(-3)
+      .flex_none()
+      .items_center()
+      .rounded(6)
+      .text_size(11.5)
+      .text_color(t.dim)
+      .cursor_pointer()
+      .hover((s) => s.text_color(t.foreground))
+      .tooltip("Edit note")
+      .on_click(() => openBucketUI({ note: a.address }))
+      .child(div().flex_1().min_w(0).truncate().child(buckets.notes[a.address])), bucketOf(a), `note-${a.address}`);
+
+    const withKids = (a) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
-      const r = row(a, i, subs);
-      if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
+      const r = row(a, at.get(a.address), subs);
+      const note = !collapsed && bucketOf(a) && buckets.notes[a.address] ? [noteRow(a)] : [];
+      if (this.folded.has(a.address)) return [r, ...note];
+      return [r, ...note, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
@@ -332,6 +417,7 @@ export default class Agents extends View {
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
       const isPinned = a.pinned;
+      const zone = bucketOf(a);
       const pin = div()
         .id(`pin-${a.address}`)
         .flex_none()
@@ -350,11 +436,12 @@ export default class Agents extends View {
         })
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
-      // Without a space header above (priority, pinned) the row names its space.
-      const full = byPriority || isPinned;
+      // Without a space header above (priority, pinned, a bucket) the row names its space.
+      const full = byPriority || isPinned || Boolean(zone);
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
-      return h_flex()
-        .id(`ag-${a.address}`)
+      const key = `ag-${a.address}`;
+      return this.dropZone(h_flex()
+        .id(key)
         .px(8)
         .h(30)
         .flex_none()
@@ -362,8 +449,16 @@ export default class Agents extends View {
         .items_center()
         .gap(9)
         .when(a.focused, (el) => el.bg(t.selected))
+        .when(this.target(key), (el) => el.border_1().border_color(t.accent))
+        .when(this.pressed === a.address && this.over !== null, (el) => el.opacity(0.5))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
+        // Pressed, it can be dragged onto a bucket, or out of one; right-click picks its bucket.
+        .on_mouse_down("left", () => {
+          this.pressed = a.address;
+          this.over = null;
+        })
+        .on_mouse_down("right", () => openBucketUI({ pick: a.address }))
         .on_hover((on, cx) => {
           if (on) this.hovered = a.address;
           else if (this.hovered === a.address) this.hovered = null;
@@ -383,12 +478,14 @@ export default class Agents extends View {
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
-        .child(this.status(t, a, byPriority && !isPinned));
+        // A bucket's header doesn't say the state, so its rows say it in full.
+        .child(this.status(t, a, byPriority && !isPinned && !zone)), zone, key);
     };
 
     // Groups in list order: spaces (grouped) or priority sections. Agents of a
     // space are next to each other in agents(), so neighbours make a group.
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
+    groups.push(...bucketGroups);
     for (const a of rest) {
       const r = rankOf(a) || RANK.idle;
       const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
@@ -397,10 +494,11 @@ export default class Agents extends View {
     }
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
+    // A dragged agent dropped on a bucket's header goes in; on any other header, out of its bucket.
     const header = (g) => {
       const open = !this.folded.has(g.id);
       const top = g.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
-      return h_flex()
+      return this.dropZone(h_flex()
         .id(g.id)
         .px(8)
         .pt(8)
@@ -412,22 +510,48 @@ export default class Agents extends View {
         .font_medium()
         .cursor_pointer()
         .hover((s) => s.text_color(t.foreground))
+        .when(this.target(g.id), (el) => el.rounded(7).bg(t.selected).border_1().border_color(t.accent))
         .on_click((_e, cx) => {
           open ? this.folded.add(g.id) : this.folded.delete(g.id);
           cx.notify();
         })
-        .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
-        .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
+        .when(Boolean(g.bucket), (el) => el.on_mouse_down("right", () => openBucketUI({ menu: g.bucket.id })))
+        .child(div().truncate().text_color(g.bucket ? t.accent : (t[g.status] ?? t.dim)).child(g.label))
+        .when(byPriority || !open || Boolean(g.bucket), (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
         .child(div().flex_1())
         .when(!open, (el) => el
-          .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
-          .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
+          .when((!byPriority || Boolean(g.bucket)) && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
+          .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim))), g.bucket?.id ?? null, g.id);
     };
+    // An open bucket with nothing in it says how to fill it, and takes drops too.
+    const empty = (g) => this.dropZone(div()
+      .id(`${g.id}-empty`)
+      .px(8)
+      .h(26)
+      .flex_none()
+      .flex()
+      .items_center()
+      .rounded(7)
+      .text_size(11.5)
+      .text_color(t.dim)
+      .when(this.target(`${g.id}-empty`), (el) => el.bg(t.selected).border_1().border_color(t.accent))
+      .child("Drag an agent here"), g.bucket.id, `${g.id}-empty`);
+    // On the rail a bucket is a thin line over its agents, named by its tooltip.
+    const line = (g) => h_flex().id(`${g.id}-line`).h(9).mx(10).flex_none().items_center().tooltip(g.label)
+      .child(div().h(1).w_full().bg(t.accent));
     const rows = collapsed
-      ? list.flatMap(withKids)
-      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
+      ? [
+        ...pinned.flatMap(withKids),
+        ...bucketGroups.flatMap((g) => (g.members.length ? [line(g), ...g.members.flatMap(withKids)] : [])),
+        ...rest.flatMap(withKids),
+      ]
+      : groups.flatMap((g) => [
+        header(g),
+        ...(this.folded.has(g.id) ? [] : g.bucket && !g.members.length ? [empty(g)] : g.members.flatMap(withKids)),
+      ]);
 
     return v_flex()
+      .id("agents-panel")
       .size_full()
       .min_h(0)
       .bg(t.chrome)
@@ -445,7 +569,18 @@ export default class Agents extends View {
             .items_center()
             .justify_between()
             .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Agents"))
-            .child(
+            .child(h_flex().gap(10).items_center()
+              .child(
+                div()
+                  .id("ag-bucket-new")
+                  .text_size(11)
+                  .text_color(t.dim)
+                  .hover((s) => s.text_color(t.foreground))
+                  .on_click(() => openBucketUI({ name: {} }))
+                  .tooltip("New bucket")
+                  .child(svg("mods/workspace-chrome/plus.svg").size(14)),
+              )
+              .child(
               div()
                 .id("ag-sort")
                 .text_size(11)
@@ -454,9 +589,13 @@ export default class Agents extends View {
                 .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
                 .tooltip(`Sort agents: ${sort.label}`)
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
+              ),
             ),
         ),
       )
+      .on_mouse_up("left", (_e, cx) => this.release(cx))
+      // Let go outside the panel, a drag would stay armed for the next press here: leaving ends it.
+      .on_hover((on, cx) => { if (!on) this.release(cx); })
       .when(list.length === 0 && !collapsed, (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
       )

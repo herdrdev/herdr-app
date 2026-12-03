@@ -112,6 +112,16 @@ drawing: they live in shared state `"space.folders"`
 (`{folders: [{id, name, parent, machine, folded}], of: {<space id>: <folder id>}}`,
 array order is sibling order), not in the layout document, so commands,
 `herdr-app ls` and other screens don't see them.
+Buckets do the same for agents in the Agents sidebar: groups someone names
+("Needs my thinking"), drawn under Pinned and above the sections (Needs you,
+Working, Idle) or spaces, in both sorts. The + in the header makes one; drag
+an agent onto a bucket to put it there and onto any other heading or row to
+take it out, or right-click the agent to pick a bucket, add a note under its
+row or take it out. Right-click a bucket to rename, reorder or delete it (its
+agents go back, nothing closes). An agent whose terminal ends leaves its
+bucket. They live in shared state `"agents.buckets"` (`{buckets: [{id, name}],
+of: {<agent address>: <bucket id>}, notes: {<agent address>: text}}`), not in
+the layout document.
 
 - A **space** is a place to work, on one machine: this one, or another
   from `hc machine ls` (`spaces()[i].machine`). Herdr leaves out machines

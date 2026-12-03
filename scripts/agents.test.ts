@@ -3,14 +3,19 @@ import { readFile } from "node:fs/promises";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
+// buckets.js's data half, which main.js reads as `B`; its overlay needs the host and isn't run here.
+const bucketSource = (await readFile(new URL("../defaults/mods/agents/buckets.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+const B = new Function(`${bucketSource}; return { KEY, load, place, add, rename, remove, shift, note, prune };`)();
 
 function harness(pins: string[], globals: Record<string, unknown> = {}) {
   const data = new Map([["pins", JSON.stringify(pins)]]);
   const writes: unknown[] = [];
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) };
-  const Agents = new Function("View", "localStorage", "props", "run", ...Object.keys(globals), `${source}; return Agents;`)(
+  const host = { B, machines: () => [], ...globals };
+  const Agents = new Function("View", "localStorage", "props", "run", ...Object.keys(host), `${source}; return Agents;`)(
     class {}, storage, () => ({}), (...args: unknown[]) => writes.push(args),
-    ...Object.values(globals),
+    ...Object.values(host),
   );
   const agents = new Agents();
   agents.init({}, { timer: { every() {} } });
@@ -343,4 +348,49 @@ test("a title's leading emoji stays, a status glyph before it goes", () => {
   // An emoji is a name a person chose: alone, or beside the program's name, it is the row's name.
   expect(row("🔴")).toBe("🔴");
   expect(row("🔴 claude")).toBe("🔴 claude");
+});
+
+test("buckets: an agent put in one carries a note, and leaves with it when moved out, deleted or ended", () => {
+  let d = B.add(B.load(null), "Needs my thinking", "t1");
+  const id = d.buckets[0].id;
+  d = B.note(d, "t1", "check org quotas first");
+  expect(d.of).toEqual({ t1: id });
+  expect(B.load(JSON.parse(JSON.stringify(d)))).toEqual(d);
+  expect(B.note(d, "t2", "not in a bucket")).toBe(d);
+  expect(B.place(d, "t1", null)).toEqual({ buckets: d.buckets, of: {}, notes: {} });
+  expect(B.place(d, "t1", "missing")).toEqual({ buckets: d.buckets, of: {}, notes: {} });
+  expect(B.remove(d, id)).toEqual({ buckets: [], of: {}, notes: {} });
+  expect(B.prune(d, (address: string) => address !== "t1").of).toEqual({});
+  expect(B.prune(d, () => true)).toBe(d);
+  expect(B.load({ buckets: [{ id: "x", name: "A" }, { id: 1 }], of: { t1: "gone", t2: "x" }, notes: { t1: "n", t2: "" } }))
+    .toEqual({ buckets: [{ id: "x", name: "A" }], of: { t2: "x" }, notes: {} });
+});
+
+for (const sort of ["priority", "grouped"]) test(`${sort}: a bucket sits above the sections and its agent shows only there, with its note`, () => {
+  const program = { name: "Claude", key: "claude", agent: true };
+  const list = ["t1", "t2"].map((address, i) => ({
+    address, pane: `p-${address}`, tab: address, space: "s1", space_name: "Project",
+    program, title: `Task ${address}`, status: "working", seq: i,
+  }));
+  const buckets = { buckets: [{ id: "b1", name: "Needs my thinking" }], of: { t2: "b1" }, notes: { t2: "check org quotas first" } };
+  const orders: string[][] = [];
+  const { agents } = harness([], {
+    agents: () => list, terminals: () => list.map(a => ({ ...a, state: "live", labels: {} })),
+    panes: () => list.map(a => ({ ...a, terminal: a.address })), focused: () => null,
+    spaces: () => [{ tabs: list.map(a => ({ id: a.tab, name: a.address, named: true })) }],
+    layout: () => ({ id: "sidebar", size: { px: 268 } }), shared: (key: string) => (key === B.KEY ? buckets : sort),
+    theme: () => ({}), setAgentOrder: (order: string[]) => orders.push(order),
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  });
+  const ids: string[] = [];
+  const texts = new Map<string, string>();
+  const walk = (node: any) => {
+    if (node?.id) { ids.push(node.id); texts.set(node.id, textOf(node)); }
+    (node?.children ?? []).forEach(walk);
+  };
+  walk(agents.render({}).node);
+  expect(ids.filter((id) => /^(bk-|ag-t|note-)/.test(id))).toEqual(["bk-b1", "ag-t2", "note-t2", "ag-t1"]);
+  expect(texts.get("bk-b1")).toContain("Needs my thinking");
+  expect(texts.get("note-t2")).toContain("check org quotas first");
+  expect(orders.at(-1)).toEqual(["t2", "t1"]);
 });
