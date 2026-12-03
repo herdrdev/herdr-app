@@ -967,7 +967,7 @@ impl AppWindow {
         let viewport = window.viewport_size();
         let width = 880.0_f32.min((f32::from(viewport.width) / settings::zoom() - 24.0).max(1.0));
         let height = 760.0_f32.min((f32::from(viewport.height) / settings::zoom() - 24.0).max(1.0));
-        let spec = json!({ "mod": "frame-whatsnew", "kind": "window", "width": width, "height": height, "props": { "notes": notes } });
+        let spec = json!({ "mod": WHATS_NEW_FRAME, "kind": "window", "width": width, "height": height, "props": { "notes": notes } });
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -5473,8 +5473,15 @@ impl AppWindow {
                 }
             }
         }
+        // Corner notices sit above floating windows and can cover the footer.
+        // Wait until the release notes close, preserving the pending notice.
+        let release_notes_open = self.overlays.iter().any(|overlay| {
+            overlay.frame && self.copies.get(&overlay.slot).is_some_and(|copy| {
+                copy.inst.name == WHATS_NEW_FRAME && copy.root.is_some()
+            })
+        });
         let core = crate::update::core();
-        let update_error = core.error.filter(|error| core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
+        let update_error = core.error.filter(|error| !release_notes_open && core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
             div().flex_none()
                 .max_w(settings::z(540.0)).p(settings::z(12.0)).rounded_lg().bg(c("popover"))
                 .border_1().border_color(c("border")).text_size(settings::z(13.0)).text_color(c("foreground"))
@@ -5488,7 +5495,8 @@ impl AppWindow {
                     .on_click(cx.listener(|this, _, w, cx| this.close_overlay("core-update-error", w, cx))))
         });
         let (update_error_slot, update_error) = update_error.map(|body| OverlaySlot::new(body, None)).unzip();
-        let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
+        let update_pill = if release_notes_open { None } else { self.render_update_pill(cx) };
+        let (update_pill_slot, update_pill) = update_pill.map(|body| OverlaySlot::new(body, None)).unzip();
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
         windows.push(
@@ -5588,6 +5596,7 @@ impl Element for OverlaySlot {
     ) {}
 }
 
+const WHATS_NEW_FRAME: &str = "frame-whatsnew";
 const UPDATE_PILL_HEIGHT: f32 = 34.0;
 
 impl AppWindow {
@@ -9353,6 +9362,79 @@ export default class Probe extends View {
     }
 
     include!("window/drag_tests.rs");
+
+    #[test]
+    fn got_it_dismisses_the_startup_update_window() {
+        in_own_process("whats_new_pointer");
+    }
+
+    #[gpui::test]
+    fn whats_new_pointer(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        use serde_json::json;
+
+        if !running_alone("whats_new_pointer") {
+            return;
+        }
+
+        crate::update_notes::seed_test_upgrade("999.0.0", "999.0.1");
+        let layout = json!({ "id": "root", "type": "row", "children": [] });
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", layout);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let (id, bounds) = view.update(cx, |app, _| {
+            let bounds = app.bounds.borrow();
+            let overlay = app.overlays.iter().find(|o| {
+                app.copies.get(&o.slot).is_some_and(|copy| copy.inst.name == super::WHATS_NEW_FRAME)
+            }).expect("the upgrade automatically opens What's new");
+            (overlay.id.clone(), bounds[&overlay.slot])
+        });
+        let button_inset = point(super::settings::z(38.0), super::settings::z(27.0));
+        let button = bounds.bottom_right() - button_inset;
+        let outside = point(bounds.center().x, button.y);
+        let is_open = |id: &str, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            view.update(cx, |app, _| app.overlays.iter().any(|o| o.id == id))
+        };
+
+        cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
+        assert!(is_open(&id, cx), "mouse down alone must not dismiss the overlay");
+        assert!(view.update(cx, |app, _| app.win_drag.is_none()), "pressing Got it must not start a window drag");
+        cx.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        assert!(is_open(&id, cx), "releasing outside the button cancels the click");
+
+        cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_up(button, MouseButton::Left, Modifiers::default());
+        assert!(!is_open(&id, cx), "one click on Got it dismisses the update overlay at {button:?}");
+
+        let (id, button) = view.update_in(cx, |app, window, cx| {
+            app.open_whats_new(true, window, cx);
+            let overlay = app.overlays.last_mut().unwrap();
+            let viewport = window.viewport_size();
+            let margin = super::settings::z(12.0);
+            let bottom_right = point(viewport.width - margin, viewport.height - margin);
+            overlay.place = Some(bottom_right - point(bounds.size.width, bounds.size.height));
+            let id = overlay.id.clone();
+            app.update_ready = Some("herdr-core 0.1.99 is ready".into());
+            cx.notify();
+            (id, bottom_right - button_inset)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_click(button, Modifiers::default());
+        assert!(!is_open(&id, cx), "the update notice must not intercept Got it at {button:?}");
+        assert!(view.update(cx, |app, cx| app.render_update_pill(cx).is_some()), "the pending notice remains available after the release notes close");
+    }
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one

@@ -138,6 +138,18 @@ pub fn started(first_install: bool) {
     std::thread::spawn(|| fetch_media(&all()));
 }
 
+#[cfg(test)]
+pub(crate) fn seed_test_upgrade(previous: &str, running: &str) {
+    let record = Record { last_run: Some(previous.into()), ..Record::default() };
+    *LAUNCH.lock().unwrap() = Some(Launch::new(record, running, false));
+    *FETCHED.lock().unwrap() = Some(vec![Note {
+        version: running.into(),
+        date: "2026-01-01".into(),
+        items: vec![Item { detail: "Test release notes".into(), ..Item::default() }],
+        spotlight: true,
+    }]);
+}
+
 pub fn cache(text: &str) {
     let notes = parse(text);
     if notes.is_empty() { return; }
