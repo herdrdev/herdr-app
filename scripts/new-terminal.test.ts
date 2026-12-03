@@ -22,11 +22,12 @@ const source = await readFile(new URL("../defaults/mods/new-terminal/main.js", i
 const element = () => new Element();
 const commands: unknown[][] = [];
 let testSpaces: any[] = [];
+let testPanes: any[] = [];
 let closed = 0;
 const values: Record<string, any> = {
   View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
   Input: { new: element }, InputState: { new: () => ({ handlers: {} as Record<string, any>, on(name: string, handler: any) { this.handlers[name] = handler; }, focus() {}, value: () => "" }) },
-  spaces: () => testSpaces, theme: () => ({ hover: "hover", accent: "accent", dim: "dim", muted: "muted", foreground: "fg" }),
+  spaces: () => testSpaces, panes: () => testPanes, theme: () => ({ hover: "hover", accent: "accent", dim: "dim", muted: "muted", foreground: "fg" }),
   props: () => ({}), shared: () => ({}),
   hc() {}, window: () => null, setShared() {}, closeOverlay() { closed++; }, run(...args: unknown[]) { commands.push(args); },
 };
@@ -41,6 +42,7 @@ const space = (id: string, name: string, extra: Record<string, any> = {}) =>
 
 function view(spaces: any[]) {
   testSpaces = spaces;
+  testPanes = [];
   closed = 0;
   commands.length = 0;
   const v = new NewTerminal();
@@ -191,4 +193,36 @@ test("the last rows start a new space at each machine's home", () => {
   type(v, "home");
   v.go(v.rows().find((r: any) => r.s.id === "home:"));
   expect(commands).toEqual([["space.new", { machine: "" }]]);
+});
+
+test("typing also finds existing tabs by their label, and Enter goes to one", () => {
+  const v = view([
+    space("a", "api", { tabs: [{ id: "a-1", name: "1", named: false }, { id: "a-2", name: "db migration", named: true }] }),
+    space("w", "web", { tabs: [{ id: "w-1", name: "1", named: false }] }),
+  ]);
+  testPanes = [
+    { tab: "a-1", terminal: "t1", title: "zsh", program: { name: "zsh", key: "zsh" } },
+    { tab: "w-1", terminal: "t2", title: "✳ Fix login redirect", program: { name: "Claude", key: "claude", agent: true } },
+  ];
+  // No tab rows without a query.
+  expect(v.rows().some((r: any) => r.kind === "tab")).toBe(false);
+  type(v, "migration");
+  expect(v.rows().map((r: any) => r.kind === "tab" ? r.tab.id : r.s.id)).toEqual(["a-2"]);
+  // An unnamed agent tab matches its live title, as the tab bar shows it.
+  type(v, "login redirect");
+  const rows = v.rows();
+  expect(rows[0].kind).toBe("tab");
+  expect(rows[0].label).toBe("Fix login redirect");
+  const tree = v.render();
+  expect(find(tree, "nt-tab-w-1").calls.bg).toEqual(["hover"]);
+  v.input.handlers.submit({}, cx);
+  expect(commands).toEqual([["tab.select", { id: "w-1" }]]);
+});
+
+test("a tab row needs a word matching the tab itself, not only its space", () => {
+  const v = view([space("a", "api", { tabs: [{ id: "a-1", name: "logs", named: true }] })]);
+  type(v, "api");
+  expect(v.rows().map((r: any) => r.kind)).toEqual(["space"]);
+  type(v, "api logs");
+  expect(v.rows().map((r: any) => r.kind)).toEqual(["tab"]);
 });

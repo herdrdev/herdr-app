@@ -2,6 +2,7 @@
 // (popup, at: "top"): type to fuzzy-match a space by its name, machine,
 // branch or folder, ↑/↓ (or ctrl+p / ctrl+n) to choose, Esc to leave.
 // - Enter: a new tab in that space.
+// While you type, existing tabs whose name matches show too; Enter goes to one.
 // - Cmd+Enter (Ctrl+Enter off macOS): a new space in that space's folder on
 //   its machine.
 // The last rows (this computer, each connected machine) make a new space at
@@ -11,7 +12,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, run, hc, theme, props, closeOverlay, shared, setShared, window } from "herdr";
+import { spaces, panes, run, hc, theme, props, closeOverlay, shared, setShared, window } from "herdr";
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -97,21 +98,46 @@ const FIELDS = [
   ["branch", 1],
   ["folder", 0.8],
 ];
+// A tab row: its label first, then where it is.
+const TAB_FIELDS = [
+  ["tab", 1.5],
+  ["program", 1],
+  ["name", 1],
+  ["machine", 1],
+];
 
 function fields(s) {
   return { name: s.name, machine: s.machine ?? "this computer", branch: s.branch ?? "", folder: shortFolder(s.folder) };
 }
 
-// Each whitespace-separated word must match one field; the space scores the
+// Same as the tabs and agents mods: drops a status glyph, keeps a leading bracket or quote.
+const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+
+// The tab bar's label (same rule as the tabs mod): a tab Herdr named follows
+// its agent's live title; a name the person gave stays.
+function tabLabel(tab, lead) {
+  const prog = lead?.program?.name;
+  const base = tab.named ? tab.name : prog ?? "Terminal";
+  if (!lead?.program?.agent) return base;
+  const live = clean(lead.title);
+  const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
+  return (tab.name === prog || !tab.named) && telling ? live : base;
+}
+
+// Each whitespace-separated word must match one field; the row scores the
 // sum of its words' best matches. Returns { score, hits: {field: Set} } or null.
 function matchSpace(query, s) {
+  return match(query, fields(s), FIELDS);
+}
+
+function match(query, text, table) {
   const words = query.trim().split(/\s+/).filter(Boolean);
-  const text = fields(s);
   const hits = {};
   let score = 0;
   for (const w of words) {
     let best = null;
-    for (const [key, weight] of FIELDS) {
+    for (const [key, weight] of table) {
       const m = text[key] ? fuzzy(w, text[key]) : null;
       if (m && (!best || m.score * weight > best.score)) best = { key, score: m.score * weight, hits: m.hits };
     }
@@ -164,23 +190,35 @@ export default class NewTerminal extends View {
   }
 
   // Spaces in their order, then each machine's home, with no filter; best
-  // match first with one.
+  // match first with one, existing tabs among them when a word matches the
+  // tab itself.
   rows() {
     const all = spaces().map((s) => ({ kind: "space", s }));
     for (const m of [null, ...this.machines]) all.push({ kind: "home", s: home(m) });
     if (!this.filter.trim()) return all.map((r) => ({ ...r, hits: {} }));
-    return all
-      .map((r, i) => ({ ...r, i, m: matchSpace(this.filter, r.s) }))
-      .filter((r) => r.m)
+    const found = all.map((r, i) => ({ ...r, i, m: matchSpace(this.filter, r.s) })).filter((r) => r.m);
+    const ps = panes();
+    let i = all.length;
+    for (const s of spaces()) {
+      for (const tab of s.tabs) {
+        const lead = ps.find((p) => p.tab === tab.id && p.program?.agent) ?? ps.find((p) => p.tab === tab.id);
+        const label = tabLabel(tab, lead);
+        const text = { tab: label, program: lead?.program?.name ?? "", name: s.name, machine: s.machine ?? "this computer" };
+        const m = match(this.filter, text, TAB_FIELDS);
+        if (m?.hits.tab) found.push({ kind: "tab", s, tab, label, text, i: i++, m });
+      }
+    }
+    return found
       .sort((a, b) => b.m.score - a.m.score || a.i - b.i)
-      .map((r) => ({ kind: r.kind, s: r.s, hits: r.m.hits }));
+      .map((r) => ({ kind: r.kind, s: r.s, tab: r.tab, label: r.label, text: r.text, hits: r.m.hits }));
   }
 
   // newSpace: Cmd+Enter, a new space where the row's space is.
   go(r, newSpace = false) {
     if (!r) return;
     this.close();
-    if (r.kind === "home") run("space.new", { machine: r.s.machine ?? "" });
+    if (r.kind === "tab") run("tab.select", { id: r.tab.id });
+    else if (r.kind === "home") run("space.new", { machine: r.s.machine ?? "" });
     else if (newSpace) run("space.new", { machine: r.s.machine ?? "", folder: r.s.folder });
     else run("tab.new", { space: r.s.id });
   }
@@ -200,6 +238,34 @@ export default class NewTerminal extends View {
     return h_flex().children(parts.map((p) => div().text_color(p.hit ? t.accent : color).when(p.hit, (d) => d.font_semibold()).child(p.text)));
   }
 
+  // An existing tab: its label, then its space (and machine); Enter goes there.
+  tabRow(t, r, on, remote) {
+    return h_flex()
+      .id(`nt-tab-${r.tab.id}`)
+      .mx(4)
+      .px(10)
+      .h(ROW)
+      .flex_none()
+      .rounded(7)
+      .gap(10)
+      .items_center()
+      .cursor_pointer()
+      .when(on, (el) => el.bg(t.hover))
+      .hover((st) => st.bg(t.hover))
+      .on_click(() => this.go(r))
+      .child(h_flex().size(22).flex_none().items_center().justify_center().text_size(13).text_color(t.dim).child("↪"))
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .overflow_hidden()
+          .child(h_flex().gap(8).items_center().child(this.marked(t, r.label, r.hits.tab, t.foreground)).when(!!r.text.program && r.text.program !== r.label, (el) => el.child(h_flex().text_size(11).child(this.marked(t, r.text.program, r.hits.program, t.dim)))))
+          .child(h_flex().gap(4).text_size(11).child(div().text_color(t.dim).child("tab in")).child(this.marked(t, r.s.name, r.hits.name, t.dim))),
+      )
+      .when(remote || !!r.hits.machine, (el) => el.child(h_flex().flex_none().text_size(11).child(this.marked(t, r.text.machine, r.hits.machine, t.muted))))
+      .child(div().flex_none().w(64).text_size(11).text_color(t.dim).text_right().child("go to tab"));
+  }
+
   render() {
     const t = theme();
     const rows = this.rows();
@@ -215,6 +281,7 @@ export default class NewTerminal extends View {
     const row = (r, i) => {
       const on = i === this.at;
       const s = r.s;
+      if (r.kind === "tab") return this.tabRow(t, r, on, remote);
       const f = fields(s);
       return h_flex()
         .id(`nt-${s.id}`)
@@ -298,6 +365,6 @@ export default class NewTerminal extends View {
           .when(!rows.length, (el) => el.child(div().id("nt-none").px(14).h(ROW).flex().items_center().text_color(t.dim).child("No space matches")))
           .children(shown.map((r, k) => row(r, this.top + k))),
       )
-      .child(div().text_size(11).text_color(t.dim).child(`↑↓ choose · Enter new terminal there · ${(window()?.platform ?? "macos") === "macos" ? "⌘" : "Ctrl+"}Enter new space there · Esc closes`));
+      .child(div().text_size(11).text_color(t.dim).child(`↑↓ choose · Enter new terminal there (or go to a tab) · ${(window()?.platform ?? "macos") === "macos" ? "⌘" : "Ctrl+"}Enter new space there · Esc closes`));
   }
 }

@@ -1155,7 +1155,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   and `workspace-status` are available for personal layouts. Other examples
   include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
   `picker`, `new-terminal` (a new tab, or with Cmd/Ctrl+Enter a new space, in a space
-  picked by fuzzy search over its name, machine, branch and folder; in the command palette as New Terminal or Space in…;
+  picked by fuzzy search over its name, machine, branch and folder, or a
+  matching existing tab to go to; in the command palette as New Terminal or Space in…;
   bind `mod.open:new-terminal` for a key), `peek`, and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
   Open worktree (the repo's checkouts, filtered; one already shown is gone
   to) and Remove worktree open it as a dialog with props `{space, folder?,
