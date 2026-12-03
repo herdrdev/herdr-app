@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashSet,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     io::Cursor,
     rc::Rc,
     sync::{
@@ -13,11 +14,11 @@ use std::{
 };
 
 use gpui::{
-    App, Asset, Bounds, Element, ElementId, GlobalElementId, ImageCacheError, ImageSource,
-    InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage, SharedString, SharedUri,
-    SvgRenderer, WeakEntity, Window, http_client::HttpClient,
+    App, AppContext as _, Asset, Bounds, Element, ElementId, Entity, Global, GlobalElementId,
+    ImageCacheError, ImageSource, InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage,
+    SharedString, SharedUri, SvgRenderer, WeakEntity, Window, WindowId, http_client::HttpClient,
 };
-use gpui_base::TextView;
+use gpui_base::{TextView, TextViewState};
 use image::AnimationDecoder as _;
 use smol::io::AsyncReadExt as _;
 
@@ -26,8 +27,121 @@ use crate::{Capabilities, capability::is_openable_url, policy::Policy};
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(30);
+// Bounded LRU capacity for retained TextViewState and interned SharedString entries.
+const TEXT_VIEW_CACHE_CAPACITY: usize = 128;
 
 type ImageResult = Result<Arc<RenderImage>, ImageCacheError>;
+
+// Per-window/runtime bounded LRU cache for TextViewState and interned SharedString.
+#[derive(Clone, PartialEq, Eq)]
+struct TextViewCacheKey {
+    window_id: WindowId,
+    runtime_id: usize,
+    policy_ptr: usize,
+    format: crate::spec::TextViewFormat,
+    id: SharedString,
+}
+
+struct CachedTextView {
+    state: Entity<TextViewState>,
+    text: SharedString,
+    text_hash: u64,
+}
+
+#[derive(Default)]
+struct TextViewStateCache {
+    // Ordered LRU (front) -> MRU (back). Bounded to TEXT_VIEW_CACHE_CAPACITY (128).
+    entries: Vec<(TextViewCacheKey, CachedTextView)>,
+}
+
+impl Global for TextViewStateCache {}
+
+fn hash_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+pub(super) fn acquire_cached_state(
+    window_id: WindowId,
+    runtime_id: usize,
+    policy_ptr: usize,
+    format: crate::spec::TextViewFormat,
+    id: &SharedString,
+    text: &SharedString,
+    cx: &mut App,
+) -> (Entity<TextViewState>, SharedString) {
+    if !cx.has_global::<TextViewStateCache>() {
+        cx.set_global(TextViewStateCache::default());
+    }
+
+    let hit = {
+        let cache = cx.global_mut::<TextViewStateCache>();
+        if let Some(index) = cache.entries.iter().position(|(key, _)| {
+            key.window_id == window_id
+                && key.runtime_id == runtime_id
+                && key.policy_ptr == policy_ptr
+                && key.format == format
+                && key.id == *id
+        }) {
+            let mut entry = cache.entries.remove(index);
+            let same_ptr = entry.1.text.as_ptr() == text.as_ptr()
+                && entry.1.text.len() == text.len();
+            let (changed, interned) = if same_ptr {
+                (false, entry.1.text.clone())
+            } else {
+                let incoming_hash = hash_text(text.as_str());
+                if entry.1.text.len() == text.len()
+                    && entry.1.text_hash == incoming_hash
+                    && entry.1.text.as_str() == text.as_str()
+                {
+                    (false, entry.1.text.clone())
+                } else {
+                    entry.1.text = text.clone();
+                    entry.1.text_hash = incoming_hash;
+                    (true, entry.1.text.clone())
+                }
+            };
+            let state = entry.1.state.clone();
+            cache.entries.push(entry);
+            Some((state, interned, changed))
+        } else {
+            None
+        }
+    };
+
+    if let Some((state, interned, changed)) = hit {
+        if changed {
+            state.update(cx, |state, cx| state.set_text(interned.as_str(), cx));
+        }
+        return (state, interned);
+    }
+
+    let text_hash = hash_text(text.as_str());
+    let state = cx.new(|cx| match format {
+        crate::spec::TextViewFormat::Markdown => TextViewState::markdown(text.as_str(), cx),
+        crate::spec::TextViewFormat::Html => TextViewState::html(text.as_str(), cx),
+    });
+
+    let key = TextViewCacheKey {
+        window_id,
+        runtime_id,
+        policy_ptr,
+        format,
+        id: id.clone(),
+    };
+    let cached = CachedTextView {
+        state: state.clone(),
+        text: text.clone(),
+        text_hash,
+    };
+    let cache = cx.global_mut::<TextViewStateCache>();
+    if cache.entries.len() >= TEXT_VIEW_CACHE_CAPACITY {
+        cache.entries.remove(0);
+    }
+    cache.entries.push((key, cached));
+    (state, text.clone())
+}
 
 pub(super) fn with_policy(view: TextView, policy: Rc<Policy>) -> impl IntoElement {
     PolicyTextView { view, policy }
