@@ -1387,6 +1387,8 @@ long lines and scrolling sideways while keeping the editor's text and selection.
 Tab indents by 2 spaces. Set `tab_size` (1 to 16) for the number of spaces per
 indent and the spacing of the indent guides. Set `hard_tabs: true` to insert
 literal tabs. The text renderer chooses the displayed width of tab characters.
+Use `hcl` or `terraform` for Terraform, including `.tfvars` and `.terraformrc`.
+YAML adds syntax colors for plain mapping keys, anchors, aliases, tags, and document markers.
 Once a file's style is known, call `state.set_tab_size(4, false)`.
 A viewer opens beside the shell as a pane: `pane.split {direction, mod, props: { file }}`.
 The full surface is in `gpui-kit.d.ts` next to this file.

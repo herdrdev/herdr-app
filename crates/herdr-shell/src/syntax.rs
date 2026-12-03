@@ -6,7 +6,10 @@ use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
 };
 use syntect::{
-    parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
+    parsing::{
+        ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet,
+        SyntaxSetBuilder,
+    },
     util::LinesWithEndings,
 };
 
@@ -14,12 +17,25 @@ use syntect::{
 /// one set across every highlighter instance.
 static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 
+static TERRAFORM_SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    let mut builder = SyntaxSetBuilder::new();
+    let terraform = SyntaxDefinition::load_from_str(
+        include_str!("syntax/Terraform.sublime-syntax"),
+        true,
+        None,
+    )
+    .expect("bundled Terraform grammar must load");
+    builder.add(terraform);
+    builder.build()
+});
+
 /// A small, WASM-compatible example adapter for Base's parser-independent
 /// highlighting API. Syntect identifies scopes; the application-owned resolver
 /// supplies all colors and font styles.
 pub(crate) struct SyntectHighlighter {
     language: SharedString,
     syntax: &'static SyntaxReference,
+    syntax_set: &'static SyntaxSet,
     /// Non-overlapping highlights, ordered by start offset.
     highlights: Vec<(Range<usize>, &'static str)>,
     fold_ranges: Vec<FoldRange>,
@@ -30,11 +46,12 @@ pub(crate) struct SyntectHighlighter {
 
 impl SyntectHighlighter {
     pub(crate) fn new(language: &str) -> Option<Self> {
-        let syntax = find_syntax(language)?;
+        let (syntax_set, syntax) = find_syntax(language)?;
 
         Some(Self {
             language: language.to_owned().into(),
             syntax,
+            syntax_set,
             highlights: Vec::new(),
             fold_ranges: Vec::new(),
             semantic_names: HashMap::new(),
@@ -64,7 +81,7 @@ impl SyntectHighlighter {
         self.highlights.clear();
 
         for line in LinesWithEndings::from(text) {
-            if let Ok(operations) = parser.parse_line(line, &SYNTAX_SET) {
+            if let Ok(operations) = parser.parse_line(line, self.syntax_set) {
                 let mut cursor = 0;
                 for (index, operation) in operations {
                     self.push_highlight(offset + cursor..offset + index, &scopes);
@@ -78,10 +95,28 @@ impl SyntectHighlighter {
     }
 }
 
-fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
-    SYNTAX_SET
-        .find_syntax_by_token(language)
-        .or_else(|| SYNTAX_SET.find_syntax_by_extension(language))
+fn find_syntax(language: &str) -> Option<(&'static SyntaxSet, &'static SyntaxReference)> {
+    if [
+        "terraform",
+        "tf",
+        "tfvars",
+        "hcl",
+        "terraformrc",
+        ".terraformrc",
+    ]
+    .iter()
+    .any(|alias| language.eq_ignore_ascii_case(alias))
+    {
+        let set = &*TERRAFORM_SYNTAX_SET;
+        return set
+            .find_syntax_by_name("Terraform")
+            .map(|syntax| (set, syntax));
+    }
+
+    let set = &*SYNTAX_SET;
+    set.find_syntax_by_token(language)
+        .or_else(|| set.find_syntax_by_extension(language))
+        .map(|syntax| (set, syntax))
 }
 
 impl InputHighlighter for SyntectHighlighter {
@@ -167,6 +202,11 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
     if markdown && let Some(name) = markup_name(&scope) {
         return Some(name);
     }
+    if scope.ends_with(".yaml")
+        && let Some(name) = yaml_name(&scope)
+    {
+        return Some(name);
+    }
     let name = if scope.starts_with("comment") {
         "comment"
     } else if scope.starts_with("constant.character.escape") {
@@ -190,7 +230,7 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
         "type"
     } else if scope.starts_with("variable") {
         "variable"
-    } else if scope.starts_with("constant") {
+    } else if scope.starts_with("constant") || scope == "support.constant.terraform" {
         "constant"
     } else if scope.starts_with("punctuation") {
         "punctuation"
@@ -198,6 +238,18 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
         return None;
     };
     Some(name)
+}
+
+fn yaml_name(scope: &str) -> Option<&'static str> {
+    Some(match scope {
+        "entity.name.tag.yaml" => "property",
+        "entity.name.other.anchor.yaml" | "punctuation.definition.anchor.yaml" => "constant.anchor",
+        "variable.other.alias.yaml" | "punctuation.definition.alias.yaml" => "constant.alias",
+        "entity.other.document.begin.yaml" | "entity.other.document.end.yaml" => "keyword.document",
+        "punctuation.definition.comment.line.number-sign.yaml" => "comment",
+        _ if scope.starts_with("storage.type.tag") => "type.tag",
+        _ => return None,
+    })
 }
 
 /// HERDR: Markdown's scopes, so a Markdown editor shows its structure. A marker
@@ -301,7 +353,7 @@ impl HighlightStyleResolver for SyntaxStyles {
                     "number" => 0xd19a66,
                     "keyword" => 0xc678dd,
                     "boolean" | "constant" => 0xe5c07b,
-                    "function" => 0x61afef,
+                    "function" | "property" => 0x61afef,
                     "type" => 0xe5c07b,
                     "operator" => 0x56b6c2,
                     // Unclassified identifiers and punctuation follow the theme foreground.
@@ -378,6 +430,93 @@ mod tests {
             assert!(names.contains(&expected), "{expected:?} not in {names:?}");
         }
         assert!(!names.iter().any(|(text, _)| text.contains("item with")));
+    }
+
+    #[test]
+    fn terraform_and_hcl_highlight_blocks_and_expressions() {
+        let text = r#"resource "example" "main" {
+  enabled=true
+  name="compact"
+  _private=true
+  true_value=42
+  escaped="$${not_a_reference} %%{not_a_directive}"
+  count=42
+  tags = { for key, value in var.tags : key => upper(value) if value != null }
+  script = <<-EOT
+    hello ${var.name}
+    $${still_literal} %%{also_literal}
+  EOT
+}
+"#;
+        let names = highlight_names("terraform", text);
+        for alias in ["tf", "tfvars", "hcl", "terraformrc", ".terraformrc"] {
+            assert_eq!(highlight_names(alias, text), names);
+        }
+        for expected in [
+            ("resource", "keyword"),
+            ("example", "string"),
+            ("true", "constant"),
+            ("compact", "string"),
+            ("_private", "variable"),
+            ("true_value", "variable"),
+            ("$${", "string.escape"),
+            ("%%{", "string.escape"),
+            ("not_a_reference}", "string"),
+            ("not_a_directive}", "string"),
+            ("still_literal}", "string"),
+            ("also_literal}", "string"),
+            ("42", "number"),
+            ("for", "keyword"),
+            ("var", "constant"),
+            ("upper", "function"),
+            ("!=", "operator"),
+            ("hello", "string"),
+            ("${", "keyword"),
+            ("name", "variable"),
+        ] {
+            assert!(names.contains(&expected), "{expected:?} not in {names:?}");
+        }
+    }
+
+    #[test]
+    fn terraform_cli_config_highlights_hcl_blocks() {
+        let text = r#"provider_installation {
+  filesystem_mirror {
+    path = "/srv/providers"
+  }
+}
+"#;
+        let names = highlight_names("terraformrc", text);
+        for expected in [
+            ("provider_installation", "type"),
+            ("filesystem_mirror", "type"),
+            ("/srv/providers", "string"),
+        ] {
+            assert!(names.contains(&expected), "{expected:?} not in {names:?}");
+        }
+    }
+
+    #[test]
+    fn yaml_highlights_mapping_keys_anchors_and_scalars() {
+        let text = "---\nconfig: &defaults\n  scalar: |\n    body\n  list: [one, false, 1.5]\ncopy: *defaults\ntyped: !!str 123\n# comment\n";
+        let names = highlight_names("yaml", text);
+        assert_eq!(highlight_names("yml", text), names);
+        for expected in [
+            ("---", "keyword.document"),
+            ("config", "property"),
+            ("&", "constant.anchor"),
+            ("defaults", "constant.anchor"),
+            ("*", "constant.alias"),
+            ("defaults", "constant.alias"),
+            ("!!str", "type.tag"),
+            ("|", "keyword"),
+            ("body", "string"),
+            ("false", "boolean"),
+            ("1.5", "number"),
+            ("#", "comment"),
+        ] {
+            assert!(names.contains(&expected), "{expected:?} not in {names:?}");
+        }
     }
 
     #[test]
