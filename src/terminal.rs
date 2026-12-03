@@ -184,7 +184,7 @@ struct Grid {
     track: Option<Bounds<Pixels>>,
     /// Each row's drawing by position, kept while the row is the same (`Rc`).
     painted: Vec<(Rc<Vec<vt::Cell>>, Vec<RowOp>, Option<usize>)>,
-    /// Font size, cell size, cell font, bold weight, loaded fonts and ligature setting used to draw.
+    /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
 }
 
@@ -1399,19 +1399,19 @@ impl TerminalView {
     fn link_at_with(&self, pos: Point<Pixels>, mut resolve: impl FnMut(&str) -> Option<links::Resolved>) -> Option<(LinkTarget, vt::Spans)> {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
-        let (col, row) = (x / f32::from(g.cell.width), y / f32::from(g.cell.height));
+        let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
         // The link is in logical columns, the pointer in visual ones.
-        let col = if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row(row as u16)
+        if crate::settings::get().terminal_rtl
+            && let Some(cells) = g.vt.viewport_row(row)
+            && let Some(visual) = bidi_row(&cells)
+            && let Some(&logical) = visual.map.get(col as usize)
         {
-            bidi_logical_column(&cells, col as usize) as f32
-        } else {
-            col
-        };
+            col = logical as u16;
+        }
         let active = self.link_handlers.borrow();
         let mut target = None;
         use vt::LinkScan;
-        let hit = g.vt.link_at(col as u16, row as u16, |text, at, scan| {
+        let hit = g.vt.link_at(col, row, |text, at, scan| {
             if scan == LinkScan::Unresolved && active.is_empty() {
                 return None;
             }
@@ -2400,11 +2400,6 @@ fn mirrored_bracket(c: char) -> Option<char> {
     })
 }
 
-/// The logical column that shows at visual column `col` of a row.
-fn bidi_logical_column(row: &[vt::Cell], col: usize) -> usize {
-    bidi_row(row).and_then(|visual| visual.map.get(col).copied()).unwrap_or(col)
-}
-
 /// Moves a pointer's x (in any unit; `cell_w` is one cell) from the visual column
 /// it is over to the logical cell shown there. Selection reflects the offset
 /// in RTL cells because their leading and trailing edges swap.
@@ -2417,28 +2412,36 @@ fn bidi_shift_x(row: &[vt::Cell], x: f32, cell_w: f32, mirror_fraction: bool) ->
     let Some(&logical) = visual.map.get(col) else { return x };
     if mirror_fraction && visual.rtl[col] {
         let offset = x - col as f32 * cell_w;
+        let start = logical as f32 * cell_w;
         let end = (logical + 1) as f32 * cell_w;
-        // A pointer on the left edge still belongs to this logical cell.
-        return (end - offset).min(end.next_down());
+        let mut shifted = (end - offset).clamp(start, end.next_down());
+        // With fractional widths, dividing a rounded edge can still land in the next cell.
+        while (shifted / cell_w) as usize > logical {
+            shifted = shifted.next_down();
+        }
+        while ((shifted / cell_w) as usize) < logical {
+            shifted = shifted.next_up();
+        }
+        return shifted;
     }
     x + (logical as f32 - col as f32) * cell_w
 }
 
 /// The visual column of each logical column in `from..=to`, merged into
 /// inclusive runs of neighbouring columns (a reordered span may split in two).
-fn bidi_visual_runs(map: Option<&[usize]>, from: usize, to: usize) -> Vec<(usize, usize)> {
-    let Some(map) = map else { return vec![(from, to)] };
-    let mut columns: Vec<usize> = (0..map.len()).filter(|&v| (from..=to).contains(&map[v])).collect();
-    if columns.is_empty() {
-        return vec![(from, to)];
-    }
-    columns.sort_unstable();
+fn bidi_visual_runs(map: &[usize], from: usize, to: usize) -> Vec<(usize, usize)> {
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    for column in columns {
+    for (column, &logical) in map.iter().enumerate() {
+        if !(from..=to).contains(&logical) {
+            continue;
+        }
         match runs.last_mut() {
             Some(last) if last.1 + 1 == column => last.1 = column,
             _ => runs.push((column, column)),
         }
+    }
+    if runs.is_empty() {
+        runs.push((from, to));
     }
     runs
 }
@@ -2933,7 +2936,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
             let opacity = if selected { 0.55 } else { 0.28 };
             let highlight = crate::settings::color("accent").opacity(opacity);
-            let runs = visual_row(y).map(|visual| bidi_visual_runs(Some(&visual.map), start, end - 1));
+            let runs = visual_row(y).map(|visual| bidi_visual_runs(&visual.map, start, end - 1));
             for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
                 let b = Bounds::new(at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
                 window.paint_quad(fill(snap_box(b), highlight));
@@ -3012,7 +3015,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         if x0 >= x1 {
             continue;
         }
-        let runs = visual_row(y as usize).map(|visual| bidi_visual_runs(Some(&visual.map), x0, x1 - 1));
+        let runs = visual_row(y as usize).map(|visual| bidi_visual_runs(&visual.map, x0, x1 - 1));
         for &(from, to) in runs.as_deref().unwrap_or(&[(x0, x1 - 1)]) {
             let line = Bounds::new(at(from, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (to + 1 - from) as f32, metrics.underline_thickness));
             window.paint_quad(fill(snap_box(line), color));
@@ -6273,6 +6276,15 @@ mod tests {
     }
 
     #[test]
+    fn bidi_shift_x_keeps_fractional_width_rtl_edges_in_the_logical_cell() {
+        let row = bidi_cells("אבגדהוזחטי");
+        let cell_w = 8.4_f32;
+        // Visual column 5 holds logical column 4 at this exact pixel boundary.
+        let x = super::bidi_shift_x(&row, 42.0, cell_w, true);
+        assert_eq!((x / cell_w) as usize, 4);
+    }
+
+    #[test]
     fn bidi_shift_x_leaves_other_pointers_alone() {
         assert_eq!(super::bidi_shift_x(&bidi_cells("abcd"), 5.0, 10.0, false), 5.0);
         // Past the last cell of a Hebrew row (padding) nothing maps.
@@ -6379,9 +6391,8 @@ mod tests {
         let row = bidi_cells("abc שלום 12");
         let super::BidiRow { map, .. } = super::bidi_row(&row).unwrap();
         // Logical 4..=7 ("שלום") shows reversed in one run; logical 3..=5 splits around it.
-        assert_eq!(super::bidi_visual_runs(Some(&map), 4, 7), vec![(7, 10)]);
-        assert_eq!(super::bidi_visual_runs(Some(&map), 3, 5), vec![(3, 3), (9, 10)]);
-        assert_eq!(super::bidi_visual_runs(None, 2, 4), vec![(2, 4)]);
+        assert_eq!(super::bidi_visual_runs(&map, 4, 7), vec![(7, 10)]);
+        assert_eq!(super::bidi_visual_runs(&map, 3, 5), vec![(3, 3), (9, 10)]);
     }
 
     #[test]
