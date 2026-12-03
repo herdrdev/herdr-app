@@ -97,8 +97,12 @@ fn preset(name: &str) -> Option<&'static Palette> {
 const THEMES: &[(&str, &str)] = &[
     ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
     ("win98", include_str!("../defaults/themes/win98.json")),
+    ("dwizard-dark", include_str!("../defaults/themes/dwizard-dark.json")),
+    ("dwizard-light", include_str!("../defaults/themes/dwizard-light.json")),
+    ("datasheet-dark", include_str!("../defaults/themes/datasheet-dark.json")),
+    ("datasheet-light", include_str!("../defaults/themes/datasheet-light.json")),
 ];
-pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98"];
+pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98", "dwizard-dark", "dwizard-light", "datasheet-dark", "datasheet-light"];
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
 #[derive(Deserialize)]
