@@ -7,6 +7,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 ws="$root/target/gpui-base-test-ws"
 target_dir="$root/target/gpui-base-test"
+lockfile="$root/scripts/gpui-base.Cargo.lock"
 
 extra=()
 if [ "${1:-}" = "--no-opt" ]; then
@@ -39,15 +40,18 @@ else
   rm -f "$manifest_tmp"
 fi
 
-# Seed Cargo.lock from the repo root Cargo.lock whenever the root lockfile changes,
-# so shared crates stay pinned to Herdr's exact resolved versions.
-lock_stamp="$ws/.root-cargo-lock"
-if [ ! -f "$ws/Cargo.lock" ] || [ ! -f "$lock_stamp" ] || ! cmp -s "$root/Cargo.lock" "$lock_stamp"; then
+# Refresh explicitly from the app's versions, then resolve the base-only test crates.
+if [ "${1:-}" = "--update-lock" ]; then
   cp "$root/Cargo.lock" "$ws/Cargo.lock"
-  cp "$root/Cargo.lock" "$lock_stamp"
+  cargo update --workspace --manifest-path "$manifest"
+  cp "$ws/Cargo.lock" "$lockfile"
+  exit 0
+fi
+if ! cmp -s "$lockfile" "$ws/Cargo.lock"; then
+  cp "$lockfile" "$ws/Cargo.lock"
 fi
 
-exec cargo test \
+exec cargo test --locked \
   --manifest-path "$manifest" \
   --target-dir "$target_dir" \
   "${extra[@]}" \
