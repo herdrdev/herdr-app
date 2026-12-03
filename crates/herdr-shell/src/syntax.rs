@@ -551,4 +551,68 @@ mod tests {
         ]));
         assert_eq!(styles.style("heading").unwrap().color, Some(heading));
     }
+
+    #[test]
+    fn hcl_object_keys_support_colon_and_equals() {
+        let text = r#"locals {
+  settings = {
+    bare_equals = 1 # trailing comment
+    bare_colon: 2
+    "quoted_equals" = true, "next" = false, "quoted_colon": "second"
+    (var.other_key) = 3
+    (var.key): 4
+  }
+}
+
+resource "terraform_data" "example" {}
+"#;
+        let names = highlight_names("hcl", text);
+        for expected in [
+            ("bare_equals", "string"),
+            ("bare_colon", "string"),
+            ("quoted_equals", "string"),
+            ("true", "constant"),
+            ("next", "string"),
+            ("false", "constant"),
+            ("quoted_colon", "string"),
+            ("second", "string"),
+            ("other_key", "variable"),
+            ("key", "variable"),
+            ("resource", "keyword"),
+        ] {
+            assert!(names.contains(&expected), "{expected:?} not in {names:?}");
+        }
+        assert!(names.contains(&(":", "operator")), "{names:?}");
+    }
+
+    #[test]
+    fn terraform_comments_do_not_close_expressions() {
+        let text = "xs = [for v in var.list : v // ] in a comment\n  if v != null\n]\n";
+        let names = highlight_names("tf", text);
+        assert!(names.contains(&("] in a comment", "comment")), "{names:?}");
+        assert!(names.contains(&("if", "keyword")), "{names:?}");
+    }
+
+    #[test]
+    fn terraform_blocks_highlight_quoted_hostnames_and_provider_addresses() {
+        for (language, text, block, label) in [
+            (
+                ".terraformrc",
+                "credentials \"app.terraform.io\" {\n  token = \"example\"\n}\n",
+                ("credentials", "type"),
+                ("app.terraform.io", "string"),
+            ),
+            (
+                "hcl",
+                "provider \"registry.terraform.io/hashicorp/aws\" {\n  version = \"5.0.0\"\n}\n",
+                ("provider", "keyword"),
+                ("registry.terraform.io/hashicorp/aws", "string"),
+            ),
+        ] {
+            let names = highlight_names(language, text);
+            for expected in [block, label] {
+                assert!(names.contains(&expected), "{expected:?} not in {names:?}");
+            }
+        }
+    }
 }

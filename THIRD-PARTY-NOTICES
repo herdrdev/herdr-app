@@ -15,7 +15,7 @@ Input-SHA256: 7b7e0176a6700cf4be80115924172bd2455790fd38a5b57d97adf0b5213245ee c
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 crates/herdr-shell/LICENSE-APACHE
 Input-SHA256: cd6a0e1b53913eb4f2559b79aae3b7877b41e9c559c56a0231501cbd0fe2ad3a crates/herdr-shell/rquickjs-compat/Cargo.toml
 Input-SHA256: 414a7a0a7baeb30b4ef368adda3951e47e359112ec780bd9d089187fae9be406 crates/herdr-shell/src/syntax/LICENSE-Terraform
-Input-SHA256: 59ba430b10733c39f32ddd464f8e3a88e7e0ab293775a60d6d975ca986626475 crates/herdr-shell/src/syntax/Terraform.sublime-syntax
+Input-SHA256: a0bb6c1a072952aff26357d31022645fb729d5357d18fa1c190c08a3734cfbf7 crates/herdr-shell/src/syntax/Terraform.sublime-syntax
 Input-SHA256: add9d7531d1b21646317a8958e38fc727506fa39d24bdecb44154d943c82753a defaults/icons/LICENSE-LobeHub.txt
 Input-SHA256: b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57 defaults/icons/LICENSE-Lucide.txt
 Input-SHA256: 16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63 defaults/icons/LICENSE-oh-my-pi.txt

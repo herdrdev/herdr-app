@@ -99,6 +99,7 @@ contexts:
   #
   # https://github.com/hashicorp/hcl2/blob/master/hcl/hclsyntax/spec.md#expression-terms
   expressions:
+    - include: comments
     - include: literal_values
     - include: operators
     - include: brackets
@@ -351,7 +352,6 @@ contexts:
             1: keyword.operator.splat.terraform
           pop: true
         - include: comma
-        - include: comments
         - include: expressions
         - include: tuple_for_expression
 
@@ -370,37 +370,20 @@ contexts:
           pop: true
         - include: object_for_expression
         - include: comments
-        - match: '\s*({{identifer}})\s*(\=)\s*'
-          comment: Literal, named object key
-          captures:
-            1: meta.mapping.key.terraform string.unquoted.terraform
-            2: keyword.operator.terraform
+        - include: string_literals
+        - include: parens
+        - match: '{{identifer}}'
+          scope: meta.mapping.key.terraform string.unquoted.terraform
+        - match: '[=:]'
+          scope: keyword.operator.terraform
           push: object_key_values
-        - match: '((\").*(\"))\s*(\=)\s*'
-          comment: String object key
-          captures:
-            1: meta.mapping.key.terraform string.quoted.double.terraform
-            2: punctuation.definition.string.begin.terraform
-            3: punctuation.definition.string.end.terraform
-            4: keyword.operator.terraform
-          push: object_key_values
-        - match: \(
-          comment: Computed object key (any expression between parens)
-          scope: punctuation.section.parens.begin.terraform
-          push:
-            - meta_scope: meta.mapping.key.terraform
-            - match: '(\))\s*(\=)\s*'
-              captures:
-                1: punctuation.section.parens.end.terraform
-                2: keyword.operator.terraform
-              set: object_key_values
-            - include: expressions
 
   # Object key values: pop at comma, newline, and closing-bracket
   #
   # https://github.com/hashicorp/hcl2/blob/master/hcl/hclsyntax/spec.md#collection-values
   object_key_values:
-    - include: comments
+    - match: '(?=#|//)'
+      pop: true
     - include: expressions
     - match: \,
       comment: Pop scope on comma.
@@ -467,7 +450,6 @@ contexts:
         - match: \)
           scope: punctuation.section.parens.end.terraform
           pop: true
-        - include: comments
         - include: expressions
         - include: comma
 
@@ -494,7 +476,7 @@ contexts:
   # https://github.com/hashicorp/hcl2/blob/master/hcl/hclsyntax/spec.md#for-expressions
   # https://www.terraform.io/docs/configuration/expressions.html#for-expressions
   object_for_expression:
-    - match: \bfor\b
+    - match: '\bfor\b(?!-|[ \t]*[=:])'
       comment: for expression (arrays)
       scope: keyword.control.terraform
       set:
@@ -518,7 +500,6 @@ contexts:
     - match: '\:'
       scope: keyword.operator.terraform
     - include: expressions
-    - include: comments
     - include: comma
     - match: "{{identifer}}"
       comment: Local Identifiers
@@ -528,20 +509,13 @@ contexts:
   #
   # https://github.com/hashicorp/hcl2/blob/master/hcl/hclsyntax/spec.md#structural-elements
   block:
-    - match: '(\b({{terraform_known_blocks}})\b|({{identifer}}))(?=[\s\"\-[:word:]]*(\{))'
+    - match: '(\b({{terraform_known_blocks}})\b(?!-)|({{identifer}}))(?=(?:[ \t\w-]|"(?:[^"\\\r\n]|\\.)*")*\{)'
       captures:
         2: storage.type.terraform
         3: entity.name.type.terraform
       push:
         - meta_scope: meta.type.terraform
-        - match: \"
-          comment: String literal label
-          scope: punctuation.definition.string.begin.terraform
-          push:
-            - meta_scope: string.quoted.double.terraform
-            - match: \"
-              scope: punctuation.definition.string.end.terraform
-              pop: true
+        - include: string_literals
         - match: "{{identifer}}"
           comment: Identifer label
           scope: entity.name.label.terraform
