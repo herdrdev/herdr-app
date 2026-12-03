@@ -1168,7 +1168,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   type the remote when several have it); else a new branch from HEAD. When a
   remote can't be asked, an earlier fetch of the branch is used with a notice;
   without one, a remote name shows the error and a short name needs Enter again
-  to become a new branch (`{branch}` too, in the open dialog). The
+  to become a new branch (`{branch}` too, in the open dialog). With the
+  default layout's sidebar, the dialog closes once the branch is settled and
+  the sidebar creates the checkout behind a "creating…" row: the new space
+  opens if you stayed on the same space and tab, else a notice links to it;
+  git's error arrives as a notice. Quitting midway drops the row with a notice
+  (nothing is deleted). Elsewhere the dialog stays until git is done. The
   default sidebar nests worktree spaces under their repo's and shows each
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
   are Herdr's; duplicate with `mod.clone` before editing.

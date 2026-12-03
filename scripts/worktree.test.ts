@@ -36,7 +36,9 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
   const writes: unknown[] = [];
   const destinations: (string | null)[] = [];
   const executions: any[] = [];
+  const store = new Map<string, any>();
   const globals = {
+    shared: (key: string) => structuredClone(store.get(key)), setShared: (key: string, value: any) => store.set(key, structuredClone(value)),
     View: class {}, div: element, v_flex: element, h_flex: element,
     Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({}),
     appHome: () => "/app", readTextFile: async () => raw,
@@ -184,7 +186,7 @@ test("a bare repo hidden beside its worktrees is named after its project", async
   const exec = async (_command: string, args: string[]) => ({ code: 0, stdout: replies[args.at(-1)!] + "\n", stderr: "" });
   const globals = { View: class {}, div: element, v_flex: element, h_flex: element, Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({}), exec };
   const repoOf = new Function(...Object.keys(globals), `${source}; return repoOf;`)(...Object.values(globals));
-  expect(await repoOf("/home/user/project/topic", null)).toEqual({
+  expect(await repoOf("/home/user/project/topic", null)).toEqual({ common: "/home/user/project/.bare",
     top: "/home/user/project/topic", main: "/home/user/project/.bare", name: "project", linked: true,
   });
 });
@@ -564,7 +566,7 @@ for (const [name, remotes, error] of [
     const closed: string[] = [];
     Object.assign(h.worktree, { text: "origin/x", busy: false });
     h.worktree.close = () => closed.push("closed");
-    await h.worktree.work({ notify: () => {} });
+    await h.worktree.work({ notify: () => {}, sleep: async () => {} });
     expect(h.worktree.error).toBe(error);
     expect(closed).toHaveLength(error ? 0 : 1);
   });
@@ -586,12 +588,13 @@ for (const [name, remotes, error] of [
       return git.exec("git", args, {});
     };
     const field = { value: () => given.branch, on: () => {}, focus: () => {} };
-    const globals = { View: class {}, InputState: { new: () => field }, props: () => given, spaces: () => [], panes: () => [], home: () => "/home/user",
+    const store = new Map<string, any>();
+    const globals = { shared: (k: string) => store.get(k), setShared: (k: string, v: any) => store.set(k, v), View: class {}, InputState: { new: () => field }, props: () => given, spaces: () => [], panes: () => [], home: () => "/home/user",
       appHome: () => "/app", readTextFile: async () => null, exec, notify: () => {}, closeOverlay: (id: string) => closed.push(id), run: (...a: any[]) => writes.push(a) };
     const { Worktree } = new Function(...Object.keys(globals), `${source}; return { Worktree };`)(...Object.values(globals));
     const view = new Worktree();
     let work: Promise<unknown> = Promise.resolve();
-    const cx: any = { focus_handle: () => ({ focus: () => {} }), spawn: (fn: any) => { work = fn(cx); }, notify: () => {}, timer: { after: () => {} } };
+    const cx: any = { focus_handle: () => ({ focus: () => {} }), spawn: (fn: any) => { work = fn(cx); }, notify: () => {}, sleep: async () => {}, timer: { after: () => {} } };
     view.init({}, cx);
     await work;
     expect(view.error).toBe(error);
@@ -623,3 +626,168 @@ for (const [clone, spec, retried] of [
     expect(calls.some((a) => a[1] === "set-branches")).toBe(retried);
   });
 }
+
+const creationsSource = (await readFile(new URL("../defaults/mods/sheet-side/creations.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+
+// The dialog and the sidebar over one shared store and one clock. `sidebar: false`
+// is a layout without it; `finish` ends the pending git worktree add.
+function background({ sidebar = true, remotes = { origin: ["feat/x"] } as Record<string, string[]>, local = [] as string[], on = null as string | null, store = new Map<string, any>() } = {}) {
+  const git = branches({ remotes, local });
+  const notes: any[] = [];
+  const runs: any[] = [];
+  const adds: any[] = [];
+  const closed: string[] = [];
+  const spaceList: any[] = [{ id: "s1", active: true, folder: "/repo", machine: on, tabs: [{ id: "t1", active: true }] }];
+  let now = 1_000_000;
+  const clock = { now: () => now };
+  const exec = (command: string, args: string[], options: any) => {
+    if (args[0] !== "worktree") return git.exec(command, args, options);
+    const done = Promise.withResolvers<any>();
+    adds.push({ args, ...options, finish: (code = 0, stderr = "") => done.resolve({ code, stdout: "", stderr }), fail: (why: string) => done.reject(why) });
+    return done.promise;
+  };
+  const globals = {
+    View: class {}, Date: clock, exec,
+    shared: (k: string) => structuredClone(store.get(k)), setShared: (k: string, v: any) => store.set(k, structuredClone(v)),
+    spaces: () => structuredClone(spaceList), notify: (n: any) => notes.push(n), run: (name: string, args: any) => runs.push([name, args]),
+    props: () => ({ overlay: "o", tab: "agent", argv: ["claude"] }), closeOverlay: (id: string) => closed.push(id),
+  };
+  const { Worktree } = new Function(...Object.keys(globals), `${source}; return { Worktree };`)(...Object.values(globals));
+  const { Creations } = new Function(...Object.keys(globals), `${creationsSource}; return { Creations };`)(...Object.values(globals));
+  const runner = new Creations();
+  const work: Promise<unknown>[] = [];
+  const tick = () => runner.tick({ spawn: (fn: any) => work.push(fn()) });
+  const cx = { notify: () => {}, sleep: async (ms: number) => { now += ms; if (sidebar) tick(); } };
+  const dialog = (text: string, common = "/repo/.git") => Object.assign(new Worktree(), { text, on, busy: false, root: "/home/user/.herdr/worktrees", repo: { name: "repo", main: "/repo", top: "/repo", common } });
+  return {
+    notes, runs, adds, closed, spaceList, runner, tick, cx, dialog, store,
+    jobs: () => store.get("worktree.creating") ?? [],
+    wait: (ms: number) => { now += ms; },
+    settled: () => Promise.all(work),
+    submit: async (text: string, common?: string) => { const view = dialog(text, common); await view.work(cx); return view; },
+  };
+}
+const spaceArgs = { folder: at("feat-x"), machine: "", tab: "agent", argv: ["claude"] };
+
+test("the dialog closes while git still runs, and the sidebar shows a row under the repo", async () => {
+  const h = background();
+  const view = await h.submit("origin/feat/x");
+  expect(view.error).toBe("");
+  expect(h.closed).toEqual(["o"]);
+  expect(h.adds.map((a) => a.args)).toEqual([tracked("feat/x")]);
+  expect(h.runs).toEqual([]);
+  const repo = JSON.stringify([null, "/repo/.git"]);
+  const rows = [{ w: { id: "main" }, g: { repo } }, { w: { id: "kid" }, g: { repo } }, { w: { id: "other" }, g: null }];
+  expect(h.runner.among(rows, null).map((o: any) => o.row?.w.id ?? o.job.branch)).toEqual(["main", "kid", "feat/x", "other"]);
+  expect(h.runner.among([rows[2]], null).map((o: any) => o.row?.w.id ?? o.job.branch)).toEqual(["other", "feat/x"]);
+  expect(h.runner.among(rows, "server")).toHaveLength(3);
+});
+
+test("staying put switches to the new space", async () => {
+  const h = background();
+  await h.submit("feat/x");
+  h.adds[0].finish();
+  await h.settled();
+  expect(h.runs).toEqual([["space.new", spaceArgs]]);
+  expect(h.jobs()).toEqual([]);
+  expect(h.notes).toEqual([]);
+});
+
+for (const [moved, change] of [
+  ["space", (list: any[]) => { list[0].active = false; list.push({ id: "s2", active: true, tabs: [] }); }],
+  ["tab", (list: any[]) => { list[0].tabs = [{ id: "t1", active: false }, { id: "t2", active: true }]; }],
+] as const) {
+  test(`having moved to another ${moved}, the new space waits behind a notice that opens it`, async () => {
+    const h = background();
+    await h.submit("feat/x");
+    change(h.spaceList);
+    h.adds[0].finish();
+    await h.settled();
+    expect(h.runs).toEqual([["space.new", { ...spaceArgs, focus: false }]]);
+    h.tick();
+    expect(h.notes).toEqual([]);
+    h.spaceList.push({ id: "new", active: false, folder: at("feat-x").replaceAll("/", "\\"), machine: null, tabs: [] });
+    h.tick();
+    expect(h.notes).toEqual([{ level: "success", title: "feat/x is ready", body: "Click to open it.", action: { name: "space.select", args: { id: "new" } } }]);
+    h.tick();
+    expect(h.notes).toHaveLength(1);
+  });
+}
+
+test("a space on another machine is made there", async () => {
+  const h = background({ on: "server" });
+  await h.submit("feat/x");
+  expect(h.adds[0].on).toBe("server");
+  h.adds[0].finish();
+  await h.settled();
+  expect(h.runs[0][1].machine).toBe("server");
+});
+
+for (const [how, end] of [["fails", (a: any) => a.finish(128, "fatal: nope")], ["times out", (a: any) => a.fail("git took longer than 600 s and was stopped")]] as const) {
+  test(`when git ${how} the row goes and a notice says why`, async () => {
+    const h = background();
+    await h.submit("feat/x");
+    end(h.adds[0]);
+    await h.settled();
+    expect(h.jobs()).toEqual([]);
+    expect(h.runs).toEqual([]);
+    expect(h.notes[0]).toMatchObject({ level: "error", title: "Couldn't create feat/x" });
+    expect(h.notes[0].body).toContain(how === "fails" ? "fatal: nope" : "took longer");
+  });
+}
+
+test("a branch being made isn't started again, by any spelling; another repo's is", async () => {
+  const h = background();
+  await h.submit("origin/feat/x");
+  const again = await h.submit("feat/x");
+  expect(again.error).toBe("feat/x is already being created.");
+  expect(h.adds).toHaveLength(1);
+  expect((await h.submit("feat/x", "/else/.git")).error).toBe("");
+  expect(h.adds).toHaveLength(2);
+});
+
+test("without a sidebar the dialog makes it itself and stays until git is done", async () => {
+  const h = background({ sidebar: false });
+  const view = h.dialog("feat/x");
+  const done = view.work(h.cx);
+  while (!h.adds.length) await Bun.sleep(1);
+  expect(view.busy).toBe(true);
+  expect(h.closed).toEqual([]);
+  expect(h.jobs()).toEqual([]);
+  h.adds[0].finish();
+  await done;
+  expect(h.closed).toEqual(["o"]);
+  expect(h.runs).toEqual([["space.new", spaceArgs]]);
+});
+
+test("a job whose dialog went away is never run later", async () => {
+  const h = background();
+  h.store.set("worktree.creating", [{ id: "old", state: "queued", at: 0, branch: "x" }]);
+  h.tick();
+  expect(h.jobs()).toEqual([]);
+  expect(h.adds).toEqual([]);
+});
+
+test("after a quit, a leftover row is cleared with a notice and the branch can be tried again", async () => {
+  const before = background();
+  await before.submit("feat/x");
+  const after = background({ store: before.store });
+  after.tick();
+  expect(after.jobs()).toHaveLength(1); // it may still be someone's
+  after.wait(16_000);
+  after.tick();
+  expect(after.jobs()).toEqual([]);
+  expect(after.notes[0]).toMatchObject({ level: "warning", title: "Creating feat/x was interrupted" });
+  expect(after.notes[0].body).toContain(at("feat-x"));
+  expect(after.adds).toEqual([]);
+  expect((await after.submit("feat/x")).error).toBe("");
+});
+
+test("a long creation keeps its row", async () => {
+  const h = background();
+  await h.submit("feat/x");
+  for (let i = 0; i < 100; i++) { h.wait(1000); h.tick(); }
+  expect(h.jobs()).toHaveLength(1);
+  expect(h.notes).toEqual([]);
+});

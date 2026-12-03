@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, notify } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, notify, shared, setShared } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all = panes()) {
@@ -40,6 +40,31 @@ const ago = (s) => {
   const d = Date.now() / 1000 - s;
   return d < 3600 ? `${Math.max(1, Math.round(d / 60))}m` : d < 86400 ? `${Math.round(d / 3600)}h` : d < 86400 * 60 ? `${Math.round(d / 86400)}d` : `${Math.round(d / 86400 / 30)}mo`;
 };
+
+// New worktrees the sidebar makes once the dialog has closed (see
+// sheet-side/creations.js, which holds the other end).
+const CREATING = "worktree.creating";
+const creating = () => shared(CREATING) ?? [];
+// Being made now, not left over from a run that ended.
+const alive = (j) => Date.now() - (j.beat ?? j.at) < 15000;
+const here = () => {
+  const s = spaces().find((s) => s.active);
+  return `${s?.id ?? ""} ${s?.tabs?.find((t) => t.active)?.id ?? ""}`;
+};
+
+// Offers a job to the sidebar and waits a moment for it to be taken. false:
+// no sidebar here can, and the dialog makes it itself.
+async function handOff(job, cx) {
+  const others = () => creating().filter((j) => j.id !== job.id);
+  setShared(CREATING, [...creating(), job]);
+  for (let waited = 0; waited < 1500; waited += 50) {
+    await cx.sleep(50);
+    const mine = creating().find((j) => j.id === job.id);
+    if (!mine || mine.state === "running") return true;
+  }
+  setShared(CREATING, others());
+  return false;
+}
 
 // Every checkout of a repo (`git worktree list`), the main one first, then
 // the most recently committed: { path, branch, main, at }.
@@ -195,7 +220,7 @@ async function repoOf(folder, on) {
   const main = common.out.endsWith("/.git") ? common.out.slice(0, -5) : common.out;
   // A bare repo hidden beside its worktrees (<project>/.bare) is named after its project.
   const parts = main.split("/"), name = parts.at(-1) === ".bare" ? parts.at(-2) : parts.at(-1);
-  return { top: top.out, main, name, linked: main !== top.out };
+  return { top: top.out, main, common: common.out, name, linked: main !== top.out };
 }
 
 export default class Worktree extends View {
@@ -271,14 +296,14 @@ export default class Worktree extends View {
     this.busy = true;
     this.error = "";
     cx.notify();
-    try { this.error = remove ? await this.remove(cx) : await this.create(); }
+    try { this.error = remove ? await this.remove(cx) : await this.create(cx); }
     catch (error) { this.error = String(error); }
     this.busy = false;
     if (!this.error) this.close();
     cx.notify();
   }
 
-  async create() {
+  async create(cx) {
     const text = this.text.trim();
     if (!text) return "Type a branch name.";
     let choice = await resolve(this.repo, text, this.on);
@@ -295,19 +320,33 @@ export default class Worktree extends View {
     const add = from ? ["worktree", "add", "--track", "-b", branch, path, `refs/remotes/${from}`]
       : fresh ? ["worktree", "add", "-b", branch, path, "HEAD"]
       : ["worktree", "add", path, branch];
+    const p = props();
+    const on = this.on ?? null;
+    if (cx) {
+      if (creating().some((j) => j.on === on && j.common === this.repo.common && j.branch === branch && alive(j))) return `${branch} is already being created.`;
+      // The sidebar runs one command: a narrow clone must follow the branch first.
+      if (from) await follow(this.repo, from, branch, this.on);
+      const job = {
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, state: "queued", at: Date.now(), from: here(),
+        on, common: this.repo.common, top: this.repo.top, branch, path, add,
+        tab: p.tab, argv: p.argv, note: choice.note ?? (from || fresh ? undefined : await this.localNote(branch)),
+      };
+      if (await handOff(job, cx)) return "";
+    }
     let r = await git(this.repo.top, add, this.on, 600_000);
     if (!r.ok && from && await follow(this.repo, from, branch, this.on)) r = await git(this.repo.top, add, this.on, 600_000);
     if (!r.ok) return r.err || "git worktree add failed.";
-    let note = choice.note;
-    // A local branch that reads like a remote one (origin/x) is easy to mistake for it.
-    if (!note && !from && !fresh && branch.includes("/") && (await remoteNames(this.repo, this.on)).some((remote) => branch.startsWith(`${remote}/`))) {
-      note = { level: "info", title: `Used the local branch ${branch}`, body: "It is a local branch with that name, not the remote one. Rename or delete it to take the remote one." };
-    }
+    const note = choice.note ?? (from || fresh ? undefined : await this.localNote(branch));
     if (note) notify(note);
-    const p = props();
     // Leave spaces unnamed so they follow the checkout folder and nest under the repo.
     run("space.new", { folder: path, machine: this.on ?? "", tab: p.tab, argv: p.argv });
     return "";
+  }
+
+  // A local branch that reads like a remote one (origin/x) is easy to mistake for it.
+  async localNote(branch) {
+    if (!branch.includes("/") || !(await remoteNames(this.repo, this.on)).some((remote) => branch.startsWith(`${remote}/`))) return undefined;
+    return { level: "info", title: `Used the local branch ${branch}`, body: "It is a local branch with that name, not the remote one. Rename or delete it to take the remote one." };
   }
 
   shown() {

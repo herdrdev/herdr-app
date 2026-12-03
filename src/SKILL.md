@@ -197,7 +197,9 @@ those files or the generated guide. The app rewrites them on start.
   branch name (fetched into a tracking local branch; `origin` first), else
   makes a new branch from HEAD. An existing local branch is never moved. If a
   remote can't be asked it uses an earlier fetch with a notice, or asks for
-  Enter again before making a new branch.
+  Enter again before making a new branch. In the `main` layout the dialog then
+  closes and the sidebar creates the checkout behind a "creating…" row, so a
+  script that submits it should wait for the space to appear.
 - Mods live in `mods/<name>/` with `main.js` for a view or `link.js` for
   Ctrl/Cmd-clicked terminal links. They are trusted JavaScript with command
   and network access. `mod.json` declares link rules. A personal layout's
