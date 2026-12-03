@@ -1361,3 +1361,23 @@ fn waiting_list_puts_who_needs_you_before_finishes(cx: &mut TestAppContext) {
     assert!(at("Asker") < at("Finisher"), "blocked first: {tree}");
     assert!(!tree.contains("Busy"), "a working agent isn't waiting: {tree}");
 }
+
+#[gpui::test]
+fn alerts_popup_shows_quiet_work_hours_slack_mute_and_tones(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    for hours in [false, true] {
+        let mut values = fixture(true, json!({"overlay":"o1","alertsPanel":true}), updates("current", "current"));
+        let mut s = serde_json::to_value(crate::settings::Settings::default()).unwrap();
+        if hours {
+            s["work_hours"] = json!({"from": "09:00", "to": "18:00", "weekends": false});
+        }
+        values.insert("settings".into(), s);
+        values.insert("shared".into(), json!({"slack.alerts": {"muted": "forever", "tones": {"alarm": "bell"}}}));
+        let tree = describe_with_values(cx, &staged, "mods/workspace-status", values, None).unwrap();
+        for part in ["alerts-quiet", "alerts-hours", "Slack is muted", "alerts-slack-hour", "tone-ping-chime", "tone-alarm-bell"] {
+            assert!(tree.contains(part), "{part} missing: {tree}");
+        }
+        assert_eq!(tree.contains("alerts-from-up") && tree.contains("09:00") && tree.contains("alerts-weekends"), hours, "{tree}");
+    }
+}

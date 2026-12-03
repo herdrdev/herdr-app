@@ -192,7 +192,10 @@ with a header; Files and Changes panels on the right, `files` and
 shared `"workspace.panels"`, set by the welcome); a status bar,
 `workspace-status`, which also shows CPU, memory and disk use on macOS and
 Linux (every 3 s, amber over 80%, red over 95%; a click opens a popup with
-a CPU chart, memory, disk and the busiest processes); a screens rail on the far left, `rail`, that switches
+a CPU chart, memory, disk and the busiest processes), and whose Alerts
+button opens a popup for quiet mode, `work_hours`, muting Slack and its
+tones (it reads Quiet, Off hours, or shows a crossed bell while Slack is
+muted); a screens rail on the far left, `rail`, that switches
 the `screens` stack between `workspace` (all of the above) and `pulse`:
 the `pulse` mod, the person's GitHub PRs, reviews, blockers, lines
 changed (merged and open PRs) and daily activity (commits, PRs opened and
@@ -216,14 +219,16 @@ shown as a chat (newest at the bottom), plus Slack search and replies that
 post as the person only on Enter or Send. Every minute it checks the chats
 switched on in its Alerts page (DMs and `#prod-alerts` / `#stage-alerts`
 until changed) and posts a notification with the Slack mark and a sound
-(`mods/slack/ping.mp3`; `[ALARM]` or `:red_circle:` messages are red and use
-`alarm.mp3`) for new messages; clicking it opens that chat. Alerts sets
+(`mods/slack/tones/ping.mp3`; `[ALARM]` or `:red_circle:` messages are red and use
+`tones/double.mp3`) for new messages; clicking it opens that chat. Alerts sets
 Notify and Sound per chat and mutes all of Slack for 1 hour, until 8:00
 tomorrow or until turned off; muted chats still get their unread dot. Quiet
-mode holds Slack back while Herdr is in front, except alarms, and
-`sounds.enabled: false` silences it. The choices live in shared state
+mode (while Herdr is in front) and off hours (`work_hours`) hold Slack back,
+except alarms, and `sounds.enabled: false` silences it. The status bar's
+Alerts popup also mutes Slack and picks its tones (`ping`, `chime`, `bell`,
+`marimba`, `pop`, `double` in `mods/slack/tones/`). The choices live in shared state
 `"slack.alerts"` (`{muted: null | "forever" | <ms>, chats: {dm | <channel id>:
-{notify, sound}}}`). Nothing is cached. Its token is the Keychain item
+{notify, sound}}, tones: {ping, alarm}}`). Nothing is cached. Its token is the Keychain item
 `herdr-slack-mcp`: a Slack user token (`xoxp-`) from an internal Slack app
 with MCP enabled. Agents use Slack through the same MCP server configured
 in their own client, not through this panel; and `usage`: AI token usage
@@ -794,7 +799,13 @@ What's about the user, never a look:
   waits in the agent lists and the status bar's Waiting count (the Dock badge
   on macOS). Only a critical alert (an agent stopped with an error) still
   rings. With the window behind, alerts ring as usual. Default `false`;
-  `app.quiet` toggles it, as do the status bar and Settings > Alerts.
+  `app.quiet` toggles it, as do the status bar's Alerts popup and Settings > Alerts.
+- `work_hours`: `{ "from": "09:00", "to": "18:00", "weekends": false }`
+  (local time; `to` before `from` runs past midnight). Outside them, window
+  in front or not, agents only ring for critical alerts and Slack only for
+  alarms; the rest waits in the lists. Without `weekends`, Saturday and
+  Sunday are off hours. Absent: no work hours. The status bar's Alerts popup
+  sets it.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.

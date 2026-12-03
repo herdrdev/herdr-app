@@ -7,8 +7,8 @@ const InputState = { new: () => ({ text: "", value() { return this.text; }, set_
 const store = new Map<string, string>();
 const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) };
 const notes: { title: string; body?: string }[] = [];
-const { Slack, parseTarget, rpcResult, parseChannels, parseMessages, parseSearch } = new Function("View", "InputState", "ScrollHandle", "localStorage", "checking", "notify", "layout",
-  `${source}; return { Slack, parseTarget, rpcResult, parseChannels, parseMessages, parseSearch };`)(
+const { Slack, parseTarget, rpcResult, parseChannels, parseMessages, parseSearch, decide, offHours } = new Function("View", "InputState", "ScrollHandle", "localStorage", "checking", "notify", "layout",
+  `${source}; return { Slack, parseTarget, rpcResult, parseChannels, parseMessages, parseSearch, decide, offHours };`)(
   class {}, InputState, { new: () => ({ scroll_to_item() {} }) }, localStorage, () => true, (n: { title: string }) => notes.push(n), () => null);
 
 test("channel history and threads read as chat: oldest first, with author, replies and reactions", () => {
@@ -95,4 +95,38 @@ test("a failed send blocks resending to that target until the draft is cleared",
   view.send(cx);
   await Promise.all(tasks.splice(0));
   expect(calls.filter((c) => c === "slack_send_message")).toHaveLength(2);
+});
+
+test("off hours: outside from..to, weekends unless allowed, ranges past midnight", () => {
+  const day = { from: "09:00", to: "18:00", weekends: false };
+  const at = (d: string) => new Date(`${d}:00`); // local time; 2026-12-07 is a Monday
+  expect(offHours(day, at("2026-12-07T09:00"))).toBe(false);
+  expect(offHours(day, at("2026-12-07T17:59"))).toBe(false);
+  expect(offHours(day, at("2026-12-07T18:00"))).toBe(true);
+  expect(offHours(day, at("2026-12-07T08:59"))).toBe(true);
+  expect(offHours(day, at("2026-12-05T12:00"))).toBe(true);
+  expect(offHours({ ...day, weekends: true }, at("2026-12-05T12:00"))).toBe(false);
+  const night = { from: "22:00", to: "06:00", weekends: true };
+  expect(offHours(night, at("2026-12-07T23:00"))).toBe(false);
+  expect(offHours(night, at("2026-12-07T12:00"))).toBe(true);
+  expect(offHours(null, at("2026-12-05T03:00"))).toBe(false);
+});
+
+test("off hours hold Slack back but alarms ring, with the chosen tones", () => {
+  const chats = [{ key: "dm", name: "", alarm: false }, { key: "C1", name: "#prod-alerts", alarm: true }];
+  const prefs = { tones: { ping: "chime", alarm: "bell" } };
+  const quiet = decide(chats, { prefs, now: 0, quiet: true, sounds: true });
+  expect(quiet.toasts.map((c: { key: string }) => c.key)).toEqual(["C1"]);
+  expect(quiet.sound).toBe("mods/slack/tones/bell.mp3");
+  expect(decide(chats.slice(0, 1), { prefs, now: 0, quiet: false, sounds: true }).sound).toBe("mods/slack/tones/chime.mp3");
+  expect(decide(chats.slice(0, 1), { prefs: {}, now: 0, quiet: false, sounds: true }).sound).toBe("mods/slack/tones/ping.mp3");
+  expect(decide(chats, { prefs: { tones: { alarm: "gone" } }, now: 0, quiet: false, sounds: true }).sound).toBe("mods/slack/tones/double.mp3");
+});
+
+test("the status bar's copies of offHours and the tone list match the slack mod's", async () => {
+  const bar = await readFile(new URL("../defaults/mods/workspace-status/main.js", import.meta.url), "utf8");
+  const fn = (src: string) => src.slice(src.indexOf("export function offHours"), src.indexOf("\n}\n", src.indexOf("export function offHours")));
+  expect(fn(bar)).toBe(fn(await readFile(new URL("../defaults/mods/slack/main.js", import.meta.url), "utf8")));
+  expect(bar).toContain(`const TONES = ${JSON.stringify(["ping", "chime", "bell", "marimba", "pop", "double"]).replaceAll(",", ", ")};`);
+  for (const t of ["ping", "chime", "bell", "marimba", "pop", "double"]) expect(source).toContain(`"${t}"`);
 });

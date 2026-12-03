@@ -64,10 +64,10 @@ pub enum Alert {
 
 impl Alert {
     /// Whether it interrupts (sound and toast). Quiet mode holds back all but
-    /// critical alerts while the window is in front; they still show as
-    /// waiting in the agent lists.
-    pub fn rings(self, quiet: bool, window_active: bool) -> bool {
-        !quiet || !window_active || self == Alert::Critical
+    /// critical alerts while the window is in front, and outside work hours
+    /// always; they still show as waiting in the agent lists.
+    pub fn rings(self, quiet: bool, window_active: bool, off_hours: bool) -> bool {
+        self == Alert::Critical || !(off_hours || quiet && window_active)
     }
 }
 
@@ -763,12 +763,16 @@ mod tests {
     #[test]
     fn quiet_mode_lets_only_critical_alerts_ring_in_front() {
         for a in [Alert::Blocked, Alert::Done, Alert::Critical] {
-            assert!(a.rings(false, true), "quiet off: {a:?} rings");
-            assert!(a.rings(true, false), "window behind: {a:?} rings");
+            assert!(a.rings(false, true, false), "quiet off: {a:?} rings");
+            assert!(a.rings(true, false, false), "window behind: {a:?} rings");
         }
-        assert!(!Alert::Blocked.rings(true, true));
-        assert!(!Alert::Done.rings(true, true));
-        assert!(Alert::Critical.rings(true, true));
+        assert!(!Alert::Blocked.rings(true, true, false));
+        assert!(!Alert::Done.rings(true, true, false));
+        assert!(Alert::Critical.rings(true, true, false));
+        // Outside work hours, only errors, window in front or not.
+        assert!(!Alert::Done.rings(false, false, true));
+        assert!(!Alert::Blocked.rings(false, false, true));
+        assert!(Alert::Critical.rings(false, false, true));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 // Nothing is cached: every view is a live MCP call. Enter or Send posts; nothing else does.
 // Every minute it checks the chats switched on in Alerts (DMs, #prod-alerts and #stage-alerts until changed) and posts a
 // notification, with a sound, for new messages. Alerts can mute it all; muted chats still get their unread dot.
+// Outside work hours (settings.json work_hours) only alarms come through, as in quiet mode.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, ScrollHandle, TextView } from "gpui-base";
 import { checking, exec, layout, nextCommand, notify, playSound, setShared, settings, shared, theme, window } from "herdr";
@@ -15,9 +16,15 @@ const POLL_MS = 60000;
 const ALERTS = /^#(prod|stage)-alerts$/;
 const ALARM = /:red_circle:|\[ALARM\]/;
 const PREFS = "slack.alerts";
-const PING = "mods/slack/ping.mp3", ALARM_SOUND = "mods/slack/alarm.mp3";
+// Tones in mods/slack/tones/, chosen in the status bar's Alerts popup (its copy of this list must match).
+export const TONES = ["ping", "chime", "bell", "marimba", "pop", "double"];
+export const tone = (prefs, kind) => {
+  const name = prefs?.tones?.[kind];
+  return `mods/slack/tones/${TONES.includes(name) ? name : kind === "alarm" ? "double" : "ping"}.mp3`;
+};
 
-// Alerts, kept in shared state: { muted: null | "forever" | <ms until>, chats: { dm | <channel id>: { notify, sound } } }.
+// Alerts, kept in shared state: { muted: null | "forever" | <ms until>, chats: { dm | <channel id>: { notify, sound } },
+// tones: { ping, alarm } }.
 // A chat nobody set follows what this panel did before it had settings: DMs and #prod/#stage-alerts on.
 export function prefOf(prefs, key, name) {
   const own = prefs?.chats?.[key];
@@ -31,15 +38,25 @@ export function mutedNow(prefs, now) {
   return m === "forever" || (typeof m === "number" && now < m);
 }
 
+// Whether `date` is outside settings.json work_hours ({ from: "09:00", to: "18:00", weekends }); as Herdr decides it.
+export function offHours(hours, date) {
+  const at = (s) => /^\s*(\d+):(\d+)\s*$/.exec(s ?? "")?.slice(1).reduce((h, m) => h * 60 + Number(m), 0);
+  const from = at(hours?.from), to = at(hours?.to);
+  if (from == null || to == null) return false;
+  if (!hours.weekends && (date.getDay() === 0 || date.getDay() === 6)) return true;
+  const m = date.getHours() * 60 + date.getMinutes();
+  return !(from <= to ? m >= from && m < to : m >= from || m < to);
+}
+
 // What one check says: a toast per chat that may interrupt, and at most one sound (an alarm outranks a ping).
-// Muted, switched off, or quiet mode with Herdr in front (alarms still ring): no toast, no sound.
+// Muted, switched off, or quiet (quiet mode with Herdr in front, or off hours; alarms still ring): no toast, no sound.
 export function decide(chats, { prefs, now, quiet, sounds }) {
   const muted = mutedNow(prefs, now);
   let sound = null;
   const toasts = chats.filter(({ key, name, alarm }) => {
     const p = prefOf(prefs, key, name);
     if (muted || !p.notify || (quiet && !alarm)) return false;
-    if (p.sound && sounds) sound = alarm || sound === ALARM_SOUND ? ALARM_SOUND : PING;
+    if (p.sound && sounds) sound = alarm || sound === tone(prefs, "alarm") ? tone(prefs, "alarm") : tone(prefs, "ping");
     return true;
   });
   return { toasts, sound };
@@ -249,7 +266,7 @@ export default class Slack extends View {
       chats.push({ key: last.dm ? "dm" : channel, name, channel, list, last, alarm: ALARM.test(last.text) });
     }
     const s = settings() ?? {};
-    const { toasts, sound } = decide(chats, { prefs: shared(PREFS), now: Date.now(), quiet: Boolean(s.quiet && window()?.active), sounds: s.sounds?.enabled !== false });
+    const { toasts, sound } = decide(chats, { prefs: shared(PREFS), now: Date.now(), quiet: Boolean(s.quiet && window()?.active) || offHours(s.work_hours, new Date()), sounds: s.sounds?.enabled !== false });
     for (const { channel, name, list, last, alarm } of toasts) {
       this.jump = { channel, thread: "" };
       notify({
@@ -480,7 +497,7 @@ export default class Slack extends View {
       .when(!channels.length, (el) => el.child(div().px(10).py(8).text_size(12).text_color(t.muted)
         .child(this.channelsLoading ? "Loading channels..." : q ? "No channel matches the filter." : "No channels yet.")))
       .child(div().flex_none().px(10).pt(8).text_size(11).text_color(t.muted)
-        .child("Checked every minute. Quiet mode holds these back while Herdr is in front, except [ALARM] and :red_circle: messages."));
+        .child("Checked every minute. Quiet mode (while Herdr is in front) and off hours hold these back, except [ALARM] and :red_circle: messages. Tones and work hours: Alerts in the status bar."));
   }
 
   title() {
