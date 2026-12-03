@@ -2698,77 +2698,60 @@ fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Optio
     (matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
 }
 
+fn padding_edge_band(len: usize, background: impl Fn(usize) -> Option<Rgb>, base: Option<Rgb>) -> Option<Option<Rgb>> {
+    let mut band = None;
+    let mut previous_accent = false;
+    let mut from = 0;
+    while from < len {
+        let color = background(from);
+        let mut end = from + 1;
+        while end < len && background(end) == color {
+            end += 1;
+        }
+        let accent = end - from < BAND_CELLS;
+        if accent {
+            // Gaps in an edge row separate controls, even if the controls share a color.
+            if color.is_none() || color == base || previous_accent {
+                return None;
+            }
+        } else if band.is_some_and(|band| band != color) {
+            return None;
+        } else {
+            band = Some(color);
+        }
+        previous_accent = accent;
+        from = end;
+    }
+    band
+}
+
 fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla)) {
     use GridEdge::*;
     let Some(first) = frame.rows.first().filter(|row| !row.is_empty()) else { return };
     let rows = frame.rows.len();
     let cols = first.len();
-    let mut corners = [None; 4];
-    for (edge, len, depth, first_corner, last_corner) in [
-        (Top, cols, rows, 0, 1), (Bottom, cols, rows, 2, 3),
-        (Left, rows, cols, 0, 2), (Right, rows, cols, 1, 3),
-    ] {
-        let cell = |i: usize, inward: usize| {
-            let (x, y) = match edge {
-                Top => (i, inward),
-                Bottom => (i, rows - 1 - inward),
-                Left => (inward, i),
-                Right => (cols - 1 - inward, i),
-            };
-            frame.rows[y].get(x)
-        };
-        let background = |i| cell(i, 0).and_then(|cell| cell.bg);
-        let mut pending: Option<(usize, Option<Rgb>)> = None;
-        let mut fill_cell = |i, color| {
-            if let Some((start, previous)) = pending {
-                if previous == color {
-                    return;
-                }
-                if let Some(previous) = previous {
-                    paint(edge, start..i, hsla(previous));
-                }
-            }
-            pending = Some((i, color));
-        };
-        let mut from = 0;
-        let mut previous_band = None;
-        while from < len {
-            let color = background(from);
-            let mut end = from + 1;
-            while end < len && background(end) == color {
-                end += 1;
-            }
-            let along = end - from >= BAND_CELLS;
-            // Leave default gaps between adjacent controls. A short colored accent
-            // can interrupt a continuous band, including at the end of a bar.
-            let continuation = if !along && color.is_some() {
-                let next_band = (end + BAND_CELLS <= len
-                    && (end + 1..end + BAND_CELLS).all(|i| background(i) == background(end)))
-                    .then(|| background(end));
-                if from == 0 { next_band }
-                else if end == len || previous_band == next_band { previous_band }
-                else { None }
-            } else { None };
-            for i in from..end {
-                let band = color != base && (along || (depth >= BAND_CELLS
-                    && (1..BAND_CELLS).all(|n| cell(i, n).is_some_and(|c| c.bg == color))));
-                let corner = if i == 0 { Some(first_corner) }
-                    else if i + 1 == len { Some(last_corner) }
-                    else { None };
-                let mut fill = if band { color } else { continuation.unwrap_or(base) };
-                if let Some(corner) = corner {
-                    if matches!(edge, Top | Bottom) && !band {
-                        corners[corner] = continuation;
-                    } else if matches!(edge, Left | Right) && let Some(color) = corners[corner] {
-                        fill = color;
-                    }
-                }
-                fill_cell(i, fill);
-            }
-            previous_band = along.then_some(color);
-            from = end;
+    let top = padding_edge_band(cols, |x| first[x].bg, base).unwrap_or(base);
+    let bottom = padding_edge_band(cols, |x| frame.rows[rows - 1].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
+    if let Some(color) = top {
+        paint(Top, 0..cols, hsla(color));
+    }
+    if let Some(color) = bottom {
+        paint(Bottom, 0..cols, hsla(color));
+    }
+    for (edge, x) in [(Left, 0), (Right, cols - 1)] {
+        // A full-width bar also covers the side margins beside its first or last row.
+        let start = usize::from(top != base);
+        let end = rows.saturating_sub(usize::from(bottom != base)).max(start);
+        let side = padding_edge_band(end - start, |y| frame.rows[start + y].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
+        if let Some(color) = top.filter(|_| start > 0) {
+            paint(edge, 0..start, hsla(color));
         }
-        fill_cell(len, None);
+        if let Some(color) = side.filter(|_| start < end) {
+            paint(edge, start..end, hsla(color));
+        }
+        if let Some(color) = bottom.filter(|_| end < rows) {
+            paint(edge, end..rows, hsla(color));
+        }
     }
 }
 
