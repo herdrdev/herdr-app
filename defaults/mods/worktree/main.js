@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, notify } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all = panes()) {
@@ -71,7 +71,83 @@ function spaceOf(path, all, on, spaceList, paneList) {
 
 async function git(cwd, args, on, timeout) {
   const r = await exec("git", args, { cwd, on, ...(timeout === undefined ? {} : { timeout }) });
-  return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
+  return { ok: r.code === 0, code: r.code, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
+}
+
+const hasRef = async (repo, ref, on) => (await git(repo.main, ["show-ref", "--verify", "--quiet", ref], on)).ok;
+
+async function remoteNames(repo, on) {
+  const r = await git(repo.main, ["remote"], on);
+  if (!r.ok) throw new Error(r.err || "git remote failed.");
+  return r.out.split(/\r?\n/).filter(Boolean);
+}
+
+// Asks a remote for a branch and fetches it: { found }, { absent }, or when
+// the remote can't be asked { failed: why, cached: an earlier fetch has it }.
+async function lookUp(repo, remote, branch, on) {
+  const ref = `refs/heads/${branch}`;
+  const tracking = `refs/remotes/${remote}/${branch}`;
+  // Nobody can answer a credential prompt here: fail instead of waiting for one.
+  const quiet = ["-c", "credential.interactive=false"];
+  let why;
+  try {
+    const list = await git(repo.main, [...quiet, "ls-remote", "--exit-code", "--heads", remote, ref], on, 20_000);
+    if (list.code === 2) return { absent: true };
+    if (list.ok) {
+      // ls-remote matches name tails and patterns: only the exact branch counts.
+      if (!list.out.split(/\r?\n/).some((line) => line.split("\t")[1] === ref)) return { absent: true };
+      const got = await git(repo.main, [...quiet, "fetch", "--no-tags", remote, `+${ref}:${tracking}`], on, 120_000);
+      if (got.ok) return { found: true };
+      why = got.err;
+    } else why = list.err;
+  } catch (error) { why = String(error); }
+  why = (why || "git fetch failed.").split(/\r?\n/).slice(0, 3).join("\n");
+  return { failed: `Couldn't fetch from ${remote}: ${why}`, cached: await hasRef(repo, tracking, on) };
+}
+
+// A single-branch clone only maps the branches it follows, and git won't track
+// one outside them: follows this one too. false when that wasn't the problem.
+async function follow(repo, from, branch, on) {
+  const remote = from.slice(0, -branch.length - 1);
+  const specs = await git(repo.main, ["config", "--get-all", `remote.${remote}.fetch`], on);
+  const sources = specs.out.split(/\r?\n/).map((spec) => spec.replace(/^\+/, "").split(":")[0]);
+  if (!specs.ok || sources.some((src) => src === "refs/heads/*" || src === `refs/heads/${branch}`)) return false;
+  return (await git(repo.main, ["remote", "set-branches", "--add", remote, branch], on)).ok;
+}
+
+// What a typed name means: a local branch, a remote one (with its remote or by
+// its short name) or a new one. { branch, from?: remote name, fresh?, note? },
+// { error }, or { unsure: why } when only the person can say it's a new one.
+async function resolve(repo, text, on) {
+  if (await hasRef(repo, `refs/heads/${text}`, on)) return { branch: text };
+  const remotes = await remoteNames(repo, on);
+  const use = (remote, branch, seen) => ({
+    branch,
+    from: `${remote}/${branch}`,
+    ...(seen.failed ? { note: { level: "warning", title: `${remote}/${branch} may be out of date`, body: seen.failed } } : {}),
+  });
+
+  // Remote names may hold slashes: the longest one that fits.
+  const named = remotes.filter((r) => text.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+  if (named) {
+    const branch = text.slice(named.length + 1);
+    if (!branch) return { error: `Type a branch name after ${named}/.` };
+    if (await hasRef(repo, `refs/heads/${branch}`, on)) return { branch, note: { level: "info", title: `Used the local branch ${branch}`, body: `It already existed, so it was left as it is instead of taken from ${named}.` } };
+    const seen = await lookUp(repo, named, branch, on);
+    if (seen.absent) return { error: `${branch} was not found on ${named}.` };
+    if (seen.failed && !seen.cached) return { error: seen.failed };
+    return use(named, branch, seen);
+  }
+
+  const origin = remotes.includes("origin") ? await lookUp(repo, "origin", text, on) : null;
+  if (origin && (origin.found || origin.cached)) return use("origin", text, origin);
+  const others = await Promise.all(remotes.filter((r) => r !== "origin").map(async (r) => ({ remote: r, ...(await lookUp(repo, r, text, on)) })));
+  const has = others.filter((o) => o.found || o.cached);
+  const unknown = [origin, ...others].find((o) => o?.failed && !o.cached);
+  if (has.length === 1 && !unknown) return use(has[0].remote, text, has[0]);
+  if (has.length) return { error: `${unknown ? `${unknown.failed}\n` : ""}Type ${has.map((o) => `${o.remote}/${text}`).join(" or ")} to choose a remote.` };
+  if (unknown) return { unsure: unknown.failed };
+  return { branch: text, fresh: true };
 }
 
 // The submodule repos git keeps for a checkout (nested ones too, checked out
@@ -131,7 +207,7 @@ export default class Worktree extends View {
     this.list = undefined; // open: the checkouts, once read
     this.at = 0;
     this.input = InputState.new({ value: this.text, placeholder: this.opening ? "filter worktrees" : "branch name" });
-    this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.error = ""; this.at = 0; cx.notify(); });
+    this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.error = ""; this.unsure = ""; this.at = 0; cx.notify(); });
     this.input.on("submit", (_e, cx) => this.go(cx));
     this.inputFocused = true;
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
@@ -141,6 +217,7 @@ export default class Worktree extends View {
     if (props()?.action !== "remove") this.input.focus();
     this.busy = false;
     this.error = "";
+    this.unsure = ""; // the name Enter again creates although a remote couldn't be asked
     this.repo = undefined; // undefined: looking, null: not in git
     this.dirty = false;
     this.unpushed = [];
@@ -202,13 +279,31 @@ export default class Worktree extends View {
   }
 
   async create() {
-    const branch = this.text.trim();
-    if (!branch) return "Type a branch name.";
+    const text = this.text.trim();
+    if (!text) return "Type a branch name.";
+    let choice = await resolve(this.repo, text, this.on);
+    if (choice.error) return choice.error;
+    if (choice.unsure) {
+      if (this.unsure !== text) {
+        this.unsure = text;
+        return `Enter again creates ${text} as a new branch from here.\n${choice.unsure}`;
+      }
+      choice = { branch: text, fresh: true };
+    }
+    const { branch, from, fresh } = choice;
     const path = `${this.root}/${this.repo.name}/${slug(branch)}`;
-    const exists = (await git(this.repo.main, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], this.on)).ok;
-    const add = exists ? ["worktree", "add", path, branch] : ["worktree", "add", "-b", branch, path, "HEAD"];
-    const r = await git(this.repo.top, add, this.on, 600_000);
+    const add = from ? ["worktree", "add", "--track", "-b", branch, path, `refs/remotes/${from}`]
+      : fresh ? ["worktree", "add", "-b", branch, path, "HEAD"]
+      : ["worktree", "add", path, branch];
+    let r = await git(this.repo.top, add, this.on, 600_000);
+    if (!r.ok && from && await follow(this.repo, from, branch, this.on)) r = await git(this.repo.top, add, this.on, 600_000);
     if (!r.ok) return r.err || "git worktree add failed.";
+    let note = choice.note;
+    // A local branch that reads like a remote one (origin/x) is easy to mistake for it.
+    if (!note && !from && !fresh && branch.includes("/") && (await remoteNames(this.repo, this.on)).some((remote) => branch.startsWith(`${remote}/`))) {
+      note = { level: "info", title: `Used the local branch ${branch}`, body: "It is a local branch with that name, not the remote one. Rename or delete it to take the remote one." };
+    }
+    if (note) notify(note);
     const p = props();
     // Leave spaces unnamed so they follow the checkout folder and nest under the repo.
     run("space.new", { folder: path, machine: this.on ?? "", tab: p.tab, argv: p.argv });
@@ -359,7 +454,7 @@ export default class Worktree extends View {
             ? !r.linked
               ? "This is the repository's main checkout, not a worktree."
               : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
-            : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
+            : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A local or remote branch (x or origin/x) is checked out; a new one starts from here.`;
     const blocked = !r || (remove && !r.linked);
     return v_flex()
       .id("worktree")
