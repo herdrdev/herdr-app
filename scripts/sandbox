@@ -17,6 +17,7 @@
 #
 # HERDR_APP_SANDBOX=<name> runs a second one side by side. HERDR_APP_BIN runs
 # another herdr-app (an installed copy, to try updates) instead of this build.
+# HERDR_APP_SANDBOX_USER_HOME gives the window a separate OS home.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -71,12 +72,13 @@ start_window() {
   (cd "$here/.." && cargo build)
   start_display
   mkdir -p "$HERDR_APP_HOME" "$root/bin"
+  if [[ -n ${HERDR_APP_SANDBOX_USER_HOME:-} ]]; then mkdir -p "$HERDR_APP_SANDBOX_USER_HOME"; fi
   # Opening a link would reach the real browser: log it instead (`scripts/sandbox opened`).
   for opener in xdg-open open; do
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%q\n' "$root/opened" >"$root/bin/$opener"
     chmod +x "$root/bin/$opener"
   done
-  PATH=$root/bin:$PATH WAYLAND_DISPLAY= setsid "$bin" >"$root/app.log" 2>&1 </dev/null &
+  HOME=${HERDR_APP_SANDBOX_USER_HOME:-$HOME} PATH=$root/bin:$PATH WAYLAND_DISPLAY= setsid "$bin" >"$root/app.log" 2>&1 </dev/null &
   echo $! >"$root/pid"
   for _ in $(seq 100); do
     "$bin" status >/dev/null 2>&1 && { echo "sandbox $name is up on $DISPLAY (log: $root/app.log)"; return 0; }
