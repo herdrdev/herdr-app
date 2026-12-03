@@ -1,5 +1,11 @@
 # Herdr changelog
 
+## [0.1.20] - 2026-12-03
+
+### Fixed
+- **Tab bars and key bars at the edge of full-screen programs no longer look twice as tall.** OpenCode, htop, Vim and man showed their colors stretched into the space around the terminal.
+- On Windows with WSL, opening a worktree is faster, shows the real error when something goes wrong, and no longer runs commands in the wrong folder when a space's folder is gone.
+
 ## [0.1.19] - 2026-12-03
 <!-- spotlight -->
 
