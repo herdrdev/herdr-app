@@ -2354,10 +2354,11 @@ impl AppWindow {
             self.save();
             self.publish(cx);
         }
-        if !alert.rings(settings::get().quiet, self.window_active) {
+        let s = settings::get();
+        if !alert.rings(s.quiet, self.window_active, s.work_hours.as_ref().is_some_and(|h| h.off_now())) {
             return;
         }
-        if settings::get().sounds.enabled {
+        if s.sounds.enabled {
             crate::sound::play(if alert == model::Alert::Done { "done" } else { "blocked" });
         }
         if looking {

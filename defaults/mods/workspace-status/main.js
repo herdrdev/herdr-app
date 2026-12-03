@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, settings, setBadge, openOverlay, closeOverlay, props, exec, checking } from "herdr";
+import { spaces, agents, theme, run, window, keys, settings, setBadge, openOverlay, closeOverlay, props, exec, checking, shared, setShared, playSound, appHome, readTextFile, writeTextFile, notify } from "herdr";
 import { sampleCommand, procsCommand, parseSample, parseProcs, pct, gb } from "./system.js";
 
 // CPU history kept for the bar's mini chart and the System popup's chart.
@@ -20,6 +20,43 @@ function agentIcon(a, t) {
     .child(icon ?? svg("mods/workspace-chrome/terminal.svg").size(14).text_color(t.muted));
 }
 
+// Slack's alert settings (shared state "slack.alerts", owned by the slack mod; these copies must match its own).
+const SLACK = "slack.alerts";
+const TONES = ["ping", "chime", "bell", "marimba", "pop", "double"];
+const slackMuted = (p, now) => p?.muted === "forever" || (typeof p?.muted === "number" && now < p.muted);
+const pad = (n) => String(n).padStart(2, "0");
+const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+// Whether `date` is outside settings.json work_hours; as Herdr decides it (settings.rs WorkHours::off).
+export function offHours(hours, date) {
+  const at = (s) => /^\s*(\d+):(\d+)\s*$/.exec(s ?? "")?.slice(1).reduce((h, m) => h * 60 + Number(m), 0);
+  const from = at(hours?.from), to = at(hours?.to);
+  if (from == null || to == null) return false;
+  if (!hours.weekends && (date.getDay() === 0 || date.getDay() === 6)) return true;
+  const m = date.getHours() * 60 + date.getMinutes();
+  return !(from <= to ? m >= from && m < to : m >= from || m < to);
+}
+
+// "HH:MM" moved by `by` minutes, wrapping round the day.
+export function shiftTime(time, by) {
+  const [h, m] = (time ?? "").split(":").map(Number);
+  const t = ((((h || 0) * 60 + (m || 0) + by) % 1440) + 1440) % 1440;
+  return `${pad(Math.floor(t / 60))}:${pad(t % 60)}`;
+}
+
+// Changes settings.json the way the settings page does: only if nobody wrote it meanwhile.
+async function changeSettings(edit) {
+  const file = `${appHome()}/settings.json`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const raw = await readTextFile(file);
+    let person;
+    try { person = raw ? JSON.parse(raw) : {}; } catch { return notify({ title: "settings.json has errors: fix it first", level: "error" }); }
+    edit(person);
+    try { return await writeTextFile(file, JSON.stringify(person, null, 2) + "\n", raw); } catch {}
+  }
+  notify({ title: "Cannot write settings.json", level: "error" });
+}
+
 // Only the bar keeps the Dock badge (the list popup is another copy of this mod).
 let badge;
 function updateBadge(n) {
@@ -35,7 +72,7 @@ export default class WorkspaceStatus extends View {
     this.hist = [...(p.history ?? [])];
     this.sample = p.sample ?? null;
     this.procs = [];
-    if (checking() || p.waitingList) return;
+    if (checking() || p.waitingList || p.alertsPanel) return;
     const panel = Boolean(p.systemPanel);
     const tick = (cx) => {
       // Asked each time: window() can still be empty while the mod starts.
@@ -120,6 +157,63 @@ export default class WorkspaceStatus extends View {
             : [div().text_size(11.5).text_color(t.dim).child("Reading…")])));
   }
 
+  // The Alerts popup, opened from the bar: quiet mode, work hours, Slack's mute and tones.
+  alerts(t) {
+    const s = settings() ?? {}, now = new Date(), hours = s.work_hours ?? null;
+    const slack = shared(SLACK) ?? {}, muted = slackMuted(slack, now.getTime());
+    const setSlack = (change) => setShared(SLACK, { ...slack, ...change });
+    const edit = (f) => (_e, cx) => cx.spawn(async () => changeSettings(f));
+    const toggle = (id, on, action, danger) => h_flex().id(id).flex_none().w(30).h(18).p(2).rounded(9).cursor_pointer()
+      .when(on, (el) => el.justify_end()).bg(on ? (danger ? t.blocked : t.done) : t.border).on_click(action)
+      .child(div().size(14).rounded(7).bg(t.background));
+    const chip = (id, label, on, action) => div().id(id).px(8).py(3).rounded(6).cursor_pointer().text_size(11.5)
+      .border(1).border_color(on ? t.accent : t.border).text_color(on ? t.accent : t.foreground).hover((st) => st.bg(t.hover))
+      .on_click(action).child(label);
+    const heading = (text) => div().pt(6).text_size(10.5).font_semibold().text_color(t.dim).child(text.toUpperCase());
+    const row = (title, note, control) => h_flex().gap(10).items_center()
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().text_size(12.5).text_color(t.foreground).child(title))
+        .when(Boolean(note), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(note))))
+      .child(control);
+    const stepper = (id, label, key) => h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(label)
+      .child(chip(`${id}-down`, "−", false, edit((p) => (p.work_hours = { ...p.work_hours, [key]: shiftTime(hours[key], -30) }))))
+      .child(div().w(40).text_color(t.foreground).font_semibold().child(hours[key]))
+      .child(chip(`${id}-up`, "+", false, edit((p) => (p.work_hours = { ...p.work_hours, [key]: shiftTime(hours[key], 30) }))));
+    const tones = (kind, fallback) => h_flex().gap(4).flex_wrap().children(TONES.map((name) =>
+      chip(`tone-${kind}-${name}`, name, (slack.tones?.[kind] ?? fallback) === name, () => {
+        setSlack({ tones: { ...slack.tones, [kind]: name } });
+        playSound(`mods/slack/tones/${name}.mp3`);
+      })));
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 8).getTime();
+    const off = offHours(hours, now);
+    return v_flex().size_full().bg(t.popover).p(12).gap(8)
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child("Alerts"))
+      .child(row("Quiet while you work", "While Herdr is in front, only errors and Slack alarms alert you.",
+        toggle("alerts-quiet", s.quiet === true, () => run("app.quiet"))))
+      .child(heading("Work hours"))
+      .child(row("Only alert me during work hours", hours
+        ? (off ? "Off hours now: only errors and Slack alarms alert you." : "Outside them only errors and Slack alarms alert you.")
+        : "Agents and Slack alert you at any time.",
+        toggle("alerts-hours", Boolean(hours), edit((p) => {
+          if (p.work_hours) delete p.work_hours;
+          else p.work_hours = { from: "09:00", to: "18:00", weekends: false };
+        }))))
+      .when(Boolean(hours), (el) => el
+        .child(h_flex().gap(14).child(stepper("alerts-from", "From", "from")).child(stepper("alerts-to", "to", "to")))
+        .child(row("Weekends too", null, toggle("alerts-weekends", hours.weekends === true, edit((p) => (p.work_hours = { ...p.work_hours, weekends: !p.work_hours?.weekends }))))))
+      .child(heading("Slack"))
+      .child(row(muted ? "Slack is muted" : "Mute Slack",
+        muted ? (slack.muted === "forever" ? "Until you turn it back on." : `Until ${hhmm(new Date(slack.muted))}.`) : "No Slack toasts or sounds.",
+        toggle("alerts-slack-mute", muted, () => setSlack({ muted: muted ? null : "forever" }), true)))
+      .child(h_flex().gap(4).flex_wrap()
+        .child(chip("alerts-slack-hour", "1 hour", false, () => setSlack({ muted: now.getTime() + 3600000 })))
+        .child(chip("alerts-slack-tomorrow", "Until tomorrow 8:00", false, () => setSlack({ muted: tomorrow })))
+        .child(chip("alerts-slack-forever", "Until I turn it off", false, () => setSlack({ muted: "forever" }))))
+      .child(heading("Slack tones"))
+      .child(div().text_size(11.5).text_color(t.muted).child("Messages")).child(tones("ping", "ping"))
+      .child(div().text_size(11.5).text_color(t.muted).child("Alarms ([ALARM], :red_circle:)")).child(tones("alarm", "double"));
+  }
+
   // The palette key as actually bound, not a hardcoded one; without a
   // binding the hint stays useful ("commands") instead of lying.
   hint(t) {
@@ -160,10 +254,13 @@ export default class WorkspaceStatus extends View {
     const t = theme();
     if (props()?.waitingList) return this.list(t);
     if (props()?.systemPanel) return this.panel(t);
+    if (props()?.alertsPanel) return this.alerts(t);
     const space = spaces().find(s => s.active);
     const list = agents();
     const count = waiting().length;
     const quiet = settings().quiet === true;
+    const off = offHours(settings().work_hours, new Date());
+    const slackOff = slackMuted(shared(SLACK), Date.now());
     updateBadge(count);
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
     return h_flex().size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
@@ -173,12 +270,12 @@ export default class WorkspaceStatus extends View {
       .child(div().flex_1())
       .when(Boolean(this.sample), (el) => el.child(this.stats(t)).child(div().w(1).h(14).bg(t.border)))
       .child(h_flex().id("quiet").gap(5).px(7).py(1).rounded(10).items_center().cursor_pointer()
-        .tooltip(quiet ? "Quiet: only errors alert you. Click for all alerts." : "All alerts on. Click for quiet mode.")
-        .when(quiet, el => el.bg(t.raised).text_color(t.accent))
+        .tooltip(off ? "Off hours: only errors and Slack alarms alert you." : quiet ? "Quiet: only errors alert you while Herdr is in front." : slackOff ? "Slack is muted." : "Quiet mode, work hours, Slack mute and tones.")
+        .when(quiet || off, el => el.bg(t.raised).text_color(t.accent))
         .hover(s => s.text_color(t.foreground))
-        .on_click(() => run("app.quiet"))
-        .child(svg(`mods/workspace-status/${quiet ? "moon" : "bell"}.svg`).size(12))
-        .child(quiet ? "Quiet" : "Alerts"))
+        .on_click(() => openOverlay({ mod: "workspace-status", kind: "popup", width: 340, props: { alertsPanel: true } }))
+        .child(svg(quiet || off ? "mods/workspace-status/moon.svg" : slackOff ? "mods/slack/bell-off.svg" : "mods/workspace-status/bell.svg").size(12))
+        .child(off ? "Off hours" : quiet ? "Quiet" : "Alerts"))
       .child(h_flex().id("waiting").gap(6).px(7).py(1).rounded(10).items_center().cursor_pointer()
         .hover(s => s.text_color(t.foreground))
         .on_click(() => openOverlay({ mod: "workspace-status", kind: "popup", width: 300, props: { waitingList: true } }))

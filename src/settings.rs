@@ -372,6 +372,9 @@ pub struct Person {
     pub sounds: Sounds,
     /// Quiet mode: while the window is in front, only critical alerts ring.
     pub quiet: bool,
+    /// Outside these hours only critical alerts ring, window in front or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_hours: Option<WorkHours>,
     /// The herdr-core to use, when it isn't where Herdr looks (core_bin.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
@@ -462,6 +465,7 @@ impl Default for Person {
             zoom: 1.0,
             sounds: Sounds::default(),
             quiet: false,
+            work_hours: None,
             core: None,
             font: None,
             font_size: None,
@@ -525,6 +529,38 @@ pub struct Settings {
     pub option_as_alt: OptionAsAlt,
     pub sounds: Sounds,
     pub quiet: bool,
+    pub work_hours: Option<WorkHours>,
+}
+
+/// Work hours: "HH:MM" to "HH:MM" local time (to before from runs overnight),
+/// Monday to Friday unless weekends.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkHours {
+    pub from: String,
+    pub to: String,
+    pub weekends: bool,
+}
+
+impl WorkHours {
+    /// Whether `minute` of the day (0..1440) on `weekday` (0 = Monday) is outside these hours.
+    /// A time that doesn't parse counts as never off.
+    pub fn off(&self, minute: u32, weekday: u32) -> bool {
+        let at = |s: &str| s.split_once(':').and_then(|(h, m)| Some(h.trim().parse::<u32>().ok()? * 60 + m.trim().parse::<u32>().ok()?));
+        let (Some(from), Some(to)) = (at(&self.from), at(&self.to)) else { return false };
+        if !self.weekends && weekday >= 5 {
+            return true;
+        }
+        let inside = if from <= to { (from..to).contains(&minute) } else { minute >= from || minute < to };
+        !inside
+    }
+
+    /// Now, in local time.
+    pub fn off_now(&self) -> bool {
+        use chrono::{Datelike, Timelike};
+        let now = chrono::Local::now();
+        self.off(now.hour() * 60 + now.minute(), now.weekday().num_days_from_monday())
+    }
 }
 
 /// Attention sounds: when an agent needs you, and when one finished while you
@@ -573,6 +609,7 @@ impl Default for Settings {
             option_as_alt: OptionAsAlt::Auto,
             sounds: Sounds::default(),
             quiet: false,
+            work_hours: None,
         }
     }
 }
@@ -613,6 +650,7 @@ impl Settings {
             terminal_opacity: look.terminal_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
             sounds: person.sounds.clone(),
             quiet: person.quiet,
+            work_hours: person.work_hours.clone(),
             clipboard_write: person.clipboard_write,
             copy_on_select: person.copy_on_select,
             minimum_contrast: person.minimum_contrast,
@@ -1082,11 +1120,23 @@ mod tests {
         assert_eq!(Settings::compose(&person, &win98.look, true).theme, "ink");
     }
 
+    #[test]
+    fn work_hours_say_when_its_off_hours() {
+        let day = WorkHours { from: "09:00".into(), to: "18:00".into(), weekends: false };
+        assert!(!day.off(9 * 60, 0) && !day.off(17 * 60 + 59, 4));
+        assert!(day.off(8 * 60 + 59, 0) && day.off(18 * 60, 2));
+        assert!(day.off(12 * 60, 5) && day.off(12 * 60, 6), "weekends are off");
+        assert!(!WorkHours { weekends: true, ..day.clone() }.off(12 * 60, 6));
+        let night = WorkHours { from: "22:00".into(), to: "06:00".into(), weekends: true };
+        assert!(!night.off(23 * 60, 0) && !night.off(60, 1) && night.off(12 * 60, 1), "a range past midnight");
+        assert!(!WorkHours { from: "nope".into(), ..day }.off(3 * 60, 6), "a bad time never mutes");
+    }
+
     /// The guide agents read (written to the home folder) explains every
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), ..Person::default() };
+        let all = Person { core: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), work_hours: Some(WorkHours::default()), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();

@@ -3701,6 +3701,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64",
+ "chrono",
  "fancy-regex 0.19.2",
  "ghostty-sys",
  "gpui-base",
