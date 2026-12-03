@@ -1336,7 +1336,8 @@ area is hidden, and a `scroll_to_*` request shows in them once it has run, not
 right away. `content_size()` includes padding and is never smaller than the viewport.
 The area is at the end when `offset().y + viewport_size().height >= content_size().height - 1`.
 Event positions and `on_size_change` sizes are window px: divide them by
-`settings().zoom` before mixing them with these. `list` and `uniform_list` take no handle.
+`settings().zoom` before mixing them with these. `measureText` takes and returns the
+px you write too, like the `v_virtual_list` sizes. `list` and `uniform_list` take no handle.
 Lazy lists: `list` and `uniform_list` come from `gpui-kit`, where `div` is;
 `v_virtual_list` and `h_virtual_list` come from `gpui-base`. They need a
 definite height from their container: a `flex_1()` chain with no explicit
@@ -1431,6 +1432,12 @@ All of it is in `herdr.d.ts`. In short:
   For composition navigation: `run("pane.focus", {terminal: nextAddress})`.
   Terminal copy/paste and implicit right-click routing follow the focused block.
 - Floating: `placement()` (null unless this copy floats).
+- Text size: `measureText(items, { size, width, font, weight, italic, line_height })` lays out
+  plain strings (or `{ runs }` that change only weight and italic) as a text child with those
+  styles draws them, and returns each one's `lines`, `line_height`, `height` and `width`, so a
+  `v_virtual_list` can size rows before they draw. It does not count Markdown blocks, inline
+  code, padding or borders. Keep the results; measure again when the width, zoom, font
+  or display changes.
 - Act: `run(command, args)`.
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`
   returns an id; the mod gets `props().overlay` and closes itself with
