@@ -6,6 +6,7 @@
     "crates/herdr-shell/Cargo.toml",
     "crates/herdr-shell/LICENSE-APACHE",
     "crates/herdr-shell/rquickjs-compat/Cargo.toml",
+    "crates/herdr-shell/src/syntax/Terraform.sublime-syntax",
     "defaults/icons/LICENSES.md",
     "vendor/gpui-kit/Cargo.toml",
     "vendor/gpui-kit/LICENSE-APACHE",
@@ -69,6 +70,13 @@
       "source": "https://github.com/longbridge/quickjs-jit",
       "files": [
         "vendor/quickjs-jit-runtime/LICENSE"
+      ]
+    },
+    {
+      "name": "Terraform syntax grammar",
+      "source": "https://github.com/alexlouden/Terraform.tmLanguage/tree/54d8350c3c5929c921ea7561c932aa15e7d96c48",
+      "files": [
+        "crates/herdr-shell/src/syntax/LICENSE-Terraform"
       ]
     },
     {
