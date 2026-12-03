@@ -61,7 +61,6 @@ reqwest = { version = "=0.12.15", default-features = false, features = [
 tungstenite = { version = "=0.29.0", features = ["rustls-tls-webpki-roots", "url"], optional = true }
 
 anyhow = "1"
-web-time = "1"
 # Decode only bytes fetched through the document's network grant. Codec features
 # are shared with GPUI, whose image loader previously decoded these documents.
 image = { version = "0.25", default-features = false }
