@@ -301,12 +301,21 @@ export interface TerminalSelectionState {
  *  terminal commands (including a shown replacement or peek). Live. */
 export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null } & TerminalSelectionState) | null;
 
-/** The shown layout (layouts/<name>.json). Its name is shared("layout").
+/** The layout as written with saved clicks. Option sets affect the window, not this tree.
+ *  Its name is shared("layout").
  *  Root `terminal_menu?: string` chooses a terminal right-click menu mod (default: "menu").
  *  Unknown names warn and fall back to "menu". This replaces the menu, not its items.
  *  Opens a pointer popup with mod.json overlay width/height (default 220×260).
- *  Root `link_handlers?: string[]` selects terminal link mods in order. */
+ *  Root `link_handlers?: string[]` selects terminal link mods in order.
+ *  Root `options` declares options for Settings > Look in file order.
+ *  A tab block's `content.pane.corners` takes `{ radii: [number, number, number, number], outside: string }`.
+ *  The outside color must match the tab block's opaque solid background. */
 export function layout(): unknown;
+
+/** The active layout's declared defaults with valid choices from settings.json
+ *  applied. Only declared keys of supported kinds are returned.
+ *  Live, without reloading the mod. */
+export function layoutOptions(): Record<string, boolean | string>;
 
 /** The names of every layout in layouts/ (main first). */
 export function layouts(): string[];
@@ -422,7 +431,8 @@ export function sendFeedback(body: import("gpui-kit").HostValue, images?: string
  *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the
  *  person's zoom and sounds. terminal_line_height and terminal_cell_width: number, default 1, clamped
  *  to 0.8..2; terminal_scroll_speed: number, default 1, clamped to 0.1..5. Layout values override
- *  settings.json. */
+ *  settings.json. On Windows, `wsl` is the active WSL distribution name when
+ *  Herdr is using WSL. The field is omitted otherwise. */
 export function settings(): Record<string, unknown>;
 
 /** Every key binding: { section, keys, action }. */
