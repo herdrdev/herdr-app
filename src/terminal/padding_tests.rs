@@ -85,6 +85,43 @@ fn a_full_height_sidebar_reaches_its_margin() {
 }
 
 #[test]
+fn a_full_width_bar_reaches_the_margin_beside_a_sidebar() {
+    for (row, strip) in [(0, 0), (11, 1)] {
+        for (col, side) in [(0, 2), (19, 3)] {
+            let mut screen = vec![vec![BASE; 20]; 12];
+            for cells in &mut screen {
+                cells[col] = GREEN;
+            }
+            screen[row].fill(RED);
+
+            let mut expected_side = vec![GREEN; 12];
+            expected_side[row] = RED;
+            let actual = strips(&screen, BASE);
+            assert_eq!(actual[strip], vec![RED; 20]);
+            assert_eq!(actual[side], expected_side, "row {row}, column {col}");
+        }
+    }
+}
+
+#[test]
+fn gaps_and_adjacent_accents_keep_edge_highlights_inside_the_grid() {
+    let mut screen = vec![vec![BASE; 20]; 12];
+    let gapped_edges = [BASE, None].map(|gap| {
+        screen[0].fill(RED);
+        screen[0][5] = gap;
+        screen[0][12] = gap;
+        let [top, ..] = strips(&screen, BASE);
+        top
+    });
+    assert_eq!(gapped_edges, [vec![BASE; 20], vec![BASE; 20]]);
+
+    screen[0].fill(RED);
+    screen[0][8..10].fill(YELLOW);
+    screen[0][10..12].fill(GREEN);
+    assert_eq!(strips(&screen, BASE)[0], vec![BASE; 20], "adjacent accents");
+}
+
+#[test]
 fn isolated_highlights_stay_inside_the_grid() {
     for base in [None, BASE] {
         let mut screen = vec![vec![base; 30]; 12];
