@@ -674,6 +674,53 @@ pub fn offline() -> Arc<Core> {
     })
 }
 
+/// A core backed by an in-process RPC handler, for tests that exercise
+/// `terminal.run` without starting a real `herdr-core` process.
+#[cfg(test)]
+pub fn fake<F>(mut handler: F) -> Arc<Core>
+where
+    F: FnMut(&str, Value) -> std::result::Result<Value, Value> + Send + 'static,
+{
+    let (writer, frames) = mpsc::channel::<Vec<u8>>();
+    let (lost_tx, lost) = async_channel::bounded(1);
+    let routes = Arc::new(Mutex::new(Routes::default()));
+    let routes_bg = routes.clone();
+    std::thread::spawn(move || {
+        let _keep_open = lost_tx;
+        while let Ok(frame) = frames.recv() {
+            if frame.len() < HEADER || frame[0..4] != 0u32.to_le_bytes() || frame[4] != DATA {
+                continue;
+            }
+            let Ok(req) = serde_json::from_slice::<Value>(&frame[HEADER..]) else {
+                continue;
+            };
+            let Some(id) = req.get("id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let reply = handler(method, params);
+            if let Some(tx) = routes_bg.lock().unwrap().replies.remove(&id) {
+                let _ = tx.send(reply);
+            }
+        }
+    });
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--help")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    Arc::new(Core {
+        hello: Value::Null,
+        writer,
+        routes,
+        next_id: AtomicU64::new(1),
+        child: Mutex::new(child),
+        lost,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

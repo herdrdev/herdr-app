@@ -3508,6 +3508,39 @@ impl AppWindow {
                     return self.fail("no such tab");
                 }
             }
+            "tab.select_or_create" => {
+                let Some(index) = a.get("index").and_then(Value::as_u64).filter(|&i| (1..=9).contains(&i)) else {
+                    return self.fail("tab.select_or_create index must be an integer from 1 to 9");
+                };
+                let index = index as usize;
+                let Some(space) = self.model.active_space() else {
+                    return self.fail("no space yet: make one first (space.new)");
+                };
+                let space_id = space.id.clone();
+                let visible: Vec<String> = space.tabs.iter().filter(|c| c.settled.is_none()).map(|c| c.id.clone()).collect();
+                if let Some(id) = visible.get(index - 1) {
+                    self.model.select_tab(id);
+                } else {
+                    let missing = index - visible.len();
+                    let mut target = None;
+                    for _ in 0..missing {
+                        match self.new_tab(Some(space_id.clone()), "", None, None, None, false, window) {
+                            Ok(reply) => target = reply.get("tab").and_then(Value::as_str).map(str::to_owned),
+                            Err(error) => {
+                                self.fail(error);
+                                if target.is_none() {
+                                    return;
+                                }
+                                target = None;
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(id) = target {
+                        self.model.select_tab(&id);
+                    }
+                }
+            }
             "tab.next" | "tab.prev" => {
                 if let Some(p) = self.model.active_space()
                     && let Some(i) = active_ctx.as_ref().and_then(|c| p.tabs.iter().position(|x| x.id == *c))
@@ -8471,6 +8504,175 @@ export default class TestSettings extends Settings {
         let shown_now = new_tab(json!({ "space": "s2", "mod": "board" }), cx);
         let tab = shown_now["tab"].as_str().unwrap().to_owned();
         assert_eq!(shown(cx), ("s2".into(), tab));
+    }
+
+    #[test]
+    fn tab_select_or_create_selects_or_fills_in_focused_space() {
+        in_own_process("tab_select_or_create_behavior");
+    }
+
+    #[gpui::test]
+    fn tab_select_or_create_behavior(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        if !running_alone("tab_select_or_create_behavior") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        let temp = std::env::temp_dir().to_string_lossy().into_owned();
+        let shown = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| {
+            (this.model.active.clone(), this.model.active_tab().map(|c| c.id.clone()))
+        }));
+        let tab_ids = |space: &str, cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| {
+            this.model.space(space).unwrap().tabs.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
+        }));
+
+        // No active space: fails consistently for both person and script, without creating a space.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model = crate::model::Model::default();
+            this.documents.entry(String::new()).or_default().available = true;
+            for person in [false, true] {
+                let reply = this.run_as("tab.select_or_create", json!({ "index": 1 }), person, window, cx);
+                assert!(reply["error"].as_str().is_some_and(|e| e.contains("no space")), "person={person}: {reply}");
+                assert!(this.model.spaces.is_empty(), "person={person}: must not create a space");
+            }
+        }));
+
+        // Seed two spaces: s1 has [a, settled, b] with a active; s2 has [x].
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", &temp, crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_tab_unselected("s1", crate::model::Tab::new("settled", "settled", "ps", "t2"));
+            this.model.add_tab_unselected("s1", crate::model::Tab::new("b", "b", "pb", "t3"));
+            assert!(this.model.settle("settled", 1));
+            this.model.add_space("s2", "two", &temp, crate::model::Tab::new("x", "x", "px", "t4"));
+            this.model.select_tab("a");
+            this.cwds.insert("t1".into(), temp.clone());
+            this.documents.entry(String::new()).or_default().available = false;
+            this.sync(window, cx);
+        }));
+        assert_eq!(shown(cx), (Some("s1".into()), Some("a".into())));
+
+        // Invalid indices fail cleanly without changing active tab/space or touching spaces.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            for index in [json!(0), json!(10), json!(-1), json!(1.5), json!("2"), json!(true)] {
+                for person in [false, true] {
+                    let reply = this.run_as("tab.select_or_create", json!({ "index": index }), person, window, cx);
+                    assert!(reply["error"].is_string(), "index={index} person={person}: {reply}");
+                }
+            }
+            for shorthand in ["tab.select_or_create:0", "tab.select_or_create:10"] {
+                let reply = this.run_as(shorthand, serde_json::Value::Null, true, window, cx);
+                assert!(reply["error"].is_string(), "{shorthand}: {reply}");
+            }
+        }));
+        assert_eq!(shown(cx), (Some("s1".into()), Some("a".into())));
+        assert_eq!(tab_ids("s1", cx), vec!["a", "settled", "b"]);
+        assert_eq!(tab_ids("s2", cx), vec!["x"]);
+
+        // Selecting an existing tab skips settled tabs and works even when document/core are unavailable.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let reply = this.run_as("tab.select_or_create", json!({ "index": 2 }), false, window, cx);
+            assert!(reply.get("error").is_none(), "{reply}");
+        }));
+        assert_eq!(shown(cx), (Some("s1".into()), Some("b".into())));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let reply = this.run_as("tab.select_or_create:1", serde_json::Value::Null, true, window, cx);
+            assert!(reply.get("error").is_none(), "{reply}");
+        }));
+        assert_eq!(shown(cx), (Some("s1".into()), Some("a".into())));
+        assert_eq!(tab_ids("s1", cx), vec!["a", "settled", "b"]);
+        assert_eq!(tab_ids("s2", cx), vec!["x"]);
+
+        // Creating missing tabs fails cleanly when layout document or core is unavailable.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let reply = this.run_as("tab.select_or_create", json!({ "index": 3 }), false, window, cx);
+            assert!(reply["error"].is_string(), "unavailable layout must fail: {reply}");
+            this.documents.entry(String::new()).or_default().available = true;
+            let reply = this.run_as("tab.select_or_create", json!({ "index": 3 }), false, window, cx);
+            assert!(reply["error"].as_str().is_some_and(|e| e.contains("cannot start a terminal")), "offline core must fail: {reply}");
+        }));
+        assert_eq!(shown(cx), (Some("s1".into()), Some("a".into())));
+        assert_eq!(tab_ids("s1", cx), vec!["a", "settled", "b"]);
+        assert_eq!(tab_ids("s2", cx), vec!["x"]);
+
+        // Attach a fake core to exercise new_tab / terminal.run.
+        let calls: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let fail_on_call: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
+        let calls_bg = calls.clone();
+        let fail_bg = fail_on_call.clone();
+        let next_addr = Arc::new(std::sync::atomic::AtomicUsize::new(10));
+        cx.update(|_, cx| view.update(cx, |this, _| {
+            this.core = crate::hc::fake(move |method, params| {
+                if method == "terminal.run" {
+                    let mut log = calls_bg.lock().unwrap();
+                    let n = log.len() + 1;
+                    log.push(params);
+                    if *fail_bg.lock().unwrap() == Some(n) {
+                        return Err(json!({ "message": "injected spawn failure" }));
+                    }
+                    let id = next_addr.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return Ok(json!({ "address": format!("t{id}") }));
+                }
+                Err(json!({ "message": format!("unhandled test rpc {method}") }))
+            });
+        }));
+
+        // Fill a gap: s1 has 2 non-settled tabs [a, b] with a active; index 4 appends 2 tabs in order and selects the 4th.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let reply = this.run_as("tab.select_or_create", json!({ "index": 4 }), false, window, cx);
+            assert!(reply.get("error").is_none(), "{reply}");
+        }));
+        let s1_after = tab_ids("s1", cx);
+        assert_eq!(s1_after.len(), 5, "s1 should have [a, settled, b, new3, new4]: {s1_after:?}");
+        assert_eq!(&s1_after[..3], &["a", "settled", "b"], "existing tabs must keep their positions");
+        assert_eq!(shown(cx), (Some("s1".into()), Some(s1_after[4].clone())));
+        assert_eq!(tab_ids("s2", cx), vec!["x"], "other spaces must remain unchanged");
+        assert_eq!(cx.update(|_, cx| view.read_with(cx, |this, _| this.model.space("s2").unwrap().active.clone())), Some("x".into()));
+        {
+            let log = calls.lock().unwrap();
+            assert_eq!(log.len(), 2, "must create only the 2 missing tabs");
+            for params in log.iter() {
+                assert_eq!(params["argv"], json!([]), "tab.new default shell");
+                assert_eq!(params["cwd"], json!(temp), "tab.new default folder");
+                assert_eq!(params["labels"]["herdr.space"], json!("s1"));
+                assert!(params["on"].is_null());
+            }
+        }
+        // Person path behaves consistently: index 5 appends 1 more tab and selects it.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let reply = this.run_as("tab.select_or_create", json!({ "index": 5 }), true, window, cx);
+            assert!(reply.get("error").is_none(), "{reply}");
+        }));
+        let s1_five = tab_ids("s1", cx);
+        assert_eq!(s1_five.len(), 6);
+        assert_eq!(shown(cx), (Some("s1".into()), Some(s1_five[5].clone())));
+        assert_eq!(calls.lock().unwrap().len(), 3);
+        assert_eq!(tab_ids("s2", cx), vec!["x"]);
+
+        // All existing tabs settled in s2: index 1 creates one new tab and selects it, leaving s1 untouched.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.active = Some("s2".into());
+            assert!(this.model.settle("x", 2));
+            let reply = this.run_as("tab.select_or_create", json!({ "index": 1 }), false, window, cx);
+            assert!(reply.get("error").is_none(), "{reply}");
+        }));
+        let s2_after = tab_ids("s2", cx);
+        assert_eq!(s2_after.len(), 2);
+        assert_eq!(s2_after[0], "x");
+        assert_eq!(shown(cx), (Some("s2".into()), Some(s2_after[1].clone())));
+        assert_eq!(tab_ids("s1", cx), s1_five);
+        assert_eq!(calls.lock().unwrap().len(), 4);
+
+        // Mid-gap failure: failing on the 2nd spawn returns an error and does not change active tab or space.
+        *fail_on_call.lock().unwrap() = Some(6);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let reply = this.run_as("tab.select_or_create", json!({ "index": 3 }), false, window, cx);
+            assert!(reply["error"].as_str().is_some_and(|e| e.contains("injected spawn failure")), "{reply}");
+        }));
+        assert_eq!(shown(cx), (Some("s2".into()), Some(s2_after[1].clone())));
+        assert_eq!(tab_ids("s1", cx), s1_five);
     }
 
     #[test]
