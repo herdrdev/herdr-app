@@ -594,6 +594,15 @@ impl Model {
         changed
     }
 
+    /// Forgets the seen state of agents that are gone, so view.json stops
+    /// growing. `kept`: the address still exists or is shown. `complete`: that
+    /// machine's list can tell (None is this one). Whether anything went.
+    pub fn forget_gone_agents(&mut self, kept: impl Fn(&str) -> bool, complete: impl Fn(Option<&str>) -> bool) -> bool {
+        let before = self.agents.len();
+        self.agents.retain(|a, _| kept(a) || !complete(a.split_once('/').map(|(m, _)| m)));
+        self.agents.len() != before
+    }
+
     /// What the UI shows: working, blocked, done (finished, unseen), idle, or None (not an agent).
     pub fn status(&self, address: &str) -> Option<&'static str> {
         let a = self.agents.get(address)?;
@@ -1041,6 +1050,21 @@ mod tests {
         m.remove_pane("x5");
         m.remove_pane("x2");
         assert_eq!(m.focused_pane().as_deref(), Some("x1"));
+    }
+
+    #[test]
+    fn gone_agents_are_forgotten_only_where_the_list_is_complete() {
+        let mut m = Model::default();
+        for a in ["t1", "t2", "box/t1", "box/t2", "late/t1"] {
+            m.set_word(a, Some("done".into()), None, false);
+        }
+        let kept = ["t2", "box/t2"];
+        let complete = |machine: Option<&str>| machine != Some("late");
+        assert!(m.forget_gone_agents(|a| kept.contains(&a), complete));
+        let mut left: Vec<_> = m.agents.keys().cloned().collect();
+        left.sort();
+        assert_eq!(left, ["box/t2", "late/t1", "t2"]);
+        assert!(!m.forget_gone_agents(|a| kept.contains(&a), complete), "nothing left to forget");
     }
 
     #[test]
