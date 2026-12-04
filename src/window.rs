@@ -10,7 +10,7 @@ mod floats;
 mod movable;
 mod pane_drag;
 mod pane_size;
-mod tab_history;
+mod nav_history;
 mod titlebar;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
@@ -553,8 +553,10 @@ pub struct AppWindow {
     /// Whether the last sync showed the tab, to hand it the keyboard back when a stack shows it again.
     tab_shown: bool,
     pane_history: Vec<String>,
-    /// Tabs shown so far, for `tab.back` and `tab.forward`.
-    tab_history: tab_history::TabHistory,
+    /// Places (pane and side panel) shown so far, for `tab.back` and `tab.forward`.
+    nav_history: nav_history::NavHistory,
+    /// Zero of the clock the history runs on.
+    nav_clock: std::time::Instant,
     window_active: bool,
     /// The system's appearance; a layout with a light and a dark theme follows it.
     system_dark: bool,
@@ -674,7 +676,8 @@ impl AppWindow {
             window_terminal: None,
             tab_shown: true,
             pane_history: Vec::new(),
-            tab_history: Default::default(),
+            nav_history: Default::default(),
+            nav_clock: std::time::Instant::now(),
             window_active: true,
             system_dark: is_dark(window.appearance()),
             file_events,
@@ -1856,8 +1859,9 @@ impl AppWindow {
         if let Some(id) = self.focused_block.as_ref().or(model_pane.as_ref()) {
             remember_pane(&mut self.pane_history, id);
         }
+        let place = self.current_place();
         let model = &self.model;
-        self.tab_history.observe(model.active_tab().map(|t| t.id.as_str()), |id| model.tab(id).is_some());
+        self.nav_history.observe(self.nav_now(), place, |p| model.tab_of(&p.pane).is_some());
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
         let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
@@ -3520,11 +3524,22 @@ impl AppWindow {
                 }
             }
             "tab.back" | "tab.forward" => {
+                let now = self.nav_now();
                 let model = &self.model;
-                let exists = |id: &str| model.tab(id).is_some();
-                let id = if name == "tab.back" { self.tab_history.back(exists) } else { self.tab_history.forward(exists) };
-                if let Some(id) = id {
-                    self.model.select_tab(&id);
+                let exists = |p: &nav_history::Place| model.tab_of(&p.pane).is_some();
+                let place = if name == "tab.back" { self.nav_history.back(now, exists) } else { self.nav_history.forward(now, exists) };
+                if let Some(place) = place {
+                    self.model.focus_pane(&place.pane);
+                    // After the focus: the tabs mod restores a space's own panel when it changes.
+                    if self.panel_shown().is_some() {
+                        match place.panel {
+                            Some(child) => {
+                                self.dispatch("layout.show", &json!({"id": "panel"}), true, window, cx);
+                                self.dispatch("layout.select", &json!({"stack": "panel-body", "child": child}), true, window, cx);
+                            }
+                            None => self.dispatch("layout.hide", &json!({"id": "panel"}), true, window, cx),
+                        }
+                    }
                 }
             }
             // ---- panes
@@ -4061,6 +4076,26 @@ impl AppWindow {
             }
         }
         self.sync(window, cx);
+    }
+
+    /// The side panel shown: `Some(None)` when closed, `None` when the layout has no panel.
+    fn panel_shown(&self) -> Option<Option<String>> {
+        let panel = self.chrome.find("panel")?;
+        let body = panel.find("panel-body")?;
+        Some(if panel.hidden { None } else { body.active_child().map(|c| c.id.clone()) })
+    }
+
+    /// Where the person is: the focused pane and the side panel beside it.
+    fn current_place(&self) -> Option<nav_history::Place> {
+        Some(nav_history::Place {
+            pane: self.model.focused_pane()?,
+            tab: self.model.active_tab()?.id.clone(),
+            panel: self.panel_shown().flatten(),
+        })
+    }
+
+    fn nav_now(&self) -> u64 {
+        self.nav_clock.elapsed().as_millis() as u64
     }
 
     fn find_node_mut(&mut self, id: &str) -> Option<&mut Node> {
@@ -6263,7 +6298,7 @@ impl Render for AppWindow {
             }))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 this.pointer = ev.position;
-                // The side buttons go back and forward through the tabs, over a terminal too;
+                // The side buttons go back and forward through the places, over a terminal too;
                 // not under an open dialog or during a drag.
                 let command = match ev.button {
                     MouseButton::Navigate(NavigationDirection::Back) => "tab.back",
@@ -8502,40 +8537,65 @@ export default class TestSettings extends Settings {
     }
 
     #[test]
-    fn side_buttons_go_back_and_forward_through_tabs() {
-        in_own_process("side_buttons_tabs");
+    fn side_buttons_go_back_and_forward_through_places() {
+        in_own_process("side_buttons_places");
     }
 
     #[gpui::test]
-    fn side_buttons_tabs(cx: &mut gpui::TestAppContext) {
+    fn side_buttons_places(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("side_buttons_tabs") {
+        if !running_alone("side_buttons_places") {
             return;
         }
         let (view, cx) = open_window(cx, "board", "", json!({
-            "id": "main", "type": "block", "content": { "tab": "active" }
+            "id": "root", "type": "row", "children": [
+                { "id": "main", "type": "block", "content": { "tab": "active" } },
+                { "id": "panel", "type": "column", "hidden": true, "children": [
+                    { "id": "panel-body", "type": "stack", "active": "files", "children": [
+                        { "id": "files", "type": "block", "content": { "mod": "board" } },
+                        { "id": "changes", "type": "block", "content": { "mod": "board" } }
+                    ] }
+                ] }
+            ]
         }));
         cx.update(|window, cx| view.update(cx, |this, cx| {
             this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
-            this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.split("pa", crate::layout::Axis::Row, "pa2", "t2");
             this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "c", "pc", "t3"));
-            this.model.select_tab("a");
+            this.model.focus_pane("pa");
             this.sync(window, cx);
         }));
-        let shown = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| this.model.active_tab().map(|c| c.id.clone()).unwrap_or_default()));
-        for id in ["b", "c"] {
-            cx.update(|window, cx| view.update(cx, |this, cx| {
-                this.dispatch("tab.select", &json!({"id": id}), true, window, cx);
-                this.sync(window, cx);
-            }));
-        }
-        let at = gpui::point(gpui::px(300.), gpui::px(300.));
+        // Every step is far enough from the last not to merge.
+        let step = |cx: &mut gpui::VisualTestContext, command: &str, args: serde_json::Value| cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.nav_clock -= std::time::Duration::from_secs(5);
+            this.dispatch(command, &args, true, window, cx);
+            this.sync(window, cx);
+        }));
+        let at = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| (this.model.focused_pane().unwrap_or_default(), this.panel_shown().flatten())));
+        step(cx, "pane.focus", json!({"pane": "pa2"}));
+        step(cx, "layout.show", json!({"id": "panel"}));
+        step(cx, "layout.select", json!({"stack": "panel-body", "child": "changes"}));
+        step(cx, "space.select", json!({"id": "s2"}));
+        assert_eq!(at(cx), ("pc".into(), Some("changes".into())));
+
+        let point = gpui::point(gpui::px(300.), gpui::px(300.));
         let back = gpui::MouseButton::Navigate(gpui::NavigationDirection::Back);
         let forward = gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward);
-        for (button, want) in [(back, "b"), (back, "a"), (forward, "b")] {
-            cx.simulate_mouse_down(at, button, gpui::Modifiers::default());
-            cx.simulate_mouse_up(at, button, gpui::Modifiers::default());
-            assert_eq!(shown(cx), want);
+        let want = [
+            (back, "pa2", Some("changes")),
+            (back, "pa2", Some("files")),
+            (back, "pa2", None),
+            (back, "pa", None),
+            (forward, "pa2", None),
+            (forward, "pa2", Some("files")),
+            (forward, "pa2", Some("changes")),
+            (forward, "pc", Some("changes")),
+        ];
+        for (button, pane, panel) in want {
+            cx.update(|_, cx| view.update(cx, |this, _| this.nav_clock -= std::time::Duration::from_secs(5)));
+            cx.simulate_mouse_down(point, button, gpui::Modifiers::default());
+            cx.simulate_mouse_up(point, button, gpui::Modifiers::default());
+            assert_eq!(at(cx), (pane.into(), panel.map(str::to_owned)));
         }
     }
 

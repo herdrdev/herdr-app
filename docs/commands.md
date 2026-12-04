@@ -235,7 +235,7 @@ No arguments.
 
 ## `tab.back`
 
-Show the tab you were on before, like a browser's back (any space).
+Go back to the pane (and side panel) you were on before, like a browser's back (any tab or space).
 
 No arguments.
 
