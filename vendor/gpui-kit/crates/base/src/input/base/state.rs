@@ -3840,6 +3840,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         (*self.selections.active()).into()
     }
 
+    /// HERDR: the byte range of the lines the last frame drew, from the start
+    /// of the first (even partly) visible line to the end of the last one.
+    /// `None` until the input has been painted.
+    pub fn visible_range(&self) -> Option<Range<usize>> {
+        self.last_layout
+            .as_ref()
+            .map(|layout| layout.visible_range_offset.clone())
+    }
+
     /// Whether the active selection's caret is at the start of its range.
     ///
     /// Collapsed selections are not reversed. Use this with [`Self::selected_range`]
