@@ -3334,7 +3334,7 @@ impl AppWindow {
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
+        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "tab.merge" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
@@ -3480,6 +3480,18 @@ impl AppWindow {
                     _ => return self.fail("tab.move needs index or by"),
                 };
                 if !moved { return self.fail(format!("no tab {id:?}")); }
+            }
+            "tab.merge" => {
+                let Some(id) = Self::arg(a, "id") else { return self.fail("tab.merge needs id") };
+                let Some(target) = Self::arg(a, "target").or(active_ctx.as_deref()) else { return self.fail("no target tab") };
+                let axis = match Self::arg(a, "direction") {
+                    Some("right") => Axis::Row,
+                    Some("down") => Axis::Column,
+                    _ => return self.fail("tab.merge direction must be \"right\" or \"down\""),
+                };
+                if let Err(error) = self.model.merge_tabs(id, target, axis) {
+                    return self.fail(error);
+                }
             }
             "pane.rename" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to rename") };

@@ -53,6 +53,14 @@ herdr-app do agent.select --index 3
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.
 
+To combine two existing tabs in the same space, use `tab.merge`. The source
+tab's layout goes to the right of or below the target, and all terminals keep
+running. Omit `target` to use the current tab.
+
+```sh
+herdr-app do tab.merge --id tb2 --direction right --target tb1
+```
+
 For a remote space:
 
 ```sh
