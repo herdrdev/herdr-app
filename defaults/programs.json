@@ -117,7 +117,7 @@
     "gcloud": {"name":"Google Cloud","icon":"icons/gcloud.svg","tint":true,"tile":"#4285f4","color":"#ffffff"},
     "vercel": {"name":"Vercel","icon":"icons/vercel.svg","tint":true,"tile":"#1c1d21","color":"#ffffff"},
     "netlify": {"name":"Netlify","icon":"icons/netlify.svg","tint":true,"tile":"#00c7b7","color":"#ffffff"},
-    "wrangler": {"name":"Cloudflare","icon":"icons/wrangler.svg","tint":true,"tile":"#f38020","color":"#ffffff"},
+    "wrangler": {"name":"Cloudflare","icon":"icons/wrangler.svg","match":["cloudflared"],"tint":true,"tile":"#f38020","color":"#ffffff"},
     "fly": {"name":"Fly.io","icon":"icons/fly.svg","match":["flyctl"],"tint":true,"tile":"#24175b","color":"#ffffff"},
     "caddy": {"name":"Caddy","icon":"icons/caddy.svg","tint":true,"tile":"#1f88c0","color":"#ffffff"},
     "nginx": {"name":"nginx","icon":"icons/nginx.svg","tint":true,"tile":"#009639","color":"#ffffff"},
