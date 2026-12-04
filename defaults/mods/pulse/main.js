@@ -285,6 +285,7 @@ export default class Pulse extends View {
     this.data = null;
     try { this.data = JSON.parse(localStorage.getItem(CACHE) ?? "null"); } catch { this.data = null; }
     if (checking()) return;
+    this.shareActivity();
     this.refresh(cx);
     cx.timer.every(REFRESH_MS, (cx) => this.refresh(cx));
   }
@@ -296,6 +297,7 @@ export default class Pulse extends View {
       try {
         this.data = await load();
         try { localStorage.setItem(CACHE, JSON.stringify(this.data)); } catch {}
+        this.shareActivity();
         const s = this.summary(this.data.accounts);
         const attention = s.columns.review.length + s.columns.blocked.length;
         if (shared("pulse.attention") !== attention) setShared("pulse.attention", attention);
@@ -325,6 +327,17 @@ export default class Pulse extends View {
         this.busy = null; cx.notify(); this.refresh(cx);
       }
     });
+  }
+
+  // The last 90 days of activity, for Usage to draw beside its tokens: {"2026-12-03": {total, commits, ...}}.
+  shareActivity() {
+    const accs = this.data?.accounts;
+    if (!accs) return;
+    const out = {};
+    for (const d of summarize(accs, 90, Date.now(), this.scope, accs.map((a) => a.login)).activity.days) {
+      if (d.total) out[d.key] = { total: d.total, ...Object.fromEntries(TYPES.filter(([k]) => d[k]).map(([k]) => [k, d[k]])) };
+    }
+    if (JSON.stringify(shared("pulse.activity") ?? null) !== JSON.stringify(out)) setShared("pulse.activity", out);
   }
 
   summary(accs) {
@@ -395,7 +408,7 @@ export default class Pulse extends View {
         .child(row("all", "All accounts", null, accs.length ? countFor(accs.filter((a) => !a.error)) : 0))
         .children(accs.map((a) => row(a.login, a.login, this.dot(colors[a.login]), a.error ? 0 : countFor([a]), a.error)))
         .child(label("REPOS"))
-        .child(seg("scope", SCOPES, this.scope, (v) => { this.scope = v; try { localStorage.setItem("pulse.scope", v); } catch {} }))
+        .child(seg("scope", SCOPES, this.scope, (v) => { this.scope = v; try { localStorage.setItem("pulse.scope", v); } catch {} this.shareActivity(); }))
         .child(label("RANGE"))
         .child(seg("range", RANGES.map((r) => [r, `${r}d`]), this.range, (v) => { this.range = v; })))
       .child(div().flex_1())

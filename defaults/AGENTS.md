@@ -241,10 +241,18 @@ Alerts popup also mutes Slack and picks its tones (`ping`, `chime`, `bell`,
 {notify, sound}}, tones: {ping, alarm}}`). Nothing is cached. Its token is the Keychain item
 `herdr-slack-mcp`: a Slack user token (`xoxp-`) from an internal Slack app
 with MCP enabled. Agents use Slack through the same MCP server configured
-in their own client, not through this panel; `usage`: AI token usage
-and cost (by agent, model, project and activity, for today, 7 days, 30 days
-or the month) from the `codeburn` CLI, which it runs every 5 minutes and
-which must be installed; and `notes`: markdown pages, one `.md` file each in
+in their own client, not through this panel; `usage`: AI token usage,
+cost and limits from the `codeburn` CLI, which it runs every 5 minutes and
+which must be installed. One chart shows tokens (or cost) per day, with the
+pulse mod's daily activity drawn over it (shared state `"pulse.activity"`:
+`{"<yyyy-mm-dd>": {total, commits, opened, merged, reviews, runs, comments, other}}`,
+the last 90 days, written by `pulse` after it loads, so open Pulse once);
+click a day for its numbers. Beside it: the limit windows of every signed-in
+tool (`codeburn quota`: Claude 5-hour and weekly, Codex, ...) with when they
+reset, efficiency tiles (one-shot rate, cache hit, retry tax, cost per event,
+what Optimize could save), a tabbed breakdown (models, projects, agents,
+activity, tools, MCP, skills, workflow), the live sessions with how full
+their context is, and Optimize's top findings; and `notes`: markdown pages, one `.md` file each in
 `notes/` under the app folder, newest first, pinned ones on top (shared state
 `"notes.pinned"`: a list of file names). A page shows formatted until clicked;
 its title is the file name, so changing the title renames the file. Show a
