@@ -2,7 +2,7 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: fd36806b0bbd7ec5c118bc5c11dc208de3677e376438fda37455712925fa5fe0 Cargo.lock
+Input-SHA256: 5086b35e7072071fbbde17c60019416b091b23e5010ee21e5bd32e1185839e16 Cargo.lock
 Input-SHA256: 335a511a7487c53ab03a571a77f8c4f48c5ee594135ed9f8a19a1956626c9219 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -58,15 +58,15 @@ Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 v
 Input-SHA256: 505ef2dd3cdc534e9e4297ff816c925035fdcae6dbd3152bf5a8faa78d14bb42 vendor/gpui-kit/crates/fps/Cargo.toml
 Input-SHA256: 0838f0ded17ca74e141f90bbf19110d7d7d87962ab86dd036285edffc78a7451 vendor/gpui-pre-apple/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-apple/LICENSE-APACHE
-Input-SHA256: f67695a48ef64dc0004eb066e66e4104042baafb15ce0dbb1bca1f048cc65499 vendor/gpui-pre-linux/Cargo.toml
+Input-SHA256: 51fcd2b42f444b36bda8314fbc0e6bb2180144dea4f97660136cfb04321fdd0f vendor/gpui-pre-linux/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-linux/LICENSE-APACHE
-Input-SHA256: a44a0b76061443a484d3e1b193c62da9669c78c83cf37d24e2bd195e11cd3325 vendor/gpui-pre-macos/Cargo.toml
+Input-SHA256: 9c5da98f579c8500dcfa0e636373968d48c4338a988dfd56b98ccacd3bb48448 vendor/gpui-pre-macos/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-macos/LICENSE-APACHE
 Input-SHA256: b2215d5c02b7ceed263cb19a7fc87e25a4ea904b27e9570bab64888b0b9cf78e vendor/gpui-pre-wgpu/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-wgpu/LICENSE-APACHE
-Input-SHA256: a1bd3a6c26cfb927cf58bc26b193bc68ffdbd48c11f52989b755b8a8aa0b28c2 vendor/gpui-pre-windows/Cargo.toml
+Input-SHA256: 354d391b2e4ef80f05f6012ff314ee8172db129eebcc5ad5f8413f2848c97d1b vendor/gpui-pre-windows/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-windows/LICENSE-APACHE
-Input-SHA256: fd0385cf550b5c8048651d2e3ffb0ac7fac307df86cdda0dfc2f81f222575e9f vendor/gpui-pre/Cargo.toml
+Input-SHA256: 558de52db4294a6c0cc3726d14841c2061b2d4f3f62d6c2f4e84c84045729ace vendor/gpui-pre/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre/LICENSE-APACHE
 Input-SHA256: d98d4bb75c6a1f9fcd3d8db8febb95eaa15dbddf1e5ce02c06fd1bf41d33b751 vendor/quickjs-jit-runtime/Cargo.toml
 Input-SHA256: 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70 vendor/quickjs-jit-runtime/LICENSE
@@ -1654,6 +1654,7 @@ Apache License 2.0 (Apache-2.0)
 Apache License 2.0 (Apache-2.0)
   windows-collections 0.2.0 — https://github.com/microsoft/windows-rs
   windows-collections 0.3.2 — https://github.com/microsoft/windows-rs
+  windows-core 0.54.0 — https://github.com/microsoft/windows-rs
   windows-core 0.58.0 — https://github.com/microsoft/windows-rs
   windows-core 0.61.2 — https://github.com/microsoft/windows-rs
   windows-core 0.62.2 — https://github.com/microsoft/windows-rs
@@ -1669,6 +1670,7 @@ Apache License 2.0 (Apache-2.0)
   windows-numerics 0.3.1 — https://github.com/microsoft/windows-rs
   windows-registry 0.4.0 — https://github.com/microsoft/windows-rs
   windows-registry 0.6.1 — https://github.com/microsoft/windows-rs
+  windows-result 0.1.2 — https://github.com/microsoft/windows-rs
   windows-result 0.2.0 — https://github.com/microsoft/windows-rs
   windows-result 0.3.4 — https://github.com/microsoft/windows-rs
   windows-result 0.4.1 — https://github.com/microsoft/windows-rs
@@ -1687,6 +1689,7 @@ Apache License 2.0 (Apache-2.0)
   windows-threading 0.1.0 — https://github.com/microsoft/windows-rs
   windows-threading 0.2.1 — https://github.com/microsoft/windows-rs
   windows-version 0.1.7 — https://github.com/microsoft/windows-rs
+  windows 0.54.0 — https://github.com/microsoft/windows-rs
   windows 0.58.0 — https://github.com/microsoft/windows-rs
   windows 0.61.3 — https://github.com/microsoft/windows-rs
   windows 0.62.2 — https://github.com/microsoft/windows-rs
@@ -11777,12 +11780,12 @@ Apache License 2.0 (Apache-2.0)
   llrt_zlib 0.9.0-beta — https://github.com/awslabs/llrt
   ghostty-sys 0.0.0
   gpui-fps 0.11.0 — https://github.com/longbridge/gpui-kit/tree/main/crates/fps
-  accesskit 0.24.1 — https://github.com/AccessKit/accesskit
-  accesskit_atspi_common 0.19.1 — https://github.com/AccessKit/accesskit
-  accesskit_consumer 0.38.0 — https://github.com/AccessKit/accesskit
-  accesskit_macos 0.26.3 — https://github.com/AccessKit/accesskit
-  accesskit_unix 0.22.1 — https://github.com/AccessKit/accesskit
-  accesskit_windows 0.34.0 — https://github.com/AccessKit/accesskit
+  accesskit 0.25.2 — https://github.com/AccessKit/accesskit
+  accesskit_atspi_common 0.21.1 — https://github.com/AccessKit/accesskit
+  accesskit_consumer 0.39.2 — https://github.com/AccessKit/accesskit
+  accesskit_macos 0.27.2 — https://github.com/AccessKit/accesskit
+  accesskit_unix 0.24.1 — https://github.com/AccessKit/accesskit
+  accesskit_windows 0.35.2 — https://github.com/AccessKit/accesskit
   allocator-api2 0.2.21 — https://github.com/zakarumych/allocator-api2
   android_system_properties 0.1.6 — https://github.com/nical/android_system_properties
   anyhow 1.0.104 — https://github.com/dtolnay/anyhow
@@ -16882,16 +16885,12 @@ SOFTWARE.
 ----------------------------------------------------------------------
 MIT License (MIT)
   phf 0.11.3 — https://github.com/rust-phf/rust-phf
-  phf 0.13.1 — https://github.com/rust-phf/rust-phf
   phf 0.14.0 — https://github.com/rust-phf/rust-phf
   phf_codegen 0.11.3 — https://github.com/rust-phf/rust-phf
   phf_generator 0.11.3 — https://github.com/rust-phf/rust-phf
-  phf_generator 0.13.1 — https://github.com/rust-phf/rust-phf
   phf_generator 0.14.0 — https://github.com/rust-phf/rust-phf
-  phf_macros 0.13.1 — https://github.com/rust-phf/rust-phf
   phf_macros 0.14.0 — https://github.com/rust-phf/rust-phf
   phf_shared 0.11.3 — https://github.com/rust-phf/rust-phf
-  phf_shared 0.13.1 — https://github.com/rust-phf/rust-phf
   phf_shared 0.14.0 — https://github.com/rust-phf/rust-phf
 
 The MIT License (MIT)
