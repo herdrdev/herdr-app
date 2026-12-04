@@ -965,16 +965,27 @@ export default class Settings extends View {
     const sounds = this.person.sounds ?? {};
     const on = sounds.enabled !== false;
     const file = (f) => (f ? f.split(/[\\/]/).pop() : "Herdr's sound");
-    return this.group(t, "Sounds", [
-      this.row(
+    return v_flex().w_full().gap(26)
+      .child(this.group(t, "Sounds", [
+        this.row(
           t,
           "Play sounds",
           "When an agent needs you, and when one finishes while you're not looking. A note shows in the corner either way.",
           this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx)),
-      ),
-      this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
-      this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
-    ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3.");
+        ),
+        this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
+        this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
+      ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3."))
+      .child(this.group(t, "Notifications", [
+        this.row(
+          t,
+          "Send a test notification",
+          window()?.platform === "macos"
+            ? "The first time, macOS asks whether Herdr may send notifications. Answer here, so no mod's notification is lost to the question."
+            : "See how a notification shows outside Herdr.",
+          this.button(t, "st-test-notification", "Send", () => run("app.test_notification")),
+        ),
+      ]));
   }
 
   // Updates --------------------------------------------------------------
