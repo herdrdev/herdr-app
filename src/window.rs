@@ -3978,7 +3978,7 @@ impl AppWindow {
                     let props = {
                         let mut props = props;
                         props["graphics"] = json!({
-                            "adapters": gpui_wgpu::linux_adapters::available(),
+                            "adapters": gpui_linux::linux_adapters::available(),
                             "active": window.gpu_specs().map(|gpu| gpu.device_name),
                         });
                         props
