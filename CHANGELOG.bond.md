@@ -1,5 +1,13 @@
 # Bond changelog
 
+## [1.0.1] - 2026-12-04
+
+### New
+- **Web ports on a chosen local port.** The «Puertos web» dialog takes the local port next to the container's (empty for automatic) and has a 1:1 button for the same port on both sides. Needs bond-orchestrator 0.4.2.
+
+### Fixed
+- The title bar showed `vdev` instead of Bond's version.
+
 ## [1.0.0] - 2026-12-04
 
 ### New
