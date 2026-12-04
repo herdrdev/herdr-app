@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 
-// Exercise the shipped tab bar's wheel handler without a window or a core.
+// Exercise the shipped tab bar without a window or a core.
 type Handler = (event: unknown) => void;
 class Element {
   nodes: Element[] = [];
@@ -38,7 +38,11 @@ const values: Record<string, unknown> = {
   window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
 };
-const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
+function tabsClass(overrides: Record<string, unknown> = {}) {
+  const globals = { ...values, ...overrides };
+  return new Function(...Object.keys(globals), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
+}
+const Tabs = tabsClass();
 
 let now = 1_000_000;
 function wheel() {
@@ -174,4 +178,31 @@ test("a shell's title never replaces its tab's name", () => {
   expect(label({ name: "", named: false }, shell)).toBe("zsh");
   expect(label({ name: "notes", named: true }, shell)).toBe("notes");
   expect(label({ name: "", named: false }, undefined)).toBe("Terminal");
+});
+
+test("a large tab bar reads panes once per redraw and follows the first agent in each tab", () => {
+  const tabs = Array.from({ length: 125 }, (_, i) => ({ id: `t${i}`, active: i === 1 }));
+  const otherTabs = Array.from({ length: 73 }, (_, i) => ({ id: `other${i}` }));
+  const shell = { name: "zsh", agent: false };
+  const shells = [...tabs.slice(1), ...otherTabs].map(tab => ({ tab: tab.id, program: shell }));
+  const agent = { tab: "t1", program: claude.program, title: "First agent" };
+  const panes = [...shells, agent, { ...agent, title: "Second agent" }, { tab: "t2", program: { ...shell, name: "bash" } }];
+  let reads = 0;
+  const View = tabsClass({
+    spaces: () => [{ active: true, tabs }, { active: false, tabs: otherTabs }],
+    panes: () => { reads++; return structuredClone(panes); },
+  });
+  const view = new View();
+  view.init();
+  const labels = (root: Element, id: string) => root.findById(`tab-${id}`)!.nodes.flatMap(child => child.nodes);
+  const first = view.render();
+  expect(reads).toBe(1);
+  expect(labels(first, "t0")).toContain("Terminal");
+  expect(labels(first, "t1")).toContain("First agent");
+  expect(labels(first, "t2")).toContain("zsh");
+  expect(labels(first, "t124")).toContain("zsh");
+  agent.title = "Renamed agent";
+  const next = view.render();
+  expect(reads).toBe(2);
+  expect(labels(next, "t1")).toContain("Renamed agent");
 });
