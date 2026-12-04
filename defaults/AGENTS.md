@@ -861,6 +861,9 @@ The main ones:
   `terminal.adjust_selection {terminal?, direction}` (left, right, up, down, page_up, page_down,
   home, end, line_start, line_end; moves the selection's end and follows it in the view;
   fails with no selection), `terminal.clear_selection {terminal?}`.
+  `terminal.block_select {terminal?}` is a marker for a drag: while the person holds the
+  modifiers bound to it (default `cmd-alt-drag` on macOS, `ctrl-alt-drag` elsewhere), a drag
+  selects a rectangular block instead of flowing lines. The command itself does nothing.
   These default to the focused terminal, like scroll, and add no default keys or copy mode.
   `terminal.copy` copies the focused terminal's selection. `terminals()` and `focused()` expose
   `selection: {start: {row, col}, end: {row, col}} | null` when the selection changes.

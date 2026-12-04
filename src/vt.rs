@@ -1050,8 +1050,10 @@ impl Vt {
     }
 
     /// Feeds one mouse step of a selection gesture (cell + pixel position in the grid).
-    /// Applies the resulting selection; a plain click clears it.
-    pub fn select(&mut self, step: Select, col: u16, row: u16, x: f32, y: f32, cell_w: f32, height: f32) {
+    /// Applies the resulting selection; a plain click clears it. `rectangle` asks the
+    /// gesture to select a rectangular block (the corner cells, not the flowing lines),
+    /// as the bound block-select modifiers do; it applies on the drag step.
+    pub fn select(&mut self, step: Select, col: u16, row: u16, x: f32, y: f32, cell_w: f32, height: f32, rectangle: bool) {
         unsafe {
             let mut r = GhosttyGridRef { size: std::mem::size_of::<GhosttyGridRef>(), ..Default::default() };
             let mut p = GhosttyPoint { tag: GHOSTTY_POINT_TAG_VIEWPORT, ..Default::default() };
@@ -1089,6 +1091,7 @@ impl Vt {
                         screen_height: (height.max(1.0) * SUBPIXEL).round() as u32,
                     };
                     ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &g as *const _ as *const c_void);
+                    ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE, &rectangle as *const _ as *const c_void);
                 }
                 Select::Release => {}
             }
@@ -2316,15 +2319,15 @@ mod tests {
         assert_eq!(vt.selection_text().as_deref(), Some("hello"));
         let word = vt.selection_positions();
         for _ in 0..2 {
-            vt.select(Select::Press, 1, 0, 14.0, 5.0, 10.0, 60.0);
-            vt.select(Select::Release, 1, 0, 14.0, 5.0, 10.0, 60.0);
+            vt.select(Select::Press, 1, 0, 14.0, 5.0, 10.0, 60.0, false);
+            vt.select(Select::Release, 1, 0, 14.0, 5.0, 10.0, 60.0, false);
         }
         assert_eq!(vt.selection_positions(), word);
         vt.select_at(at, None, "line").unwrap();
         assert_eq!(vt.selection_text().as_deref(), Some("hello 日本語"));
         let line = vt.selection_positions();
-        vt.select(Select::Press, 1, 0, 14.0, 5.0, 10.0, 60.0);
-        vt.select(Select::Release, 1, 0, 14.0, 5.0, 10.0, 60.0);
+        vt.select(Select::Press, 1, 0, 14.0, 5.0, 10.0, 60.0, false);
+        vt.select(Select::Release, 1, 0, 14.0, 5.0, 10.0, 60.0, false);
         assert_eq!(vt.selection_positions(), line);
         vt.select_at(Some(CellPosition { row: 1, col: 0 }), None, "cell").unwrap();
         vt.adjust_selection("right").unwrap();
@@ -2360,9 +2363,9 @@ mod tests {
     fn terminal_search_matches_case_insensitively_and_wraps_navigation() {
         let mut vt = Vt::new(32, 4);
         vt.write(b"Needle here\r\nnot this\r\nneedle again");
-        vt.select(Select::Press, 0, 0, 1.0, 5.0, 10.0, 40.0);
-        vt.select(Select::Drag, 5, 0, 60.0, 5.0, 10.0, 40.0);
-        vt.select(Select::Release, 5, 0, 60.0, 5.0, 10.0, 40.0);
+        vt.select(Select::Press, 0, 0, 1.0, 5.0, 10.0, 40.0, false);
+        vt.select(Select::Drag, 5, 0, 60.0, 5.0, 10.0, 40.0, false);
+        vt.select(Select::Release, 5, 0, 60.0, 5.0, 10.0, 40.0, false);
         let clipboard_selection = vt.selection_text();
         assert!(clipboard_selection.is_some());
         vt.start_search("needle");
@@ -2618,13 +2621,13 @@ mod tests {
         let mut vt = Vt::new(30, 3);
         vt.write(b"hello world\r\nsecond line");
         for (x, expected) in [(12.0, None), (14.0, Some("hello")), (13.0, Some("hello world"))] {
-            vt.select(Select::Press, 1, 0, x, 5.0, 10.0, 60.0);
-            vt.select(Select::Release, 1, 0, x, 5.0, 10.0, 60.0);
+            vt.select(Select::Press, 1, 0, x, 5.0, 10.0, 60.0, false);
+            vt.select(Select::Release, 1, 0, x, 5.0, 10.0, 60.0, false);
             assert_eq!(vt.selection_text().as_deref(), expected);
         }
         // A nearby cell outside the pixel tolerance starts a new gesture.
-        vt.select(Select::Press, 2, 0, 27.0, 5.0, 10.0, 60.0);
-        vt.select(Select::Release, 2, 0, 27.0, 5.0, 10.0, 60.0);
+        vt.select(Select::Press, 2, 0, 27.0, 5.0, 10.0, 60.0, false);
+        vt.select(Select::Release, 2, 0, 27.0, 5.0, 10.0, 60.0, false);
         assert_eq!(vt.selection_text(), None);
     }
 
@@ -2644,12 +2647,12 @@ mod tests {
         vt.write(b"aaaa\r\nbbbb\r\ncccc\r\ndddd\r\neeee\r\n");
         let highlighted = |f: &Frame| f.rows.iter().map(|r| r.iter().any(|c| c.painted_bg() == Some(theme().selection_bg))).collect::<Vec<_>>();
         vt.frame();
-        vt.select(Select::Press, 0, 0, 1.0, 5.0, 10.0, 20.0);
+        vt.select(Select::Press, 0, 0, 1.0, 5.0, 10.0, 20.0, false);
         for row in 1..5 {
-            vt.select(Select::Drag, 2, row, 25.0, row as f32 * 20.0 + 5.0, 10.0, 20.0);
+            vt.select(Select::Drag, 2, row, 25.0, row as f32 * 20.0 + 5.0, 10.0, 20.0, false);
             vt.frame();
         }
-        vt.select(Select::Drag, 2, 1, 25.0, 25.0, 10.0, 20.0);
+        vt.select(Select::Drag, 2, 1, 25.0, 25.0, 10.0, 20.0, false);
         assert_eq!(highlighted(&vt.frame()), [true, true, false, false, false, false], "back up to row 1");
     }
 
@@ -2662,9 +2665,9 @@ mod tests {
         vt.write(line.as_bytes());
         let cw = 9.75;
         let x = 39.0 * cw + 6.0; // past the middle of column 39
-        vt.select(Select::Press, 0, 0, 1.0, 5.0, cw, 40.0);
-        vt.select(Select::Drag, 39, 0, x, 5.0, cw, 40.0);
-        vt.select(Select::Release, 39, 0, x, 5.0, cw, 40.0);
+        vt.select(Select::Press, 0, 0, 1.0, 5.0, cw, 40.0, false);
+        vt.select(Select::Drag, 39, 0, x, 5.0, cw, 40.0, false);
+        vt.select(Select::Release, 39, 0, x, 5.0, cw, 40.0, false);
         assert_eq!(vt.selection_text().as_deref(), Some(&line[..40]));
     }
 
@@ -2678,9 +2681,9 @@ mod tests {
         vt.write(line.as_bytes());
         let cw = 9.75;
         let x = 39.0 * cw + 4.0;
-        vt.select(Select::Press, 0, 0, 1.0, 5.0, cw, 40.0);
-        vt.select(Select::Drag, 39, 0, x, 5.0, cw, 40.0);
-        vt.select(Select::Release, 39, 0, x, 5.0, cw, 40.0);
+        vt.select(Select::Press, 0, 0, 1.0, 5.0, cw, 40.0, false);
+        vt.select(Select::Drag, 39, 0, x, 5.0, cw, 40.0, false);
+        vt.select(Select::Release, 39, 0, x, 5.0, cw, 40.0, false);
         assert_eq!(vt.selection_text().as_deref(), Some(&line[..39]));
     }
 
@@ -2773,7 +2776,7 @@ mod tests {
         vt.write(b"\x1b[?1049l");
         vt.select_all();
         assert_eq!(vt.selection_text().as_deref(), Some("primary history\nprimary screen"));
-        vt.select(Select::Press, 0, 0, 2.0, 5.0, 10.0, 60.0);
+        vt.select(Select::Press, 0, 0, 2.0, 5.0, 10.0, 60.0, false);
         assert_eq!(vt.selection_text(), None, "a plain click clears select-all too");
     }
 
@@ -2812,12 +2815,30 @@ mod tests {
     fn dragging_selects_and_copies_text() {
         let mut vt = Vt::new(20, 3);
         vt.write(b"hello world\r\nsecond");
-        vt.select(Select::Press, 0, 0, 2.0, 5.0, 10.0, 60.0);
-        vt.select(Select::Drag, 4, 0, 46.0, 5.0, 10.0, 60.0);
-        vt.select(Select::Release, 4, 0, 46.0, 5.0, 10.0, 60.0);
+        vt.select(Select::Press, 0, 0, 2.0, 5.0, 10.0, 60.0, false);
+        vt.select(Select::Drag, 4, 0, 46.0, 5.0, 10.0, 60.0, false);
+        vt.select(Select::Release, 4, 0, 46.0, 5.0, 10.0, 60.0, false);
         assert_eq!(vt.selection_text().as_deref(), Some("hello"));
         vt.clear_selection();
         assert_eq!(vt.selection_text(), None);
+    }
+
+    #[test]
+    fn a_rectangle_drag_selects_a_block_of_cells() {
+        // A block selection covers the corner-to-corner rectangle: the middle
+        // row's trailing blank columns (beyond its one character) are selected
+        // too, which a flowing selection would stop at the line's end.
+        let mut vt = Vt::new(20, 4);
+        vt.write(b"aaaa\r\nb\r\nccc");
+        let highlighted = |f: &Frame| f.rows.iter().map(|r| r.iter().map(|c| c.painted_bg() == Some(theme().selection_bg)).collect::<Vec<_>>()).collect::<Vec<_>>();
+        vt.frame();
+        vt.select(Select::Press, 0, 0, 1.0, 5.0, 10.0, 40.0, false);
+        vt.select(Select::Drag, 2, 2, 26.0, 25.0, 10.0, 40.0, true);
+        let shown = highlighted(&vt.frame());
+        assert_eq!(shown[0][..3], [true, true, true], "row 0 covers columns 0..=2");
+        assert_eq!(shown[1][..3], [true, true, true], "row 1 covers blank columns past its one character");
+        assert_eq!(shown[2][..3], [true, true, true], "row 2 covers columns 0..=2");
+        assert!(!shown[3].iter().any(|c| *c), "row 3 is outside the block");
     }
 
     #[test]
