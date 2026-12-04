@@ -426,6 +426,10 @@ mod tests {
         assert_eq!(key(None, &["agent"]), "cursor");
         assert_eq!(key(Some("agent"), &[]), "cursor");
         assert_eq!(key(Some("cursor-agent"), &[]), "cursor");
+        // The launcher is Node (`name` is `node`); the program is argv[0].
+        assert_eq!(key(None, &["/Users/x/.local/bin/agent", "--use-system-ca", "/Users/x/.local/share/cursor-agent/versions/2026.11.11/index.js"]), "cursor");
+        assert_eq!(key(None, &["/Users/x/.local/bin/cursor-agent"]), "cursor");
+        assert_eq!(key(None, &["node", "/Users/x/.local/share/cursor-agent/versions/2026.11.11/index.js"]), "node");
         assert_eq!(key(Some("newagent"), &[]), "agent");
         assert!(startable().iter().any(|a| a["key"] == "cursor" && a["run"] == json!(["agent"])));
         // A person's own key still beats a built-in `match` (python matches python3).

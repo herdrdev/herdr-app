@@ -65,6 +65,9 @@ pub enum Alert {
 pub struct Agent {
     /// The program's 7501 word (working, idle, done, blocked, error), if it reports.
     pub word: Option<String>,
+    /// A word read from the screen when the program is a known agent that
+    /// sends no OSC 7501. Used only while `word` is empty; a report replaces it.
+    pub inferred: Option<String>,
     /// The agent's name from its 7501 report (`app`), e.g. "claude-code".
     pub app: Option<String>,
     /// Whether the person has seen it since it last stopped working.
@@ -594,12 +597,59 @@ impl Model {
         changed
     }
 
+    /// A screen-inferred word for an agent that sends no OSC 7501. Ignored
+    /// once the program reports (`word`). Returns whether the shown status
+    /// could have changed.
+    pub fn set_inferred(&mut self, address: &str, word: Option<String>, app: Option<String>, looking: bool) -> bool {
+        if word.is_none() && !self.agents.contains_key(address) {
+            return false;
+        }
+        let a = self.agents.entry(address.to_owned()).or_insert_with(|| Agent { seen: true, ..Default::default() });
+        // A report is the status. Drop a screen guess so it can't linger.
+        if a.word.is_some() {
+            return a.inferred.take().is_some();
+        }
+        if a.inferred == word {
+            if a.app.is_none()
+                && let Some(app) = app
+            {
+                a.app = Some(app);
+                return true;
+            }
+            return false;
+        }
+        let was_busy = matches!(a.inferred.as_deref(), Some("working" | "blocked" | "error"));
+        match word.as_deref() {
+            Some("working" | "blocked" | "error") => a.seen = true,
+            Some(_) if was_busy => a.seen = looking,
+            _ => {}
+        }
+        a.inferred = word;
+        if a.app.is_none()
+            && let Some(app) = app
+        {
+            a.app = Some(app);
+        }
+        self.seq += 1;
+        a.seq = self.seq;
+        a.since = now_ms();
+        true
+    }
+
     /// What the UI shows: working, blocked, done (finished, unseen), idle, or None (not an agent).
     pub fn status(&self, address: &str) -> Option<&'static str> {
         let a = self.agents.get(address)?;
-        Some(match a.word.as_deref()? {
+        let (word, screen) = match a.word.as_deref() {
+            Some(word) => (word, false),
+            None => (a.inferred.as_deref()?, true),
+        };
+        Some(match word {
             "working" => "working",
             "blocked" | "error" => "blocked",
+            // A screen guess has no core turn. `seen` is the whole "done" rule.
+            _ if screen => {
+                if a.seen { "idle" } else { "done" }
+            }
             _ if a.seen_turn.map_or(!a.seen, |s| a.turn > s) => "done",
             _ => "idle",
         })
@@ -1059,6 +1109,34 @@ mod tests {
         assert_eq!(m.status("t1"), Some("idle"));
         m.set_word("t1", Some("blocked".into()), None, true);
         assert_eq!(m.rollup(&m.all_addresses()), Some("blocked"));
+    }
+
+    #[test]
+    fn an_unreported_cursor_pane_is_an_agent_from_its_screen() {
+        let mut m = model_with_one();
+        assert_eq!(m.status("t1"), None);
+        assert!(m.set_inferred("t1", Some("idle".into()), Some("cursor".into()), true));
+        assert_eq!(m.status("t1"), Some("idle"));
+        assert_eq!(m.agents["t1"].app.as_deref(), Some("cursor"));
+        m.set_inferred("t1", Some("working".into()), Some("cursor".into()), false);
+        assert_eq!(m.status("t1"), Some("working"));
+        // Finished while this screen wasn't looking: done, until it's seen.
+        m.set_inferred("t1", Some("idle".into()), Some("cursor".into()), false);
+        assert_eq!(m.status("t1"), Some("done"));
+        assert_eq!(m.alert_for("t1", false, Some("working"), Some("idle"), false), Some(Alert::Done));
+        m.mark_seen(&["t1".into()]);
+        assert_eq!(m.status("t1"), Some("idle"));
+        m.set_inferred("t1", Some("blocked".into()), Some("cursor".into()), true);
+        assert_eq!(m.status("t1"), Some("blocked"));
+        assert_eq!(m.alert_for("t1", false, Some("idle"), Some("blocked"), true), Some(Alert::Blocked));
+        // A real report replaces the screen. Claude and Codex stay on their own word.
+        m.set_word("t1", Some("working".into()), Some("claude-code".into()), true);
+        assert_eq!(m.status("t1"), Some("working"));
+        assert!(m.set_inferred("t1", Some("idle".into()), Some("cursor".into()), false));
+        assert!(m.agents["t1"].inferred.is_none());
+        assert_eq!(m.status("t1"), Some("working"));
+        m.set_word("t1", Some("idle".into()), Some("codex".into()), true);
+        assert_eq!(m.status("t1"), Some("idle"));
     }
 
     #[test]

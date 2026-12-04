@@ -159,7 +159,11 @@ the highlighted line shows where it will land.
   for a space on that machine.
 - **Agents** are terminals whose program reports a status (OSC 7501):
   `working`, `blocked`, `idle`, or `done` = finished while the user wasn't
-  looking (it becomes `idle` once they look). A space's and a tab's
+  looking (it becomes `idle` once they look). Cursor's CLI doesn't send
+  that report. A pane whose program is Cursor is still listed: Herdr reads
+  its screen (an approval prompt is blocked, a stop hint or spinner is
+  working, otherwise idle). A real OSC 7501 report wins over the screen.
+  A space's and a tab's
   status is the most urgent of its agents: blocked > done > working > idle.
 - **Sub-agents** are terminals an agent started with `hc run`: the core
   records the starter as `parent` (see `terminals()`). Parent addresses use
