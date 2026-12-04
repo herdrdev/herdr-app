@@ -187,6 +187,8 @@ those files or the generated guide. The app rewrites them on start.
   returns the layout as written with saved clicks. Option sets affect
   the window only.
 - Home defaults to `~/.config/herdr-app`; `HERDR_APP_HOME` selects another.
+  `<home>/herdr-app.sock` must fit a Unix socket path (103 bytes on macOS, 107
+  on Linux and Windows); with a longer one, `herdr-app` says so.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:
   `~/.herdr/worktrees`; checkouts use `<directory>/<repo>/<branch>` (slashes in
