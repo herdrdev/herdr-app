@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A throwaway Herdr app on its own core, home and display, so changes get tried
+# A throwaway Bond app on its own core, home and display, so changes get tried
 # without touching the real one. The display is a headless Weston with
 # Xwayland: nothing shows on the desktop, frames never stall, and screenshots
 # and fake mouse input stay inside it (no portal prompt, the real pointer
@@ -7,7 +7,7 @@
 #
 #   scripts/sandbox up            build, start the display, the core and the window
 #   scripts/sandbox restart       rebuild and restart the window (terminals live on)
-#   scripts/sandbox do <action> [json]   / status   drive it (herdr-app do / status)
+#   scripts/sandbox do <action> [json]   / status   drive it (bond-app do / status)
 #   scripts/sandbox shot [file]   screenshot of the window
 #   scripts/sandbox move|click|drag|type|key|hold|release ...   fake input (window px, see sandbox-input.py)
 #   scripts/sandbox log           the window's log
@@ -16,15 +16,15 @@
 #   scripts/sandbox down          stop everything and delete it
 #
 # HERDR_APP_SANDBOX=<name> runs a second one side by side. HERDR_APP_BIN runs
-# another herdr-app (an installed copy, to try updates) instead of this build.
+# another bond-app (an installed copy, to try updates) instead of this build.
 # HERDR_APP_SANDBOX_USER_HOME gives the window a separate OS home.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 name=${HERDR_APP_SANDBOX:-sandbox}
-root=/var/tmp/herdr-app-$name
-bin=${HERDR_APP_BIN:-$here/../target/debug/herdr-app}
-export HC_SESSION=herdr-app-$name HERDR_APP_HOME=$root/home
+root=/var/tmp/bond-app-$name
+bin=${HERDR_APP_BIN:-$here/../target/debug/bond-app}
+export HC_SESSION=bond-app-$name HERDR_APP_HOME=$root/home
 # The core's state (machines, terminals) lives and dies with the sandbox:
 # a machine added in one run must not follow the next one there.
 export XDG_STATE_HOME=$root/state
@@ -40,7 +40,7 @@ start_display() {
   mkdir -p "$root"
   if [[ -f $root/xpid ]] && kill -0 "$(cat "$root/xpid")" 2>/dev/null; then return 0; fi
   rm -f "$root/weston.log" "$root/display"
-  weston --backend=headless --xwayland --socket="herdr-app-$name" --width=1400 --height=900 \
+  weston --backend=headless --xwayland --socket="bond-app-$name" --width=1400 --height=900 \
     --log="$root/weston.log" >/dev/null 2>&1 &
   echo $! >"$root/xpid"
   for _ in $(seq 50); do
@@ -103,7 +103,7 @@ case ${1:-} in
   do | status) exec "$bin" "$@" ;;
   shot)
     out=${2:-$root/shot.png}
-    import -display "$DISPLAY" -window Herdr "$root/full.png"
+    import -display "$DISPLAY" -window Bond "$root/full.png"
     magick "$root/full.png" -resize '1100x>' "$out"
     echo "$out"
     ;;

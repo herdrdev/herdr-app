@@ -2,43 +2,43 @@ import { describe, expect, test } from "bun:test";
 import { checkExample, checkMarkdown, commandPage, type Reference } from "./docs";
 
 const ref: Reference = {
-  help: "Usage:\n  herdr-app status\n  herdr-app ls\n  herdr-app do <command> [args]\n  herdr-app commands\n  herdr-app --skill\n  herdr-app --version\n",
+  help: "Usage:\n  bond-app status\n  bond-app ls\n  bond-app do <command> [args]\n  bond-app commands\n  bond-app --skill\n  bond-app --version\n",
   commands: [{ name: "pane.split", about: "Split a pane.", args: [{ name: "direction", required: true }] }],
 };
 
 describe("CLI examples", () => {
   test("validates commands and named arguments without executing examples", () => {
-    for (const source of ["herdr-app", "herdr-app ls", "herdr-app --help", "herdr-app --skill", "herdr-app do pane.split --direction right", `herdr-app do pane.split '{"direction":"right"}'`]) {
+    for (const source of ["bond-app", "bond-app ls", "bond-app --help", "bond-app --skill", "bond-app do pane.split --direction right", `bond-app do pane.split '{"direction":"right"}'`]) {
       expect(checkExample(source, ref)).toEqual([]);
     }
-    expect(checkExample("herdr-app wat", ref)).toEqual(["unknown command or flag: wat"]);
-    expect(checkExample("herdr-app ls && herdr-app wat", ref)).toEqual(["unknown command or flag: wat"]);
-    expect(checkExample("herdr-app --wat", ref)).toHaveLength(1);
-    expect(checkExample("herdr-app ls --wat", ref)).toHaveLength(1);
-    expect(checkExample("herdr-app do pane.wat", ref)).toHaveLength(1);
-    expect(checkExample("herdr-app do pane.split --wat right", ref)).toHaveLength(1);
-    expect(checkExample("herdr-app do pane.split --direction=right", ref)).toContain("unknown flag for do: --direction=right");
-    expect(checkExample("herdr-app do pane.split --direction='right'", ref)).toContain("unknown flag for do: --direction=right");
-    expect(checkExample('herdr-app ls "--wat"', ref)).toEqual(["unknown flag for ls: --wat"]);
-    expect(checkExample('herdr-app do pane.split "--wat" right', ref)).toEqual(["unknown flag for do: --wat"]);
-    expect(checkExample('herdr-app do pane.split "--direction" "right"', ref)).toEqual([]);
-    expect(checkExample("herdr-app do pane.split --direction", ref)).toEqual(["missing value for --direction"]);
+    expect(checkExample("bond-app wat", ref)).toEqual(["unknown command or flag: wat"]);
+    expect(checkExample("bond-app ls && bond-app wat", ref)).toEqual(["unknown command or flag: wat"]);
+    expect(checkExample("bond-app --wat", ref)).toHaveLength(1);
+    expect(checkExample("bond-app ls --wat", ref)).toHaveLength(1);
+    expect(checkExample("bond-app do pane.wat", ref)).toHaveLength(1);
+    expect(checkExample("bond-app do pane.split --wat right", ref)).toHaveLength(1);
+    expect(checkExample("bond-app do pane.split --direction=right", ref)).toContain("unknown flag for do: --direction=right");
+    expect(checkExample("bond-app do pane.split --direction='right'", ref)).toContain("unknown flag for do: --direction=right");
+    expect(checkExample('bond-app ls "--wat"', ref)).toEqual(["unknown flag for ls: --wat"]);
+    expect(checkExample('bond-app do pane.split "--wat" right', ref)).toEqual(["unknown flag for do: --wat"]);
+    expect(checkExample('bond-app do pane.split "--direction" "right"', ref)).toEqual([]);
+    expect(checkExample("bond-app do pane.split --direction", ref)).toEqual(["missing value for --direction"]);
   });
 
   test("ignores flags inside quotes and comments, and other programs", () => {
-    expect(checkExample(`herdr-app do pane.split --direction '--not-a-flag' # --comment`, ref)).toEqual([]);
+    expect(checkExample(`bond-app do pane.split --direction '--not-a-flag' # --comment`, ref)).toEqual([]);
     expect(checkExample("curl --not-our-flag https://example.org", ref)).toEqual([]);
-    expect(checkExample("herdr-app ls | other --not-our-flag", ref)).toEqual([]);
-    expect(checkExample("herdr-app do pane.split --direction herdr-app", ref)).toEqual([]);
+    expect(checkExample("bond-app ls | other --not-our-flag", ref)).toEqual([]);
+    expect(checkExample("bond-app do pane.split --direction bond-app", ref)).toEqual([]);
   });
 
   test("reports inline and fenced examples with file and line", () => {
-    expect(checkMarkdown("README.md", "Text `herdr-app wat`.\n\n```sh\nherdr-app ls --wat\n```", ref)).toEqual([
+    expect(checkMarkdown("README.md", "Text `bond-app wat`.\n\n```sh\nbond-app ls --wat\n```", ref)).toEqual([
       "README.md:1: unknown command or flag: wat",
       "README.md:4: unknown flag for ls: --wat",
     ]);
-    expect(checkMarkdown("docs/example.md", "~~~sh\nherdr-app do pane.split \\\n  --wat right\n~~~", ref)).toEqual(["docs/example.md:2: unknown flag for do: --wat"]);
-    expect(checkMarkdown("README.md", "Plain prose herdr-app wat is not code.", ref)).toEqual([]);
+    expect(checkMarkdown("docs/example.md", "~~~sh\nbond-app do pane.split \\\n  --wat right\n~~~", ref)).toEqual(["docs/example.md:2: unknown flag for do: --wat"]);
+    expect(checkMarkdown("README.md", "Plain prose bond-app wat is not code.", ref)).toEqual([]);
   });
 });
 

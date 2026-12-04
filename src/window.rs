@@ -152,16 +152,15 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
 }
 
-/// The shipped layouts (defaults/layouts): `main` is Herdr's window (spaces
-/// sidebar, tab bar).
+/// The shipped layouts (defaults/layouts). bond-app ships only `bond` (the
+/// board, the console and the agents); upstream's `main` and `terminals`
+/// stay in defaults/layouts as test fixtures, not installed.
 const LAYOUTS: &[(&str, &str)] = &[
-    ("main", include_str!("../defaults/layouts/main.json")),
-    ("terminals", include_str!("../defaults/layouts/terminals.json")),
-    ("win98", include_str!("../defaults/layouts/win98.json")),
+    ("bond", include_str!("../defaults/layouts/bond.json")),
 ];
 
 /// Pictures shipped layouts name as their `preview`, written beside them.
-const LAYOUT_PREVIEWS: &[(&str, &str)] = &[("win98.svg", include_str!("../defaults/layouts/win98.svg"))];
+const LAYOUT_PREVIEWS: &[(&str, &str)] = &[("bond.svg", include_str!("../defaults/layouts/bond.svg"))];
 
 pub fn shipped_layouts() -> Vec<&'static str> {
     LAYOUTS.iter().map(|(n, _)| *n).collect()
@@ -171,7 +170,7 @@ fn shipped_layout(name: &str) -> &'static str {
     LAYOUTS.iter().find(|(n, _)| *n == name).unwrap_or(&LAYOUTS[0]).1
 }
 
-/// A layout as shipped (main for names Herdr doesn't ship).
+/// A layout as shipped (the default one for names Bond doesn't ship).
 fn default_layout(name: &str) -> Node {
     serde_json::from_str(shipped_layout(name)).expect("defaults/layouts are valid")
 }
@@ -189,7 +188,7 @@ fn layout_path(name: &str) -> PathBuf {
     file(&format!("layouts/{name}.json"))
 }
 
-/// Layout names on disk, in order: main first, then the rest alphabetically.
+/// Layout names on disk, in order: the default first, then the rest alphabetically.
 /// A layout whose mods are gone (Zen after the update) isn't offered;
 /// `layout.switch {name}` still reaches it.
 pub(crate) fn layout_names() -> Vec<String> {
@@ -200,7 +199,7 @@ pub(crate) fn layout_names() -> Vec<String> {
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
         .filter(|n| missing_mods(n).is_empty())
         .collect();
-    names.sort_by_key(|n| (n != "main", n.clone()));
+    names.sort_by_key(|n| (n != crate::brand::LAYOUT, n.clone()));
     names
 }
 
@@ -522,7 +521,7 @@ pub struct AppWindow {
     cwds: HashMap<String, String>,
     /// When each terminal's repo and branch were last read, and what it was doing.
     folders_checked: HashMap<String, FolderCheck>,
-    /// When Herdr started each terminal: a listing already in flight can't know them yet.
+    /// When Bond started each terminal: a listing already in flight can't know them yet.
     born: RefCell<HashMap<String, Instant>>,
     /// Connection epoch: ignore replies from an old connection.
     core_generation: u64,
@@ -596,8 +595,8 @@ impl AppWindow {
             load_recovery: None,
             failed_loads: HashSet::new(),
             mod_stamps: RefCell::new(HashMap::new()),
-            chrome: default_layout("main"),
-            layout_name: "main".into(),
+            chrome: default_layout(crate::brand::LAYOUT),
+            layout_name: crate::brand::LAYOUT.into(),
             agent: None,
             agent_focused: None,
             swapped: HashMap::new(),
@@ -628,7 +627,7 @@ impl AppWindow {
             hidden_fit: Default::default(),
             drag: None,
             written_layout: String::new(),
-            file_chrome: default_layout("main"),
+            file_chrome: default_layout(crate::brand::LAYOUT),
             option_projection: None,
             option_projection_dirty: false,
             written_state: String::new(),
@@ -725,7 +724,7 @@ impl AppWindow {
         w.publish_layout_options();
         w.show_layout_notes(window, cx);
         if let Some((n, gone)) = missing {
-            let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Herdr instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
+            let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Bond instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
         }
 
@@ -893,7 +892,7 @@ impl AppWindow {
                     if failures == 3 && let (Some(message), Some(id)) = (message, notice.as_ref()) {
                         if this.update_in(cx, |this, window, cx| {
                             this.open_overlay(id.clone(), json!({"kind":"toast", "notification":{
-                                "title":message, "body":"Herdr will reconnect automatically. Your last layout is kept.", "level":"warning"
+                                "title":message, "body":"Bond will reconnect automatically. Your last layout is kept.", "level":"warning"
                             }}), window, cx);
                         }).is_err() { return; }
                     }
@@ -1162,9 +1161,9 @@ impl AppWindow {
 
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
         let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
-        // A layout whose mods are gone starts on Herdr's instead of a wall of errors.
+        // A layout whose mods are gone starts on Bond's instead of a wall of errors.
         let gone = name.as_deref().map(missing_mods).unwrap_or_default();
-        self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
+        self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or(crate::brand::LAYOUT) } else { crate::brand::LAYOUT });
         // Prepare the look without mounting mods. The first sync uses these
         // options and the saved clicks on the selected layout.
         self.read_config(cx);
@@ -1397,7 +1396,7 @@ impl AppWindow {
     /// What installing layouts kept of the person's own, as toasts.
     fn show_layout_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for clone in mods::take_sync_notes() {
-            let n = json!({ "title": format!("Your edits are in {clone}"), "body": "Herdr's own layouts and mods can't be changed: clone one to make it yours.", "level": "info", "timeout": 12000 });
+            let n = json!({ "title": format!("Your edits are in {clone}"), "body": "Bond's own layouts and mods can't be changed: clone one to make it yours.", "level": "info", "timeout": 12000 });
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": n }), window, cx);
         }
     }
@@ -2054,7 +2053,7 @@ impl AppWindow {
     fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
-            copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
+            copy.error = Some(format!("no mod folder ~/.config/bond-app/mods/{}", copy.inst.name));
             return copy;
         };
         copy.id = mods::prepare_load(&copy.inst);
@@ -2560,7 +2559,7 @@ impl AppWindow {
         }
         self.written_seen.retain(|a, _| self.live.contains_key(a));
         changed |= self.share_seen(cx);
-        // Changes already made before Herdr started aren't news.
+        // Changes already made before Bond started aren't news.
         if self.listed_once {
             for (addr, alert, looking) in alerts {
                 self.alert(&addr, alert, looking, window, cx);
@@ -2581,7 +2580,7 @@ impl AppWindow {
         }
     }
 
-    /// Tells the person an agent needs them or finished: Herdr's sounds, and a
+    /// Tells the person an agent needs them or finished: Bond's sounds, and a
     /// toast (drawn by the `toast` mod; click it to go there) unless they're
     /// looking at that agent.
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2836,7 +2835,7 @@ impl AppWindow {
     // ---- creating terminals ------------------------------------------------
 
     /// The folder new terminals in `space` start in: where its shown tab's focused
-    /// pane is now (Herdr's "follow"), else the folder the space was made in.
+    /// pane is now (Bond's "follow"), else the folder the space was made in.
     fn folder_for(&self, space: &str) -> String {
         let p = self.model.space(space);
         let here = p.and_then(|p| p.active_tab()).and_then(|c| c.focused_pane()).and_then(|f| self.model.address_of(&f)).and_then(|a| self.cwds.get(&a).cloned());
@@ -2849,7 +2848,7 @@ impl AppWindow {
             Some(slot) if slot.available => Ok(()),
             Some(slot) => Err(slot.error.clone().unwrap_or_else(|| "This machine's layout is unavailable. Try again when it reconnects.".into())),
             None => Err(match machine {
-                Some(m) => format!("Herdr has no machine called {m}. See hc machine ls; machines added with --temp stay out of Herdr."),
+                Some(m) => format!("Bond has no machine called {m}. See hc machine ls; machines added with --temp stay out of Bond."),
                 None => "This machine's layout is unavailable. Try again when it reconnects.".into(),
             }),
         }
@@ -3301,7 +3300,7 @@ impl AppWindow {
                 return json!({ "ok": true });
             }
             tracing::warn!("unknown command {name:?}");
-            return json!({ "error": format!("unknown command {name:?}: see `herdr-app commands`; a mod's are <mod>.<command> and need the mod loaded") });
+            return json!({ "error": format!("unknown command {name:?}: see `bond-app commands`; a mod's are <mod>.<command> and need the mod loaded") });
         };
         if let Err(error) = crate::commands::validate_args(command, &args) {
             return json!({ "error": error });
@@ -3827,7 +3826,7 @@ impl AppWindow {
                     Err(e) => return self.fail(format!("layout: {e}")),
                 };
                 if layout_sync::without_clicks(&self.chrome, &n) != self.chrome {
-                    return self.fail("Only supported click/look fields can change on Herdr's own layouts: clone one for other changes");
+                    return self.fail("Only supported click/look fields can change on Bond's own layouts: clone one for other changes");
                 }
                 let mut state = layout_sync::State::between(&self.file_chrome, &n);
                 if n.look.theme == self.chrome.look.theme {
@@ -3892,7 +3891,7 @@ impl AppWindow {
             "layout.reset" => {
                 let name = Self::owned(a, "name").unwrap_or_else(|| self.layout_name.clone());
                 let Some((_, text)) = LAYOUTS.iter().find(|(n, _)| *n == name) else {
-                    return self.fail(format!("{name:?} isn't a layout Herdr ships"));
+                    return self.fail(format!("{name:?} isn't a layout Bond ships"));
                 };
                 // Theirs is kept under a name nothing else has (never over an older one).
                 if layout_path(&name).exists() {
@@ -3959,11 +3958,11 @@ impl AppWindow {
                 if !matches!(from.as_str(), "person" | "agent") {
                     return self.fail("from must be person or agent");
                 }
-                // A window, not a dialog: the app stays usable behind it (copy an error, paste it in).
-                let spec = json!({ "mod": "frame-feedback", "kind": "window", "key": "feedback", "width": 680,
-                    "props": { "message": Self::owned(a, "message").unwrap_or_default(), "from": from, "layout": self.layout_name } });
-                self.open_overlay(mods::new_overlay_id(), spec, window, cx);
-                return;
+                // bond-app: feedback is a GitHub issue the person reviews and submits in the browser.
+                let message = Self::owned(a, "message").unwrap_or_default();
+                let url = crate::feedback::issue_url(&message, &from, &self.layout_name);
+                crate::links::open(&crate::links::Target::Url(url.clone()));
+                return self.answer(Ok(json!({ "url": url })));
             }
             "app.settings" => {
                 // Once: a second press doesn't stack another; asking for a section opens it there.
@@ -4027,14 +4026,14 @@ impl AppWindow {
                         Ok(true) => {}
                         Ok(false) => return self.fail("no update is ready yet"),
                         Err(error) => {
-                            let reason = format!("Couldn't replace Herdr's files: {error}.");
-                            return self.fail(if cfg!(windows) { format!("Close Herdr's terminals (or restart Windows) and try again. {reason}") } else { reason });
+                            let reason = format!("Couldn't replace Bond's files: {error}.");
+                            return self.fail(if cfg!(windows) { format!("Close Bond's terminals (or restart Windows) and try again. {reason}") } else { reason });
                         }
                     }
                     self.drain_documents(window, cx);
                 }
                 if !crate::update::relaunch() && !updating {
-                    return self.fail("cannot restart Herdr; close and reopen it to switch");
+                    return self.fail("cannot restart Bond; close and reopen it to switch");
                 }
                 cx.quit();
             }
@@ -4414,7 +4413,7 @@ impl AppWindow {
         self.watched.keys = None;
         install_layouts();
         self.drop_layout_copies(window, cx);
-        self.load_layout("main");
+        self.load_layout(crate::brand::LAYOUT);
         self.apply_look(window, cx);
         self.focused_pane = None;
         self.agent_focused = None;
@@ -4431,7 +4430,7 @@ impl AppWindow {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
-            Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
+            Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Bond")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
@@ -4448,7 +4447,7 @@ impl AppWindow {
         if cmd.get("commands").is_some() {
             return crate::commands::listing();
         }
-        // Herdr was launched again: this window comes to the front instead.
+        // Bond was launched again: this window comes to the front instead.
         if cmd.get("raise").is_some() {
             cx.activate(true);
             window.activate_window();
@@ -4487,7 +4486,7 @@ impl AppWindow {
         json!({ "error": "expected { do }, { ls }, { commands } or { status }" })
     }
 
-    /// Spaces, their tabs and terminals, for `herdr-app ls`. Sub-agents are listed
+    /// Spaces, their tabs and terminals, for `bond-app ls`. Sub-agents are listed
     /// under the terminal that started them.
     fn world(&self) -> Value {
         let m = &self.model;
@@ -5197,7 +5196,7 @@ impl AppWindow {
                 .text_xs()
                 .text_color(c("blocked"))
                 .overflow_y_scroll()
-                .child(format!("{} did not load:\n\n{}\n\nFix the files; Herdr retries on save.", inst.name, error.as_deref().unwrap_or("?")))
+                .child(format!("{} did not load:\n\n{}\n\nFix the files; Bond retries on save.", inst.name, error.as_deref().unwrap_or("?")))
                 .into_any_element(),
             None => div().into_any_element(),
         }
@@ -5591,14 +5590,14 @@ impl Element for OverlaySlot {
 const UPDATE_PILL_HEIGHT: f32 = 34.0;
 
 impl AppWindow {
-    /// "Herdr 0.2.0 is ready · Restart": the frame's, so no layout or mod can hide it.
+    /// "Bond 0.2.0 is ready · Restart": the frame's, so no layout or mod can hide it.
     /// What's waiting, in words: the pill shows it until clicked or dismissed.
     fn update_label() -> Option<String> {
         let core = crate::update::core();
         let core = core.ready.filter(|_| !core.updating && core.managed.is_none());
         match (crate::update::ready(), core) {
-            (Some(a), Some(c)) => Some(format!("Herdr {a} and herdr-core {c} are ready")),
-            (Some(a), None) => Some(format!("Herdr {a} is ready")),
+            (Some(a), Some(c)) => Some(format!("Bond {a} and herdr-core {c} are ready")),
+            (Some(a), None) => Some(format!("Bond {a} is ready")),
             (None, Some(c)) => Some(format!("herdr-core {c} is ready")),
             (None, None) => None,
         }
@@ -5745,7 +5744,7 @@ struct FolderCheck {
     repo: bool,
 }
 
-/// Changes made outside Herdr (a commit in another app): looked for this often,
+/// Changes made outside Bond (a commit in another app): looked for this often,
 /// in repos, while the window is in front.
 const FOLDER_FALLBACK: Duration = Duration::from_secs(60);
 
@@ -6853,7 +6852,7 @@ mod tests {
     #[gpui::test]
     fn traffic_light_dividers_start_below_the_toolbar(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
-        let mut layout: crate::layout::Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        let mut layout: crate::layout::Node = serde_json::from_str(include_str!("../tests/fixtures/layouts/main.json")).unwrap();
         let context = cx.add_empty_window();
         for (macos, titlebar, width, zoom, expected) in [
             (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 46.0),
@@ -7364,7 +7363,7 @@ export default class Probe extends View {
             (tree, clicks)
         };
 
-        for name in ["test", "main"] {
+        for name in ["test", "bond"] {
             for gap in ["off", "4", "6"] {
                 for meter in [false, true] {
                     for command in ["unchanged", "background", "hide-detail"] {
@@ -7427,10 +7426,10 @@ export default class Probe extends View {
             assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["children"][0]["content"]["pane"]["gap"], 6.0);
         });
 
-        seed(cx, "main", true, "6", true);
-        view.update_in(cx, |this, window, cx| this.run("layout.reset", json!({"name":"main"}), window, cx));
-        assert_eq!(std::fs::read_to_string(super::layout_path("main")).unwrap(), include_str!("../defaults/layouts/main.json"));
-        assert!(!super::state_path("main").exists());
+        seed(cx, "bond", true, "6", true);
+        view.update_in(cx, |this, window, cx| this.run("layout.reset", json!({"name":"bond"}), window, cx));
+        assert_eq!(std::fs::read_to_string(super::layout_path("bond")).unwrap(), include_str!("../defaults/layouts/bond.json"));
+        assert!(!super::state_path("bond").exists());
     }
 
     #[test]
@@ -7625,11 +7624,11 @@ export default class TestSettings extends Settings {
         cx.update(|window, cx| view.update(cx, |this, cx| this.check_layout_file(window, cx)));
         assert!(!settings_order(cx));
 
-        let shipped = super::layout_path("main");
+        let shipped = super::layout_path("bond");
         let shipped_text = source.replace(r#""default":false,"set""#, r#""default":true,"set""#);
         std::fs::write(&shipped, &shipped_text).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.switch_layout(Some("main"), window, cx);
+            this.switch_layout(Some("bond"), window, cx);
             assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["padding"], 6.0);
         }));
         round_trip(cx);
@@ -9061,7 +9060,7 @@ export default class Probe extends View {
             cx.window_title()
         };
         assert_eq!(title(json!("acorn"), cx).as_deref(), Some("acorn"));
-        assert_eq!(title(json!(null), cx).as_deref(), Some("Herdr"));
+        assert_eq!(title(json!(null), cx).as_deref(), Some("Bond"));
     }
 
     include!("window/pane_size_tests.rs");
@@ -9392,7 +9391,7 @@ export default class SystemToast extends View {
                 (id.clone(), this.copies[&format!("overlay:{id}")].inst.name.clone())
             })
         };
-        // Herdr's own notes ("Your edits are in …") may show up too.
+        // Bond's own notes ("Your edits are in …") may show up too.
         let shown = |id: &str, cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             view.update(cx, |this, _| this.overlays.iter().any(|o| o.id == id))
@@ -9935,12 +9934,14 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn shipped_layouts_parse_and_show_what_they_promise() {
-        let main = super::default_layout("main");
-        assert!(main.find("main").is_some() && main.find("sidebar").is_some());
-        assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
-        let terminals = super::default_layout("terminals");
-        assert!(terminals.find("tabs").is_some());
-        assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
+        // bond-app: `bond` is the only shipped layout, and the fallback for any other name.
+        assert_eq!(super::shipped_layouts(), vec![crate::brand::LAYOUT]);
+        let bond = super::default_layout(crate::brand::LAYOUT);
+        for id in ["titlebar", "board", "console", "tabs", "agents", "status"] {
+            assert!(bond.find(id).is_some(), "{id}");
+        }
+        assert!(matches!(bond.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
+        assert_eq!(super::default_layout("main"), bond);
     }
 
     #[test]

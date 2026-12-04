@@ -52,7 +52,7 @@ pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(
     }
     if read(path)?.as_deref() != expected {
         return Err(
-            "The file changed outside Herdr. Reload before saving; your draft is still here."
+            "The file changed outside Bond. Reload before saving; your draft is still here."
                 .into(),
         );
     }
@@ -69,7 +69,7 @@ pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(
     // Resolve symlinks so replacing the file does not replace the link itself.
     let target = crate::persist::resolve_target(path).map_err(|e| e.to_string())?;
     let temp = target.with_file_name(format!(
-        ".herdr-app-write-{}",
+        ".bond-app-write-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -157,7 +157,7 @@ mod tests {
     use super::*;
     #[test]
     fn guest_write_paths_preserve_linux_names_and_leave_host_files_native() {
-        let host = Path::new(r"C:\Herdr\settings.json");
+        let host = Path::new(r"C:\Bond\settings.json");
         let literal = Path::new(r"/home/alice/back\slash.txt");
         assert_eq!(crate::wsl::guest_path(host, "Ubuntu"), None);
         assert_eq!(crate::wsl::guest_path(literal, "Ubuntu").as_deref(), literal.to_str());
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn creates_updates_and_rejects_stale_text() {
         let root = crate::test_tmp().join(format!(
-            "herdr-app-files-{}",
+            "bond-app-files-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn a_symlink_to_a_fifo_is_rejected_without_waiting_for_a_writer() {
         use std::{ffi::CString, os::unix::{ffi::OsStrExt, fs::symlink}, time::Duration};
-        let root = crate::test_tmp().join(format!("herdr-app-preview-fifo-{}", std::process::id()));
+        let root = crate::test_tmp().join(format!("bond-app-preview-fifo-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let fifo = root.join("pipe");
         let path = CString::new(fifo.as_os_str().as_bytes()).unwrap();

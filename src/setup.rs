@@ -17,14 +17,21 @@ use std::sync::Arc;
 
 const ICON: &[u8] = include_bytes!("../assets/icons/herdr-ui-icon-clean.png");
 #[cfg(not(windows))]
-const APP_INSTALL: &str = "curl -fsSL https://releases.herdr.dev/app/install.sh | sh";
+const APP_INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/bond-labs-hq/bond-app/main/distribution/install.sh | sh";
 #[cfg(windows)]
-const APP_INSTALL: &str = "powershell -c \"irm https://releases.herdr.dev/app/install.ps1 | iex\"";
-const LINUX_CORE_INSTALL: &str = "curl -fsSL https://releases.herdr.dev/core/install.sh | sh";
+const APP_INSTALL: &str = "powershell -c \"irm https://raw.githubusercontent.com/bond-labs-hq/bond-app/main/distribution/install.ps1 | iex\"";
+// bond-app: the core installer, pinned to brand::CORE_VERSION.
+fn linux_core_install() -> String {
+    format!("curl -fsSL https://releases.herdr.dev/core/install.sh | HC_VERSION={} sh", crate::brand::CORE_VERSION)
+}
 #[cfg(not(windows))]
-const CORE_INSTALL: &str = LINUX_CORE_INSTALL;
+fn core_install() -> String {
+    linux_core_install()
+}
 #[cfg(windows)]
-const CORE_INSTALL: &str = "powershell -c \"irm https://releases.herdr.dev/core/install.ps1 | iex\"";
+fn core_install() -> String {
+    format!("powershell -c \"$env:HC_VERSION='{}'; irm https://releases.herdr.dev/core/install.ps1 | iex\"", crate::brand::CORE_VERSION)
+}
 const CORE_PLACE: &str = if cfg!(windows) { r"%LOCALAPPDATA%\Programs\herdr-core" } else { "~/.local/bin" };
 
 /// What's missing before the main window can open.
@@ -77,13 +84,13 @@ pub struct Setup {
 pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(620.0), px(460.0)), cx))),
-        titlebar: Some(TitlebarOptions { title: Some("Herdr".into()), ..Default::default() }),
-        app_id: Some("herdr-app".into()),
+        titlebar: Some(TitlebarOptions { title: Some(crate::brand::NAME.into()), ..Default::default() }),
+        app_id: Some(crate::brand::BIN.into()),
         ..Default::default()
     };
     let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));
     cx.open_window(options, |_, cx| cx.new(|_| Setup { need, state: State::Ready, requests: Some(requests), icon }))
-        .expect("cannot open the Herdr window");
+        .expect("cannot open the Bond window");
     cx.activate(true);
 }
 
@@ -115,7 +122,7 @@ impl Setup {
                                     "kind": "toast",
                                     "notification": {
                                         "title": "Core choice could not be saved",
-                                        "body": format!("Herdr is using the selected core for this launch. {error}"),
+                                        "body": format!("Bond is using the selected core for this launch. {error}"),
                                         "level": "warning",
                                     }
                                 }),
@@ -168,7 +175,7 @@ impl Setup {
             return;
         }
         if !crate::update::relaunch() {
-            self.state = State::Failed("Cannot restart Herdr. Close and reopen it to continue without WSL.".into());
+            self.state = State::Failed("Cannot restart Bond. Close and reopen it to continue without WSL.".into());
             cx.notify();
             return;
         }
@@ -178,38 +185,38 @@ impl Setup {
     /// Title, what's going on, and the line under the buttons.
     fn words(&self) -> (String, String, String) {
         let wsl = crate::wsl::active();
-        let (place, installer) = if wsl.is_some() { ("~/.local/bin", LINUX_CORE_INSTALL) } else { (CORE_PLACE, CORE_INSTALL) };
+        let (place, installer) = if wsl.is_some() { ("~/.local/bin", linux_core_install()) } else { (CORE_PLACE, core_install()) };
         match &self.need {
             Need::Install => (
                 match wsl {
-                    Some(d) => format!("Herdr needs herdr-core in {d}"),
-                    None => "Herdr needs herdr-core".into(),
+                    Some(d) => format!("Bond needs herdr-core in {d}"),
+                    None => "Bond needs herdr-core".into(),
                 },
                 match wsl {
-                    Some(d) => format!("herdr-core runs your terminals and agents, and keeps them alive when this window closes. Herdr couldn't find it in WSL ({d})."),
-                    None => "herdr-core runs your terminals and agents, and keeps them alive when this window closes. Herdr couldn't find it on this computer.".into(),
+                    Some(d) => format!("herdr-core runs your terminals and agents, and keeps them alive when this window closes. Bond couldn't find it in WSL ({d})."),
+                    None => "herdr-core runs your terminals and agents, and keeps them alive when this window closes. Bond couldn't find it on this computer.".into(),
                 },
                 format!("Install it for me puts it in {place} (with hc), like its own installer: {installer}"),
             ),
             Need::Connect(error) => (
-                wsl.map_or_else(|| "Herdr can't connect to herdr-core".into(), |d| format!("Herdr can't reach WSL ({d}) or its herdr-core")),
+                wsl.map_or_else(|| "Bond can't connect to herdr-core".into(), |d| format!("Bond can't reach WSL ({d}) or its herdr-core")),
                 error.clone(),
                 "Once you've resolved this, try again.".into(),
             ),
             Need::Fix(Mismatch::TooOld { have, need }) => (
-                "Herdr needs a newer herdr-core".into(),
-                format!("Yours is {have}; this Herdr needs {need} or newer. Updating keeps your terminals running."),
+                "Bond needs a newer herdr-core".into(),
+                format!("Yours is {have}; this Bond needs {need} or newer. Updating keeps your terminals running."),
                 "Or update it yourself: hc update".into(),
             ),
             Need::Fix(Mismatch::Missing(methods)) => (
-                "Herdr needs a newer herdr-core".into(),
-                format!("Your herdr-core can't do everything this Herdr needs ({}). Updating keeps your terminals running.", methods.join(", ")),
+                "Bond needs a newer herdr-core".into(),
+                format!("Your herdr-core can't do everything this Bond needs ({}). Updating keeps your terminals running.", methods.join(", ")),
                 "Or update it yourself: hc update".into(),
             ),
             Need::Fix(Mismatch::Newer { generation }) => (
-                "This Herdr is older than your herdr-core".into(),
-                format!("Your herdr-core speaks a newer protocol (generation {generation}) than this Herdr understands. Update Herdr; your terminals keep running."),
-                format!("Update Herdr: {APP_INSTALL}"),
+                "This Bond is older than your herdr-core".into(),
+                format!("Your herdr-core speaks a newer protocol (generation {generation}) than this Bond understands. Update Bond; your terminals keep running."),
+                format!("Update Bond: {APP_INSTALL}"),
             ),
         }
     }

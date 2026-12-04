@@ -209,7 +209,7 @@ pub fn name(app: &str) -> String {
     TABLE.with(|t| find(&t.borrow(), app).map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned()))).unwrap_or_else(|| app.to_owned())
 }
 
-/// An agent's 7501 `app` as a name Herdr ships (`claude` for `claude-code`),
+/// An agent's 7501 `app` as a name Bond ships (`claude` for `claude-code`),
 /// else `other` (`unknown` when it gave none): never the person's own words.
 pub fn agent_name(app: Option<&str>) -> String {
     static NAMES: std::sync::OnceLock<BTreeMap<String, String>> = std::sync::OnceLock::new();

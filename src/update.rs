@@ -1,4 +1,4 @@
-//! The app's own updates. An installed app (Linux: `~/.local/share/herdr-app`,
+//! The app's own updates. An installed app (Linux: `~/.local/share/bond-app`,
 //! macOS: `Herdr.app`) checks `releases.herdr.dev/app/latest.json` a little
 //! after it opens and every hour, downloads a newer build for this
 //! machine, checks its sha256 and unpacks it next to itself (`<install>.new`).
@@ -8,7 +8,7 @@
 //!
 //! A build from source never updates: only `scripts/package` (the release
 //! builds) sets `HERDR_APP_RELEASE`. `scripts/install-macos` makes a
-//! Herdr.app too, so the install's shape alone can't tell.
+//! Bond.app too, so the install's shape alone can't tell.
 //!
 //! The core is checked on the same clock (`core/latest.json`): a newer core
 //! of the same generation is offered (also applied after an app update), unless
@@ -35,23 +35,23 @@ fn find_root() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let dir = exe.parent()?;
     if cfg!(target_os = "macos") {
-        // Herdr.app/Contents/MacOS/Herdr
+        // Bond.app/Contents/MacOS/Bond
         let bundle = dir.parent()?.parent()?;
         (bundle.extension()? == "app").then(|| bundle.to_path_buf())
     } else {
         // The release folder holds the binary and its icon; cargo's target/ doesn't.
-        dir.join("herdr-app.svg").is_file().then(|| dir.to_path_buf())
+        dir.join("bond-app.svg").is_file().then(|| dir.to_path_buf())
     }
 }
 
 /// The folder or bundle name inside a release tarball.
-const PACKED: &str = if cfg!(target_os = "macos") { "Herdr.app" } else { "herdr-app" };
+const PACKED: &str = if cfg!(target_os = "macos") { crate::brand::BUNDLE } else { crate::brand::BIN };
 
 fn beside(root: &Path, suffix: &str) -> PathBuf {
     let mut name = root.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     // macOS: Spotlight skips a folder ending in `.noindex`, so a staged
-    // `Herdr.app.new` never shows up in search under that name.
+    // `Bond.app.new` never shows up in search under that name.
     if cfg!(target_os = "macos") {
         name.push(".noindex");
     }
@@ -69,8 +69,27 @@ fn target() -> String {
     format!("{os}-{}", std::env::consts::ARCH)
 }
 
+/// A test release server (HERDR_RELEASES_URL) in upstream's layout.
+#[cfg(test)]
 fn releases() -> String {
-    std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into())
+    std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| crate::brand::CORE_RELEASES.into())
+}
+
+/// bond-app: the app's own manifest and notes live in its GitHub releases
+/// (`latest.json` in the latest release, `changelog.md` in `v<version>`),
+/// not under `releases()/app/`.
+fn app_manifest_url() -> String {
+    match std::env::var("HERDR_RELEASES_URL") {
+        Ok(test) => format!("{test}/app/latest.json"),
+        Err(_) => format!("{}/latest.json", crate::brand::APP_RELEASES),
+    }
+}
+
+fn app_notes_url(version: &str) -> String {
+    match std::env::var("HERDR_RELEASES_URL") {
+        Ok(test) => format!("{test}/app/{version}/changelog.md"),
+        Err(_) => format!("https://github.com/bond-labs-hq/bond-app/releases/download/v{version}/changelog.md"),
+    }
 }
 
 /// The version downloaded and waiting for a restart.
@@ -202,35 +221,24 @@ fn checked_at(succeeded: bool, now: u64) -> Option<u64> {
     succeeded.then_some(now)
 }
 
-/// Looks for a newer core of this app's generation.
+/// bond-app: the core Bond is pinned to (brand::CORE_VERSION) is offered
+/// when the connected one is older; upstream's latest core is never looked up.
 fn check_core() -> Result<(), String> {
     let have = CORE.lock().unwrap().version.clone();
     let Some(have) = have else { return Ok(()) };
-    let latest = latest_core()?;
-    let same = latest.generation == Some(crate::hc::GENERATION);
-    CORE.lock().unwrap().ready = (same && newer(&latest.version, &have)).then_some(latest.version);
+    CORE.lock().unwrap().ready = pinned_update(&have).map(str::to_owned);
     Ok(())
 }
 
-#[derive(serde::Deserialize)]
-struct CoreRelease {
-    version: String,
-    generation: Option<u64>,
+/// The pinned core, when `have` is older; never a downgrade.
+fn pinned_update(have: &str) -> Option<&'static str> {
+    newer(crate::brand::CORE_VERSION, have).then_some(crate::brand::CORE_VERSION)
 }
 
-fn latest_core() -> Result<CoreRelease, String> {
-    let text = curl_text(&format!("{}/core/latest.json", releases()))?;
-    serde_json::from_str(&text).map_err(|e| format!("core/latest.json: {e}"))
-}
-
-fn after_update_target<'a>(have: &str, latest: Option<&'a CoreRelease>, generation: u64, core_min: &'a str) -> Option<&'a str> {
-    if newer("0.1.5", have) {
-        return None;
-    }
-    Some(match latest {
-        Some(latest) if latest.generation == Some(generation) && newer(&latest.version, have) => &latest.version,
-        _ => core_min,
-    })
+/// After an app update: `hc update --version <pinned>` (at least the pinned
+/// core; a newer one stays). Cores before 0.1.5 lack `--version`.
+fn after_update_target(have: &str) -> Option<&'static str> {
+    (!newer("0.1.5", have)).then_some(crate::brand::CORE_VERSION)
 }
 
 /// `hc update` (terminals keep running; the app reconnects when the core restarts).
@@ -263,12 +271,18 @@ pub fn update_core() {
 
 /// Downloads the latest release if it's newer. Ok(Some): a version is ready.
 fn check(root: &Path) -> Result<Option<String>, String> {
-    check_from(root, &releases())
+    check_at(root, &app_manifest_url(), app_notes_url)
 }
 
+#[cfg(test)]
 fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
+    let releases = releases.to_owned();
+    check_at(root, &format!("{releases}/app/latest.json"), move |v| format!("{releases}/app/{v}/changelog.md"))
+}
+
+fn check_at(root: &Path, manifest_url: &str, notes_url: impl Fn(&str) -> String) -> Result<Option<String>, String> {
     let path = "app/latest.json";
-    let text = curl_text(&format!("{releases}/{path}"))?;
+    let text = curl_text(manifest_url)?;
     let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?;
     if !newer(version, env!("CARGO_PKG_VERSION")) {
@@ -276,7 +290,7 @@ fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
     }
     // Notes are optional: a missing feed must never hold up the update.
     if !crate::update_notes::has(version)
-        && let Ok(text) = curl_text(&format!("{releases}/app/{version}/changelog.md"))
+        && let Ok(text) = curl_text(&notes_url(version))
     {
         crate::update_notes::cache(&text);
     }
@@ -288,7 +302,7 @@ fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
     let (Some(url), Some(sha)) = (entry["url"].as_str(), entry["sha256"].as_str()) else {
         return Ok(None);
     };
-    tracing::info!("downloading Herdr {version}");
+    tracing::info!("downloading Bond {version}");
     let work = beside(root, ".download");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -383,20 +397,20 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 
 fn exe_in(app: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
-        app.join("Contents/MacOS/Herdr")
+        app.join("Contents/MacOS/Bond")
     } else {
-        app.join(format!("herdr-app{}", std::env::consts::EXE_SUFFIX))
+        app.join(format!("bond-app{}", std::env::consts::EXE_SUFFIX))
     }
 }
 
-/// What `herdr-app --version` says in this folder or bundle (`0.2.0`).
+/// What `bond-app --version` says in this folder or bundle (`0.2.0`).
 fn version_of(app: &Path) -> Option<String> {
     let out = crate::spawn::command(exe_in(app)).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         return None;
     }
-    text.trim().strip_prefix("herdr-app ").map(str::to_owned)
+    text.trim().strip_prefix("bond-app ").map(str::to_owned)
 }
 
 /// `a` is a later version than `b` (semver; `0.2.0-rc.1` comes before `0.2.0`).
@@ -604,8 +618,7 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
         }
         let have = crate::core_bin::version(&crate::core_bin::path()).unwrap_or_default();
         CORE.lock().unwrap().updating = true;
-        let latest = latest_core().map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
-        let target = after_update_target(have.trim_start_matches("hc "), latest.as_ref(), crate::hc::GENERATION, crate::hc::core_min());
+        let target = after_update_target(have.trim_start_matches("hc "));
         let result = crate::core_bin::update_to(target);
         let mut core = CORE.lock().unwrap();
         core.updating = false;
@@ -674,13 +687,14 @@ mod tests {
             CORE.lock().unwrap().error = Some("an earlier update failed".into());
             set_core(Some("0.1.18".into()), Some(manager.into()));
             check_core().unwrap();
-            assert_eq!(core().ready.as_deref(), Some("0.1.20"));
+            // bond-app: what's offered is the pinned core, not the release server's latest.
+            assert_eq!(core().ready.as_deref(), Some(crate::brand::CORE_VERSION));
             update_core();
             let state = core();
             assert_eq!(state.managed.as_deref(), Some(manager));
             assert!(!state.updating);
             assert!(state.error.is_none());
-            assert_eq!(state.ready.as_deref(), Some("0.1.20"));
+            assert_eq!(state.ready.as_deref(), Some(crate::brand::CORE_VERSION));
             assert!(after_update_managed(Ok(serde_json::json!({"version":"0.1.18", "installed_by":manager}))));
             assert!(!after_update_managed(Err("connection closed".into())), "a failed ownership lookup must still attempt the update");
         }
@@ -748,7 +762,7 @@ mod tests {
         let receipt = beside(&root, ".new.json");
         let exe = exe_in(&staged);
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::write(&exe, "#!/bin/sh\necho herdr-app 0.1.8\n").unwrap();
+        std::fs::write(&exe, "#!/bin/sh\necho bond-app 0.1.8\n").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(staged_version(&root), None);
         assert!(staged.is_dir()); // Legacy stages are left for the checker.
@@ -852,7 +866,7 @@ mod tests {
         assert_eq!(release_signature(signature.status.success(), &String::from_utf8_lossy(&signature.stderr)), Ok(true));
         run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).unwrap();
         run(Command::new("tar").arg("-xzf").arg(signed.join("app.tar.gz")).arg("-C").arg(&reference)).unwrap();
-        for file in ["Contents/Info.plist", "Contents/MacOS/Herdr", "Contents/_CodeSignature/CodeResources"] {
+        for file in ["Contents/Info.plist", "Contents/MacOS/Bond", "Contents/_CodeSignature/CodeResources"] {
             assert_eq!(std::fs::read(app.join(file)).unwrap(), std::fs::read(reference.join(PACKED).join(file)).unwrap(), "{file} was modified");
         }
         for kind in ["adhoc", "unsigned"] {
@@ -894,20 +908,21 @@ mod tests {
     }
 
     #[test]
-    fn after_app_update_targets_latest_only_in_our_generation() {
-        let release = |version: &str, generation| CoreRelease { version: version.into(), generation };
-        let latest = release("0.1.13", Some(1));
-        assert_eq!(after_update_target("0.1.12", Some(&latest), 1, "0.1.11"), Some("0.1.13"));
-        for have in ["0.1.13", "0.1.14"] {
-            assert_eq!(after_update_target(have, Some(&latest), 1, "0.1.11"), Some("0.1.11"));
-        }
-        for latest in [None, Some(release("0.2.0", Some(2))), Some(release("0.1.13", None))] {
-            assert_eq!(after_update_target("0.1.12", latest.as_ref(), 1, "0.1.11"), Some("0.1.11"));
-            assert_eq!(after_update_target("0.1.4", latest.as_ref(), 1, "0.1.11"), None);
-        }
-        assert_eq!(after_update_target("0.1.4", Some(&latest), 1, "0.1.11"), None);
-        assert_eq!(after_update_target("0.1.5", Some(&latest), 1, "0.1.11"), Some("0.1.13"));
-        assert_eq!(after_update_target("0.1.5", None, 1, "0.1.11"), Some("0.1.11"));
+    fn the_core_follows_the_pinned_version_only() {
+        let pin = crate::brand::CORE_VERSION;
+        assert_eq!(pinned_update("0.1.11"), Some(pin));
+        assert_eq!(pinned_update(pin), None, "already there");
+        assert_eq!(pinned_update("9.9.9"), None, "a newer core the person installed stays");
+        assert_eq!(after_update_target("0.1.12"), Some(pin));
+        assert_eq!(after_update_target("9.9.9"), Some(pin), "--version is a floor: hc keeps a newer core");
+        assert_eq!(after_update_target("0.1.4"), None, "too old for --version");
+    }
+
+    #[test]
+    fn installers_pin_the_same_core() {
+        let pin = crate::brand::CORE_VERSION;
+        assert!(include_str!("../distribution/install.sh").contains(&format!("HC_VERSION=\"${{HC_VERSION:-{pin}}}\"")));
+        assert!(include_str!("../distribution/install.ps1").contains(&format!("\"{pin}\"")));
     }
 
     #[test]

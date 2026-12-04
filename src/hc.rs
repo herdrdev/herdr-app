@@ -789,7 +789,7 @@ mod tests {
             lost,
         };
         let start = std::time::Instant::now();
-        assert!(core.call("doc.get", json!({"name":"herdr-app"})).unwrap_err().to_string().contains("lost the core"));
+        assert!(core.call("doc.get", json!({"name":"bond-app"})).unwrap_err().to_string().contains("lost the core"));
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(core.routes.lock().unwrap().replies.is_empty());
     }

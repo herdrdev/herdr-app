@@ -1,1 +1,1 @@
-Herdr.app: code object is not signed at all
+Bond.app: code object is not signed at all

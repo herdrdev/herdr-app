@@ -6,11 +6,36 @@ use std::path::PathBuf;
 pub const MAX_IMAGES: usize = 3;
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
-const ENDPOINT: &str = "https://telemetry.herdr.dev/v1/feedback";
-
+// bond-app: nothing is sent by default; feedback opens a GitHub issue (`issue_url`).
+// HERDR_FEEDBACK_URL still points the upstream sender at a test server.
 fn endpoint() -> Option<String> {
     std::env::var("HERDR_FEEDBACK_URL").ok().filter(|u| !u.is_empty())
-        .or_else(|| option_env!("HERDR_APP_RELEASE").map(|_| ENDPOINT.to_owned()))
+}
+
+/// bond-app: a new issue on GitHub, prefilled with the message and the same
+/// facts `draft` would send. The person reviews it in the browser and submits.
+pub fn issue_url(message: &str, from: &str, layout: &str) -> String {
+    let message = message.trim();
+    let title = message.lines().next().unwrap_or_default().chars().take(80).collect::<String>();
+    let core = crate::update::core().version.unwrap_or_else(|| "unknown".into());
+    let layout = if crate::window::shipped_layouts().contains(&layout) { layout } else { "other" };
+    let body = format!(
+        "{message}\n\n---\n- {name} {version} ({os}-{arch})\n- herdr-core {core}\n- layout: {layout}\n- from: {from}\n",
+        name = crate::brand::NAME,
+        version = env!("CARGO_PKG_VERSION"),
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH,
+    );
+    format!("{}?title={}&body={}", crate::brand::ISSUES, url_encode(&title), url_encode(&body))
+}
+
+fn url_encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 pub fn draft(message: &str, email: &str, images: usize, from: &str, layout: &str) -> Value {
@@ -46,7 +71,7 @@ pub fn attach(bytes: &[u8]) -> Result<String, String> {
     let (bytes, ext) = match sniff(bytes) {
         Some(ext) => (bytes.to_vec(), ext),
         None => {
-            let img = image::load_from_memory(bytes).map_err(|_| "That isn't an image Herdr can read.".to_owned())?;
+            let img = image::load_from_memory(bytes).map_err(|_| "That isn't an image Bond can read.".to_owned())?;
             let mut png = std::io::Cursor::new(Vec::new());
             img.write_to(&mut png, image::ImageFormat::Png).map_err(|_| "Couldn't convert that image.".to_owned())?;
             (png.into_inner(), "png")
@@ -177,7 +202,7 @@ mod tests {
         assert_eq!(body["images"], 2);
         assert_eq!(body.as_object().unwrap().len(), 8);
         assert!(body.get("install").is_none());
-        assert_eq!(draft("ok", "a@b.c", 0, "person", "main")["layout"], "main");
+        assert_eq!(draft("ok", "a@b.c", 0, "person", "bond")["layout"], "bond");
     }
     #[test]
     fn invalid_message_and_email_are_explained() {

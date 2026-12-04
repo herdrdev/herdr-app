@@ -40,7 +40,7 @@ show_disks = False
     ' "$scene_home" "$project"
     git init -q -b main "$project"
     git -C "$project" add src/routes.ts
-    git -C "$project" -c user.name=Herdr -c user.email=demo@example.com -c commit.gpgsign=false \
+    git -C "$project" -c user.name=Bond -c user.email=demo@example.com -c commit.gpgsign=false \
       commit -qm 'Add website routes'
 
     sandbox do app.zoom_reset

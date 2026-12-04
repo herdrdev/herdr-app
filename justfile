@@ -41,9 +41,9 @@ pre-release: test docs-check
     echo; echo "Since $last:"; git log --oneline "$last"..HEAD
     echo
     if git diff --quiet "$last"..HEAD -- src/SKILL.md; then
-      echo "review: the agent manual (herdr-app --skill, src/SKILL.md) is unchanged since $last. Does it still match the changes above?"
+      echo "review: the agent manual (bond-app --skill, src/SKILL.md) is unchanged since $last. Does it still match the changes above?"
     else
-      echo "review: the agent manual (herdr-app --skill) changed since $last. Read it once more."
+      echo "review: the agent manual (bond-app --skill) changed since $last. Read it once more."
     fi
     echo "review: the mod guide (defaults/AGENTS.md), README.md and docs/ describe the changes above."
 
@@ -59,7 +59,8 @@ test-base *args:
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p herdr-app -p herdr-shell
+    cargo test --locked -p bond-app -p herdr-shell
+    bun run test:mods
     bash scripts/test-base
 
 [macos]
@@ -67,16 +68,17 @@ test:
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p herdr-app -p herdr-shell
+    cargo test --locked -p bond-app -p herdr-shell
+    bun run test:mods
 
 docs-generate: build
     bun scripts/docs.ts generate
 
 api-update:
-    cargo test --locked -p herdr-app --test api_lock update_api_baseline -- --ignored --nocapture
+    cargo test --locked -p bond-app --test api_lock update_api_baseline -- --ignored --nocapture
 
 api-bless:
-    cargo test --locked -p herdr-app --test api_lock bless_api_baseline -- --ignored --nocapture
+    cargo test --locked -p bond-app --test api_lock bless_api_baseline -- --ignored --nocapture
 
 docs-check: build
     bun test scripts/docs.test.ts

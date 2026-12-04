@@ -16,7 +16,7 @@ fi
 head -c "$expected_len" "$work/input" > "$work/expected"
 tail -c "$text_len" "$work/input" > "$work/new"
 stale() {
-    echo 'The file changed outside Herdr. Reload before saving; your draft is still here.' >&2
+    echo 'The file changed outside Bond. Reload before saving; your draft is still here.' >&2
     exit 1
 }
 # A sentinel preserves trailing newlines in literal Linux filenames.
@@ -35,7 +35,7 @@ else
     parent=$(dirname -- "$target"; printf '.')
     parent=${parent%.}
     parent=${parent%?}
-    temp=$(mktemp "$parent/.herdr-app-write.XXXXXX")
+    temp=$(mktemp "$parent/.bond-app-write.XXXXXX")
     cat "$work/new" > "$temp"
     if cp --version 2>/dev/null | grep -q 'GNU coreutils'; then
         metadata=$(stat -c '%u:%g:%a' -- "$target")
@@ -66,7 +66,7 @@ else
                 echo 'Cannot preserve WSL set-user-ID or set-group-ID permissions in place' >&2
                 exit 1;;
         esac
-        backup=$(mktemp "$parent/.herdr-app-original.XXXXXX")
+        backup=$(mktemp "$parent/.bond-app-original.XXXXXX")
         cat "$work/expected" > "$backup"
         sync "$temp" "$backup" "$parent"
         cmp -s -- "$target" "$work/expected" || stale

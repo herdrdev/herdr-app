@@ -8,7 +8,7 @@ const [released, candidate] = process.argv.slice(2).map(path => resolve(path));
 assert(released && candidate, "Pass the 0.1.18 release binary and the candidate binary.");
 assert(process.platform === "linux", "This test needs the Linux sandbox.");
 const name = "default-upgrade-" + process.pid;
-const home = "/var/tmp/herdr-app-" + name + "/home";
+const home = "/var/tmp/bond-app-" + name + "/home";
 const offlineSession = name + "-offline";
 const env = { ...process.env, HERDR_APP_SANDBOX: name, HERDR_APP_HOME: home };
 let binary = released;

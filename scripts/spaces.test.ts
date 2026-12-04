@@ -583,13 +583,13 @@ test("space avatars keep complete emoji sequences", () => {
 test("space rows keep the full label and omit matching git details after an emoji", () => {
   const h = harness();
   const t = new Proxy({}, { get: () => "#000000" });
-  const g = { name: "herdr-app", branch: "topic", ahead: 2, behind: 0 };
+  const g = { name: "bond-app", branch: "topic", ahead: 2, behind: 0 };
   const rowLabels = (name: string, tree: string | null = null) => {
     h.labels.length = 0;
     h.view.row({ w: { id: "s1", name }, i: 0, g, tree }, t);
     return h.labels;
   };
-  expect(rowLabels("🐼 Herdr-App")).toEqual(["🐼", "🐼 Herdr-App", "topic", "↑2"]);
-  expect(rowLabels("✌🏻 topic")).toEqual(["✌🏻", "✌🏻 topic", "herdr-app", "↑2"]);
+  expect(rowLabels("🐼 Bond-App")).toEqual(["🐼", "🐼 Bond-App", "topic", "↑2"]);
+  expect(rowLabels("✌🏻 topic")).toEqual(["✌🏻", "✌🏻 topic", "bond-app", "↑2"]);
   expect(rowLabels("🐼 topic", "└─")).toEqual(["🐼 topic", "↑2"]);
 });

@@ -184,9 +184,9 @@ function identSafe(raw: string): string {
  * like `Path` / `BackgroundStop`), excluding pure factory helper types
  * (`ComponentType`, `PartType`, `WebSocketType`) and `OtpEvent`.
  *
- * A mod never constructs a handle from an object literal; Herdr creates the
+ * A mod never constructs a handle from an object literal; Bond creates the
  * NEW handle and hands it to the mod, which calls methods on it and passes it
- * back to Herdr APIs (`Input.new(state)`, `dock_area(area)`, etc.). Therefore
+ * back to Bond APIs (`Input.new(state)`, `dock_area(area)`, etc.). Therefore
  * handle compatibility is always output-directional (`New.H <: Old.H`), so
  * adding a method to `Context`, `InputState`, or `NativeElement` is a pure
  * addition rather than a contravariant break.
@@ -1288,7 +1288,7 @@ function collectTypePolarities(
     if (sym) record(sym, polarity);
 
     // For handle interfaces, even if referenced in parameter position, their own
-    // methods are invoked by mods on handles Herdr provides (output polarity = +1).
+    // methods are invoked by mods on handles Bond provides (output polarity = +1).
     const effectivePolarity: 1 | -1 =
       sym && isHandleName(sym.getName()) ? 1 : polarity;
 
@@ -1707,7 +1707,7 @@ export function checkApiCompatibility(
 
           if (isViewClass) {
             // Mods subclass `View`: hooks are rewritten to strict function-typed
-            // properties so `_view_sub_` checks hook parameters as outputs Herdr
+            // properties so `_view_sub_` checks hook parameters as outputs Bond
             // hands to mods (`New.Param <: Old.Param`) and hook returns as inputs
             // mods hand back (`Old.Return <: New.Return`). `_view_api_` checks
             // non-hook members only so widening `render` return stays valid.
