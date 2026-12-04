@@ -2777,13 +2777,15 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
-    let placements = g.vt.placements();
+    let held = g.vt.render_hold_deadline().is_some();
+    let placements = g.vt.placements_for_paint().to_vec();
     let mut images = Vec::new();
     let mut keep = std::collections::HashSet::new();
     for p in &placements {
         let key = (p.image, p.generation, p.source);
         keep.insert(key);
-        if !g.images.contains_key(&key)
+        if !held
+            && !g.images.contains_key(&key)
             && let Some((w, h, bgra)) = g.vt.image_bgra(p.image, p.source)
             && let Some(buf) = image::RgbaImage::from_raw(w, h, bgra)
         {
