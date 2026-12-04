@@ -496,11 +496,15 @@ layout's look and a block can differ:
 - `terminal_padding`: space around the terminal grid, in pixels at zoom 1.
   In tab panes with a square frame, full-screen programs on the alternate
   screen fill the padding with the terminal's default background unless one
-  single color covers at least 80% of the visible cells. That color stays
-  while it covers at least 70% of the visible cells or 80% of the perimeter.
-  A different color reaches the padding when it forms a full-width top or
-  bottom bar or a full-height sidebar. A short colored accent can interrupt
-  that band. Tabs and pills that occupy only part of an edge stay in the grid.
+  single color covers at least 80% of the visible cells and half of a row
+  among the last three, so a scrolled-up message block above an agent's prompt
+  does not count. That color stays while it covers at least 70% of the visible
+  cells or 80% of the perimeter. A full-width bottom bar reaches the bottom
+  padding and the side margins beside its row, and a full-height sidebar reaches
+  its side margin. A full-width top bar stays in the grid: the padding above and
+  beside it keeps the base color, so a sticky header keeps its own height. A
+  short colored accent can interrupt that band. Tabs and pills that occupy only
+  part of an edge stay in the grid.
   A terminal also displayed in an agent block keeps its existing padding colors.
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.

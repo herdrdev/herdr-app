@@ -2695,7 +2695,10 @@ fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Optio
         return previous;
     }
     let matches = cells().filter(|cell| cell.bg == candidate).count();
-    (matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
+    // A program's background reaches its last rows, below at most two rows of
+    // bars. A message block an agent scrolls up stops above its prompt.
+    let near_bottom = frame.rows.iter().rev().take(3).any(|row| row.iter().filter(|cell| cell.bg == candidate).count() * 2 >= row.len());
+    (near_bottom && matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
 }
 
 fn padding_edge_band(len: usize, background: impl Fn(usize) -> Option<Rgb>, base: Option<Rgb>) -> Option<Option<Rgb>> {
@@ -2732,18 +2735,22 @@ fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(Grid
     let cols = first.len();
     let top = padding_edge_band(cols, |x| first[x].bg, base).unwrap_or(base);
     let bottom = padding_edge_band(cols, |x| frame.rows[rows - 1].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
-    if let Some(color) = top {
+    // A top bar, such as a sticky header, keeps its row's height: painting the
+    // padding above it makes a one-row band look twice as tall. A bottom bar
+    // still runs to the pane's edge.
+    if let Some(color) = base {
         paint(Top, 0..cols, hsla(color));
     }
     if let Some(color) = bottom {
         paint(Bottom, 0..cols, hsla(color));
     }
     for (edge, x) in [(Left, 0), (Right, cols - 1)] {
-        // A full-width bar also covers the side margins beside its first or last row.
+        // With base padding above it, a top bar's color in the side margins
+        // would stick out like tabs; a bottom bar fills them like its padding.
         let start = usize::from(top != base);
         let end = rows.saturating_sub(usize::from(bottom != base)).max(start);
         let side = padding_edge_band(end - start, |y| frame.rows[start + y].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
-        if let Some(color) = top.filter(|_| start > 0) {
+        if let Some(color) = base.filter(|_| start > 0) {
             paint(edge, 0..start, hsla(color));
         }
         if let Some(color) = side.filter(|_| start < end) {
@@ -5521,7 +5528,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_line_continues_around_short_accents_and_into_the_corner() {
+    fn a_tab_line_with_short_accents_stays_in_the_grid() {
         use super::*;
         use GridEdge::*;
         let mut vt = Vt::new(14, 8);
@@ -5529,13 +5536,12 @@ mod tests {
         vt.write(b"\x1b[1;7H\x1b[48;2;232;174;59m \x1b[1;14H\x1b[48;2;232;174;59mX");
         let frame = vt.frame();
         let blue = Rgb(24, 87, 149);
-        let pink = hsla(Rgb(173, 55, 79));
         let mut runs = Vec::new();
         padding_runs(&frame, Some(blue), |edge, cells, color| runs.push((edge, cells, color)));
         assert_eq!(runs, [
-            (Top, 0..14, pink), (Bottom, 0..14, hsla(blue)),
-            (Left, 0..1, pink), (Left, 1..8, hsla(blue)),
-            (Right, 0..1, pink), (Right, 1..8, hsla(blue)),
+            (Top, 0..14, hsla(blue)), (Bottom, 0..14, hsla(blue)),
+            (Left, 0..1, hsla(blue)), (Left, 1..8, hsla(blue)),
+            (Right, 0..1, hsla(blue)), (Right, 1..8, hsla(blue)),
         ]);
     }
 
@@ -5549,11 +5555,8 @@ mod tests {
         let mut runs = Vec::new();
         padding_runs(&frame, None, |edge, cells, color| runs.push((edge, cells, color)));
         assert_eq!(runs, [
-            (GridEdge::Top, 0..8, hsla(vt::theme().palette16[2])),
             (GridEdge::Bottom, 0..8, hsla(vt::theme().palette16[1])),
-            (GridEdge::Left, 0..1, hsla(vt::theme().palette16[2])),
             (GridEdge::Left, 5..6, hsla(vt::theme().palette16[1])),
-            (GridEdge::Right, 0..1, hsla(vt::theme().palette16[2])),
             (GridEdge::Right, 5..6, hsla(vt::theme().palette16[1])),
         ]);
     }
