@@ -645,47 +645,64 @@ impl WindowsWindowInner {
         if handled { Some(0) } else { Some(1) }
     }
 
-    fn retrieve_caret_position(&self) -> Option<POINT> {
+    fn retrieve_caret_bounds(&self) -> Option<RECT> {
         self.with_input_handler_and_scale_factor(|input_handler, scale_factor| {
             let caret_range = input_handler.selected_text_range(false)?;
-            let caret_position = input_handler.bounds_for_range(caret_range.range)?;
-            Some(POINT {
-                // logical to physical
-                x: (caret_position.origin.x.as_f32() * scale_factor) as i32,
-                y: (caret_position.origin.y.as_f32() * scale_factor) as i32
-                    + ((caret_position.size.height.as_f32() * scale_factor) as i32 / 2),
+            let caret_bounds = input_handler.bounds_for_range(caret_range.range)?;
+            // logical to physical
+            let x = (caret_bounds.origin.x.as_f32() * scale_factor) as i32;
+            let y = (caret_bounds.origin.y.as_f32() * scale_factor) as i32;
+            Some(RECT {
+                left: x,
+                top: y,
+                right: x + (caret_bounds.size.width.as_f32() * scale_factor) as i32,
+                bottom: y + (caret_bounds.size.height.as_f32() * scale_factor) as i32,
             })
         })
     }
 
     fn handle_ime_position(&self, handle: HWND) -> Option<isize> {
-        if let Some(caret_position) = self.retrieve_caret_position() {
-            self.update_ime_position(handle, caret_position);
+        if let Some(caret_bounds) = self.retrieve_caret_bounds() {
+            self.update_ime_position(handle, caret_bounds);
         }
         Some(0)
     }
 
-    pub(crate) fn update_ime_position(&self, handle: HWND, caret_position: POINT) {
+    pub(crate) fn update_ime_position(&self, handle: HWND, caret_bounds: RECT) {
         let Some(ctx) = ImeContext::get(handle) else {
             return;
+        };
+        // Keep the composition window where it used to be: the middle of the
+        // caret line.
+        let composition_point = POINT {
+            x: caret_bounds.left,
+            y: caret_bounds.top + (caret_bounds.bottom - caret_bounds.top) / 2,
         };
         unsafe {
             ImmSetCompositionWindow(
                 *ctx,
                 &COMPOSITIONFORM {
                     dwStyle: CFS_POINT,
-                    ptCurrentPos: caret_position,
+                    ptCurrentPos: composition_point,
                     ..Default::default()
                 },
             )
             .ok()
             .log_err();
 
+            // CFS_EXCLUDE keeps the candidate window off the caret line: when
+            // it flips above the caret near the bottom of the window it opens
+            // next to rcArea instead of covering the composition text, which
+            // a mid-line point with CFS_CANDIDATEPOS caused.
             ImmSetCandidateWindow(
                 *ctx,
                 &CANDIDATEFORM {
-                    dwStyle: CFS_CANDIDATEPOS,
-                    ptCurrentPos: caret_position,
+                    dwStyle: CFS_EXCLUDE,
+                    ptCurrentPos: POINT {
+                        x: caret_bounds.left,
+                        y: caret_bounds.bottom,
+                    },
+                    rcArea: caret_bounds,
                     ..Default::default()
                 },
             )
