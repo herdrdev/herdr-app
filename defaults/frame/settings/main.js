@@ -666,7 +666,20 @@ export default class Settings extends View {
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(this.group(t, "Size and fonts", typography));
+      .child(this.group(t, "Size and fonts", typography))
+      .child(this.group(t, "Mouse", [
+        this.row(
+          t,
+          "Copy on select",
+          "Copies a mouse selection in a terminal to the clipboard when you let go. Off, nothing is copied until you copy it yourself.",
+          this.toggle(t, "st-copy_on_select", p.copy_on_select !== false, (_e, cx) =>
+            this.change((q) => {
+              if (q.copy_on_select === false) delete q.copy_on_select;
+              else q.copy_on_select = false;
+            }, cx),
+          ),
+        ),
+      ]));
   }
 
   keyboard(t) {
