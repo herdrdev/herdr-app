@@ -873,7 +873,13 @@ impl Platform for MacPlatform {
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (done_tx, done_rx) = oneshot::channel();
-        let parent = NSApplication::sharedApplication(self.1).mainWindow();
+        let app = NSApplication::sharedApplication(self.1);
+        // AppKit can report no main window while the application is inactive.
+        let parent = app.mainWindow().or_else(|| {
+            app.orderedWindows()
+                .iter()
+                .find(|window| window.isVisible() && window.canBecomeMainWindow())
+        });
         self.foreground_executor()
             .spawn(async move {
                 // AppKit can return nil despite the nonnull annotation used by objc2's
