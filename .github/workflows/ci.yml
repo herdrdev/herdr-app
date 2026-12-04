@@ -1,20 +1,20 @@
-# Build and test every supported platform; release.yml handles packaging.
+# Build and test every supported platform. Releases come in B6 (bond-labs-hq plan); upstream's release.yml (herdr's signing and hosting) is gone.
 #
-# Rust caches use one pinned toolchain and only master pushes save, so PR
+# Rust caches use one pinned toolchain and only main pushes save, so PR
 # caches can't evict the ones everybody restores. setup-zig caches separately.
 name: ci
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
   pull_request:
 
 permissions:
   contents: read
 
-# A newer push cancels older runs, on a PR and on master: PRs were tested
-# before merging, so only master's newest commit needs a run.
+# A newer push cancels older runs, on a PR and on main: PRs were tested
+# before merging, so only main's newest commit needs a run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -28,7 +28,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "1"
   # Incremental state only bloats a cache: CI builds each commit once.
   CARGO_INCREMENTAL: "0"
-  SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+  SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   dependencies:
@@ -77,7 +77,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
-      # The whole target/, like release.yml: rust-cache drops the vendored crates.
+      # The whole target/: rust-cache drops the vendored crates.
       # Keyed by what the dependencies build from, so a source-only push
       # restores an exact hit and saves nothing (no cache per commit).
       - name: Restore build cache
@@ -112,9 +112,9 @@ jobs:
       - name: Pick packages
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            echo "PKGS=-p herdr-app -p herdr-shell" >>"$GITHUB_ENV"
+            echo "PKGS=-p bond-app -p herdr-shell" >>"$GITHUB_ENV"
           else
-            echo "PKGS=-p herdr-app" >>"$GITHUB_ENV"
+            echo "PKGS=-p bond-app" >>"$GITHUB_ENV"
           fi
       - name: Build tests
         run: |
