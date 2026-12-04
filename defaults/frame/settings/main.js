@@ -443,9 +443,9 @@ export default class Settings extends View {
 
   graphics(t, graphics) {
     const selected = this.person.rendering_gpu ?? null;
-    const choices = [{ value: null, label: "Automatic" }, ...graphics.adapters.map(([value, label]) => ({ value, label }))];
+    const choices = [{ value: null, label: "Automatic" }, ...Object.entries(graphics.adapters).map(([value, label]) => ({ value, label }))];
     const blocked = {};
-    if (selected && !choices.some(({ value }) => value === selected)) {
+    if (selected && !Object.hasOwn(graphics.adapters, selected)) {
       choices.push({ value: selected, label: `${selected} (unavailable)` });
       blocked[selected] = true;
     }
@@ -623,6 +623,7 @@ export default class Settings extends View {
   }
 
   look(t, cx) {
+    const graphics = props()?.graphics;
     const s = settings();
     const p = this.person;
     // Numbers come back from the host as 32-bit floats: 1.1 reads as 1.100000023841858.
@@ -686,7 +687,7 @@ export default class Settings extends View {
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
       .child(this.group(t, "Size and fonts", typography))
-      .when(Boolean(props()?.graphics), el => el.child(this.graphics(t, props().graphics)));
+      .when(Boolean(graphics?.adapters), el => el.child(this.graphics(t, graphics)));
   }
 
   keyboard(t) {

@@ -5,7 +5,7 @@ use std::sync::{Mutex, OnceLock};
 type PciId = (u32, u32);
 
 static PREFERRED: OnceLock<PciId> = OnceLock::new();
-static AVAILABLE: Mutex<BTreeMap<PciId, String>> = Mutex::new(BTreeMap::new());
+static AVAILABLE: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 fn parse_id(value: &str) -> Option<PciId> {
     let (vendor, device) = value.split_once(':')?;
@@ -26,23 +26,24 @@ pub(crate) fn preferred() -> Option<PciId> {
 }
 
 pub(crate) fn record(adapters: impl Iterator<Item = (u32, u32, String)>) {
+    *AVAILABLE.lock().unwrap() = choices(adapters);
+}
+
+fn choices(adapters: impl Iterator<Item = (u32, u32, String)>) -> BTreeMap<String, String> {
     let mut available = BTreeMap::new();
     for (vendor, device, name) in adapters {
         if vendor != 0 && device != 0 {
-            available.entry((vendor, device)).or_insert(name);
+            available
+                .entry(format!("{vendor:04x}:{device:04x}"))
+                .or_insert(name);
         }
     }
-    *AVAILABLE.lock().unwrap() = available;
+    available
 }
 
 /// PCI identifiers and display names for the Settings picker.
-pub fn available() -> Vec<(String, String)> {
-    AVAILABLE
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|((vendor, device), name)| (format!("{vendor:04x}:{device:04x}"), name.clone()))
-        .collect()
+pub fn available() -> BTreeMap<String, String> {
+    AVAILABLE.lock().unwrap().clone()
 }
 
 #[cfg(test)]
@@ -51,7 +52,7 @@ mod tests {
 
     #[test]
     fn settings_choices_deduplicate_backends_and_round_trip() {
-        record(
+        let devices = choices(
             [
                 (0x8086, 0xa788, "Intel".into()),
                 (0x8086, 0xa788, "Intel (GL)".into()),
@@ -60,11 +61,13 @@ mod tests {
             ]
             .into_iter(),
         );
-        let choices = available();
-        assert_eq!(choices.len(), 2);
-        assert_eq!(choices[0].1, "RTX");
-        assert_eq!(parse_id(&choices[0].0), Some((0x10de, 0x27e0)));
-        assert_eq!(choices[1].1, "Intel");
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices["8086:a788"], "Intel");
+        assert_eq!(devices["10de:27e0"], "RTX");
+        assert_eq!(
+            parse_id(devices.first_key_value().unwrap().0),
+            Some((0x10de, 0x27e0))
+        );
         assert_eq!(parse_id("unavailable"), None);
     }
 }
