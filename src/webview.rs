@@ -16,7 +16,7 @@
 use gpui::{Bounds, Pixels, Window};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSView, NSWindow};
+use objc2_app_kit::{NSResponder, NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -28,6 +28,10 @@ pub struct WebView {
     /// The window's content view, for flipping GPUI's top-left rect into
     /// AppKit's bottom-left coordinates.
     content: Retained<NSView>,
+    /// GPUI's own view and its window: where the keyboard goes back to when the
+    /// page that had it is hidden or closed (`return_keyboard`).
+    gpui_view: Retained<NSView>,
+    window: Retained<NSWindow>,
     /// Last rect we applied, to skip redundant `setFrame:` churn each paint.
     last: Option<Bounds<Pixels>>,
 }
@@ -47,11 +51,12 @@ impl WebView {
             return None;
         };
         // SAFETY: GPUI keeps the GPUIView alive for the window's lifetime; we
-        // retain it only to reach its window and content view, then drop it.
+        // retain it to reach its window and content view, and to hand the
+        // keyboard back to it.
         let gpui_view: Retained<NSView> =
             unsafe { Retained::retain(handle.ns_view.as_ptr().cast())? };
-        let ns_window: Retained<NSWindow> = gpui_view.window()?;
-        let content: Retained<NSView> = ns_window.contentView()?;
+        let window: Retained<NSWindow> = gpui_view.window()?;
+        let content: Retained<NSView> = window.contentView()?;
 
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
         // SAFETY: main thread; standard WKWebView construction.
@@ -60,12 +65,10 @@ impl WebView {
             WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config)
         };
         // Start hidden; the first `sync` reveals it at the real rect.
-        unsafe {
-            webview.setHidden(true);
-            content.addSubview(&webview);
-        }
+        webview.setHidden(true);
+        content.addSubview(&webview);
 
-        let view = WebView { webview, content, last: None };
+        let view = WebView { webview, content, gpui_view, window, last: None };
         view.load(url);
         Some(view)
     }
@@ -86,7 +89,7 @@ impl WebView {
     /// it. Call every paint with the pane's captured rect.
     pub fn sync(&mut self, bounds: Bounds<Pixels>) {
         if self.last == Some(bounds) {
-            unsafe { self.webview.setHidden(false) };
+            self.webview.setHidden(false);
             return;
         }
         let x = f64::from(bounds.origin.x);
@@ -94,19 +97,42 @@ impl WebView {
         let w = f64::from(bounds.size.width);
         let h = f64::from(bounds.size.height);
         // AppKit's content view is not flipped: y grows upward from the bottom.
-        let content_h = unsafe { self.content.frame() }.size.height;
+        let content_h = self.content.frame().size.height;
         let frame = NSRect::new(NSPoint::new(x, content_h - (y + h)), NSSize::new(w, h));
-        unsafe {
-            self.webview.setFrame(frame);
-            self.webview.setHidden(false);
-        }
+        self.webview.setFrame(frame);
+        self.webview.setHidden(false);
         self.last = Some(bounds);
     }
 
     /// Hide the view without destroying it (pane zoomed away, tab not shown).
     pub fn hide(&mut self) {
-        self.webview.setHidden(true);
+        if !self.webview.isHidden() {
+            self.webview.setHidden(true);
+            self.return_keyboard();
+        }
         self.last = None;
+    }
+
+    /// Gives the keyboard back to GPUI's view when the page had it.
+    ///
+    /// A click in the page makes the web view first responder. When that view is
+    /// hidden or removed, AppKit leaves first responder with the window itself,
+    /// not GPUI's view. Plain keys still reach GPUI through the window, but
+    /// composed text (Korean, Japanese, Chinese input) only goes to the first
+    /// responder, so it stops reaching terminals.
+    fn return_keyboard(&self) {
+        let window: &NSResponder = &self.window;
+        let stranded = match self.window.firstResponder() {
+            None => true,
+            Some(responder) => {
+                std::ptr::eq::<NSResponder>(&*responder, window)
+                    || responder.downcast_ref::<NSView>().is_some_and(|view| view.isDescendantOf(&self.webview))
+            }
+        };
+        if stranded {
+            let gpui_view: &NSResponder = &self.gpui_view;
+            self.window.makeFirstResponder(Some(gpui_view));
+        }
     }
 }
 
@@ -114,5 +140,6 @@ impl Drop for WebView {
     fn drop(&mut self) {
         // Main thread; removing a subview is safe even if already gone.
         self.webview.removeFromSuperview();
+        self.return_keyboard();
     }
 }
