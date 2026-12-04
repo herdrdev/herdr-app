@@ -23,6 +23,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
 mod mods;
+mod native_views;
 mod mod_files;
 mod process_cwd;
 mod programs;
@@ -132,7 +133,7 @@ fn main() {
                 }
             }
         }
-        herdr_shell::host::main_with_components(herdr_shell::FrozenComponentRegistry::default());
+        herdr_shell::host::main_with_components(native_views::components());
         return;
     }
     if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")) {
