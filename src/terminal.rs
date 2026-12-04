@@ -1258,13 +1258,14 @@ impl TerminalView {
     }
 
     /// Sends a mouse event to a program that tracks the mouse. Returns whether it did
-    /// (shift keeps the mouse for Herdr: selecting, the menu).
+    /// (shift, or the block-select modifiers, keep the mouse for Herdr: selecting,
+    /// the menu).
     fn mouse(&mut self, action: GhosttyMouseAction, button: Option<MouseButton>, pos: Point<Pixels>, mods: Modifiers) -> bool {
         let mut g = self.grid.borrow_mut();
         if !track_mouse_button(&mut g.buttons_down, action, button) {
             return false;
         }
-        if !g.vt.mouse_tracking() || mods.shift {
+        if !g.vt.mouse_tracking() || mods.shift || block_select_mods(mods) {
             return false;
         }
         let b = button.map(|b| match b {
@@ -5126,6 +5127,18 @@ mod tests {
             assert_eq!(runs, vec![(0, "a="), (2, ">"), (3, "b")]);
         }).unwrap();
         crate::settings::set((*original).clone());
+    }
+
+    #[test]
+    fn block_select_mods_match_only_the_bound_modifiers() {
+        use gpui::Modifiers;
+        // cmd+alt (macOS) / ctrl+alt elsewhere: the drag-select gate compares
+        // the held modifiers exactly, so an extra or missing one keeps the mouse.
+        let bound = Modifiers { platform: true, alt: true, ..Modifiers::default() };
+        assert!(super::block_mods_equal(bound, bound));
+        assert!(!super::block_mods_equal(bound, Modifiers { platform: true, ..Modifiers::default() }));
+        assert!(!super::block_mods_equal(bound, Modifiers { alt: true, shift: true, ..Modifiers::default() }));
+        assert!(!super::block_mods_equal(bound, Modifiers::default()));
     }
 
     #[gpui::test]
