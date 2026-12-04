@@ -22,9 +22,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const OUTPUT_TIME_PER_TURN: Duration = Duration::from_millis(6);
-// Size records arrive on the window's 500 ms core watch. Give an ordinary
-// resize a whole watch cycle before treating a mismatch as another viewer.
-const SIZE_SETTLE: Duration = Duration::from_millis(700);
 
 fn output_turn(
     first: Stream,
@@ -42,7 +39,7 @@ fn output_turn(
             if ended || Instant::now() >= deadline { return None; }
             rx.try_recv().ok()?
         };
-        ended = !matches!(item, Stream::Data(_));
+        ended = matches!(item, Stream::Closed(_) | Stream::Lost);
         Some(item)
     })
 }
@@ -150,36 +147,13 @@ struct ProgramPadding {
     background: Option<Rgb>,
 }
 
-struct PaneSize {
-    fitted: (u16, u16),
-    reported: Option<(u16, u16)>,
-    mismatch_since: Instant,
-}
-
-impl PaneSize {
-    fn report(&mut self, size: Option<(u16, u16)>, now: Instant) -> bool {
-        if self.reported == size {
-            return false;
-        }
-        if self.foreign_after().is_none() {
-            self.mismatch_since = now;
-        }
-        self.reported = size;
-        true
-    }
-
-    fn foreign_after(&self) -> Option<Instant> {
-        self.reported
-            .filter(|&size| size != self.fitted)
-            .map(|_| self.mismatch_since + SIZE_SETTLE)
-    }
-}
-
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
     padding: Option<ProgramPadding>,
     vt: Vt,
-    pane_size: PaneSize,
+    fitted: (u16, u16),
+    size_control: bool,
+    leads: Option<bool>,
     core: Arc<Core>,
     channel: Option<u32>,
     attach_ready: bool,
@@ -249,6 +223,8 @@ pub struct TerminalView {
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
+    focus_seen: bool,
+    pending_focus: bool,
     /// The window frame this terminal was last put on screen in (`FRAME`).
     shown_in: Cell<u64>,
     /// When the person last typed here: output right after is shown at once.
@@ -268,7 +244,6 @@ pub struct TerminalView {
     /// Last observed distance; output only publishes transitions to/from the end.
     published_from_bottom: Option<u64>,
     _render_hold: Option<(Instant, Task<()>)>,
-    size_settle: Option<(Instant, Task<()>)>,
     _reader: Option<Task<()>>,
 }
 
@@ -324,12 +299,16 @@ impl Grid {
         }
     }
 
-    fn refresh_theme(&mut self, theme: &vt::Theme, cell: (u32, u32)) {
+    fn refresh_theme(&mut self, theme: &vt::Theme, cell: (u32, u32), preference: Option<(u16, u16)>) {
         self.vt.set_theme(theme.clone());
-        if let Some(chan) = self.channel
-            && let Some(facts) = display_update(&mut self.told_display, theme, cell)
-        {
-            self.core.facts(chan, &facts);
+        if let Some(chan) = self.channel {
+            let mut facts = display_update(&mut self.told_display, theme, cell);
+            if let Some((cols, rows)) = preference {
+                facts.get_or_insert_with(|| json!({}))["size"] = json!({"cols": cols, "rows": rows});
+            }
+            if let Some(facts) = facts {
+                self.core.facts(chan, &facts);
+            }
         }
     }
 
@@ -349,56 +328,40 @@ impl Grid {
         Some(frame)
     }
 
-    /// Sends the pane's own fit to the core only when its layout changes.
-    fn fit(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) -> bool {
+    fn fit(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         self.cell = cell;
         self.scale = scale;
+        let changed = self.fitted != (cols, rows);
+        self.fitted = (cols, rows);
         let dev = device_cell(cell, scale);
-        // Before the size, so a program woken by it asks for the new cell.
-        self.refresh_theme(&vt::theme(), dev);
+        self.refresh_theme(&vt::theme(), dev, (self.size_control && changed).then_some(self.fitted));
         self.ready_to_attach();
-        if (cols, rows) == self.pane_size.fitted && dev == self.vt_cell {
+        if !self.size_control && self.resize_vt(cols, rows) {
+            self.request_fit();
+            if let Some(ch) = self.channel {
+                self.core.automatic_input(ch, &self.vt.take_replies());
+            }
+        }
+    }
+
+    fn resize_vt(&mut self, cols: u16, rows: u16) -> bool {
+        let dev = device_cell(self.cell, self.scale);
+        if (cols, rows) == (self.vt.cols, self.vt.rows) && dev == self.vt_cell {
             return false;
         }
-        self.pane_size.fitted = (cols, rows);
         self.vt_cell = dev;
         self.vt.resize(cols, rows, dev.0, dev.1);
-        self.request_fit();
         true
     }
 
-    fn restore_fit(&mut self) {
-        self.pane_size.mismatch_since = Instant::now();
-        let (cols, rows) = self.pane_size.fitted;
-        if (cols, rows) != (self.vt.cols, self.vt.rows) {
-            // Programs can redraw as soon as the core processes a claim.
-            self.vt.resize(cols, rows, self.vt_cell.0, self.vt_cell.1);
-        }
+    fn show_fit(&self) -> bool {
+        self.leads == Some(false) && (self.vt.cols, self.vt.rows) != self.fitted
     }
 
-    fn request_fit(&mut self) {
-        self.restore_fit();
+    fn request_fit(&self) {
         if let Some(ch) = self.channel {
-            let (cols, rows) = self.pane_size.fitted;
+            let (cols, rows) = self.fitted;
             self.core.resize(ch, cols, rows);
-            // Mode 2048 programs wait for this report, not SIGWINCH.
-            let replies = self.vt.take_replies();
-            self.core.automatic_input(ch, &replies);
-        }
-    }
-
-    fn size_for_paint(&mut self, foreign: bool) {
-        let size = if foreign { self.pane_size.reported } else { None };
-        let (cols, rows) = size.unwrap_or(self.pane_size.fitted);
-        if (cols, rows) != (self.vt.cols, self.vt.rows) {
-            self.vt.resize(cols, rows, self.vt_cell.0, self.vt_cell.1);
-            let replies = self.vt.take_replies();
-            // A passive resize must not report our pixel geometry as the leader's.
-            if self.pane_size.reported == Some(self.pane_size.fitted)
-                && let Some(ch) = self.channel
-            {
-                self.core.automatic_input(ch, &replies);
-            }
         }
     }
 }
@@ -452,11 +415,9 @@ impl TerminalView {
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
-                pane_size: PaneSize {
-                    fitted: (size_hint.0.max(2), size_hint.1.max(1)),
-                    reported: None,
-                    mismatch_since: Instant::now(),
-                },
+                fitted: (size_hint.0.max(2), size_hint.1.max(1)),
+                size_control: core.supports_size_control(),
+                leads: None,
                 core: core.clone(),
                 channel: None,
                 attach_ready: false,
@@ -479,6 +440,8 @@ impl TerminalView {
             })),
             focus: cx.focus_handle(),
             was_focused: false,
+            focus_seen: false,
+            pending_focus: false,
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
             scrolled: point(0.0, 0.0),
@@ -491,7 +454,6 @@ impl TerminalView {
             attach_deadline,
             published_from_bottom: None,
             _render_hold: None,
-            size_settle: None,
             _reader: None,
         };
         view.connect(core, cx);
@@ -518,11 +480,11 @@ impl TerminalView {
     /// take seconds, and the window must keep drawing meanwhile.
     fn connect(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
         self._render_hold = None;
-        self.size_settle = None;
         let fit_ready = {
             let mut g = self.grid.borrow_mut();
-            g.pane_size.reported = None;
-            let (cols, rows) = g.pane_size.fitted;
+            g.leads = None;
+            g.size_control = core.supports_size_control();
+            let (cols, rows) = g.fitted;
             // The core repaints the whole screen (and history) on attach.
             let cell = device_cell(g.cell, g.scale);
             g.vt = Vt::new(cols, rows);
@@ -563,9 +525,9 @@ impl TerminalView {
                 g.ready_to_attach();
                 let cell = device_cell(g.cell, g.scale);
                 let facts = display_update(&mut g.told_display, &vt::theme(), cell).unwrap();
-                (g.pane_size.fitted.0, g.pane_size.fitted.1, facts)
+                (g.fitted.0, g.fitted.1, facts)
             }) else { return };
-            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts) }).await;
+            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, true) }).await;
             let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx)) else {
                 return;
             };
@@ -605,7 +567,7 @@ impl TerminalView {
                 self.lost = false;
                 let mut g = self.grid.borrow_mut();
                 // Replay uses the size requested by attach, not a newer pane layout.
-                if g.pane_size.fitted != attached_size {
+                if !attached.size_control && g.fitted != attached_size {
                     g.core.detach(attached.channel);
                     let core = g.core.clone();
                     drop(g);
@@ -613,10 +575,17 @@ impl TerminalView {
                     return None;
                 }
                 g.channel = Some(attached.channel);
-                g.pane_size.mismatch_since = Instant::now();
-                // The theme or cell may have changed while the attach was in flight.
+                g.size_control = attached.size_control;
+                g.vt.set_core_size_reports(attached.size_control);
+                if !attached.size_control {
+                    g.resize_vt(attached_size.0, attached_size.1);
+                }
                 let cell = device_cell(g.cell, g.scale);
-                g.refresh_theme(&vt::theme(), cell);
+                let preference = (attached.size_control && g.fitted != attached_size).then_some(g.fitted);
+                g.refresh_theme(&vt::theme(), cell, preference);
+                if std::mem::take(&mut self.pending_focus) {
+                    g.core.focus(attached.channel, true);
+                }
                 drop(g);
                 if let Some(t) = attached.terminal.get("title").and_then(|t| t.as_str()).filter(|t| !t.is_empty()) {
                     self.set_title(t, cx);
@@ -648,7 +617,7 @@ impl TerminalView {
     pub fn refresh_theme(&self) {
         let mut g = self.grid.borrow_mut();
         let cell = device_cell(g.cell, g.scale);
-        g.refresh_theme(&vt::theme(), cell);
+        g.refresh_theme(&vt::theme(), cell, None);
     }
 
     /// Its title as shown (see `shown_title`); news only when that changed.
@@ -705,6 +674,7 @@ impl TerminalView {
     /// Feeds relayed bytes in; returns false once the stream is over.
     fn ingest(&mut self, batch: impl IntoIterator<Item = Stream>, cx: &mut Context<Self>) -> bool {
         let mut open = true;
+        let mut size_changed = false;
         let title = {
             let mut g = self.grid.borrow_mut();
             for item in batch {
@@ -728,6 +698,18 @@ impl TerminalView {
                             let replies = g.vt.take_replies();
                             g.core.automatic_input(ch, &replies);
                         }
+                    }
+                    Stream::SizeControl { cols, rows, leads } if g.size_control && cols > 0 && rows > 0 => {
+                        size_changed |= g.leads != Some(leads);
+                        g.leads = Some(leads);
+                        size_changed |= g.resize_vt(cols, rows);
+                    }
+                    Stream::SizeControl { .. } => {}
+                    Stream::Closed(why) if why["reason"] == "size_control_lost" => {
+                        g.channel = None;
+                        self.lost = true;
+                        cx.notify();
+                        return false;
                     }
                     Stream::Closed(why) => {
                         open = false;
@@ -769,8 +751,12 @@ impl TerminalView {
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).
-        if self.on_screen_this_frame() && self.grid.borrow_mut().vt.shows_change() {
-            self.redraw_soon(cx);
+        if self.on_screen_this_frame() {
+            if size_changed {
+                cx.notify();
+            } else if self.grid.borrow_mut().vt.shows_change() {
+                self.redraw_soon(cx);
+            }
         }
         open
     }
@@ -827,6 +813,8 @@ impl TerminalView {
 
     /// A hidden pane cannot render its focus loss.
     pub fn blur(&mut self) {
+        self.focus_seen = true;
+        self.pending_focus = false;
         if self.was_focused {
             self.was_focused = false;
             let g = self.grid.borrow();
@@ -836,27 +824,6 @@ impl TerminalView {
         }
     }
 
-    pub fn report_size(&mut self, size: Option<(u16, u16)>, cx: &mut Context<Self>) {
-        if self.grid.borrow_mut().pane_size.report(size, Instant::now())
-            && self.was_focused
-        {
-            cx.notify();
-        }
-    }
-
-    fn foreign_size(&mut self, focused: bool, cx: &mut Context<Self>) -> bool {
-        let g = self.grid.borrow();
-        let deadline = if focused && g.channel.is_some() { g.pane_size.foreign_after() } else { None };
-        let now = Instant::now();
-        let pending = deadline.filter(|&t| t > now);
-        if self.size_settle.as_ref().map(|(t, _)| *t) != pending {
-            self.size_settle = pending.map(|t| (t, cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(t.saturating_duration_since(Instant::now())).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })));
-        }
-        deadline.is_some_and(|t| t <= now)
-    }
 
     /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
     pub fn fit(&self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
@@ -867,28 +834,24 @@ impl TerminalView {
         self.shown_in.get() == FRAME.load(Ordering::Relaxed)
     }
 
-    fn send(&self, bytes: &[u8], cx: &mut Context<Self>) {
+    fn send(&self, bytes: &[u8]) {
         self.typed_at.set(Some(Instant::now()));
         let mut g = self.grid.borrow_mut();
         if let Some(ch) = g.channel
             && !bytes.is_empty()
         {
-            if (g.vt.cols, g.vt.rows) != g.pane_size.fitted {
-                g.request_fit();
-                cx.notify();
-            }
             g.vt.scroll_to_bottom();
             g.core.input(ch, bytes);
         }
     }
 
-    fn paste_paths(&self, paths: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
+    fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
         // Inside WSL the shell is a Unix one, whatever the window runs on.
         let local_windows = cfg!(windows) && crate::wsl::active().is_none();
         match drag_paths::quote_paths(paths, &self.address, local_windows) {
             Ok(text) => {
                 let bytes = self.grid.borrow().vt.paste_bytes(&text);
-                self.send(&bytes, cx);
+                self.send(&bytes);
             }
             Err(body) => drag_paths::unavailable(body),
         }
@@ -899,7 +862,7 @@ impl TerminalView {
             Ok(same) => {
                 self.focus.focus(window, cx);
                 if same {
-                    self.paste_paths(paths.paths.clone(), cx);
+                    self.paste_paths(paths.paths.clone());
                 } else {
                     self.dropped(paths.paths.iter().map(PathBuf::from).collect(), cx);
                 }
@@ -915,7 +878,7 @@ impl TerminalView {
         if !self.address.contains('/') {
             let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
             if crate::wsl::active().is_none() {
-                return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()), cx);
+                return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
             }
             // Guest paths: the shell is inside the distribution, and wslpath
             // spawns a process, so convert off the UI thread.
@@ -923,8 +886,8 @@ impl TerminalView {
                 let paths = cx.background_executor().spawn(async move {
                     paths.iter().map(|p| crate::wsl::linux_path_if_active(p)).collect::<Result<Vec<_>, _>>()
                 }).await;
-                let _ = this.update(cx, |this, cx| match paths {
-                    Ok(paths) => this.paste_paths(paths, cx),
+                let _ = this.update(cx, |this, _| match paths {
+                    Ok(paths) => this.paste_paths(paths),
                     Err(e) => tracing::warn!("cannot paste dropped paths: {e}"),
                 });
             }).detach();
@@ -996,7 +959,7 @@ impl TerminalView {
                 this.sending.retain(|(s, _)| *s != send);
                 cx.notify();
                 if !there.is_empty() {
-                    this.paste_paths(there, cx);
+                    this.paste_paths(there);
                 }
                 if let Some((title, body)) = refusal_notice(&refused) {
                     cx.emit(TerminalEvent::Notice { title, body });
@@ -1014,7 +977,7 @@ impl TerminalView {
             self.dropped(paths, cx);
         } else if let Some(text) = item.text() {
             let bytes = self.grid.borrow().vt.paste_bytes(&text);
-            self.send(&bytes, cx);
+            self.send(&bytes);
         } else if item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_))) {
             self.paste_image(cx);
         }
@@ -1028,7 +991,7 @@ impl TerminalView {
         let text = if cfg!(windows) { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
         let bytes = paste_image_fallback(&mut self.grid.borrow_mut().vt, text.as_deref());
         if let Some(bytes) = bytes {
-            self.send(&bytes, cx);
+            self.send(&bytes);
         }
     }
 
@@ -1266,7 +1229,7 @@ impl TerminalView {
         }
         let bytes = key_bytes_with_alt_override(&mut self.grid.borrow_mut().vt, ev, force_alt);
         if let Some(bytes) = bytes {
-            self.send(&bytes, cx);
+            self.send(&bytes);
             return true;
         }
         false
@@ -3250,7 +3213,7 @@ impl EntityInputHandler for TerminalView {
         // be a way around that (see `key_down`); with the terminal focused,
         // input methods type into the program as usual.
         if !self.find_field_focused(window, cx) {
-            self.send(text.as_bytes(), cx);
+            self.send(text.as_bytes());
         }
         cx.notify();
     }
@@ -3297,21 +3260,20 @@ impl Render for TerminalView {
         // only installing the terminal's IME handler when its own focus handle
         // owns keyboard input.
         let focused = terminal_focused || search_focused;
+        let focus_seen = std::mem::replace(&mut self.focus_seen, true);
         if focused != self.was_focused {
             self.was_focused = focused;
-            let mut g = self.grid.borrow_mut();
-            if focused {
-                g.restore_fit();
-            }
-            if let Some(ch) = g.channel {
-                g.core.focus(ch, focused);
-                if focused {
-                    let replies = g.vt.take_replies();
-                    g.core.automatic_input(ch, &replies);
+            let g = self.grid.borrow();
+            // Restoring the window's focus handle is passive.
+            if focus_seen || !g.size_control {
+                if let Some(ch) = g.channel {
+                    g.core.focus(ch, focused);
+                } else {
+                    self.pending_focus = focused;
                 }
             }
         }
-        let foreign_size = self.foreign_size(focused, cx);
+        let show_fit = self.grid.borrow().show_fit();
         let cell = cell_size(window);
         let hover = self.grid.borrow().hover;
         let found = match hover.filter(|_| link_mods(&window.modifiers())) {
@@ -3366,7 +3328,7 @@ impl Render for TerminalView {
                 // `send:<text>` bindings from keys.json type into this terminal.
                 match a.id().strip_prefix("send:") {
                     Some(_) if this.find_field_focused(window, cx) => cx.stop_propagation(),
-                    Some(text) => this.send(text.as_bytes(), cx),
+                    Some(text) => this.send(text.as_bytes()),
                     None => cx.propagate(),
                 }
             }))
@@ -3386,7 +3348,7 @@ impl Render for TerminalView {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 this.focus.focus(window, cx);
-                this.grid.borrow_mut().request_fit();
+                this.grid.borrow().request_fit();
                 cx.notify();
                 if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
                 let mut g = this.grid.borrow_mut();
@@ -3432,7 +3394,7 @@ impl Render for TerminalView {
                     #[cfg(target_os = "linux")]
                     if let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty()) {
                         let bytes = this.grid.borrow().vt.paste_bytes(&text);
-                        this.send(&bytes, _cx);
+                        this.send(&bytes);
                     }
                     #[cfg(target_os = "windows")]
                     this.paste(_cx);
@@ -3452,15 +3414,14 @@ impl Render for TerminalView {
                     move |bounds, window, _cx| {
                         let (cols, rows) = grid_size(bounds.size, cell);
                         let mut grid = grid.borrow_mut();
-                        let fit_changed = grid.fit(cols, rows, cell, window.scale_factor());
-                        if fit_changed && grid.pane_size.foreign_after().is_some() {
+                        grid.fit(cols, rows, cell, window.scale_factor());
+                        let foreign = grid.show_fit();
+                        if show_fit != foreign {
                             let view = fit_view.clone();
                             window.on_next_frame(move |_, cx| {
                                 let _ = view.update(cx, |_, cx| cx.notify());
                             });
                         }
-                        let foreign = foreign_size && !fit_changed;
-                        grid.size_for_paint(foreign);
                         let mut content = bounds;
                         if foreign {
                             let (pad_x, pad_y) = pad();
@@ -3474,8 +3435,7 @@ impl Render for TerminalView {
                         (grid.frame_for_padding(), content, foreign)
                     },
                     move |bounds, (frame, content, foreign), window, cx| {
-                        let mask = foreign.then_some(ContentMask { bounds: content });
-                        window.with_content_mask(mask, |window| {
+                        window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
                             paint_grid(content, &grid_paint, focused, frame, window, cx);
                         });
                         if foreign {
@@ -3545,7 +3505,7 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
-            .when(foreign_size, |d| {
+            .when(show_fit, |d| {
                 use crate::settings::color;
                 d.child(
                     div()
@@ -3583,9 +3543,9 @@ impl Render for TerminalView {
                                         .bg(color("raised"))
                                         .hover(|d| d.bg(color("hover")))
                                         .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.grid.borrow_mut().request_fit();
-                                            cx.notify();
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.focus.focus(window, cx);
+                                            this.grid.borrow().request_fit();
                                         }))
                                         .child("Click to fit"),
                                 ),
@@ -3766,7 +3726,10 @@ mod tests {
 
         let (tx, rx) = async_channel::unbounded();
         let payload: Vec<u8> = (0..50_000).map(|n| n as u8).collect();
-        for chunk in payload.chunks(997) {
+        for (i, chunk) in payload.chunks(997).enumerate() {
+            if i == 1 {
+                tx.try_send(Stream::SizeControl { cols: 90, rows: 24, leads: true }).unwrap();
+            }
             tx.try_send(Stream::Data(chunk.to_vec())).unwrap();
         }
         tx.try_send(Stream::Closed(json!({"reason": "exited"}))).unwrap();
@@ -3789,6 +3752,8 @@ mod tests {
                         assert_eq!(received, payload);
                         ended = true;
                     }
+                    Stream::SizeControl { cols: 90, rows: 24, leads: true } => assert_eq!(received.len(), 997),
+                    Stream::SizeControl { .. } => panic!("unexpected geometry"),
                     Stream::Lost => panic!("unexpected lost connection"),
                 }
             }
@@ -3902,18 +3867,29 @@ mod tests {
     }
 
     #[gpui::test]
-    fn slow_attach_does_not_show_stale_size_notice(cx: &mut gpui::TestAppContext) {
-        use super::{SIZE_SETTLE, TerminalView};
-        use gpui::AppContext;
+    fn fit_and_claim_keep_the_stream_grid_until_the_core_confirms(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        use super::TerminalView;
 
         let terminal = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
         let (_tx, stream) = async_channel::unbounded();
         terminal.update(cx, |terminal, cx| {
-            terminal.report_size(Some((50, 14)), cx);
-            terminal.grid.borrow_mut().pane_size.mismatch_since -= SIZE_SETTLE * 2;
-            let attached = crate::hc::Attached { channel: 7, stream, terminal: Value::Null };
+            terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
+            let attached = crate::hc::Attached { channel: 7, stream, terminal: Value::Null, size_control: true };
             assert!(terminal.attached(Ok(attached), (120, 40), cx).is_some());
-            assert!(!terminal.foreign_size(true, cx), "an old size must settle again after attaching");
+
+            terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: false }], cx);
+            assert!(terminal.grid.borrow().show_fit());
+            terminal.fit(110, 30, size(px(8.), px(18.)), 1.);
+            terminal.grid.borrow().request_fit();
+            assert_eq!(terminal.dimensions(), (88, 24));
+            assert!(terminal.grid.borrow().show_fit());
+
+            terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: true }], cx);
+            assert_eq!(terminal.dimensions(), (88, 24));
+            assert!(!terminal.grid.borrow().show_fit());
+            terminal.ingest([super::Stream::SizeControl { cols: 110, rows: 30, leads: true }], cx);
+            assert_eq!(terminal.dimensions(), (110, 30));
         });
     }
 
@@ -3925,7 +3901,7 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         terminal.update(cx, |terminal, cx| {
             terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
-            let attached = crate::hc::Attached { channel: 7, stream: rx, terminal: json!({"title": "outdated replay"}) };
+            let attached = crate::hc::Attached { channel: 7, stream: rx, terminal: json!({"title": "outdated replay"}), size_control: false };
             assert!(terminal.attached(Ok(attached), (120, 40), cx).is_none());
             assert!(terminal.grid.borrow().channel.is_none());
             assert_ne!(terminal.title, "outdated replay");
