@@ -1,6 +1,6 @@
 # Installs the Bond app on Windows, and herdr-core if there's none yet:
 #
-#   powershell -c "irm https://releases.herdr.dev/app/install.ps1 | iex"
+#   powershell -c "irm https://raw.githubusercontent.com/bond-labs-hq/bond-app/main/distribution/install.ps1 | iex"
 #
 # The app into %LOCALAPPDATA%\Programs\bond-app (added to your PATH for
 # `bond-app`), Bond in the Start menu. The core, with its own installer,
@@ -14,9 +14,13 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 # throw, not exit: under `irm | iex`, exit would close the person's window.
-function Fail($why) { throw "herdr: $why" }
+function Fail($why) { throw "bond-app: $why" }
 
+# herdr-core's releases (upstream's); HERDR_RELEASES_URL points the core and
+# the app at one test server in upstream's layout.
 $releases = if ($env:HERDR_RELEASES_URL) { $env:HERDR_RELEASES_URL.TrimEnd("/") } else { "https://releases.herdr.dev" }
+# Bond's manifest: the latest GitHub release of bond-labs-hq/bond-app.
+$manifest = if ($env:HERDR_RELEASES_URL) { "$releases/app/latest.json" } elseif ($env:BOND_APP_MANIFEST) { $env:BOND_APP_MANIFEST } else { "https://github.com/bond-labs-hq/bond-app/releases/latest/download/latest.json" }
 $dir = Join-Path $env:LOCALAPPDATA "Programs\bond-app"
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 if ($arch -ne "AMD64") { Fail "no build for $arch Windows yet (x64 only)" }
@@ -27,11 +31,11 @@ if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue) -or -not (Test-Pat
     Fail "needs curl.exe and tar.exe (Windows 10 1803 or newer)"
 }
 
-$tmp = Join-Path ([IO.Path]::GetTempPath()) "herdr-install-$PID"
+$tmp = Join-Path ([IO.Path]::GetTempPath()) "bond-app-install-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
-    curl.exe -fsSL "$releases/app/latest.json" -o "$tmp\latest.json"
-    if ($LASTEXITCODE) { Fail "cannot reach $releases" }
+    curl.exe -fsSL $manifest -o "$tmp\latest.json"
+    if ($LASTEXITCODE) { Fail "cannot reach $manifest" }
     $m = Get-Content -Raw "$tmp\latest.json" | ConvertFrom-Json
     $t = $m.targets.$target
     if (-not $t.url -or -not $t.sha256) { Fail "no build for $target yet" }
@@ -90,6 +94,8 @@ try {
     if (-not (Test-Path $core) -and -not (Get-Command herdr-core -ErrorAction SilentlyContinue)) {
         try {
             $env:HERDR_RELEASES_URL = $releases
+            # bond-app: the herdr-core version Bond is pinned to (src/brand.rs CORE_VERSION).
+            if (-not $env:HC_VERSION) { $env:HC_VERSION = "0.1.22" }
             Invoke-RestMethod "$releases/core/install.ps1" | Invoke-Expression
         } catch {
             Write-Host "herdr-core didn't install; Bond will offer it when it opens."

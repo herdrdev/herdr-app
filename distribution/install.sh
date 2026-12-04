@@ -1,7 +1,9 @@
 #!/bin/sh
 # Installs the Bond app, and herdr-core if there's none yet:
 #
-#   curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/bond-labs-hq/bond-app/main/distribution/install.sh | sh
+#
+# (bond-orchestrator's `setup` installs it too: npx -y @bond-labs-hq/bond-orchestrator@latest setup)
 #
 # Linux: the app into ~/.local/share/bond-app, `bond-app` in ~/.local/bin,
 # a launcher entry and icon. macOS: Bond.app into ~/Applications, keeping
@@ -11,11 +13,16 @@
 # keeps it current after that. Running it again updates the app.
 set -eu
 
+# herdr-core's releases (upstream's); HERDR_RELEASES_URL points the core and
+# the app at one test server in upstream's layout.
 releases=${HERDR_RELEASES_URL:-https://releases.herdr.dev}
+# Bond's manifest: the latest GitHub release of bond-labs-hq/bond-app.
+if [ -n "${HERDR_RELEASES_URL:-}" ]; then manifest="$releases/app/latest.json"
+else manifest=${BOND_APP_MANIFEST:-https://github.com/bond-labs-hq/bond-app/releases/latest/download/latest.json}; fi
 bin="$HOME/.local/bin"
 
 say() { printf '%s\n' "$*"; }
-fail() { say "herdr: $*" >&2; exit 1; }
+fail() { say "bond-app: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "needs $1"; }
 need curl
 need tar
@@ -23,7 +30,7 @@ need tar
 case "$(uname -s)" in
   Linux) os=linux ;;
   Darwin) os=macos ;;
-  MINGW* | MSYS* | CYGWIN*) fail "this installer is for Linux and macOS; on Windows, run this in PowerShell: irm $releases/app/install.ps1 | iex" ;;
+  MINGW* | MSYS* | CYGWIN*) fail "this installer is for Linux and macOS; on Windows, run this in PowerShell: irm https://raw.githubusercontent.com/bond-labs-hq/bond-app/main/distribution/install.ps1 | iex" ;;
   *) fail "no build for $(uname -s)" ;;
 esac
 case "$(uname -m)" in
@@ -37,7 +44,7 @@ if [ "$os" = macos ] && [ "$arch" = x86_64 ]; then
      [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
     arch=aarch64
   else
-    fail "Intel Macs aren't supported; build from source: https://github.com/herdrdev/herdr-app#build-from-source"
+    fail "Intel Macs aren't supported; build from source: https://github.com/bond-labs-hq/bond-app#build-from-source"
   fi
 fi
 target="$os-$arch"
@@ -50,7 +57,7 @@ sha256() {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-curl -fsSL "$releases/app/latest.json" -o "$tmp/latest.json" || fail "cannot reach $releases"
+curl -fsSL "$manifest" -o "$tmp/latest.json" || fail "cannot reach $manifest"
 # Read without jq: the manifest is flat enough for sed once spaces are gone.
 entry=$(tr -d '\n ' < "$tmp/latest.json" | sed -n "s/.*\"$target\":{\([^}]*\)}.*/\1/p")
 url=$(printf '%s' "$entry" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
@@ -139,7 +146,8 @@ fi
 # The core: installed only if there's none yet. One that's already there
 # (yours, or from a package manager) is left alone; the app updates it.
 if [ ! -e "$bin/herdr-core" ] && ! command -v herdr-core >/dev/null 2>&1; then
-  curl -fsSL "$releases/core/install.sh" | HC_INSTALL_DIR="$bin" HERDR_RELEASES_URL="$releases" sh || say "herdr-core didn't install; Bond will offer it when it opens."
+  # bond-app: the herdr-core version Bond is pinned to (src/brand.rs CORE_VERSION).
+  curl -fsSL "$releases/core/install.sh" | HC_VERSION="${HC_VERSION:-0.1.22}" HC_INSTALL_DIR="$bin" HERDR_RELEASES_URL="$releases" sh || say "herdr-core didn't install; Bond will offer it when it opens."
 fi
 
 say "Bond is installed. Open it from your apps, or run: bond-app"
