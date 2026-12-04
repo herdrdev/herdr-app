@@ -6244,6 +6244,14 @@ impl Render for AppWindow {
                 }
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                #[cfg(target_os = "macos")]
+                if crate::macos::is_fullscreen_shortcut(&ev.keystroke) {
+                    if !ev.is_held {
+                        window.toggle_fullscreen();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if ev.keystroke.key == "escape" {
                     if this.pane_drag.is_some() {
                         this.cancel_pane_drag(cx);
