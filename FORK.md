@@ -20,8 +20,11 @@ Names and addresses that differ from upstream live in [`src/brand.rs`](src/brand
 - **Layout:** Bond ships one layout, `bond`, with the `bond-*` mods (board, console tabs and pane headers, agents, title bar, status bar, settings) and the `bond-light`/`bond-dark` themes. It is the default and the fallback. Upstream's `main` and `terminals` aren't installed; their files are test fixtures in `tests/fixtures/layouts`. The `bond-*` mods call the orchestrator's CLI as `bond-orchestrator`.
 - **Removed:** the Herdr 98 layout, its theme, mod and fonts.
 
+## Tests
+
+`tests/mods/` holds the `bond-*` mods' tests (`bun run test:mods`, part of `just test`), moved from bond-orchestrator's `tests/ui`. They load the mods' models and run `bond-app check` on them; set `BOND_APP_BIN` to test another build. Checks that read the orchestrator's code (`MAX_TICKET_REPOS`, the hc minimums, the run leader's name, `parseHubCreateInput`) stay in bond-orchestrator.
+
 ## Pending
 
 - Installers (`distribution/`) and release workflows still follow upstream's release host and signing.
 - The orchestrator still installs its own copy of the `bond-*` mods into Herdr and its command is still `bond-app`; both change when it becomes `bond-orchestrator`.
-- The `bond-*` mods' own tests live in the orchestrator (`tests/ui`).
