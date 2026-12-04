@@ -69,7 +69,7 @@ stop_window() {
 }
 
 start_window() {
-  (cd "$here/.." && cargo build)
+  (cd "$here/.." && cargo build --locked)
   start_display
   mkdir -p "$HERDR_APP_HOME" "$root/bin"
   if [[ -n ${HERDR_APP_SANDBOX_USER_HOME:-} ]]; then mkdir -p "$HERDR_APP_SANDBOX_USER_HOME"; fi

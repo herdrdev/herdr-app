@@ -11,6 +11,7 @@ import textwrap
 import unittest
 
 from release_manifest import manifest, TARGETS
+from macos_release_test_fixtures import archive_fixture, complete_fixture
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -27,6 +28,7 @@ def check_matrices(ci, release):
         (ci, "platform-tests", "platform", {"linux-x86_64", "macos-aarch64", "macos-x86_64", "windows-x86_64"}),
         (release, "build", "target", set(TARGETS)),
         (release, "mac-dmg", "target", {"macos-aarch64", "macos-x86_64"}),
+        (release, "sign-macos", "target", {"macos-aarch64", "macos-x86_64"}),
     ):
         block = job(workflow, name).split("matrix:\n", 1)[1].split("\n    runs-on:", 1)[0]
         rows = re.findall(r"^\s*- \{ " + key + r": ([\w-]+), runner: ([\w.-]+) \}\s*$", block, re.M)
@@ -58,9 +60,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("dist/herdr-app-${{ matrix.target }}.tar.gz", artifact)
         self.assertIn("dist/herdr-app-${{ matrix.target }}.build.json", artifact)
 
-    def test_removing_intel_from_each_of_the_three_matrices_is_rejected(self):
+    def test_removing_intel_from_each_required_matrix_is_rejected(self):
         ci, release = self.workflows()
-        for name, which in (("platform-tests", "ci"), ("build", "release"), ("mac-dmg", "release")):
+        for name, which in (("platform-tests", "ci"), ("build", "release"), ("mac-dmg", "release"), ("sign-macos", "release")):
             with self.subTest(job=name):
                 text = ci if which == "ci" else release
                 before = job(text, name)
@@ -84,29 +86,29 @@ class WorkflowTests(unittest.TestCase):
             (root / "dist").mkdir(); (root / "scripts").mkdir(); (root / "distribution").mkdir()
             (root / "Cargo.toml").write_text('version = "1.2.3"\n')
             (root / "distribution/core-version").write_text("0.1.11\n")
-            for name in ("release_manifest.py", "dmg_manifest.py"):
+            for name in ("release_manifest.py", "dmg_manifest.py", "macos_release.py"):
                 shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
             for target in TARGETS:
                 if target != "macos-x86_64":
-                    (root / f"dist/herdr-app-{target}.tar.gz").write_bytes(target.encode())
+                    if target.startswith("macos-"): archive_fixture(root / "dist", target)
+                    else: (root / f"dist/herdr-app-{target}.tar.gz").write_bytes(target.encode())
             env = {"HOME":tmp,"PATH":f"{Path(sys.executable).parent}:/usr/bin:/bin", "RELEASES_URL":"https://releases.example", "PYTHONDONTWRITEBYTECODE":"1"}
             bad = subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=root, env=env, capture_output=True, text=True)
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("macos-x86_64", bad.stderr)
-            (root / "dist/herdr-app-macos-x86_64.tar.gz").write_bytes(b"Intel artifact")
+            archive_fixture(root / "dist", "macos-x86_64")
             good = subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=root, env=env, capture_output=True, text=True)
             self.assertEqual(good.returncode, 0, good.stderr)
             doc = json.loads((root / "dist/manifest.json").read_bytes())
             self.assertEqual(set(doc["targets"]), set(TARGETS))
-            self.assertEqual(doc["targets"]["macos-x86_64"]["sha256"], hashlib.sha256(b"Intel artifact").hexdigest())
+            self.assertEqual(doc["targets"]["macos-x86_64"]["sha256"], hashlib.sha256((root / "dist/herdr-app-macos-x86_64.tar.gz").read_bytes()).hexdigest())
 
 
 class TarballManifestTests(unittest.TestCase):
     def test_every_required_archive_must_be_regular_nonempty_and_present(self):
         with tempfile.TemporaryDirectory(prefix="herdr-tarball-manifest-") as tmp:
             root = Path(tmp)
-            for target in TARGETS:
-                (root / f"herdr-app-{target}.tar.gz").write_bytes(target.encode())
+            complete_fixture(root)
             self.assertEqual(set(manifest("1.2.3", "0.1.11", root, "https://releases.example")["targets"]), set(TARGETS))
             for target in TARGETS:
                 path = root / f"herdr-app-{target}.tar.gz"
@@ -116,7 +118,9 @@ class TarballManifestTests(unittest.TestCase):
                         if state == "empty":path.touch()
                         if state == "symlink":path.symlink_to(root / "outside")
                         with self.assertRaises(ValueError):manifest("1.2.3", "0.1.11", root, "https://releases.example")
-                        path.unlink(missing_ok=True);path.write_bytes(target.encode())
+                        path.unlink(missing_ok=True)
+                        if target.startswith("macos-"): archive_fixture(root, target)
+                        else: path.write_bytes(target.encode())
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import sys
 from urllib.parse import urlsplit
 
 from dmg_manifest import version_key
+from macos_release import verify as verify_macos
 
 TARGETS = ("linux-aarch64", "linux-x86_64", "macos-aarch64", "macos-x86_64", "windows-x86_64")
 
@@ -27,6 +28,8 @@ def manifest(version, core, directory, base):
         path = directory / name
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             raise ValueError(f"missing, empty or symlinked tarball: {name}")
+        if target.startswith("macos-"):
+            verify_macos(path, directory / f"herdr-app-{target}.build.json", target, version)
         targets[target] = {"url": f"{base.rstrip('/')}/app/{version}/{name}", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     return {"version": version, "core_min": core, "notes": f"Herdr {version}", "targets": targets}
 
