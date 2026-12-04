@@ -10,6 +10,8 @@ pub const BIN: &str = "bond-app";
 /// macOS: the bundle. Its executable (`Bond`) and identifier
 /// (`io.github.bond-labs-hq.app`) are set by `scripts/package`.
 pub const BUNDLE: &str = "Bond.app";
+/// The layout the app ships and starts on (defaults/layouts/bond.json).
+pub const LAYOUT: &str = "bond";
 /// The document this app keeps in the core. Upstream's is `herdr-app`; a
 /// different name keeps a Herdr window on the same core out of our spaces.
 pub const CORE_DOC: &str = "bond-app";

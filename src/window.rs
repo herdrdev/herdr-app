@@ -152,15 +152,15 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
 }
 
-/// The shipped layouts (defaults/layouts): `main` is Bond's window (spaces
-/// sidebar, tab bar).
+/// The shipped layouts (defaults/layouts). bond-app ships only `bond` (the
+/// board, the console and the agents); upstream's `main` and `terminals`
+/// stay in defaults/layouts as test fixtures, not installed.
 const LAYOUTS: &[(&str, &str)] = &[
-    ("main", include_str!("../defaults/layouts/main.json")),
-    ("terminals", include_str!("../defaults/layouts/terminals.json")),
+    ("bond", include_str!("../defaults/layouts/bond.json")),
 ];
 
 /// Pictures shipped layouts name as their `preview`, written beside them.
-const LAYOUT_PREVIEWS: &[(&str, &str)] = &[];
+const LAYOUT_PREVIEWS: &[(&str, &str)] = &[("bond.svg", include_str!("../defaults/layouts/bond.svg"))];
 
 pub fn shipped_layouts() -> Vec<&'static str> {
     LAYOUTS.iter().map(|(n, _)| *n).collect()
@@ -170,7 +170,7 @@ fn shipped_layout(name: &str) -> &'static str {
     LAYOUTS.iter().find(|(n, _)| *n == name).unwrap_or(&LAYOUTS[0]).1
 }
 
-/// A layout as shipped (main for names Bond doesn't ship).
+/// A layout as shipped (the default one for names Bond doesn't ship).
 fn default_layout(name: &str) -> Node {
     serde_json::from_str(shipped_layout(name)).expect("defaults/layouts are valid")
 }
@@ -188,7 +188,7 @@ fn layout_path(name: &str) -> PathBuf {
     file(&format!("layouts/{name}.json"))
 }
 
-/// Layout names on disk, in order: main first, then the rest alphabetically.
+/// Layout names on disk, in order: the default first, then the rest alphabetically.
 /// A layout whose mods are gone (Zen after the update) isn't offered;
 /// `layout.switch {name}` still reaches it.
 pub(crate) fn layout_names() -> Vec<String> {
@@ -199,7 +199,7 @@ pub(crate) fn layout_names() -> Vec<String> {
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
         .filter(|n| missing_mods(n).is_empty())
         .collect();
-    names.sort_by_key(|n| (n != "main", n.clone()));
+    names.sort_by_key(|n| (n != crate::brand::LAYOUT, n.clone()));
     names
 }
 
@@ -595,8 +595,8 @@ impl AppWindow {
             load_recovery: None,
             failed_loads: HashSet::new(),
             mod_stamps: RefCell::new(HashMap::new()),
-            chrome: default_layout("main"),
-            layout_name: "main".into(),
+            chrome: default_layout(crate::brand::LAYOUT),
+            layout_name: crate::brand::LAYOUT.into(),
             agent: None,
             agent_focused: None,
             swapped: HashMap::new(),
@@ -627,7 +627,7 @@ impl AppWindow {
             hidden_fit: Default::default(),
             drag: None,
             written_layout: String::new(),
-            file_chrome: default_layout("main"),
+            file_chrome: default_layout(crate::brand::LAYOUT),
             option_projection: None,
             option_projection_dirty: false,
             written_state: String::new(),
@@ -1163,7 +1163,7 @@ impl AppWindow {
         let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
         // A layout whose mods are gone starts on Bond's instead of a wall of errors.
         let gone = name.as_deref().map(missing_mods).unwrap_or_default();
-        self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
+        self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or(crate::brand::LAYOUT) } else { crate::brand::LAYOUT });
         // Prepare the look without mounting mods. The first sync uses these
         // options and the saved clicks on the selected layout.
         self.read_config(cx);
@@ -4413,7 +4413,7 @@ impl AppWindow {
         self.watched.keys = None;
         install_layouts();
         self.drop_layout_copies(window, cx);
-        self.load_layout("main");
+        self.load_layout(crate::brand::LAYOUT);
         self.apply_look(window, cx);
         self.focused_pane = None;
         self.agent_focused = None;
@@ -6852,7 +6852,7 @@ mod tests {
     #[gpui::test]
     fn traffic_light_dividers_start_below_the_toolbar(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
-        let mut layout: crate::layout::Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        let mut layout: crate::layout::Node = serde_json::from_str(include_str!("../tests/fixtures/layouts/main.json")).unwrap();
         let context = cx.add_empty_window();
         for (macos, titlebar, width, zoom, expected) in [
             (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 46.0),
@@ -7363,7 +7363,7 @@ export default class Probe extends View {
             (tree, clicks)
         };
 
-        for name in ["test", "main"] {
+        for name in ["test", "bond"] {
             for gap in ["off", "4", "6"] {
                 for meter in [false, true] {
                     for command in ["unchanged", "background", "hide-detail"] {
@@ -7426,10 +7426,10 @@ export default class Probe extends View {
             assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["children"][0]["content"]["pane"]["gap"], 6.0);
         });
 
-        seed(cx, "main", true, "6", true);
-        view.update_in(cx, |this, window, cx| this.run("layout.reset", json!({"name":"main"}), window, cx));
-        assert_eq!(std::fs::read_to_string(super::layout_path("main")).unwrap(), include_str!("../defaults/layouts/main.json"));
-        assert!(!super::state_path("main").exists());
+        seed(cx, "bond", true, "6", true);
+        view.update_in(cx, |this, window, cx| this.run("layout.reset", json!({"name":"bond"}), window, cx));
+        assert_eq!(std::fs::read_to_string(super::layout_path("bond")).unwrap(), include_str!("../defaults/layouts/bond.json"));
+        assert!(!super::state_path("bond").exists());
     }
 
     #[test]
@@ -7624,11 +7624,11 @@ export default class TestSettings extends Settings {
         cx.update(|window, cx| view.update(cx, |this, cx| this.check_layout_file(window, cx)));
         assert!(!settings_order(cx));
 
-        let shipped = super::layout_path("main");
+        let shipped = super::layout_path("bond");
         let shipped_text = source.replace(r#""default":false,"set""#, r#""default":true,"set""#);
         std::fs::write(&shipped, &shipped_text).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.switch_layout(Some("main"), window, cx);
+            this.switch_layout(Some("bond"), window, cx);
             assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["padding"], 6.0);
         }));
         round_trip(cx);
@@ -9934,12 +9934,14 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn shipped_layouts_parse_and_show_what_they_promise() {
-        let main = super::default_layout("main");
-        assert!(main.find("main").is_some() && main.find("sidebar").is_some());
-        assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
-        let terminals = super::default_layout("terminals");
-        assert!(terminals.find("tabs").is_some());
-        assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
+        // bond-app: `bond` is the only shipped layout, and the fallback for any other name.
+        assert_eq!(super::shipped_layouts(), vec![crate::brand::LAYOUT]);
+        let bond = super::default_layout(crate::brand::LAYOUT);
+        for id in ["titlebar", "board", "console", "tabs", "agents", "status"] {
+            assert!(bond.find(id).is_some(), "{id}");
+        }
+        assert!(matches!(bond.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
+        assert_eq!(super::default_layout("main"), bond);
     }
 
     #[test]

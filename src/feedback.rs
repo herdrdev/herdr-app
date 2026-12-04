@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(body["images"], 2);
         assert_eq!(body.as_object().unwrap().len(), 8);
         assert!(body.get("install").is_none());
-        assert_eq!(draft("ok", "a@b.c", 0, "person", "main")["layout"], "main");
+        assert_eq!(draft("ok", "a@b.c", 0, "person", "bond")["layout"], "bond");
     }
     #[test]
     fn invalid_message_and_email_are_explained() {
