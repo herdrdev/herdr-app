@@ -1051,7 +1051,7 @@ impl TerminalView {
                 };
                 let mode = match args.get("mode") {
                     None => "cell",
-                    Some(value) => value.as_str().ok_or("terminal.select mode is cell, word or line")?,
+                    Some(value) => value.as_str().ok_or("terminal.select mode is cell, word, line or block")?,
                 };
                 let to = args.get("to").map(|value| {
                     serde_json::from_value::<vt::CellPosition>(value.clone())

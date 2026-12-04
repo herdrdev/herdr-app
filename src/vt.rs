@@ -1141,13 +1141,13 @@ impl Vt {
     }
 
     pub fn select_at(&mut self, at: Option<CellPosition>, to: Option<CellPosition>, mode: &str) -> Result<(), String> {
-        if !matches!(mode, "cell" | "word" | "line") {
-            return Err("terminal.select mode is cell, word or line".into());
+        if !matches!(mode, "cell" | "word" | "line" | "block") {
+            return Err("terminal.select mode is cell, word, line or block".into());
         }
         let at = at.unwrap_or_else(|| self.cursor_position());
         let reference = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, at.col, at.row).ok_or("terminal.select at is outside the screen and history")?;
         let mut selection = GhosttySelection {
-            size: std::mem::size_of::<GhosttySelection>(), start: reference, end: reference, ..Default::default()
+            size: std::mem::size_of::<GhosttySelection>(), start: reference, end: reference, rectangle: mode == "block", ..Default::default()
         };
         let result = if let Some(to) = to {
             selection.end = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, to.col, to.row)
@@ -2352,6 +2352,25 @@ mod tests {
         vt.select_at(None, None, "cell").unwrap();
         vt.adjust_selection("home").unwrap();
         assert_eq!(vt.selection_positions().unwrap().end.row, 0);
+    }
+
+    #[test]
+    fn block_selection_covers_the_same_columns_on_every_row() {
+        let mut vt = Vt::new(30, 4);
+        vt.write(b"ab one\r\ncd two\r\n\r\nef three");
+        vt.select_at(Some(CellPosition { row: 0, col: 3 }), Some(CellPosition { row: 1, col: 5 }), "block").unwrap();
+        assert_eq!(vt.selection_text().as_deref(), Some("one\ntwo"));
+        let frame = vt.frame();
+        assert_ne!(frame.rows[0][6].painted_bg(), Some(theme().selection_bg));
+        assert_ne!(frame.rows[1][0].painted_bg(), Some(theme().selection_bg));
+        assert_eq!(frame.rows[1][3].painted_bg(), Some(theme().selection_bg));
+        let at = CellPosition { row: 3, col: 4 };
+        let blank = CellPosition { row: 2, col: 3 };
+        vt.select_at(Some(at), Some(blank), "block").unwrap();
+        assert_eq!(vt.selection_positions(), Some(SelectionPositions { start: at, end: blank }));
+        assert_eq!(vt.selection_text().as_deref(), Some("\nth"));
+        vt.select_at(Some(blank), None, "block").unwrap();
+        assert_eq!(vt.selection_positions(), Some(SelectionPositions { start: blank, end: blank }));
     }
 
     fn finish_search(vt: &mut Vt) {
