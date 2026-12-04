@@ -523,14 +523,15 @@ pub fn version(bin: &Path) -> Result<Option<String>, String> {
 }
 
 /// Installs the Linux `herdr-core` release inside the active WSL distribution.
-pub fn install_core(releases: &str) -> Result<PathBuf, String> {
+pub fn install_core(releases: &str, version: &str) -> Result<PathBuf, String> {
     environment()?;
     let mut cmd = command("sh", None);
     cmd.args([
         "-c",
-        "script=$(curl -fsSL -- \"$1/core/install.sh\") && printf '%s\\n' \"$script\" | sh",
+        "script=$(curl -fsSL -- \"$1/core/install.sh\") && printf '%s\\n' \"$script\" | HC_VERSION=\"$2\" sh",
         "sh",
         releases,
+        version,
     ]);
     let out = run_wsl_timed(cmd, INSTALL_TIMEOUT)?;
     if !out.status.success() {

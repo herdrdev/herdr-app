@@ -98,7 +98,7 @@ fn initial_pane_size(cx: &mut gpui::TestAppContext) {
             "header": {"height": 23, "content": {"mod": "size-probe"}}
         }}
     });
-    let main: serde_json::Value = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
+    let main: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/layouts/main.json")).unwrap();
     let (view, cx) = open_window(cx, "size-probe", "export default () => null;", plain.clone());
     for (label, layout, steps) in [
         ("lone", plain.clone(), vec![]),
@@ -171,7 +171,7 @@ fn hidden_tabs_follow_the_window() {
 fn hidden_tabs_follow(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
     if !running_alone("hidden_tabs_follow") { return; }
-    let mut main: serde_json::Value = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
+    let mut main: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/layouts/main.json")).unwrap();
     main["options"] = serde_json::json!({"gap":{"kind":"switch","label":"Wide gap","default":false,
         "set":{"on":{"main":{"content":{"pane":{"gap":120}}}}}}});
     main["children"].as_array_mut().unwrap().push(serde_json::json!({

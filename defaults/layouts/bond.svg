@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+  <!-- Preview of the bond layout (herdr-app Settings): bond-dark colors, bond logo. -->
+  <rect width="320" height="200" fill="#0b0f17"/>
+  <rect width="320" height="14" fill="#0f172a"/>
+  <svg x="6" y="3.5" width="10" height="7.5" viewBox="-4 -4 415 312">
+  <defs>
+    <linearGradient id="c1" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3443fb"/><stop offset="0.3" stop-color="#2c49f8"/><stop offset="0.48" stop-color="#2166fa"/><stop offset="0.61" stop-color="#108afa"/><stop offset="0.79" stop-color="#04aefb"/><stop offset="1" stop-color="#00c6f8"/></linearGradient>
+    <linearGradient id="c2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#02a6f4"/><stop offset="0.3" stop-color="#01bcf7"/><stop offset="0.5" stop-color="#00cef8"/><stop offset="0.78" stop-color="#00e4fa"/><stop offset="1" stop-color="#00f2fd"/></linearGradient>
+  </defs>
+  <path d="M5 0H87L227 152L87 304H5L131 152Z" fill="url(#c1)" stroke="url(#c1)" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M185 0H267L407 152L267 304H185L311 152Z" fill="url(#c2)" stroke="url(#c2)" stroke-width="8" stroke-linejoin="round"/>
+  </svg>
+  <svg x="19" y="4.8" width="18.5" height="5" viewBox="0 0 398 108"><path fill="#f8fafc" fill-rule="evenodd" d="M0 2Q0 0 2 0H17.5Q19.5 0 19.5 2V32H66A22 22 0 0 1 88 54V86A22 22 0 0 1 66 108H22A22 22 0 0 1 0 86Z M23.5 51.5H64.5A4 4 0 0 1 68.5 55.5V84.5A4 4 0 0 1 64.5 88.5H23.5A4 4 0 0 1 19.5 84.5V55.5A4 4 0 0 1 23.5 51.5Z M123 32H166A22 22 0 0 1 188 54V86A22 22 0 0 1 166 108H123A22 22 0 0 1 101 86V54A22 22 0 0 1 123 32Z M124.5 51.5H164.5A4 4 0 0 1 168.5 55.5V84.5A4 4 0 0 1 164.5 88.5H124.5A4 4 0 0 1 120.5 84.5V55.5A4 4 0 0 1 124.5 51.5Z M201 108V54A22 22 0 0 1 223 32H269A22 22 0 0 1 291 54V108H271.5V55.5A4 4 0 0 0 267.5 51.5H224.5A4 4 0 0 0 220.5 55.5V108Z M398 2Q398 0 396 0H380.5Q378.5 0 378.5 2V32H328A22 22 0 0 0 306 54V86A22 22 0 0 0 328 108H376A22 22 0 0 0 398 86Z M329.5 51.5H374.5A4 4 0 0 1 378.5 55.5V84.5A4 4 0 0 1 374.5 88.5H329.5A4 4 0 0 1 325.5 84.5V55.5A4 4 0 0 1 329.5 51.5Z"/></svg>
+  <rect x="262" y="3.5" width="22" height="7" rx="2" fill="#1e293b"/>
+  <rect x="288" y="3.5" width="26" height="7" rx="2" fill="#10e5c226"/>
+  <rect y="14" width="320" height="0.6" fill="#ffffff22"/>
+  <rect x="6" y="19" width="26" height="5" rx="1.5" fill="#f8fafc"/>
+  <rect x="222" y="18" width="34" height="8" rx="2" fill="#10e5c2"/>
+  <g fill="#1e293b"><rect x="6" y="29" width="22" height="6" rx="3"/><rect x="30" y="29" width="22" height="6" rx="3"/><rect x="54" y="29" width="22" height="6" rx="3"/><rect x="78" y="29" width="22" height="6" rx="3"/></g>
+  <g><circle cx="10" cy="32" r="1.6" fill="#94a3b8"/><circle cx="34" cy="32" r="1.6" fill="#06b6d4"/><circle cx="58" cy="32" r="1.6" fill="#818cf8"/><circle cx="82" cy="32" r="1.6" fill="#10b981"/></g>
+  <rect x="190" y="29" width="66" height="6" rx="2" fill="#111827" stroke="#ffffff26" stroke-width="0.5"/>
+  <g fill="#0f172a">
+    <rect x="6" y="40" width="58" height="72" rx="3"/><rect x="68" y="40" width="58" height="72" rx="3"/>
+    <rect x="130" y="40" width="10" height="72" rx="3"/><rect x="144" y="40" width="58" height="72" rx="3"/>
+    <rect x="206" y="40" width="10" height="72" rx="3"/><rect x="220" y="40" width="10" height="72" rx="3"/>
+  </g>
+  <rect x="6" y="40" width="58" height="1.6" fill="#94a3b8"/><rect x="68" y="40" width="58" height="1.6" fill="#06b6d4"/>
+  <rect x="130" y="40" width="10" height="1.6" fill="#818cf8"/><rect x="144" y="40" width="58" height="1.6" fill="#10b981"/>
+  <rect x="206" y="40" width="10" height="1.6" fill="#f59e0b"/><rect x="220" y="40" width="10" height="1.6" fill="#ef4444"/>
+  <g fill="#111827" stroke="#ffffff1a" stroke-width="0.5">
+    <rect x="9" y="47" width="52" height="18" rx="2"/><rect x="71" y="47" width="52" height="18" rx="2" stroke="#10e5c2"/>
+    <rect x="71" y="68" width="52" height="18" rx="2"/><rect x="147" y="47" width="52" height="18" rx="2"/>
+  </g>
+  <g><rect x="9" y="47" width="1.5" height="18" fill="#94a3b8"/><rect x="71" y="47" width="1.5" height="18" fill="#06b6d4"/><rect x="71" y="68" width="1.5" height="18" fill="#06b6d4"/><rect x="147" y="47" width="1.5" height="18" fill="#10b981"/></g>
+  <rect x="0" y="116" width="260" height="10" fill="#0f172a"/>
+  <rect x="6" y="118" width="40" height="6" rx="3" fill="#1e293b"/>
+  <rect x="6" y="130" width="250" height="56" rx="4" fill="#0b0f17" stroke="#ffffff22" stroke-width="0.6"/>
+  <text x="12" y="143" font-family="monospace" font-size="7" fill="#10e5c2">runner@bond-run</text>
+  <text x="74" y="143" font-family="monospace" font-size="7" fill="#94a3b8">:/workspace$</text>
+  <rect x="260" y="14" width="60" height="174" fill="#0f172a"/>
+  <rect x="260" y="14" width="0.6" height="174" fill="#ffffff22"/>
+  <g fill="#1e293b"><rect x="266" y="22" width="48" height="8" rx="2"/><rect x="266" y="34" width="48" height="8" rx="2"/><rect x="266" y="46" width="48" height="8" rx="2"/></g>
+  <circle cx="270" cy="26" r="1.6" fill="#10e5c2"/>
+  <rect y="188" width="320" height="12" fill="#0f172a"/>
+  <rect y="188" width="320" height="0.6" fill="#ffffff22"/>
+  <circle cx="8" cy="194" r="1.8" fill="#10e5c2"/><rect x="12" y="192.5" width="26" height="3" rx="1" fill="#94a3b8"/>
+  <circle cx="46" cy="194" r="1.8" fill="#10e5c2"/><rect x="50" y="192.5" width="30" height="3" rx="1" fill="#94a3b8"/>
+  <circle cx="88" cy="194" r="1.8" fill="#06b6d4"/><rect x="92" y="192.5" width="28" height="3" rx="1" fill="#94a3b8"/>
+  <rect x="250" y="192.5" width="64" height="3" rx="1" fill="#8391a7"/>
+</svg>

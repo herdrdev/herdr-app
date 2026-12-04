@@ -1,0 +1,135 @@
+{
+  "id": "root",
+  "type": "column",
+  "titlebar": "none",
+  "preview": "layouts/bond.svg",
+  "theme": {
+    "light": "bond-light",
+    "dark": "bond-dark"
+  },
+  "font": "JetBrains Mono",
+  "ui_font": "Geist",
+  "children": [
+    {
+      "id": "titlebar",
+      "type": "block",
+      "size": {
+        "px": 36
+      },
+      "window_drag": true,
+      "content": {
+        "mod": "bond-titlebar"
+      }
+    },
+    {
+      "id": "body",
+      "type": "row",
+      "resizable": true,
+      "divider": {
+        "width": 1,
+        "color": "border"
+      },
+      "children": [
+        {
+          "id": "work",
+          "type": "column",
+          "resizable": true,
+          "divider": {
+            "width": 1,
+            "color": "border"
+          },
+          "children": [
+            {
+              "id": "board",
+              "type": "block",
+              "size": {
+                "weight": 3
+              },
+              "min": 38,
+              "content": {
+                "mod": "bond-board"
+              }
+            },
+            {
+              "id": "console",
+              "type": "column",
+              "hidden": true,
+              "size": {
+                "weight": 3
+              },
+              "min": 120,
+              "resizable": false,
+              "children": [
+                {
+                  "id": "tabs",
+                  "type": "block",
+                  "size": {
+                    "px": 30
+                  },
+                  "content": {
+                    "mod": "bond-tabs"
+                  }
+                },
+                {
+                  "id": "main",
+                  "type": "block",
+                  "size": {
+                    "weight": 3
+                  },
+                  "min": 90,
+                  "background": "canvas",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "gap": 6,
+                      "radius": 8,
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      },
+                      "focus": {
+                        "width": 1,
+                        "color": "accent"
+                      },
+                      "lone": true,
+                      "header": {
+                        "content": {
+                          "mod": "bond-pane"
+                        },
+                        "height": 30,
+                        "position": "top",
+                        "reveal": "always"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "agents",
+          "type": "block",
+          "size": {
+            "px": 240
+          },
+          "min": 160,
+          "max": 420,
+          "content": {
+            "mod": "bond-agents"
+          }
+        }
+      ]
+    },
+    {
+      "id": "status",
+      "type": "block",
+      "size": {
+        "px": 26
+      },
+      "content": {
+        "mod": "bond-status"
+      }
+    }
+  ]
+}

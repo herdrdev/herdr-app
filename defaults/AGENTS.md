@@ -62,7 +62,7 @@ commands. They're rewritten on every start to match this version.
   in the app.
 - **Escape hatch:** `ctrl-alt-shift-escape` always works: it sets the shown
   layout and `keys.json` aside (`*.reset-<time>`) and goes back to the
-  default `main` layout. Nothing can rebind it.
+  default `bond` layout. Nothing can rebind it.
 
 ## Seeing the window
 
@@ -79,7 +79,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 
 | File | What it decides | Applied |
 |---|---|---|
-| `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, any you add) | live |
+| `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`bond`, any you add) | live |
 | `keys.json` | what every key does | live |
 | `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
@@ -183,30 +183,16 @@ the highlighted line shows where it will land.
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. The default is `main` ("Bond"). Its active tab joins
-the terminal surface, with Files and Changes beside the panes when open.
-`sheet-side` groups spaces by machine and shows agents and their helpers.
-`sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
-Changes panel per space. The welcome sets which panels are available in
-shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
-status row; the agent count sits in the Agents heading (with how many need
-you when agents are grouped by space), and pane headers
-show their folder's git branch.
-
-Under Settings > Look, Pane gaps sets the space between split panes
-(off, 4, 8 or 12), and Sidebar button chooses whether the button folds
-the sidebar to a rail or hides it. Space marks shows each space as a
-color dot or as a colored square with its first letter or leading emoji,
-also on the rail. Helpers sets whether an agent's helpers start shown or
-folded; a person's own fold per agent is kept across restarts, and a
-helper that needs you always shows. These choices are saved under
-`settings.json`'s `layouts.main` as `pane_gaps`, `sidebar_button`,
-`space_marks` and `helpers`. The sidebar remembers its size, and machine
-groups remember their folds. The Idle section remembers whether it is
-open. Other agent groups fold for the current session.
-
-Bond also ships `terminals` ("Terminals", with tabs in the title bar and
-a space picker).
+shown one's name. Bond ships one layout, `bond`: its title bar
+(`bond-titlebar`), the board of tickets and runs (`bond-board`), the console
+(`bond-tabs` over the active tab's panes, with `bond-pane` headers), the
+agents of each run (`bond-agents`) and the status bar (`bond-status`).
+Ajustes is the `bond-settings` overlay. The `bond-*` mods talk to the bond
+orchestrator's local API (`http://127.0.0.1:6969/api/v1`, token in
+`~/.bond-app/token`); without it the board says it can't connect.
+`bond` is also the fallback for a layout that can't load. The upstream
+mods (`sheet-side`, `sheet-tabs`, `sheet-pane`, `spaces`, `agents`, `tabs`…)
+still ship for personal layouts.
 Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
@@ -221,9 +207,8 @@ Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
 
 **Bond's own layouts and mods are read-only.** They are replaced whole
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
-sounds), where the layout leaves them unset. Bond (main) has no look of
-its own, so your settings decide it; Terminals brings its own
-look. The theme picker overrides any layout. To change a shipped layout's
+sounds), where the layout leaves them unset. `bond` brings its own
+themes (`bond-light`, `bond-dark`) and fonts. The theme picker overrides any layout. To change a shipped layout's
 look beyond that, or its structure/code, clone it and edit the clone:
 
 ```sh
@@ -508,7 +493,7 @@ layout's look and a block can differ:
   diff's (px at zoom 1); `ui_font`: the mods' (their text sizes are their own,
   in px, and follow zoom). Optional: without them a layout uses settings.json's,
   else Bond's (JetBrains Mono 14, Geist).
-  Bond (main) leaves these unset; Terminals sets text size 15.
+  `bond` sets JetBrains Mono and Geist.
   JetBrains Mono, Geist Mono and Geist ship with Bond; any installed font
   works (a terminal font the machine lacks falls back to JetBrains Mono).
   A layout brings its own fonts: `.ttf`/`.otf` files in a mod's `fonts/`
@@ -970,7 +955,7 @@ What's about the user, never a look:
   terminal row height, column width and wheel/trackpad speed, used where the
   layout leaves them unset.
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
-  the layout doesn't set its own. Bond (main) leaves these unset. Bigger panels: `zoom`.
+  the layout doesn't set its own. Bigger panels: `zoom`.
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.

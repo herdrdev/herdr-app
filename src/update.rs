@@ -69,8 +69,8 @@ fn target() -> String {
     format!("{os}-{}", std::env::consts::ARCH)
 }
 
-/// herdr-core's releases (upstream's). HERDR_RELEASES_URL points both the
-/// core and the app at one test server, in upstream's layout.
+/// A test release server (HERDR_RELEASES_URL) in upstream's layout.
+#[cfg(test)]
 fn releases() -> String {
     std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| crate::brand::CORE_RELEASES.into())
 }
@@ -221,35 +221,24 @@ fn checked_at(succeeded: bool, now: u64) -> Option<u64> {
     succeeded.then_some(now)
 }
 
-/// Looks for a newer core of this app's generation.
+/// bond-app: the core Bond is pinned to (brand::CORE_VERSION) is offered
+/// when the connected one is older; upstream's latest core is never looked up.
 fn check_core() -> Result<(), String> {
     let have = CORE.lock().unwrap().version.clone();
     let Some(have) = have else { return Ok(()) };
-    let latest = latest_core()?;
-    let same = latest.generation == Some(crate::hc::GENERATION);
-    CORE.lock().unwrap().ready = (same && newer(&latest.version, &have)).then_some(latest.version);
+    CORE.lock().unwrap().ready = pinned_update(&have).map(str::to_owned);
     Ok(())
 }
 
-#[derive(serde::Deserialize)]
-struct CoreRelease {
-    version: String,
-    generation: Option<u64>,
+/// The pinned core, when `have` is older; never a downgrade.
+fn pinned_update(have: &str) -> Option<&'static str> {
+    newer(crate::brand::CORE_VERSION, have).then_some(crate::brand::CORE_VERSION)
 }
 
-fn latest_core() -> Result<CoreRelease, String> {
-    let text = curl_text(&format!("{}/core/latest.json", releases()))?;
-    serde_json::from_str(&text).map_err(|e| format!("core/latest.json: {e}"))
-}
-
-fn after_update_target<'a>(have: &str, latest: Option<&'a CoreRelease>, generation: u64, core_min: &'a str) -> Option<&'a str> {
-    if newer("0.1.5", have) {
-        return None;
-    }
-    Some(match latest {
-        Some(latest) if latest.generation == Some(generation) && newer(&latest.version, have) => &latest.version,
-        _ => core_min,
-    })
+/// After an app update: `hc update --version <pinned>` (at least the pinned
+/// core; a newer one stays). Cores before 0.1.5 lack `--version`.
+fn after_update_target(have: &str) -> Option<&'static str> {
+    (!newer("0.1.5", have)).then_some(crate::brand::CORE_VERSION)
 }
 
 /// `hc update` (terminals keep running; the app reconnects when the core restarts).
@@ -629,8 +618,7 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
         }
         let have = crate::core_bin::version(&crate::core_bin::path()).unwrap_or_default();
         CORE.lock().unwrap().updating = true;
-        let latest = latest_core().map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
-        let target = after_update_target(have.trim_start_matches("hc "), latest.as_ref(), crate::hc::GENERATION, crate::hc::core_min());
+        let target = after_update_target(have.trim_start_matches("hc "));
         let result = crate::core_bin::update_to(target);
         let mut core = CORE.lock().unwrap();
         core.updating = false;
@@ -699,13 +687,14 @@ mod tests {
             CORE.lock().unwrap().error = Some("an earlier update failed".into());
             set_core(Some("0.1.18".into()), Some(manager.into()));
             check_core().unwrap();
-            assert_eq!(core().ready.as_deref(), Some("0.1.20"));
+            // bond-app: what's offered is the pinned core, not the release server's latest.
+            assert_eq!(core().ready.as_deref(), Some(crate::brand::CORE_VERSION));
             update_core();
             let state = core();
             assert_eq!(state.managed.as_deref(), Some(manager));
             assert!(!state.updating);
             assert!(state.error.is_none());
-            assert_eq!(state.ready.as_deref(), Some("0.1.20"));
+            assert_eq!(state.ready.as_deref(), Some(crate::brand::CORE_VERSION));
             assert!(after_update_managed(Ok(serde_json::json!({"version":"0.1.18", "installed_by":manager}))));
             assert!(!after_update_managed(Err("connection closed".into())), "a failed ownership lookup must still attempt the update");
         }
@@ -919,20 +908,21 @@ mod tests {
     }
 
     #[test]
-    fn after_app_update_targets_latest_only_in_our_generation() {
-        let release = |version: &str, generation| CoreRelease { version: version.into(), generation };
-        let latest = release("0.1.13", Some(1));
-        assert_eq!(after_update_target("0.1.12", Some(&latest), 1, "0.1.11"), Some("0.1.13"));
-        for have in ["0.1.13", "0.1.14"] {
-            assert_eq!(after_update_target(have, Some(&latest), 1, "0.1.11"), Some("0.1.11"));
-        }
-        for latest in [None, Some(release("0.2.0", Some(2))), Some(release("0.1.13", None))] {
-            assert_eq!(after_update_target("0.1.12", latest.as_ref(), 1, "0.1.11"), Some("0.1.11"));
-            assert_eq!(after_update_target("0.1.4", latest.as_ref(), 1, "0.1.11"), None);
-        }
-        assert_eq!(after_update_target("0.1.4", Some(&latest), 1, "0.1.11"), None);
-        assert_eq!(after_update_target("0.1.5", Some(&latest), 1, "0.1.11"), Some("0.1.13"));
-        assert_eq!(after_update_target("0.1.5", None, 1, "0.1.11"), Some("0.1.11"));
+    fn the_core_follows_the_pinned_version_only() {
+        let pin = crate::brand::CORE_VERSION;
+        assert_eq!(pinned_update("0.1.11"), Some(pin));
+        assert_eq!(pinned_update(pin), None, "already there");
+        assert_eq!(pinned_update("9.9.9"), None, "a newer core the person installed stays");
+        assert_eq!(after_update_target("0.1.12"), Some(pin));
+        assert_eq!(after_update_target("9.9.9"), Some(pin), "--version is a floor: hc keeps a newer core");
+        assert_eq!(after_update_target("0.1.4"), None, "too old for --version");
+    }
+
+    #[test]
+    fn installers_pin_the_same_core() {
+        let pin = crate::brand::CORE_VERSION;
+        assert!(include_str!("../distribution/install.sh").contains(&format!("HC_VERSION=\"${{HC_VERSION:-{pin}}}\"")));
+        assert!(include_str!("../distribution/install.ps1").contains(&format!("\"{pin}\"")));
     }
 
     #[test]
