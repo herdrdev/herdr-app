@@ -965,16 +965,44 @@ export default class Settings extends View {
     const sounds = this.person.sounds ?? {};
     const on = sounds.enabled !== false;
     const file = (f) => (f ? f.split(/[\\/]/).pop() : "Herdr's sound");
-    return this.group(t, "Sounds", [
-      this.row(
+    const corners = [
+      ["bottom-right", "Bottom right"],
+      ["bottom-left", "Bottom left"],
+      ["top-right", "Top right"],
+      ["top-left", "Top left"],
+    ];
+    const notes = corners.map(([value, label], i) => {
+      const at = (this.person.toast_position ?? "bottom-right") === value;
+      return h_flex()
+        .id(`st-toast-${value}`)
+        .gap(10)
+        .min_h(52)
+        .px(16)
+        .py(12)
+        .items_center()
+        .when(i === 0, (el) => el.rounded_t(10))
+        .when(i === corners.length - 1, (el) => el.rounded_b(10))
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.change((p) => {
+          if (value === "bottom-right") delete p.toast_position;
+          else p.toast_position = value;
+        }, cx))
+        .child(div().text_color(at ? t.accent : t.muted).child(at ? "◉" : "○"))
+        .child(div().text_size(13.5).text_color(t.foreground).child(label));
+    });
+    return v_flex().w_full().gap(26)
+      .child(this.group(t, "Sounds", [
+        this.row(
           t,
           "Play sounds",
-          "When an agent needs you, and when one finishes while you're not looking. A note shows in the corner either way.",
+          "When an agent needs you, and when one finishes while you're not looking. A note shows either way.",
           this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx)),
-      ),
-      this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
-      this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
-    ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3.");
+        ),
+        this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
+        this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
+      ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3."))
+      .child(this.group(t, "Notes", notes, "The corner where notes about agents and updates show."));
   }
 
   // Updates --------------------------------------------------------------
