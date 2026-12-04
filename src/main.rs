@@ -22,6 +22,8 @@ mod persist;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
+#[cfg(target_os = "macos")]
+mod webview;
 mod mods;
 mod mod_files;
 mod process_cwd;
