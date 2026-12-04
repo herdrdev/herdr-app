@@ -1164,6 +1164,8 @@ impl MacWindow {
                 .then(|| {
                     let weak_state = weak_state.clone();
                     let native_view = native_view_ptr.cast::<NSView>();
+                    let executor = foreground_executor.clone();
+                    let queued = Rc::new(Cell::new(false));
                     Rc::new(DisplayLinkFrames::new(
                         marker,
                         |target, selector| {
@@ -1174,9 +1176,23 @@ impl MacWindow {
                                 .displayLinkWithTarget_selector(target, selector)
                         },
                         move || {
-                            if let Some(window_state) = weak_state.upgrade() {
-                                display_link_frame(&window_state);
+                            // Deliver frames on the same queue as foreground tasks. Drawing
+                            // directly in the run-loop source can starve queued input and
+                            // timers while an animation continuously requests another tick.
+                            if queued.replace(true) {
+                                return;
                             }
+                            let queued = queued.clone();
+                            let window = weak_state.clone();
+                            let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+                            executor
+                                .spawn(async move {
+                                    queued.set(false);
+                                    if let Some(window) = window.upgrade() {
+                                        display_link_frame(&window, signal_at);
+                                    }
+                                })
+                                .detach();
                         },
                     ))
                 });
@@ -3730,12 +3746,17 @@ extern "C" fn wake_frames(view: *mut c_void) {
 }
 
 // HERDR: from zed #67486 (CADisplayLink tick + early draw after key input).
-fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
-    let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+fn display_link_frame(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    signal_at: Option<scheduler::Instant>,
+) {
     let mut lock = window_state.lock();
     let FrameSource::View(frames) = &lock.frame_source else {
         return;
     };
+    if !frames.is_active() {
+        return;
+    }
     let frames = frames.clone();
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
