@@ -412,6 +412,9 @@ pub struct Person {
     /// A draggable scroll position thumb at a terminal pane's right edge.
     #[serde(skip_serializing_if = "is_true")]
     pub pane_scrollbars: bool,
+    /// Keep a space open, with no tabs, when its last tab closes. `space.close` is then the only way to close one.
+    #[serde(skip_serializing_if = "is_false")]
+    pub keep_empty_spaces: bool,
     /// Minimum terminal text contrast ratio; 1 leaves program colors unchanged.
     pub minimum_contrast: f32,
     /// macOS Option sends Alt shortcuts, or follows the keyboard layout.
@@ -464,6 +467,10 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 impl Default for Person {
     fn default() -> Self {
         Person {
@@ -485,6 +492,7 @@ impl Default for Person {
             clipboard_write: true,
             copy_on_select: true,
             pane_scrollbars: true,
+            keep_empty_spaces: false,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
             appearance: Appearance::System,
@@ -529,6 +537,8 @@ pub struct Settings {
     pub colors: BTreeMap<String, String>,
     /// A draggable scroll position thumb at a terminal pane's right edge.
     pub pane_scrollbars: bool,
+    /// A space stays open, with no tabs, when its last tab closes.
+    pub keep_empty_spaces: bool,
     /// Space between a terminal's edge and its text, in px: [x, y].
     pub terminal_padding: [f32; 2],
     /// 0..1: below 1, what's behind a terminal shows through.
@@ -582,6 +592,7 @@ impl Default for Settings {
             dark: true,
             colors: BTreeMap::new(),
             pane_scrollbars: true,
+            keep_empty_spaces: false,
             terminal_padding: [10.0, 6.0],
             terminal_opacity: 1.0,
             clipboard_write: true,
@@ -628,6 +639,7 @@ impl Settings {
             dark,
             colors,
             pane_scrollbars: person.pane_scrollbars,
+            keep_empty_spaces: person.keep_empty_spaces,
             terminal_padding: look.terminal_padding.unwrap_or(d.terminal_padding),
             terminal_opacity: look.terminal_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
             sounds: person.sounds.clone(),
@@ -1092,6 +1104,18 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved, serde_json::json!({"zoom":1.5,"keep":"external edit"}));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn keep_empty_spaces_defaults_off_round_trips_and_is_left_out_when_off() {
+        let off: Person = serde_json::from_str("{}").unwrap();
+        assert!(!Settings::compose(&off, &crate::layout::Look::default(), true).keep_empty_spaces);
+        assert!(!Settings::default().keep_empty_spaces);
+        assert!(!serde_json::to_string(&off).unwrap().contains("keep_empty_spaces"));
+        let on: Person = serde_json::from_str(r#"{"keep_empty_spaces":true}"#).unwrap();
+        let restored: Person = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(Settings::compose(&restored, &crate::layout::Look::default(), true).keep_empty_spaces);
+        assert!(serde_json::from_str::<Person>(r#"{"keep_empty_spaces":"yes"}"#).is_err());
     }
 
     #[test]

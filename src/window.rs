@@ -3456,9 +3456,10 @@ impl AppWindow {
             }
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
-                let Some(p) = self.model.space_of(&id) else { return self.fail(format!("no tab {id:?}")) };
-                // The last tab takes its space with it: ask like closing the space.
-                if p.tabs.len() == 1 {
+                // A tab id only: a pane or space id is no tab to close.
+                let Some(p) = self.model.space_of(&id).filter(|p| p.tab(&id).is_some()) else { return self.fail(format!("no tab {id:?}")) };
+                // The last tab takes its space with it, unless `keep_empty_spaces` lets a space be empty: ask like closing the space.
+                if self.model.closes_space_with(&id, crate::settings::get().keep_empty_spaces) {
                     let mut args = json!({ "id": p.id });
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, window, cx);
@@ -5130,10 +5131,16 @@ impl AppWindow {
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
-                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
+                        // A space with no tab (`keep_empty_spaces`) asks for a tab, no space at all asks for a space.
+                        let (title, action, noun, about) = if self.model.active_space().is_some() {
+                            ("This space has no tabs", "tab.new", "tab", "A tab holds the terminals of a space.")
+                        } else {
+                            ("No space open", "space.new", "space", "A space keeps a folder, its terminals, and its agents together.")
+                        };
+                        let hint = crate::keys::listing().into_iter().find(|(section, _, a)| section == "global" && a == action)
                             .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
+                                || about.into(),
+                                |(_, key, _)| format!("Press {} to create a {noun}.", crate::keys::shortcut_label(&key)),
                             );
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
@@ -5144,7 +5151,7 @@ impl AppWindow {
                                 .p(settings::z(12.0)).text_center().whitespace_normal()
                                 .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
                                 .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c("foreground")).child("No space open"))
+                                    .text_color(c("foreground")).child(title))
                                 .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
                             .into_any_element()
                     }
@@ -8420,6 +8427,129 @@ export default class TestSettings extends Settings {
             assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
             assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
         }));
+    }
+
+    #[test]
+    fn closing_the_last_tab_closes_its_space_unless_empty_spaces_are_kept() {
+        in_own_process("tab_close_last");
+    }
+
+    /// The ways a space's last tab goes, with `keep_empty_spaces` off and on. Off, it takes the space with it, a script
+    /// must say `confirmed` and a person is asked. On, the space stays with no tabs and nobody is asked.
+    #[gpui::test]
+    fn tab_close_last(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_close_last") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "main", "type": "block", "content": { "tab": "active" } }));
+        // (keep_empty_spaces, command, args, a person runs it, what it answers with an error containing, the space stays, its tabs, people asked)
+        let cases: [(bool, &str, serde_json::Value, bool, Option<&str>, bool, usize, usize); 11] = [
+            (false, "tab.close", json!({ "id": "a" }), false, Some("confirmed"), true, 1, 0),
+            (false, "tab.close", json!({ "id": "a", "confirmed": true }), false, None, false, 0, 0),
+            (false, "tab.close", json!({ "id": "a" }), true, None, true, 1, 1),
+            (false, "pane.close", json!({ "pane": "pa" }), false, Some("confirmed"), true, 1, 0),
+            (false, "tab.close", json!({ "id": "pa" }), false, Some("no tab"), true, 1, 0),
+            (true, "tab.close", json!({ "id": "a" }), false, None, true, 0, 0),
+            (true, "tab.close", json!({ "id": "a" }), true, None, true, 0, 0),
+            (true, "pane.close", json!({ "pane": "pa" }), false, None, true, 0, 0),
+            (true, "pane.close", json!({ "pane": "pa" }), true, None, true, 0, 0),
+            (true, "tab.close", json!({ "id": "pa" }), false, Some("no tab"), true, 1, 0),
+            (true, "tab.close", json!({ "id": "s1" }), false, Some("no tab"), true, 1, 0),
+        ];
+        for (keep, command, args, person, error, stays, tabs, asked) in cases {
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                let mut s = (*crate::settings::get()).clone();
+                s.keep_empty_spaces = keep;
+                crate::settings::set(s);
+                this.model.spaces.clear();
+                this.overlays.clear();
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                // No core here: count its layout as read, as a connected core's would be.
+                this.documents.entry(String::new()).or_default().available = true;
+                this.sync(window, cx);
+                let what = format!("keep {keep} {command} {args} person {person}");
+                let r = this.run_as(command, args.clone(), person, window, cx);
+                match error {
+                    Some(e) => assert!(r["error"].as_str().is_some_and(|m| m.contains(e)), "{what}: {r}"),
+                    None => assert!(r.get("error").is_none(), "{what}: {r}"),
+                }
+                assert_eq!(this.model.space("s1").is_some(), stays, "{what}: {r}");
+                assert_eq!(this.model.space("s1").map_or(0, |p| p.tabs.len()), tabs, "{what}: {r}");
+                assert_eq!(this.overlays.len(), asked, "{what}: a person is asked, a script is not");
+                if asked > 0 {
+                    // Cancelling the question changes nothing.
+                    let id = this.overlays[0].id.clone();
+                    this.close_overlay(&id, window, cx);
+                    assert_eq!(this.model.space("s1").map_or(0, |p| p.tabs.len()), 1, "{what}: cancelled");
+                }
+            }));
+        }
+    }
+
+    #[test]
+    fn a_kept_empty_space_through_its_whole_life() {
+        in_own_process("empty_space_life");
+    }
+
+    /// With `keep_empty_spaces` on, a space is emptied by a program ending, then used again, then closed. Off, the same program ending closes it.
+    #[gpui::test]
+    fn empty_space_life(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("empty_space_life") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({ "id": "main", "type": "block", "content": { "tab": "active" } }));
+        let run = |name: &str, args: serde_json::Value, person: bool, cx: &mut gpui::VisualTestContext| cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run_as(name, args, person, window, cx)
+        }));
+        let state = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| {
+            (this.model.space("s1").map(|p| p.tabs.len()), this.model.active_tab().map(|c| c.id.clone()))
+        }));
+        for keep in [false, true] {
+            cx.update(|window, cx| view.update(cx, |this, cx| {
+                let mut s = (*crate::settings::get()).clone();
+                s.keep_empty_spaces = keep;
+                crate::settings::set(s);
+                this.model.spaces.clear();
+                this.model.add_space("s1", "one", "/work", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.documents.entry(String::new()).or_default().available = true;
+                this.sync(window, cx);
+                // The program in the last pane ends, as the core reports it.
+                this.checking_closed = true;
+                let generation = this.core_generation;
+                this.checked_closed(generation, vec![("pa".into(), "t1".into(), Ok(json!({ "reason": "exited" })))], window, cx);
+            }));
+            assert_eq!(state(cx), (keep.then_some(0), None), "keep {keep}: the program ended");
+            if !keep {
+                continue;
+            }
+            // Moving through an empty space, and acting on a pane that is not there, answer and change nothing.
+            // (command, args, the error it answers with, if any)
+            for (name, args, error) in [
+                ("tab.next", json!({}), None),
+                ("tab.prev", json!({}), None),
+                ("pane.split", json!({ "direction": "right" }), Some("no pane to split")),
+                ("pane.close", json!({}), Some("no pane to close")),
+            ] {
+                let r = run(name, args, false, cx);
+                assert_eq!(r["error"].as_str(), error, "{name}: {r}");
+                assert_eq!(state(cx), (Some(0), None), "{name}: {r}");
+            }
+            // Its first new tab is the shown one, with focus or without.
+            for focus in [true, false] {
+                let r = run("tab.new", json!({ "space": "s1", "mod": "board", "focus": focus }), false, cx);
+                assert!(r.get("error").is_none(), "{r}");
+                assert_eq!(state(cx), (Some(1), r["tab"].as_str().map(str::to_owned)), "focus {focus}: it is the first tab, so the shown one: {r}");
+                run("tab.close", json!({ "id": r["tab"] }), false, cx);
+                assert_eq!(state(cx), (Some(0), None), "focus {focus}: emptied again");
+            }
+            // Only space.close ends it, and it still asks.
+            assert!(run("space.close", json!({ "id": "s1" }), false, cx).get("error").is_some());
+            assert_eq!(state(cx).0, Some(0));
+            assert!(run("space.close", json!({ "id": "s1", "confirmed": true }), false, cx).get("error").is_none());
+            assert_eq!(state(cx).0, None);
+        }
     }
 
     #[test]
