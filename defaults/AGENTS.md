@@ -795,6 +795,9 @@ The main ones:
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
+- Browser (macOS only): `web.open {url?, title?, space?}` opens a web page in a
+  new tab (`title`: the tab's name; a bare host gets `https://`). One page per
+  tab, no address bar. Without `url`, a person is asked for one (Cmd+Shift+B).
 - New spaces and tabs are shown at once. `focus: false` on `space.new` or
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;

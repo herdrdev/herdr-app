@@ -2989,7 +2989,7 @@ impl AppWindow {
     }
 
     /// A tab whose only pane is a web page (a browser pane), shown at once.
-    fn new_web_tab(&mut self, space: Option<String>, url: &str) -> Result<Value, String> {
+    fn new_web_tab(&mut self, space: Option<String>, name: &str, url: &str) -> Result<Value, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
@@ -2997,7 +2997,7 @@ impl AppWindow {
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
         let (ctx, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-        self.add_new_tab(&space, Tab::with_pane(&ctx, "", Node::block(pane.clone(), Content::Web { url: url.to_owned() })), true);
+        self.add_new_tab(&space, Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Web { url: url.to_owned() })), true);
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
@@ -3504,7 +3504,7 @@ impl AppWindow {
                     .unwrap_or("https://herdr.dev");
                 // A bare host typed into the prompt gets a scheme so WKWebView loads it.
                 let url = if raw.contains("://") { raw.to_owned() } else { format!("https://{raw}") };
-                let r = self.new_web_tab(Self::owned(a, "space"), &url);
+                let r = self.new_web_tab(Self::owned(a, "space"), Self::arg(a, "title").unwrap_or_default(), &url);
                 self.answer(r);
             }
             "tab.close" => {
