@@ -1798,6 +1798,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn titlebar_chip_carries_the_package_version() {
+        let (_, bytes) = DEFAULT_MODS.iter().find(|(p, _)| *p == "bond-titlebar/version.js").expect("bond-titlebar/version.js is shipped");
+        let text = std::str::from_utf8(bytes).unwrap();
+        assert!(text.contains(&format!("export const VERSION = \"{}\";", env!("CARGO_PKG_VERSION"))), "{text}");
+        assert!(!text.contains("\"dev\""), "{text}");
+    }
+
+    #[test]
     fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {
         let cwd = Path::new(r"C:\Users\Alice Smith\repo");
         let command = wsl_host_command(&["-e".into(), "pwd".into()], Some(cwd.to_str().unwrap())).unwrap();
