@@ -59,12 +59,17 @@ const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", 
 const PER_FOLDER = 500, TOTAL = 5000;
 
 async function directory(path, on) {
+  const MISSING_FOLDER_EXIT_CODE = 3;
   const windowsDirectory = async () => {
     // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
     // Links keep directory attributes even when dangling; check their target.
     // Other reparse points (OneDrive's folders) have no LinkType and are folders.
     // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
-    const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object { @{ name=$_.Name; dir=($_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))) } }) | ConvertTo-Json -Compress } '" + path.replace(/['‘’‚‛]/g, "$&$&") + "'"], { on });
+    const list = "& { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object { @{ name=$_.Name; dir=($_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))) } }) | ConvertTo-Json -Compress } '" + path.replace(/['‘’‚‛]/g, "$&$&") + "'";
+    const handleMissingFolder = `if ($_.FullyQualifiedErrorId -eq 'PathNotFound,Microsoft.PowerShell.Commands.GetChildItemCommand') { [Console]::Error.WriteLine(($_ | Out-String)); exit ${MISSING_FOLDER_EXIT_CODE} }`;
+    const script = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { ${list} } catch { ${handleMissingFolder}; throw }`;
+    const r = await exec("powershell", ["-NoProfile", "-Command", script], { on });
+    if (r.code === MISSING_FOLDER_EXIT_CODE) throw new MissingFolder(r.stderr || "Cannot list this folder");
     if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
     const result = JSON.parse(r.stdout || "[]");
     return Array.isArray(result) ? result : [result];
@@ -77,11 +82,14 @@ async function directory(path, on) {
     if (on && String(e).includes("cannot start sh: program not found")) return windowsDirectory();
     throw e;
   }
+  if (r.code === MISSING_FOLDER_EXIT_CODE) throw new MissingFolder(r.stderr || "Cannot list this folder");
   if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
   const fields = r.stdout.split("\0"), out = [];
   for (let i = 0; i + 1 < fields.length; i += 2) out.push({ name: fields[i + 1], dir: fields[i] === "d" });
   return out;
 }
+
+class MissingFolder extends Error {}
 
 export default class Files extends View {
   init(_props, cx) {
@@ -127,10 +135,40 @@ export default class Files extends View {
     return this.context === context && key() === context.key;
   }
 
+  forgetFolder(path) {
+    for (const folder of this.folders) if (folder === path || folder.startsWith(path + "/")) {
+      this.folders.delete(folder);
+      this.entries.delete(folder);
+    }
+  }
+
   async loadFolder(path, context) {
-    const { on, cwd: root } = context;
-    const entries = await directory(path ? under(root, path) : root, on);
     if (!this.current(context) || (path && !this.folders.has(path))) return;
+    const { on, cwd: root } = context;
+    let entries;
+    try {
+      entries = await directory(path ? under(root, path) : root, on);
+    } catch (error) {
+      if (!this.current(context) || (path && !this.folders.has(path))) return;
+      if (!path || !(error instanceof MissingFolder)) throw error;
+      // The folder can disappear after its parent was listed.
+      this.forgetFolder(path);
+      const split = path.lastIndexOf("/"), parent = split < 0 ? "" : path.slice(0, split), name = path.slice(split + 1);
+      const list = this.entries.get(parent);
+      if (list) this.entries.set(parent, list.filter(entry => !entry.dir || entry.name !== name));
+      return;
+    }
+    if (!this.current(context) || (path && !this.folders.has(path))) return;
+    // Only a complete listing can tell us an expanded child is gone.
+    if (entries.length <= PER_FOLDER) {
+      const prefix = path ? path + "/" : "";
+      let children;
+      for (const folder of this.folders) {
+        if (!folder.startsWith(prefix) || folder.indexOf("/", prefix.length) !== -1) continue;
+        children ??= new Set(entries.filter(entry => entry.dir).map(entry => entry.name));
+        if (!children.has(folder.slice(prefix.length))) this.forgetFolder(folder);
+      }
+    }
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
     this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
     if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
@@ -212,10 +250,7 @@ export default class Files extends View {
 
   toggle(path, cx) {
     if (this.folders.has(path)) {
-      for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
-        this.folders.delete(folder);
-        this.entries.delete(folder);
-      }
+      this.forgetFolder(path);
     } else {
       this.folders.add(path);
       if (!this.entries.has(path) && !this.pending.has(path)) {
