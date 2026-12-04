@@ -571,6 +571,7 @@ pub struct Vt {
     /// The width and colors they were read with: a change reads every row.
     seen_with: (u16, u64),
     placements_cache: RefCell<Option<Vec<Placement>>>,
+    drawn_placements: Vec<Placement>,
     /// Whether the program wants win32 key events (Ghostty doesn't track it).
     pub win32: crate::win32_keys::Win32Input,
 }
@@ -817,6 +818,7 @@ impl Vt {
                 seen: HashMap::new(),
                 seen_with: (0, 0),
                 placements_cache: RefCell::new(None),
+                drawn_placements: Vec::new(),
                 win32: Default::default(),
             };
             vt.apply_theme();
@@ -858,6 +860,14 @@ impl Vt {
     /// What the terminal wants to say back to the program since the last call.
     pub fn take_replies(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.shared.replies)
+    }
+
+    /// Images from the last painted frame stay visible while the program redraws.
+    pub fn placements_for_paint(&mut self) -> &[Placement] {
+        if self.shared.held_since.is_none() {
+            self.drawn_placements = self.placements();
+        }
+        &self.drawn_placements
     }
 
     /// Visible kitty graphics placements, bottom layer first.
@@ -2843,6 +2853,27 @@ mod tests {
         assert_eq!(&bgra[..], &[0, 0, 255, 255]);
         let reply = String::from_utf8(vt.take_replies()).unwrap();
         assert!(reply.contains("i=7") && reply.contains("OK"), "{reply:?}");
+    }
+
+    #[test]
+    fn synchronized_output_keeps_drawn_kitty_placements_until_replacement() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1;/wAA/w==\x1b\\");
+        vt.frame();
+        let before = vt.placements_for_paint().to_vec();
+        assert_eq!(before.len(), 1);
+
+        vt.write(b"\x1b[?2026h\x1b_Ga=d,d=i,i=7,p=1\x1b\\");
+        vt.frame();
+        assert!(vt.placements().is_empty());
+        assert_eq!(vt.placements_for_paint(), before.as_slice());
+
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1;AP8A/w==\x1b\\\x1b[?2026l");
+        vt.frame();
+        let after = vt.placements_for_paint();
+        assert_eq!(after.len(), 1);
+        assert_ne!(after[0].generation, before[0].generation);
     }
 
     #[test]
