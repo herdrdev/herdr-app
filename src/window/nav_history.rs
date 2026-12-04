@@ -1,6 +1,29 @@
 //! The places shown so far, to go back and forward through like a browser's history.
 //! A place is the focused pane plus the side panel shown beside it, if any.
-//! Follows the history model of https://github.com/dawidope/herdr-nav-history (MIT)
+//!
+//! Follows the history model of https://github.com/dawidope/herdr-nav-history (MIT):
+//!
+//! MIT License
+//!
+//! Copyright (c) 2026 Dawid Wenderski
+//!
+//! Permission is hereby granted, free of charge, to any person obtaining a copy
+//! of this software and associated documentation files (the "Software"), to deal
+//! in the Software without restriction, including without limitation the rights
+//! to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//! copies of the Software, and to permit persons to whom the Software is
+//! furnished to do so, subject to the following conditions:
+//!
+//! The above copyright notice and this permission notice shall be included in all
+//! copies or substantial portions of the Software.
+//!
+//! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//! IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//! FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//! AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//! LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//! SOFTWARE.
 
 const CAP: usize = 100;
 /// Hops inside one tab closer together than this (ms) count as one visit.
@@ -33,12 +56,10 @@ pub(super) struct NavHistory {
 
 impl NavHistory {
     /// Notes the place shown at `now` (ms). A new one is a visit: the previous one goes onto `back`
-    /// and `forward` is cleared, unless it is a hop inside the same tab within `MERGE` (it replaces
-    /// the previous one) or `now` is within `SETTLE` of a step (it only corrects the current one).
-    /// Places whose pane is gone are dropped.
+    /// and `forward` is cleared, unless it is a hop to another pane of the same tab with the same
+    /// panel within `MERGE` (it replaces the previous one; a panel change is always a visit) or `now` is within `SETTLE` of a step (it only corrects the current one).
+    /// Places whose pane is gone are skipped when stepping.
     pub(super) fn observe(&mut self, now: u64, shown: Option<Place>, exists: impl Fn(&Place) -> bool) {
-        self.back.retain(|p| exists(p));
-        self.forward.retain(|p| exists(p));
         let Some(shown) = shown else { return };
         let Some((cur, at)) = self.current.as_mut() else {
             self.current = Some((shown, now));
@@ -48,7 +69,7 @@ impl NavHistory {
             cur.tab = shown.tab;
             return;
         }
-        if now < self.settling_until || (cur.tab == shown.tab && now.saturating_sub(*at) < MERGE) {
+        if now < self.settling_until || (cur.tab == shown.tab && cur.panel == shown.panel && now.saturating_sub(*at) < MERGE) {
             self.current = Some((shown, now));
             return;
         }
@@ -62,6 +83,11 @@ impl NavHistory {
             }
             self.forward.clear();
         }
+    }
+
+    /// The pane of the place shown now.
+    pub(super) fn current_pane(&self) -> Option<&str> {
+        self.current.as_ref().map(|(p, _)| p.pane.as_str())
     }
 
     /// The most recent earlier place that still exists; the shown one becomes the next `forward`.
@@ -146,6 +172,15 @@ mod tests {
         h.observe(LATER + 100, Some(place("p3", "t", None)), |_| true);
         h.observe(LATER + 200, Some(place("p4", "t", None)), |_| true);
         assert_eq!(panes(&mut h, 9999), ["p1"]);
+    }
+
+    #[test]
+    fn opening_the_panel_soon_after_focus_is_still_a_step() {
+        let mut h = NavHistory::default();
+        h.observe(0, Some(place("x", "t", None)), |_| true);
+        h.observe(400, Some(place("x", "t", Some("files"))), |_| true);
+        let back = h.back(5000, |_| true).unwrap();
+        assert_eq!((back.pane.as_str(), back.panel), ("x", None));
     }
 
     #[test]

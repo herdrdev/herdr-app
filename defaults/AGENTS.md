@@ -794,7 +794,7 @@ The main ones:
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.back`, `tab.forward` (through the panes shown so far, and the side panel beside them, in any tab or space, like a
-  browser; the mouse side buttons do the same),
+  browser; layout-level blocks aren't places; the mouse side buttons do the same),
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
 - New spaces and tabs are shown at once. `focus: false` on `space.new` or

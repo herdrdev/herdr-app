@@ -33,6 +33,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const HEADER_HEIGHT: f32 = 30.0;
 const HANDLE: f32 = 6.0;
+const PANEL_DELAY_MS: u64 = 300;
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
@@ -3529,16 +3530,25 @@ impl AppWindow {
                 let exists = |p: &nav_history::Place| model.tab_of(&p.pane).is_some();
                 let place = if name == "tab.back" { self.nav_history.back(now, exists) } else { self.nav_history.forward(now, exists) };
                 if let Some(place) = place {
+                    let space = self.model.active_space().map(|p| p.id.clone());
                     self.model.focus_pane(&place.pane);
-                    // After the focus: the tabs mod restores a space's own panel when it changes.
-                    if self.panel_shown().is_some() {
-                        match place.panel {
-                            Some(child) => {
-                                self.dispatch("layout.show", &json!({"id": "panel"}), true, window, cx);
-                                self.dispatch("layout.select", &json!({"stack": "panel-body", "child": child}), true, window, cx);
-                            }
-                            None => self.dispatch("layout.hide", &json!({"id": "panel"}), true, window, cx),
-                        }
+                    if self.model.active_space().map(|p| p.id.clone()) == space {
+                        self.restore_panel(place.panel.as_deref());
+                    } else {
+                        // The tabs mod restores the new space's own panel as it renders: ours comes after.
+                        let pane = place.pane;
+                        let panel = place.panel;
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(PANEL_DELAY_MS)).await;
+                            this.update_in(cx, |this, window, cx| {
+                                if this.nav_history.current_pane() == Some(pane.as_str()) {
+                                    this.restore_panel(panel.as_deref());
+                                    this.sync(window, cx);
+                                }
+                            })
+                            .ok();
+                        })
+                        .detach();
                     }
                 }
             }
@@ -4092,6 +4102,25 @@ impl AppWindow {
             tab: self.model.active_tab()?.id.clone(),
             panel: self.panel_shown().flatten(),
         })
+    }
+
+    /// Shows the side panel as it was in a place. Quietly does nothing when the layout has no
+    /// panel, binds its visibility to an option, lacks its mod, or lacks that child.
+    fn restore_panel(&mut self, panel: Option<&str>) {
+        let Some(shown) = self.panel_shown() else { return };
+        if shown.as_deref() == panel
+            || self.option_binds("panel", "hidden")
+            || self.option_projection.as_ref().and_then(|p| p.missing_mod("panel")).is_some()
+            || panel.is_some_and(|child| !self.chrome.find("panel-body").is_some_and(|b| b.children().iter().any(|c| c.id == child)))
+        {
+            return;
+        }
+        if let Some(child) = panel {
+            self.chrome_mut().select("panel-body", child);
+        }
+        if let Some(n) = self.chrome_mut().find_mut("panel") {
+            n.hidden = panel.is_none();
+        }
     }
 
     fn nav_now(&self) -> u64 {
@@ -8597,6 +8626,104 @@ export default class TestSettings extends Settings {
             cx.simulate_mouse_up(point, button, gpui::Modifiers::default());
             assert_eq!(at(cx), (pane.into(), panel.map(str::to_owned)));
         }
+    }
+
+    #[test]
+    fn a_panel_that_cannot_change_does_not_fail_back() {
+        in_own_process("back_with_bound_panel");
+    }
+
+    #[gpui::test]
+    fn back_with_bound_panel(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("back_with_bound_panel") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "root", "type": "row",
+            "options": { "panel": { "kind": "switch", "label": "Panel", "default": false,
+                "set": { "off": { "panel": { "hidden": true } }, "on": { "panel": { "hidden": false } } } } },
+            "children": [
+                { "id": "main", "type": "block", "content": { "tab": "active" } },
+                { "id": "panel", "type": "column", "hidden": true, "children": [
+                    { "id": "panel-body", "type": "stack", "active": "files", "children": [
+                        { "id": "files", "type": "block", "content": { "mod": "board" } }
+                    ] }
+                ] }
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.split("pa", crate::layout::Axis::Row, "pa2", "t2");
+            this.sync(window, cx);
+            assert!(this.option_binds("panel", "hidden"));
+            // A place from when the panel was open: going back to it can't open it now.
+            let place = |pane: &str, panel: Option<&str>| super::nav_history::Place { pane: pane.into(), tab: "a".into(), panel: panel.map(str::to_owned) };
+            this.nav_history.observe(5_000, Some(place("pa", Some("files"))), |_| true);
+            this.nav_history.observe(10_000, Some(place("pa2", None)), |_| true);
+            let overlays = this.overlays.len();
+            this.nav_clock -= std::time::Duration::from_secs(20);
+            let reply = this.run_as("tab.back", json!({}), true, window, cx);
+            assert!(reply.get("error").is_none(), "{reply}");
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+            assert_eq!(this.panel_shown(), Some(None));
+            assert_eq!(this.overlays.len(), overlays, "no toast");
+        }));
+    }
+
+    #[test]
+    fn back_across_spaces_restores_the_panel_after_the_tabs_mod() {
+        in_own_process("back_across_spaces_panel");
+    }
+
+    #[gpui::test]
+    fn back_across_spaces_panel(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("back_across_spaces_panel") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "root", "type": "row", "children": [
+                { "id": "main", "type": "block", "content": { "tab": "active" } },
+                { "id": "panel", "type": "column", "hidden": true, "children": [
+                    { "id": "panel-body", "type": "stack", "active": "files", "children": [
+                        { "id": "files", "type": "block", "content": { "mod": "board" } },
+                        { "id": "changes", "type": "block", "content": { "mod": "board" } }
+                    ] }
+                ] }
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "c", "pc", "t3"));
+            this.model.focus_pane("pa");
+            this.sync(window, cx);
+        }));
+        let step = |cx: &mut gpui::VisualTestContext, command: &str, args: serde_json::Value| cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.nav_clock -= std::time::Duration::from_secs(5);
+            this.dispatch(command, &args, true, window, cx);
+            this.sync(window, cx);
+        }));
+        let at = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| (this.model.focused_pane().unwrap_or_default(), this.panel_shown().flatten())));
+        step(cx, "layout.show", json!({"id": "panel"}));
+        step(cx, "space.select", json!({"id": "s2"}));
+        step(cx, "layout.hide", json!({"id": "panel"}));
+        assert_eq!(at(cx), ("pc".into(), None));
+        step(cx, "tab.back", json!({}));
+        step(cx, "tab.back", json!({}));
+        assert_eq!(at(cx), ("pa".into(), Some("files".into())));
+        // The tabs mod renders after us and puts the new space's own choice (closed) back.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.chrome_mut().find_mut("panel").unwrap().hidden = true;
+            this.sync(window, cx);
+        }));
+        assert_eq!(at(cx), ("pa".into(), None));
+        cx.executor().advance_clock(std::time::Duration::from_millis(super::PANEL_DELAY_MS + 50));
+        cx.run_until_parked();
+        assert_eq!(at(cx), ("pa".into(), Some("files".into())));
+        // Our own landing was no visit: forward still goes to where we came from.
+        step(cx, "tab.forward", json!({}));
+        assert_eq!(at(cx).0, "pc");
     }
 
     #[test]
