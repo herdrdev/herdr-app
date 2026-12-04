@@ -5,7 +5,20 @@ Terminals keep running when you close the window: they live in [herdr-core](http
 
 Bond is a fork of [Herdr](https://github.com/herdrdev/herdr-app) (Apache-2.0). It keeps Herdr's window, mods and core, and changes its name, home, updates and feedback. [FORK.md](FORK.md) lists what changed and how the fork follows upstream.
 
-> **Status:** in progress. There are no Bond releases yet; build it from source. Until then, bond keeps using Herdr.
+## Install
+
+```sh
+npx -y @bond-labs-hq/bond-orchestrator@latest setup
+```
+
+bond-orchestrator's setup installs Bond, herdr-core and bond. To install only the app:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bond-labs-hq/bond-app/main/distribution/install.sh | sh
+```
+
+On Windows, in PowerShell: `irm https://raw.githubusercontent.com/bond-labs-hq/bond-app/main/distribution/install.ps1 | iex`.
+Builds for Linux (x86_64, ARM64), macOS (Apple Silicon) and Windows (x64) are in the [releases](https://github.com/bond-labs-hq/bond-app/releases). They aren't signed yet: macOS asks once before opening Bond, and Windows SmartScreen may warn.
 
 ## Build from source
 
