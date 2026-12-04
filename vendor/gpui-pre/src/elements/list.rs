@@ -1628,7 +1628,14 @@ impl Element for List {
         let hitbox_id = prepaint.hitbox.id;
         let mut accumulated_scroll_delta = ScrollDelta::default();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
+            // HERDR: a scroll box inside the list that moved keeps the event (#1157).
+            if phase == DispatchPhase::Capture {
+                super::div::SCROLL_TAKEN.set(false);
+            }
+            if phase == DispatchPhase::Bubble
+                && hitbox_id.should_handle_scroll(window)
+                && !super::div::SCROLL_TAKEN.get()
+            {
                 accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
                 let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
                 list_state.0.borrow_mut().scroll(
