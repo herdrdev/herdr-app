@@ -1154,7 +1154,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   (tinted with the text color). Saving an asset under `mods/` updates every
   mod showing it, including images that were missing or invalid on first load.
 - Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
-  as examples of sidebar, tab and pane header mods.
+  as examples of sidebar, tab and pane header mods. Hover a pane header and
+  click Copy terminal ID (left of Split) to copy its terminal address for
+  commands like `hc read t2` and `hc send t2`.
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
   and `workspace-status` are available for personal layouts. Other examples
   include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
@@ -1272,6 +1274,8 @@ Rules:
 - **Never keep a `cx` and use it later.** Every callback gets its own:
   `on_click((event, cx) => …)`, `cx.spawn(async (cx) => …)`,
   `cx.timer.every(ms, (cx) => …)`.
+- Use `cx.write_to_clipboard(text)` in a click handler to copy text to the
+  system clipboard.
 - No `setTimeout`/`setInterval` (use `cx.timer`), no top-level `await` (use
   `cx.spawn` in `init`). Anything slow goes through `exec` or `fetch`.
 - Size: put `.id("root").on_size_change((size, cx) => { this.size = size; cx.notify(); })`
