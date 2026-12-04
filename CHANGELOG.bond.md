@@ -1,6 +1,6 @@
 # Bond changelog
 
-## [0.1.20] - 2026-12-04
+## [1.0.0] - 2026-12-04
 
 ### New
 - **Bond, the desktop app for bond.** Based on Herdr 0.1.20 (`herdrdev/herdr-app`): same spaces, tabs, terminals and agents, on the same herdr-core.

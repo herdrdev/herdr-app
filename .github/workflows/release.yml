@@ -1,0 +1,181 @@
+# Builds Bond for every supported platform (scripts/package) and, on a v*
+# tag, publishes a GitHub release of this repo. The release holds the
+# archives, latest.json (the manifest the app's updater, the installers and
+# bond-orchestrator's setup read from releases/latest/download/), the
+# changelog the app shows as release notes, and the installers.
+#
+# Builds aren't signed yet: macOS gets an ad hoc signature (scripts/package;
+# the installers prepare it) and Windows is unsigned. herdr-core is not in
+# the archives: the installers and the app install the pinned core.
+name: build and release
+run-name: ${{ github.ref_type == 'tag' && format('release {0}', github.ref_name) || format('build {0}', github.ref_name) }}
+
+on:
+  push:
+    tags: ["v*"]
+  # Builds only (artifacts on the run); publishing needs a tag.
+  workflow_dispatch:
+  # A PR that changes how releases are built builds all four packages.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package
+      - scripts/ci-sources
+      - distribution/**
+      - Cargo.toml
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+# Never cancel: a cancelled tag run publishes nothing.
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: 1.95.0
+  ZIG_VERSION: 0.16.0
+  IS_TAG: ${{ github.ref_type == 'tag' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Linux on the oldest Ubuntu we can: the app links the system's
+          # glibc, so this sets how old a distro it runs on.
+          - { target: linux-x86_64, runner: ubuntu-22.04 }
+          - { target: linux-aarch64, runner: ubuntu-22.04-arm }
+          - { target: macos-aarch64, runner: macos-15 }
+          - { target: windows-x86_64, runner: windows-2022 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-v1-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            release-v1-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}-
+            release-v1-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          scripts/ci-apt \
+            pkg-config clang libclang-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev
+      # bindgen's libclang: the runner image's LLVM.
+      - name: Windows build dependencies
+        if: runner.os == 'Windows'
+        run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+      - name: Version matches the tag
+        if: env.IS_TAG == 'true'
+        run: |
+          want="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [ "$want" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
+      - name: Keep unchanged sources fresh
+        run: scripts/ci-sources restore
+      - name: Build and pack
+        run: scripts/package
+      - name: Verify release notices
+        run: |
+          archive="dist/bond-app-${{ matrix.target }}.tar.gz"
+          if [[ '${{ runner.os }}' == macOS ]]; then
+            prefix=Bond.app/Contents/Resources
+          else
+            prefix=bond-app
+          fi
+          tar -xOf "$archive" "$prefix/THIRD-PARTY-NOTICES" | cmp - THIRD-PARTY-NOTICES
+          tar -xOf "$archive" "$prefix/LICENSE" | cmp - LICENSE
+      - name: Save build cache
+        if: env.IS_TAG == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-v1-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bond-app-${{ matrix.target }}
+          path: dist/bond-app-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [build]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Manifest, notes and installers
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          core=$(tr -d '[:space:]' < distribution/core-version)
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          python3 - "$version" "$core" "$base" <<'PY'
+          import hashlib, json, pathlib, sys
+          version, core, base = sys.argv[1:4]
+          targets = {}
+          for f in sorted(pathlib.Path("dist").glob("bond-app-*.tar.gz")):
+              t = f.name.removeprefix("bond-app-").removesuffix(".tar.gz")
+              targets[t] = {"url": f"{base}/{f.name}", "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}
+          # core_min: the oldest core this app works with.
+          doc = {"version": version, "core_min": core, "notes": f"Bond {version}", "targets": targets}
+          pathlib.Path("dist/latest.json").write_text(json.dumps(doc, indent=2) + "\n")
+          print(json.dumps(doc, indent=2))
+          # This version's section of the changelog, for the release page.
+          text = pathlib.Path("CHANGELOG.bond.md").read_text()
+          head = f"## [{version}]"
+          start = text.index(head)
+          end = text.find("\n## [", start + len(head))
+          section = text[start:end if end != -1 else len(text)].split("\n", 1)[1].strip()
+          pathlib.Path("dist/notes.md").write_text(section + "\n")
+          PY
+          cp CHANGELOG.bond.md dist/changelog.md
+          cp distribution/install.sh distribution/install.ps1 dist/
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          assets=(dist/bond-app-*.tar.gz dist/latest.json dist/changelog.md dist/install.sh dist/install.ps1)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+              --title "Bond $version" --notes-file dist/notes.md "${assets[@]}"
+          fi

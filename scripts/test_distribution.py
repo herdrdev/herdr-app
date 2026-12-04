@@ -51,7 +51,7 @@ class DistributionTests(unittest.TestCase):
             with self.subTest(os_name=os_name):
                 result = self.run_script("distribution/install.sh", os_name, "x86_64")
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("/app/install.ps1 | iex", result.stderr)
+                self.assertIn("bond-labs-hq/bond-app/main/distribution/install.ps1 | iex", result.stderr)
                 self.assertNotIn("unexpected download", result.stderr)
 
     def test_unknown_os_installer_names_it(self):
