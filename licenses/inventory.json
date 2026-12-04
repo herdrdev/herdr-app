@@ -127,6 +127,13 @@
       ]
     },
     {
+      "name": "Syntax definitions (bundled by two-face, curated by bat)",
+      "source": "https://codeberg.org/CosmicHarper/two-face/src/tag/v0.5.3",
+      "files": [
+        "licenses/two-face-syntaxes.txt"
+      ]
+    },
+    {
       "name": "Unicode data",
       "source": "https://www.unicode.org/license.txt",
       "files": [
