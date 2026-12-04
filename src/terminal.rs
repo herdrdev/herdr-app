@@ -2452,6 +2452,12 @@ fn is_box_drawing(cell: &vt::Cell) -> bool {
     cell.text.chars().next().is_some_and(|c| ('\u{2500}'..='\u{259F}').contains(&c))
 }
 
+/// A cell holding one of the brackets `mirrored_bracket` knows.
+fn is_paired_bracket(cell: &vt::Cell) -> bool {
+    let mut chars = cell.text.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if mirrored_bracket(c).is_some())
+}
+
 /// Rule L4 for common paired brackets (Bidi_Mirroring_Glyph).
 fn mirrored_bracket(c: char) -> Option<char> {
     Some(match c {
@@ -2624,8 +2630,10 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
         let fitted_size = fallback_size(c, &text_font, cell.width, window.text_system());
         let mut text = if c.text.is_empty() { " ".to_owned() } else { c.text.clone() };
         let mut positions = vec![(0, px(0.0))];
-        // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature.
-        if !c.wide && fitted_size.is_none() && cursor != Some(start) {
+        // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature,
+        // and each bracket of a reordered row, so the shaper's own bidi can't mirror it back.
+        let alone = |x: usize| cursor == Some(x) || (map.is_some() && is_paired_bracket(&row[x]));
+        if !c.wide && fitted_size.is_none() && !alone(start) {
             while x < row.len() {
                 let d = &row[x];
                 let same = !d.wide
@@ -2637,7 +2645,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.underline == c.underline
                     && d.strike == c.strike;
                 // Bundled fallback icons are fitted separately from the text run.
-                if !same || cursor == Some(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, window.text_system()).is_some() {
+                if !same || alone(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, window.text_system()).is_some() {
                     break;
                 }
                 positions.push((text.len(), cell.width * (x - start) as f32));
@@ -5227,6 +5235,31 @@ mod tests {
                     _ => None,
                 }).collect();
                 assert_eq!(runs, expected, "cursor: {cursor:?}");
+            }
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
+    #[gpui::test]
+    fn rtl_brackets_reach_the_shaper_alone(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.terminal_rtl = true;
+        crate::settings::set(settings);
+        let row: Vec<_> = "(שלום) abc".chars().map(|ch| vt::Cell { text: ch.to_string(), ..Default::default() }).collect();
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, window, _| {
+            let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
+            let runs: Vec<_> = ops.iter().filter_map(|op| match op {
+                RowOp::Text { line, .. } => Some(line.text.to_string()),
+                _ => None,
+            }).collect();
+            // The brackets are mirrored already; a shaper that saw them beside the
+            // letters would run its own bidi and mirror them back.
+            for run in &runs {
+                let bracket = run.chars().any(|c| "()".contains(c));
+                assert!(!bracket || run.chars().count() == 1, "a bracket shaped with its neighbours: {runs:?}");
             }
         }).unwrap();
         crate::settings::set((*original).clone());
