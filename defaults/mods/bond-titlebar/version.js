@@ -1,3 +1,3 @@
-// bond-app's version for the title bar chip. `npm run app:install` rewrites this file in
-// the installed copy with the version in package.json; this one is only the fallback.
+// Bond's version for the title bar chip. build.rs embeds this file with the placeholder below
+// replaced by the package version (Cargo.toml); only a copy outside the build shows it.
 export const VERSION = "dev";
