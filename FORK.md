@@ -26,5 +26,5 @@ Names and addresses that differ from upstream live in [`src/brand.rs`](src/brand
 
 ## Pending
 
-- Installers (`distribution/`) and release workflows still follow upstream's release host and signing.
+- Releases (B6): upstream's `release.yml` (herdr's signing and release host) is removed; Bond's own release workflow is still to write. `distribution/` installers still read the app manifest from upstream's host.
 - The orchestrator still installs its own copy of the `bond-*` mods into Herdr and its command is still `bond-app`; both change when it becomes `bond-orchestrator`.
