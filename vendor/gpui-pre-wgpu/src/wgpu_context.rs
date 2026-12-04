@@ -5,6 +5,8 @@ use crate::{WgpuRenderer, WgpuSurfaceConfig};
 use anyhow::Context as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_util::ResultExt;
+#[cfg(target_os = "linux")]
+use crate::linux_adapters;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -546,6 +548,12 @@ impl WgpuContext {
 
         Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
 
+        #[cfg(target_os = "linux")]
+        linux_adapters::record(adapters.iter().map(|adapter| {
+            let info = adapter.get_info();
+            (info.vendor, info.device, info.name)
+        }));
+
         // Log all available adapters (in sorted order)
         log::info!("Found {} GPU adapter(s):", adapters.len());
         for adapter in &adapters {
@@ -606,7 +614,7 @@ impl WgpuContext {
 
     /// Sort adapters into a single priority order. Tiers (from highest to lowest):
     ///
-    /// 1. ZED_DEVICE_ID match — explicit user override
+    /// 1. Explicit ZED_DEVICE_ID, or the saved adapter on Linux when no override is set
     /// 2. Compositor GPU match — the GPU the display server is rendering on
     /// 3. Device type (Discrete > Integrated > Other > Virtual > Cpu).
     ///    "Other" ranks above "Virtual" because OpenGL seems to count as "Other".
@@ -624,6 +632,8 @@ impl WgpuContext {
             let device_known = info.device != 0;
             let user_override: u8 = match device_id_filter {
                 Some(id) if device_known && info.device == id => 0,
+                #[cfg(target_os = "linux")]
+                None if linux_adapters::preferred() == Some((info.vendor, info.device)) => 0,
                 _ => 1,
             };
             let compositor_match: u8 = match compositor_gpu {
