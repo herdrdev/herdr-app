@@ -3,3 +3,7 @@
 /.brain
 /AGENTS.local.md
 /node_modules
+
+# bond-app: `bond-app check` writes editor types into the mod it checks (tests/mods).
+/defaults/mods/*/gpui-kit.d.ts
+/defaults/mods/*/jsconfig.json

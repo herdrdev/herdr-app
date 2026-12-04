@@ -60,6 +60,7 @@ test:
     bun install --frozen-lockfile
     bun run test:scripts
     cargo test --locked -p bond-app -p herdr-shell
+    bun run test:mods
     bash scripts/test-base
 
 [macos]
@@ -68,6 +69,7 @@ test:
     bun install --frozen-lockfile
     bun run test:scripts
     cargo test --locked -p bond-app -p herdr-shell
+    bun run test:mods
 
 docs-generate: build
     bun scripts/docs.ts generate

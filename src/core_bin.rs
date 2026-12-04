@@ -235,9 +235,9 @@ fn login_path_answer(out: &str) -> Option<std::ffi::OsString> {
 /// Installs the core's latest release with its own installer (into
 /// ~/.local/bin, or HC_INSTALL_DIR), then finds it. Err: what went wrong.
 pub fn install() -> Result<PathBuf, String> {
-    let releases = std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into());
+    let releases = std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| crate::brand::CORE_RELEASES.into());
     if crate::wsl::active().is_some() {
-        return crate::wsl::install_core(&releases);
+        return crate::wsl::install_core(&releases, crate::brand::CORE_VERSION);
     }
     let mut cmd = if cfg!(windows) {
         let mut c = crate::spawn::command("powershell");
@@ -248,6 +248,8 @@ pub fn install() -> Result<PathBuf, String> {
         c.args(["-c", &format!("curl -fsSL {releases}/core/install.sh | sh")]);
         c
     };
+    // bond-app: the pinned core, not upstream's latest.
+    cmd.env("HC_VERSION", crate::brand::CORE_VERSION);
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot run the installer: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
@@ -268,8 +270,9 @@ pub fn install() -> Result<PathBuf, String> {
 /// Updates the core to its latest release (`hc update`: same generation only,
 /// terminals kept). Ok: the version it runs now. Err: what it said, e.g.
 /// "belongs to Homebrew: brew upgrade herdr-core".
+/// bond-app: "update" means the pinned core (or keep a newer one), never upstream's latest.
 pub fn update() -> Result<String, String> {
-    update_to(None)
+    update_to(Some(crate::brand::CORE_VERSION))
 }
 
 /// `hc update --version X`: at least X (a newer core stays). Cores before 0.1.5 lack it.
@@ -327,7 +330,7 @@ fn ensure_core_bundle(version: &str) -> Result<(), String> {
     if !official {
         return Ok(());
     }
-    let releases = std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into());
+    let releases = std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| crate::brand::CORE_RELEASES.into());
     let mut cmd = crate::spawn::command("sh");
     cmd.args([
         "-c",

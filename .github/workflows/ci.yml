@@ -185,6 +185,14 @@ jobs:
         run: |
           bun test scripts/docs.test.ts
           bun scripts/docs.ts check
+      # bond-app: the bond-* mods' tests (node --test with TypeScript, Node 24).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.platform == 'linux-x86_64'
+        with:
+          node-version: 24
+      - name: Test bond-* mods
+        if: matrix.platform == 'linux-x86_64'
+        run: bun run test:mods
 
   # Keep the required check name stable while requiring every platform and the dependency check.
   test:
