@@ -1005,9 +1005,10 @@ impl TextSelectionHandle {
         *self.0.read(cx).runs.borrow_mut() = runs.to_vec();
     }
 
-    /// HERDR (B20): delegates to `hold_unit`, which is a no-op so dragging
-    /// after a double or triple click leaves the selection unchanged (matching
-    /// 1ccf011).
+    /// Lets a drag from a double or triple click that this participant
+    /// selected for itself, from the caret `start` to the caret `end` in
+    /// window coordinates, extend the selection by the same unit through the
+    /// window selection.
     pub(crate) fn hold_multi_click(
         &self,
         start: Bounds<Pixels>,
@@ -1732,6 +1733,9 @@ impl WindowSelectionState {
     /// Ends the current gesture and keeps its selection visible.
     pub fn end(&mut self, cx: &mut App) {
         self.pending_extension_anchor = None;
+        // HERDR (B20): the unit lasts only while the button is down, so a
+        // Shift-click after it still extends per character (matching 1ccf011).
+        self.unit = None;
         if !self.is_selecting {
             return;
         }
@@ -2300,20 +2304,18 @@ impl WindowSelectionState {
         })
     }
 
-    /// HERDR (B20): no-op so `is_selecting` stays `false` and moving the mouse
-    /// before releasing a double or triple click leaves the selection unchanged
-    /// (matching 1ccf011).
-    fn hold_unit(&mut self, _unit: SelectionUnit, _cx: &mut App) {
-        // HERDR (B20): exact 1ccf011 behavior — after a double/triple-click,
-        // `is_selecting` stays `false` so moving the mouse before release does
-        // not alter the selection, while Shift-click keeps master's behavior.
-        self.unit = None;
+    /// Keeps the gesture of the click that selected `unit` going: a drag
+    /// from it, until the button is released, extends the selection by the
+    /// same unit.
+    fn hold_unit(&mut self, unit: SelectionUnit, cx: &mut App) {
+        self.unit = Some(unit);
+        self.is_selecting = true;
+        self.publish_snapshots(cx);
     }
 
     /// Moves the cursor to the edge of the unit at `position`, which
     /// `endpoint` hit, and the anchor to the far edge of `unit`. A pointer
     /// over no text moves the cursor to itself, as a plain drag does.
-    #[allow(dead_code)]
     fn extend_unit(
         &mut self,
         unit: &SelectionUnit,
@@ -2467,10 +2469,13 @@ impl WindowSelectionState {
             .anchor_registration()
             .map(|(_, registration)| registration.boundary);
         let endpoint = self.endpoint_in_boundary(position, window, boundary, cx);
-        // HERDR (B20): keep dragging after double/triple-click extending per character
-        // rather than snapping by word/line/paragraph (matching 1ccf011).
-        self.did_hit_text |= endpoint.inside_text;
-        self.cursor = Some(endpoint);
+        match self.unit.clone() {
+            Some(unit) => self.extend_unit(&unit, position, endpoint, cx),
+            None => {
+                self.did_hit_text |= endpoint.inside_text;
+                self.cursor = Some(endpoint);
+            }
+        }
         if window.is_none() {
             self.update_participant_auto_scroll(position, cx);
         }
@@ -6161,9 +6166,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn double_click_drag_leaves_selection_unchanged(cx: &mut TestAppContext) {
-        // HERDR (B20): measured 1ccf011 behavior — moving the mouse before releasing
-        // a double-click does not change the selected word.
+    fn double_click_drag_extends_the_selection_by_words(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| SelectableTextsView {
             texts: vec!["one two three", "four five six"],
         });
@@ -6171,10 +6174,12 @@ mod tests {
 
         press_at("one two three", 5, 2, false, cx);
         assert_eq!(painted_selection(cx), "two");
-        assert_eq!(drag_to("one two three", 9, cx), "two");
-        assert_eq!(drag_to("one two three", 1, cx), "two");
+        assert_eq!(drag_to("one two three", 9, cx), "two three");
+        // Backward, the whole of the word the drag started from stays.
+        assert_eq!(drag_to("one two three", 1, cx), "one two");
+        assert_eq!(drag_to("four five six", 6, cx), "two three\nfour five");
         release(2, cx);
-        assert_eq!(painted_selection(cx), "two");
+        assert_eq!(painted_selection(cx), "two three\nfour five");
     }
 
     #[gpui::test]
@@ -6193,19 +6198,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn triple_click_drag_leaves_selection_unchanged(cx: &mut TestAppContext) {
-        // HERDR (B20): measured 1ccf011 behavior — moving the mouse before releasing
-        // a triple-click does not change the selected line.
+    fn triple_click_drag_extends_the_selection_by_lines(cx: &mut TestAppContext) {
         let text = "first line\nsecond line\nthird line";
         let (_, cx) = cx.add_window_view(|_, _| SelectableTextsView { texts: vec![text] });
         painted_selection(cx);
 
         press_at(text, 13, 3, false, cx);
         assert_eq!(painted_selection(cx), "second line");
-        assert_eq!(drag_to(text, 25, cx), "second line");
-        assert_eq!(drag_to(text, 2, cx), "second line");
+        assert_eq!(drag_to(text, 25, cx), "second line\nthird line");
+        assert_eq!(drag_to(text, 2, cx), "first line\nsecond line");
         release(3, cx);
-        assert_eq!(painted_selection(cx), "second line");
+        assert_eq!(painted_selection(cx), "first line\nsecond line");
     }
 
     #[gpui::test]
