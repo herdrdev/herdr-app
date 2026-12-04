@@ -5,7 +5,7 @@ set -euo pipefail
 
 [[ $(uname -s) == Linux ]] || { echo 'This installer is for Linux.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
-cargo build --release
+cargo build --release --locked
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
@@ -25,4 +25,8 @@ EOF
 update-desktop-database "$data/applications" 2>/dev/null || true
 # A stale icon cache hides new icons until it's rebuilt.
 [[ -f $data/icons/hicolor/icon-theme.cache ]] && gtk-update-icon-cache -f -t "$data/icons/hicolor" >/dev/null 2>&1 || true
+# Plasma remembers a missing icon until it is told the theme changed,
+# so a fresh install shows an empty page in the taskbar.
+command -v dbus-send >/dev/null 2>&1 &&
+  dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 2>/dev/null || true
 echo "Installed herdr-app. Quit and reopen Herdr to use the new build."

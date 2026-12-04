@@ -92,7 +92,7 @@ pub struct CoreInfo {
 }
 
 static CORE: Mutex<CoreInfo> = Mutex::new(CoreInfo { version: None, managed: None, ready: None, updating: false, error: None });
-/// When the last check finished (unix seconds), for "checked at".
+/// When the last check succeeded (unix seconds); a failed check clears it.
 static CHECKED: Mutex<Option<u64>> = Mutex::new(None);
 /// "Check now" wakes the checker early.
 static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
@@ -114,6 +114,9 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
     }
     c.version = version;
     c.managed = managed;
+    if c.managed.is_some() {
+        c.error = None;
+    }
 }
 
 fn checks_app() -> Option<PathBuf> {
@@ -160,11 +163,13 @@ pub fn start() {
         return;
     }
     RUNNING.store(true, Ordering::Relaxed);
+    CHECKING.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
         sleep(Duration::from_secs(10));
         loop {
             CHECKING.store(true, Ordering::Relaxed);
             let mut wait = EVERY;
+            let mut succeeded = true;
             if let Some(root) = &app {
                 match check(root) {
                     Ok(found) => {
@@ -176,31 +181,31 @@ pub fn start() {
                         tracing::warn!("update check: {e}");
                         crate::telemetry::count("app_update_failed");
                         wait = RETRY;
+                        succeeded = false;
                     }
                 }
             }
             if core && let Err(e) = check_core() {
                 tracing::warn!("core update check: {e}");
                 wait = RETRY;
+                succeeded = false;
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            *CHECKED.lock().unwrap() = Some(now);
+            *CHECKED.lock().unwrap() = checked_at(succeeded, now);
             CHECKING.store(false, Ordering::Relaxed);
             sleep(wait);
         }
     });
 }
 
+fn checked_at(succeeded: bool, now: u64) -> Option<u64> {
+    succeeded.then_some(now)
+}
+
 /// Looks for a newer core of this app's generation.
 fn check_core() -> Result<(), String> {
-    let (have, managed) = {
-        let c = CORE.lock().unwrap();
-        (c.version.clone(), c.managed.clone())
-    };
+    let have = CORE.lock().unwrap().version.clone();
     let Some(have) = have else { return Ok(()) };
-    if managed.is_some() {
-        return Ok(());
-    }
     let latest = latest_core()?;
     let same = latest.generation == Some(crate::hc::GENERATION);
     CORE.lock().unwrap().ready = (same && newer(&latest.version, &have)).then_some(latest.version);
@@ -232,7 +237,7 @@ fn after_update_target<'a>(have: &str, latest: Option<&'a CoreRelease>, generati
 pub fn update_core() {
     {
         let mut c = CORE.lock().unwrap();
-        if c.updating {
+        if c.updating || c.managed.is_some() {
             return;
         }
         c.updating = true;
@@ -258,8 +263,12 @@ pub fn update_core() {
 
 /// Downloads the latest release if it's newer. Ok(Some): a version is ready.
 fn check(root: &Path) -> Result<Option<String>, String> {
+    check_from(root, &releases())
+}
+
+fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
     let path = "app/latest.json";
-    let text = curl_text(&format!("{}/{path}", releases()))?;
+    let text = curl_text(&format!("{releases}/{path}"))?;
     let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?;
     if !newer(version, env!("CARGO_PKG_VERSION")) {
@@ -267,7 +276,7 @@ fn check(root: &Path) -> Result<Option<String>, String> {
     }
     // Notes are optional: a missing feed must never hold up the update.
     if !crate::update_notes::has(version)
-        && let Ok(text) = curl_text(&format!("{}/app/{version}/changelog.md", releases()))
+        && let Ok(text) = curl_text(&format!("{releases}/app/{version}/changelog.md"))
     {
         crate::update_notes::cache(&text);
     }
@@ -431,6 +440,22 @@ fn startup_target<'a>(running: &str, staged: Option<&'a str>, relaunched: Option
     staged.filter(|version| newer(version, running))
 }
 
+/// Windows can't rename a folder that is a process's working directory, and a
+/// launcher or shortcut may start the app in its own folder. Leave it before
+/// the core and terminals inherit it, or no update could ever be put in place.
+pub fn leave_install_folder() {
+    if !cfg!(windows) {
+        return;
+    }
+    let (Some(root), Ok(cwd)) = (root(), std::env::current_dir()) else { return };
+    if cwd.canonicalize().is_ok_and(|cwd| cwd.starts_with(&root))
+        && let Some(home) = std::env::home_dir()
+        && let Err(e) = std::env::set_current_dir(&home)
+    {
+        tracing::warn!("update: cannot leave the install folder for {}: {e}", home.display());
+    }
+}
+
 /// Recover a staged hotfix even when the previous window never quit cleanly.
 /// The inherited expected version allows only one automatic relaunch.
 pub fn apply_on_startup() -> bool {
@@ -447,55 +472,63 @@ pub fn apply_on_startup() -> bool {
     let Some(root) = checks_app() else { return false };
     let staged = staged_version(&root);
     let Some(version) = startup_target(env!("CARGO_PKG_VERSION"), staged.as_deref(), expected.as_deref()) else { return false };
-    if !swap(&root) {
+    if swap(&root).is_err() {
         return false;
     }
     relaunch_expected(Some(version))
 }
 
 /// Puts the downloaded version in place of this one. The running app keeps
-/// its files open, so it can go on until it quits. True if it swapped.
+/// its files open, so it can go on until it quits. Ok(false) means nothing is ready.
 /// Windows lets a running program's folder be renamed, not deleted: the old
 /// one goes on the next start (`after_update`).
-pub fn apply() -> bool {
-    let Some(root) = root() else { return false };
+pub fn apply() -> std::io::Result<bool> {
+    let Some(root) = root() else { return Ok(false) };
     let staged = staged_version(&root);
     if ready().as_deref() != staged.as_deref() || !staged.as_deref().is_some_and(|version| newer(version, env!("CARGO_PKG_VERSION"))) {
-        return false;
+        return Ok(false);
     }
-    swap(&root)
+    swap(&root).map(|()| true)
 }
 
-fn swap(root: &Path) -> bool {
+fn swap(root: &Path) -> std::io::Result<()> {
     let staged = beside(root, ".new");
     let old = beside(root, ".old");
     let _ = std::fs::remove_dir_all(&old);
     if let Err(e) = std::fs::rename(root, &old) {
         tracing::warn!("update: cannot move {} aside: {e}", root.display());
-        return false;
+        return Err(e);
     }
     if let Err(e) = std::fs::rename(&staged, root) {
         tracing::warn!("update: cannot put the new version in place: {e}");
         if let Err(rollback) = std::fs::rename(&old, root) {
             tracing::error!("update: cannot restore the previous version: {rollback}");
         }
-        return false;
+        return Err(e);
     }
     let _ = std::fs::remove_file(beside(root, ".new.json"));
     *READY.lock().unwrap() = None;
     let _ = std::fs::write(marker(), "");
-    true
+    Ok(())
 }
 
 /// Opens the app again once this process has exited (after `apply`).
-pub fn relaunch() {
-    relaunch_expected(None);
+pub fn relaunch() -> bool {
+    relaunch_expected(None)
+}
+
+fn relaunch_exe(root: Option<PathBuf>, expected: Option<&str>) -> Option<PathBuf> {
+    match (root, expected) {
+        (Some(root), _) => Some(exe_in(&root)),
+        (None, None) => std::env::current_exe().ok(),
+        (None, Some(_)) => None,
+    }
 }
 
 #[cfg(windows)]
 fn relaunch_expected(expected: Option<&str>) -> bool {
-    let Some(root) = root() else { return false };
-    let exe = exe_in(&root).to_string_lossy().replace('\'', "''");
+    let Some(exe) = relaunch_exe(root(), expected) else { return false };
+    let exe = exe.to_string_lossy().replace('\'', "''");
     let script = format!("Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process '{exe}'", std::process::id());
     let mut command = crate::spawn::command("powershell");
     if let Some(expected) = expected {
@@ -519,13 +552,11 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
 /// Opens the app again once this process has exited (after `apply`).
 #[cfg(unix)]
 fn relaunch_expected(expected: Option<&str>) -> bool {
-    let Some(root) = root() else { return false };
-    // LaunchServices need not preserve the startup guard or an isolated home.
-    let open = if cfg!(target_os = "macos") {
-        if expected.is_some() { "exec \"$1/Contents/MacOS/Herdr\"" } else { "open \"$1\"" }
-    } else {
-        "exec \"$1/herdr-app\""
-    };
+    let root = root();
+    let bundle = cfg!(target_os = "macos") && expected.is_none() && root.is_some();
+    let target = if bundle { root } else { relaunch_exe(root, expected) };
+    let Some(target) = target else { return false };
+    let open = if bundle { r#"open "$1""# } else { r#"exec "$1""# };
     let script = format!("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; {open}");
     let spawned = {
         use std::os::unix::process::CommandExt;
@@ -537,7 +568,7 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
             .arg("-c")
             .arg(script)
             .arg(std::process::id().to_string())
-            .arg(&root)
+            .arg(target)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -562,12 +593,15 @@ fn marker() -> PathBuf {
 /// of this app's generation (`hc update --version`, terminals kept). If the
 /// release check fails or offers another generation, keep the minimum pin.
 /// Cores before 0.1.5 lack `--version`: they keep their same-generation update
-/// path. A core a package manager owns is left alone (hc says so).
-pub fn after_update() {
+/// path. A core a package manager owns is left alone.
+pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
     if std::fs::remove_file(marker()).is_err() {
         return;
     }
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
+        if after_update_managed(connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string())) {
+            return;
+        }
         let have = crate::core_bin::version(&crate::core_bin::path()).unwrap_or_default();
         CORE.lock().unwrap().updating = true;
         let latest = latest_core().map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
@@ -592,9 +626,106 @@ pub fn after_update() {
     });
 }
 
+fn after_update_managed(status: Result<serde_json::Value, String>) -> bool {
+    match status {
+        Ok(status) => {
+            let text = |key: &str| status[key].as_str().map(str::to_owned);
+            set_core(text("version").map(|v| v.trim_start_matches("hc ").to_owned()), text("installed_by"));
+            core().managed.is_some()
+        }
+        Err(e) => {
+            tracing::warn!("cannot check core ownership after app update: {e}; attempting the core update");
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_restart_reopens_source_build_but_update_requires_installation() {
+        assert_eq!(relaunch_exe(None, None), std::env::current_exe().ok());
+        assert_eq!(relaunch_exe(None, Some("1.0")), None);
+        let root = PathBuf::from("install");
+        assert_eq!(relaunch_exe(Some(root.clone()), None), Some(exe_in(&root)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_cores_report_new_releases_without_running_updates() {
+        const CHILD: &str = "HERDR_TEST_MANAGED_CORE_UPDATE";
+        if std::env::var_os(CHILD).is_none() {
+            let root = std::env::temp_dir().join(format!("herdr-managed-release-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("core")).unwrap();
+            std::fs::write(root.join("core/latest.json"), r#"{"version":"0.1.20","generation":1}"#).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "update::tests::managed_cores_report_new_releases_without_running_updates", "--nocapture"])
+                .env(CHILD, "1")
+                .env("HERDR_RELEASES_URL", format!("file://{}", root.display()))
+                .output().unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        crate::core_bin::use_core(PathBuf::from("/nonexistent/herdr-core"));
+        for manager in ["nix", "homebrew", "mise", "system package manager"] {
+            CORE.lock().unwrap().error = Some("an earlier update failed".into());
+            set_core(Some("0.1.18".into()), Some(manager.into()));
+            check_core().unwrap();
+            assert_eq!(core().ready.as_deref(), Some("0.1.20"));
+            update_core();
+            let state = core();
+            assert_eq!(state.managed.as_deref(), Some(manager));
+            assert!(!state.updating);
+            assert!(state.error.is_none());
+            assert_eq!(state.ready.as_deref(), Some("0.1.20"));
+            assert!(after_update_managed(Ok(serde_json::json!({"version":"0.1.18", "installed_by":manager}))));
+            assert!(!after_update_managed(Err("connection closed".into())), "a failed ownership lookup must still attempt the update");
+        }
+        assert!(!after_update_managed(Ok(serde_json::json!({"version":"0.1.18", "installed_by":null}))));
+    }
+
+    #[test]
+    fn failed_check_clears_success_and_recovery_records_a_new_time() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // An isolated release server drops the first connection, then recovers.
+        // No environment changes, app window, core, or installed files are involved.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for recover in [false, true] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                assert!(request.starts_with(b"GET /app/latest.json HTTP/1.1\r\n"));
+                if recover {
+                    let body = format!(r#"{{"version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            }
+        });
+        let home = std::env::temp_dir().join(format!("herdr-offline-check-{}", std::process::id()));
+        let mut checked = checked_at(true, 100);
+        assert_eq!(checked, Some(100));
+        let failed = check_from(&home, &url);
+        assert!(failed.is_err(), "a dropped connection must fail: {failed:?}");
+        checked = checked_at(failed.is_ok(), 200);
+        assert_eq!(checked, None);
+        let recovered = check_from(&home, &url);
+        assert_eq!(recovered, Ok(None));
+        checked = checked_at(recovered.is_ok(), 300);
+        assert_eq!(checked, Some(300));
+        server.join().unwrap();
+    }
 
     #[test]
     fn startup_applies_only_a_newer_version_and_never_relaunches_twice() {
@@ -632,6 +763,43 @@ mod tests {
         std::fs::write(&receipt, r#"{"version":"0.1.8"}"#).unwrap();
         assert_eq!(staged_version(&root), None);
         assert!(!staged.exists());
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    // Windows' remove_dir_all deletes the file blocker, so the swap goes through there.
+    #[cfg(unix)]
+    #[test]
+    fn failed_swap_keeps_the_download_and_reports_the_os_error() {
+        let work = std::env::temp_dir().join(format!("herdr-update-blocked-{}", std::process::id()));
+        let root = work.join(PACKED);
+        let staged = beside(&root, ".new");
+        let receipt = beside(&root, ".new.json");
+        let old = beside(&root, ".old");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(&receipt, r#"{"version":"9.9.9"}"#).unwrap();
+        // A file at the backup path blocks renaming the installed folder.
+        std::fs::write(&old, "blocker").unwrap();
+        let error = swap(&root).unwrap_err();
+        assert!(error.raw_os_error().is_some(), "{error}");
+        assert!(root.is_dir());
+        assert!(staged.is_dir());
+        assert!(receipt.is_file());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "blocker");
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn failed_install_restores_the_previous_version() {
+        let work = std::env::temp_dir().join(format!("herdr-update-rollback-{}", std::process::id()));
+        let root = work.join(PACKED);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("previous"), "keep me").unwrap();
+        // The missing stage fails only after the installed folder was moved.
+        let error = swap(&root).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read_to_string(root.join("previous")).unwrap(), "keep me");
+        assert!(!beside(&root, ".old").exists());
         std::fs::remove_dir_all(work).unwrap();
     }
 

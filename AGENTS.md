@@ -12,6 +12,14 @@ Preserve compatibility with released versions and installed user data.
 Discuss breaking changes and removal of compatibility code with the maintainer
 before changing documented behavior.
 
+The mod API (`gpui-kit.d.ts` and `defaults/herdr.d.ts`) is locked in `api/` and
+`api/released/`. After adding to it, run `just api-update` so the new
+declarations show up in the PR diff; a breaking change fails the TypeScript
+compatibility check and needs Can's OK (`just api-bless`) before landing. Before
+tagging a release, run `just api-bless` so shipped additions advance the
+`api/released/` compatibility floor (`just pre-release` fails if `api/released/`
+is behind `api/`).
+
 ## Before you grow the app's core: ask Can
 
 The app's core (the model, machine layout documents, commands, and shared mod APIs)
@@ -46,8 +54,10 @@ the full API.
 `defaults/` is built into the app: mods, `layouts/*.json`, `keys.json`
 (Linux, Windows) and `keys.macos.json` (Mac). Shipped layouts and mods are
 replaced on start; edited versions are moved to personal copies. Layout
-clicks are kept separately. `keys.json` is installed only when missing, so a
-changed default key never reaches existing users by itself.
+clicks are kept separately. `keys.json` is installed when missing; files matching
+an earlier shipped original byte-for-byte are upgraded to the current defaults.
+Edited keys files are never replaced. Keep release originals in
+`src/keys/shipped/` when changing defaults.
 
 ## Platform differences
 
@@ -83,7 +93,7 @@ down` when done.
 
 Work on a branch and open a pull request to `master`. CI must pass and Can
 approves; merges are squashed. Commit messages: lowercase conventional
-commits, single line, no AI co-author lines. Only Can releases (a `v*` tag).
+commits, single line, no AI co-author lines. Only Can releases (a `v*` tag, after `just api-bless` and `just pre-release`).
 
 CHANGELOG.md: every release gets a `## [x.y.z] - YYYY-MM-DD` section
 (`### New` / `### Fixed`), written at release time from the commits since the
@@ -91,6 +101,20 @@ last tag; Herdr shows it as the update notes. One line per change, in user
 words (what a person notices, not code), with the issue or PR number and
 `thanks @name` for contributors. Leave out internal changes and fixes for bugs
 that never shipped.
+
+Add `<!-- spotlight -->` below a version heading to open What's New once
+when users update to it (including skipped versions). Use `<!-- spotlight macos -->`
+or a space-separated list such as `<!-- spotlight macos linux -->` to open it
+only on those platforms: `macos`, `linux`, `windows`. Other platforms keep the
+normal corner update note and can still read the full notes manually. Without
+platforms, a spotlight applies everywhere. Keep the marker in CHANGELOG.md:
+the release uploads the file unchanged to `releases.herdr.dev/app/<v>/changelog.md`,
+and `scripts/notes-media.ts check <v>` checks images without rewriting notes.
+
+Put `<!-- only windows -->` on the line immediately after an item to show
+that item and its media only on Windows. Put media below the marker. The
+marker accepts the same platform list as `spotlight`. This applies both to
+What’s New and to the notes under Settings → Updates.
 
 Never stop, signal, or restart someone else's app or core. Use an isolated
 app home and core session for testing.

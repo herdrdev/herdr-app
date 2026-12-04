@@ -1,14 +1,16 @@
 //! Mods: folders of JavaScript under ~/.config/herdr-app/mods that agents write and
 //! Herdr runs live (gpui-shell), plus the `herdr` module they import.
 
-use crate::layout::Node;
+use crate::{layout::Node, links};
 use gpui::App;
-use gpui_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
+use herdr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
@@ -27,9 +29,24 @@ pub fn frame_dir() -> PathBuf {
     app_dir().join("frame")
 }
 
-pub fn home() -> PathBuf {
+fn os_home() -> PathBuf {
     // HOME, or the profile folder on Windows.
     std::env::home_dir().unwrap_or_else(|| "/".into())
+}
+
+pub fn home() -> PathBuf {
+    crate::wsl::home().unwrap_or_else(os_home)
+}
+
+thread_local! {
+    static CHECKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// True while `herdr-app check` loads a mod: `init()` runs there with live
+/// exec and write capabilities, so mods can see it (`herdr.checking()`) and
+/// those side effects warn.
+fn checking() -> bool {
+    CHECKING.with(|c| c.get())
 }
 
 /// The fonts on this machine (`fonts()`): read when the window opens and
@@ -48,7 +65,7 @@ pub fn note_fonts(cx: &gpui::App) {
 /// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
 pub fn app_dir() -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config")).join("herdr-app"))
+    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("herdr-app"))
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -61,6 +78,27 @@ const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
 /// mods. Shipped mods are replaced whole; edits are first moved to a clone.
 pub fn write_workspace() -> std::io::Result<()> {
     let dir = app_dir();
+    for (legacy, destination, keys) in [
+        (
+            "spaces",
+            Instance { name: "sheet-side".into(), props: json!({"part": "spaces"}) },
+            &[("machines.reconnecting", "machines.reconnecting"), ("machines.folded", "machines.folded")][..],
+        ),
+        (
+            "tabs",
+            Instance { name: "sheet-tabs".into(), props: Value::Null },
+            &[("panels", "panels")][..],
+        ),
+        (
+            "agents",
+            Instance { name: "sheet-side".into(), props: json!({"part": "agents"}) },
+            &[("pins", "agents.pendingPins"), ("changed", "agents.changed")][..],
+        ),
+    ] {
+        if let Err(error) = import_shipped_store(&dir, legacy, &destination, keys) {
+            tracing::warn!("cannot import the old {legacy} store: {error}");
+        }
+    }
     std::fs::create_dir_all(mods_dir())?;
     write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;
     // Agents read AGENTS.md now; the pointer file we used to write goes (only ours).
@@ -68,7 +106,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
     write_if_changed(&dir.join("herdr.d.ts"), DECLARATIONS)?;
-    let types = gpui_shell::type_declarations(&gpui_shell::FrozenComponentRegistry::default());
+    let types = herdr_shell::type_declarations(&herdr_shell::FrozenComponentRegistry::default());
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     let _ = std::fs::remove_dir_all(frame_dir());
     for (path, bytes) in FRAME_MODS {
@@ -77,6 +115,55 @@ pub fn write_workspace() -> std::io::Result<()> {
         std::fs::write(&file, bytes)?;
     }
     sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS)
+}
+
+// Seed a shipped replacement before any view can open its store. A store the
+// replacement has already written stays authoritative across downgrades.
+fn import_shipped_store(
+    home: &Path,
+    legacy: &str,
+    destination: &Instance,
+    keys: &[(&str, &str)],
+) -> std::io::Result<()> {
+    let path = mod_store_path(home, destination);
+    if path.try_exists()? {
+        return Ok(());
+    }
+    let source = home.join("data").join(legacy).join("store.json");
+    use std::io::Read as _;
+    // Match herdr-shell's storage limits so the new store can be opened.
+    const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_VALUE_BYTES: usize = 1024 * 1024;
+
+    let file = match std::fs::File::open(source) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let too_large = || std::io::Error::other("store exceeds the 8 MiB limit");
+    if file.metadata()?.len() > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    let mut old: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
+    let values: serde_json::Map<String, Value> = keys.iter().filter_map(|&(from, to)| {
+        old.remove(from).filter(Value::is_string).map(|value| (to.into(), value))
+    }).collect();
+    for (key, value) in &values {
+        if serde_json::to_vec(value)?.len() > MAX_VALUE_BYTES {
+            return Err(std::io::Error::other(format!("store value {key} exceeds the 1 MiB limit")));
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&values)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    crate::persist::write_atomic(&path, bytes)
 }
 
 static SYNC_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -89,9 +176,9 @@ fn edited_note(clone: &str) {
     SYNC_NOTES.lock().unwrap().push(clone.to_owned());
 }
 
-fn edited_name(parent: &Path, name: &str, suffix: &str) -> String {
-    (1..).map(|i| if i == 1 { format!("{name}-edited") } else { format!("{name}-edited-{i}") })
-        .find(|n| !parent.join(format!("{n}{suffix}")).exists()).unwrap()
+pub(crate) fn available_name(parent: &Path, base: &str, suffix: &str, reserved: impl Fn(&str) -> bool) -> String {
+    (1..).map(|i| if i == 1 { base.to_owned() } else { format!("{base}-{i}") })
+        .find(|name| !reserved(name) && std::fs::symlink_metadata(parent.join(format!("{name}{suffix}"))).is_err()).unwrap()
 }
 
 fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8])]) -> std::io::Result<()> {
@@ -116,7 +203,7 @@ fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8
         }
         if target.exists() {
             if !as_shipped(&target, installed.get(name).unwrap_or(&shipped)) {
-                let clone = edited_name(mods, name, "");
+                let clone = available_name(mods, &format!("{name}-edited"), "", |_| false);
                 std::fs::rename(&target, mods.join(&clone))?;
                 edited_note(&clone);
             } else {
@@ -144,7 +231,7 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
     let dropped: Vec<String> = installed.keys().filter(|k| k.strip_prefix("layout:").is_some_and(|n| !layouts.iter().any(|(name, _)| *name == n))).cloned().collect();
     for key in dropped {
         let path = dir.join(format!("{}.json", &key["layout:".len()..]));
-        if path.exists() && installed[&key].get("json").is_some_and(|hash| std::fs::read_to_string(&path).is_ok_and(|text| layout_fingerprint(&text) == *hash)) {
+        if std::fs::read_to_string(&path).is_ok_and(|text| layout_fingerprint(&text).matches(&installed[&key])) {
             std::fs::remove_file(path)?;
             let _ = std::fs::remove_file(dir.join(".state").join(format!("{}.json", &key["layout:".len()..])));
         }
@@ -156,36 +243,72 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
         let path = dir.join(format!("{name}.json"));
         if path.exists() {
             let current = layout_fingerprint(&std::fs::read_to_string(&path)?);
-            let Some(was) = installed.get(&key).and_then(|f| f.get("json")) else {
-                // From 0.1.x, which recorded no layouts: whether it was edited is
-                // unknowable, so no rescue copy and no toast; kept aside, quietly.
-                if current != hash {
-                    std::fs::rename(&path, dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))))?;
+            if current != hash {
+                match installed.get(&key).filter(|entry| entry.contains_key("json")) {
+                    None => {
+                        // Without an installed fingerprint there is no way to tell
+                        // if the layout was edited. Keep it aside quietly.
+                        std::fs::rename(&path, dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))))?;
+                    }
+                    Some(was) if !current.matches(was) => {
+                        let reserved = crate::settings::saved_layout_names(home);
+                        let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| {
+                            reserved.as_ref().is_some_and(|names| names.contains(name))
+                        });
+                        copy_layout_state(home, name, &clone)?;
+                        std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
+                        if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
+                            tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
+                        }
+                        edited_note(&clone);
+                    }
+                    Some(_) => {}
                 }
-                std::fs::write(&path, text)?;
-                installed.insert(key, [("json".into(), hash)].into());
-                continue;
-            };
-            if current != *was && current != hash {
-                let clone = edited_name(&dir, name, ".json");
-                copy_layout_state(home, name, &clone)?;
-                std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
-                edited_note(&clone);
             }
         }
         std::fs::write(&path, text)?;
-        installed.insert(key, [("json".into(), hash)].into());
+        installed.insert(key, [("json".into(), hash.sorted), ("json_ordered".into(), hash.ordered)].into());
     }
     write_if_changed(&record, serde_json::to_string_pretty(&installed).unwrap() + "\n")
 }
 
-fn layout_fingerprint(text: &str) -> String {
-    let canonical = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok().map(|mut v| {
-        crate::layout_sync::normalize(&mut v);
-        v.sort_all_objects();
-        v.to_string()
-    });
-    fingerprint(canonical.as_deref().unwrap_or(text).as_bytes())
+#[derive(PartialEq, Eq)]
+struct LayoutFingerprint {
+    sorted: String,
+    ordered: String,
+}
+
+impl LayoutFingerprint {
+    fn matches(&self, installed: &Files) -> bool {
+        // 0.1.18 used the sorted hash and preview builds used the ordered
+        // hash. Once both are recorded, reordering options counts as an edit.
+        if let Some(ordered) = installed.get("json_ordered") {
+            ordered == &self.ordered
+        } else {
+            installed.get("json").is_some_and(|hash| hash == &self.sorted || hash == &self.ordered)
+        }
+    }
+}
+
+fn layout_fingerprint(text: &str) -> LayoutFingerprint {
+    let Ok(mut value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+        let sorted = fingerprint(text.as_bytes());
+        return LayoutFingerprint { ordered: sorted.clone(), sorted };
+    };
+    crate::layout_sync::normalize(&mut value);
+    let options = value.get("options").and_then(Value::as_object).cloned();
+    value.sort_all_objects();
+    let sorted = fingerprint(value.to_string().as_bytes());
+    let ordered = if let Some(options) = options {
+        value["options"] = Value::Object(options.into_iter().map(|(key, mut option)| {
+            option.sort_all_objects();
+            (key, option)
+        }).collect());
+        fingerprint(value.to_string().as_bytes())
+    } else {
+        sorted.clone()
+    };
+    LayoutFingerprint { sorted, ordered }
 }
 
 pub fn copy_layout_state(home: &Path, name: &str, to: &str) -> std::io::Result<()> {
@@ -338,36 +461,76 @@ pub struct Hint {
     pub place: Option<String>,
     #[serde(default)]
     pub size: Option<f32>,
+    /// `pane.go` can give it the keyboard.
+    #[serde(default)]
+    pub focusable: bool,
+}
+
+fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Result<Vec<links::Rule>, String> {
+    let manifest: Value = match source {
+        Ok(source) => match serde_json::from_str(source) {
+            Ok(manifest) => manifest,
+            Err(e) if link_manifest => return Err(format!("mod.json: {e}")),
+            Err(_) => return Ok(Vec::new()),
+        },
+        Err(e) if link_manifest && e.kind() != std::io::ErrorKind::NotFound => return Err(format!("mod.json: {e}")),
+        Err(_) => return Ok(Vec::new()),
+    };
+    if link_manifest && !manifest.is_object() {
+        return Err("mod.json: expected a top-level object".into());
+    }
+    match manifest.get("link_handlers") {
+        Some(rules) => serde_json::from_value(rules.clone()).map_err(|e| format!("mod.json link_handlers: {e}")),
+        None => Ok(Vec::new()),
+    }
 }
 
 #[derive(Clone)]
 pub struct Found {
-    pub id: String,
     pub dir: PathBuf,
     pub hint: Hint,
+    pub has_view: bool,
+    pub link_rules: Rc<[links::Rule]>,
     pub stamp: SystemTime,
+    pub manifest_error: Option<String>,
 }
 
-/// Every mod folder that has a main.js.
-pub fn scan() -> Vec<Found> {
-    let mut found = scan_dir(&mods_dir(), "");
-    found.extend(scan_dir(&frame_dir(), "frame-"));
-    found.sort_by(|a, b| a.id.cmp(&b.id));
+pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
+    let mut found = scan_dir(&mods_dir(), "", previous);
+    found.extend(scan_dir(&frame_dir(), "frame-", previous));
     found
 }
 
-fn scan_dir(root: &Path, prefix: &str) -> Vec<Found> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
+    let Ok(entries) = std::fs::read_dir(root) else { return BTreeMap::new() };
     entries
         .flatten()
-        .filter(|e| e.path().join("main.js").is_file())
         .filter_map(|e| {
             let id = format!("{prefix}{}", e.file_name().to_str()?);
             if id.starts_with('.') {
                 return None;
             }
             let dir = e.path();
-            let hint = std::fs::read_to_string(dir.join("mod.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            let has_view = dir.join("main.js").is_file();
+            let has_link = dir.join("link.js").is_file();
+            let manifest_path = dir.join("mod.json");
+            if !has_view && !has_link && !manifest_path.is_file() {
+                return None;
+            }
+            let source = std::fs::read_to_string(manifest_path);
+            let hint = source.as_ref().ok().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+            let previous_rules = previous.get(&id).filter(|old| old.dir == dir).map(|old| &old.link_rules);
+            let link_manifest = (has_link && !has_view) || previous_rules.is_some_and(|rules| !rules.is_empty());
+            let (link_rules, manifest_error) = match parse_link_rules(&source, link_manifest) {
+                Ok(rules) => {
+                    let error = (!rules.is_empty() && !has_link).then(|| "mod.json declares link_handlers but link.js is missing".to_owned());
+                    (rules.into(), error)
+                }
+                Err(error) => (previous_rules.cloned().unwrap_or_default(), Some(error)),
+            };
+            if !has_view && !has_link && link_rules.is_empty() && manifest_error.is_none() {
+                return None;
+            }
             let stamp = std::fs::read_dir(&dir)
                 .into_iter()
                 .flatten()
@@ -375,7 +538,7 @@ fn scan_dir(root: &Path, prefix: &str) -> Vec<Found> {
                 .filter_map(|f| f.metadata().ok()?.modified().ok())
                 .max()
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            Some(Found { id, dir, hint, stamp })
+            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error }))
         })
         .collect()
 }
@@ -385,6 +548,10 @@ pub enum Request {
     Run { name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
     CloseOverlay { id: String },
+    /// The OS window's title; `None` restores the default.
+    SetWindowTitle(Option<String>),
+    /// The app icon's badge (the Dock on macOS); `None` clears it.
+    SetBadge(Option<String>),
     Refresh,
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
@@ -538,6 +705,7 @@ thread_local! {
     /// Snapshots the window publishes; mods read them synchronously and
     /// re-render when they change.
     static SNAPSHOT: RefCell<Snapshot> = RefCell::new(Snapshot::default());
+    static PANE_VIEWS: RefCell<HashMap<String, gpui::WeakEntity<crate::terminal::TerminalView>>> = RefCell::new(HashMap::new());
     static AGENT_ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static SHARED: RefCell<Option<SharedStore>> = const { RefCell::new(None) };
     /// Where key commands for each loaded copy go: (copy, mod, sender).
@@ -545,60 +713,157 @@ thread_local! {
     /// The copies on screen: only they get commands (a hidden copy kept alive must
     /// not act on the person's keys).
     static SHOWN_COPIES: RefCell<std::collections::HashSet<u64>> = RefCell::new(std::collections::HashSet::new());
+    static LIVE_READS: RefCell<HashMap<u64, Weak<RefCell<LiveReads>>>> = RefCell::new(HashMap::new());
+    static REVISIONS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
     static COPY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub struct Snapshot {
     pub layout: Value,
+    pub layout_options: Value,
+    unavailable_layout_options: Value,
     pub spaces: Value,
     pub machines: Value,
     pub agents: Value,
     /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
     pub panes: Value,
+    program_backgrounds: HashMap<String, crate::vt::Rgb>,
     pub terminals: Value,
     pub focused: Value,
     /// Floating blocks by id: { edge, align, vertical }.
     pub floats: Value,
-    /// { platform, titlebar, buttons, maximized, fullscreen, active }.
+    /// { platform, titlebar, buttons, maximized, fullscreen, active, visible }.
     pub window: Value,
 }
 
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
     }
 }
 
 /// Replaces one part of the snapshot; returns whether it changed.
-pub fn publish(set: impl FnOnce(&mut Snapshot) -> (Value, Value)) -> bool {
-    SNAPSHOT.with(|s| {
-        let mut s = s.borrow_mut();
-        let (old, new) = set(&mut s);
+fn publish(key: &'static str, set: impl FnOnce(&mut Snapshot) -> (Value, Value)) -> bool {
+    publish_changed(key, |snapshot| {
+        let (old, new) = set(snapshot);
         old != new
     })
 }
 
+fn publish_changed(key: &'static str, set: impl FnOnce(&mut Snapshot) -> bool) -> bool {
+    let changed = SNAPSHOT.with(|s| set(&mut s.borrow_mut()));
+    if changed {
+        REVISIONS.with_borrow_mut(|r| *r.entry(key).or_default() += 1);
+    }
+    changed
+}
+
 pub fn publish_layout(layout: &Node) -> bool {
     let v = serde_json::to_value(layout).unwrap_or(Value::Null);
-    publish(|s| (std::mem::replace(&mut s.layout, v.clone()), v))
+    fn keys(layout: &Value) -> impl Iterator<Item = &String> {
+        layout.get("options").and_then(Value::as_object).into_iter().flat_map(|options| options.keys())
+    }
+    publish_changed("layout", |snapshot| {
+        let old = std::mem::replace(&mut snapshot.layout, v);
+        // Object equality ignores the order that Settings shows.
+        old != snapshot.layout || keys(&old).ne(keys(&snapshot.layout))
+    })
+}
+pub fn publish_layout_options(v: Value) -> bool {
+    publish("layoutOptions", |s| (std::mem::replace(&mut s.layout_options, v.clone()), v))
+}
+pub fn publish_unavailable_layout_options(v: Value) -> bool {
+    publish("unavailableLayoutOptions", |s| (std::mem::replace(&mut s.unavailable_layout_options, v.clone()), v))
 }
 pub fn publish_machines(v: Value) -> bool {
-    publish(|s| (std::mem::replace(&mut s.machines, v.clone()), v))
+    publish("machines", |s| (std::mem::replace(&mut s.machines, v.clone()), v))
 }
 pub fn publish_spaces(v: Value) -> bool {
-    publish(|s| (std::mem::replace(&mut s.spaces, v.clone()), v))
+    publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))
 }
 pub fn publish_agents(v: Value) -> bool {
-    publish(|s| (std::mem::replace(&mut s.agents, v.clone()), v))
+    publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
 }
+pub fn panes_scrolled() {
+    REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
+}
+
+pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::TerminalView>) {
+    PANE_VIEWS.with_borrow_mut(|views| { views.insert(pane, view.downgrade()); });
+}
+
+pub fn untrack_pane_view(pane: &str) {
+    PANE_VIEWS.with_borrow_mut(|views| { views.remove(pane); });
+}
+
+pub fn publish_program_backgrounds(backgrounds: HashMap<String, crate::vt::Rgb>) -> bool {
+    let changed = SNAPSHOT.with_borrow_mut(|s| {
+        if s.program_backgrounds == backgrounds {
+            return false;
+        }
+        s.program_backgrounds = backgrounds;
+        true
+    });
+    if changed {
+        REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
+    }
+    changed
+}
+
+pub fn publish_pane_program_background(pane: &str, color: Option<crate::vt::Rgb>) -> bool {
+    let changed = SNAPSHOT.with_borrow_mut(|s| {
+        if s.program_backgrounds.get(pane).copied() == color {
+            return false;
+        }
+        if let Some(color) = color {
+            s.program_backgrounds.insert(pane.to_owned(), color);
+        } else {
+            s.program_backgrounds.remove(pane);
+        }
+        true
+    });
+    if changed {
+        REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
+    }
+    changed
+}
+
 pub fn publish_panes(v: Value) -> bool {
-    publish(|s| (std::mem::replace(&mut s.panes, v.clone()), v))
+    publish("panes", |s| (std::mem::replace(&mut s.panes, v.clone()), v))
 }
-pub fn publish_terminals(v: Value) -> bool {
-    publish(|s| (std::mem::replace(&mut s.terminals, v.clone()), v))
+pub fn publish_terminals(mut v: Value) -> bool {
+    publish("terminals", |s| {
+        let selections: HashMap<_, _> = s.terminals.as_array().into_iter().flatten()
+            .filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone()))).collect();
+        for terminal in v.as_array_mut().into_iter().flatten() {
+            terminal["selection"] = terminal["address"].as_str().and_then(|address| selections.get(address)).cloned().unwrap_or(Value::Null);
+        }
+        (std::mem::replace(&mut s.terminals, v.clone()), v)
+    })
 }
+/// Only selection changes refresh readers; output and cursor motion do not.
+pub fn publish_selection(address: &str, selection: Value) -> bool {
+    publish("terminals", |s| {
+        let old = s.terminals.clone();
+        if let Some(terminal) = s.terminals.as_array_mut().and_then(|list| list.iter_mut().find(|t| t["address"] == address)) {
+            terminal["selection"] = selection.clone();
+        }
+        (old, s.terminals.clone())
+    })
+}
+
+pub fn publish_focused_selection(selection: Value) -> bool {
+    publish("focused", |s| {
+        let old = s.focused.clone();
+        if s.focused.is_object() {
+            s.focused["selection"] = selection;
+        }
+        (old, s.focused.clone())
+    })
+}
+
 pub fn terminal_address(word: &str, source: &str) -> Option<String> {
     SNAPSHOT.with(|s| {
         let s = s.borrow();
@@ -608,17 +873,114 @@ pub fn terminal_address(word: &str, source: &str) -> Option<String> {
 }
 
 pub fn publish_floats(v: Value) -> bool {
-    publish(|s| (std::mem::replace(&mut s.floats, v.clone()), v))
+    publish("floats", |s| (std::mem::replace(&mut s.floats, v.clone()), v))
 }
 pub fn publish_window(v: Value) -> bool {
-    publish(|s| (std::mem::replace(&mut s.window, v.clone()), v))
+    publish("window", |s| (std::mem::replace(&mut s.window, v.clone()), v))
 }
-pub fn publish_focused(v: Value) -> bool {
-    publish(|s| (std::mem::replace(&mut s.focused, v.clone()), v))
+pub fn publish_focused(mut v: Value) -> bool {
+    publish("focused", |s| {
+        if v.is_object() {
+            v["selection"] = s.focused["selection"].clone();
+        }
+        (std::mem::replace(&mut s.focused, v.clone()), v)
+    })
 }
 
-fn read(f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
-    SNAPSHOT.with(|s| to_host(f(&s.borrow())))
+#[derive(Default)]
+struct LiveReads(HashMap<&'static str, u64>);
+
+impl LiveReads {
+    fn record(&mut self, key: &'static str, revisions: &HashMap<&'static str, u64>) {
+        self.0.entry(key).or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
+    }
+
+    fn changed(&mut self, revisions: &HashMap<&'static str, u64>) -> bool {
+        let mut changed = false;
+        for (key, seen) in &mut self.0 {
+            let revision = revisions.get(key).copied().unwrap_or(0);
+            changed |= *seen != revision;
+            *seen = revision;
+        }
+        changed
+    }
+}
+
+fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
+    REVISIONS.with_borrow(|r| reads.borrow_mut().record(key, r));
+    SNAPSHOT.with(|s| {
+        let snapshot = s.borrow();
+        if key != "panes" {
+            return to_host(f(&snapshot));
+        }
+        // Output and resizing change these numbers without invalidating mods.
+        let mut panes = snapshot.panes.clone();
+        for pane in panes.as_array_mut().into_iter().flatten() {
+            let id = pane["pane"].as_str().unwrap_or_default();
+            let background = snapshot.program_backgrounds.get(id).map(|&crate::vt::Rgb(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
+            pane["program_background"] = json!(background);
+        }
+        herdr_shell::with_current_app(|cx| {
+            PANE_VIEWS.with_borrow(|views| {
+                for pane in panes.as_array_mut().into_iter().flatten() {
+                    let id = pane["pane"].as_str().unwrap_or_default();
+                    let view = views.get(&format!("{id}#swap")).and_then(|v| v.upgrade())
+                        .or_else(|| views.get(id).and_then(|v| v.upgrade()));
+                    if let Some(view) = view {
+                        pane["scroll"] = view.read(cx).scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
+                    }
+                }
+            });
+        });
+        to_host(&panes)
+    })
+}
+
+fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    let terminal = args.string(0)?;
+    let from = u64::try_from(args.integer(1)?).map_err(|_| HostError::new("from must be nonnegative"))?;
+    let count = u64::try_from(args.integer(2)?).map_err(|_| HostError::new("count must be nonnegative"))?;
+    let rows = herdr_shell::with_current(|window, cx| {
+        SNAPSHOT.with_borrow(|snapshot| {
+            let own_pane = snapshot.panes.as_array().into_iter().flatten()
+                .find(|p| p["terminal"].as_str() == Some(terminal)).and_then(|p| p["pane"].as_str());
+            PANE_VIEWS.with_borrow(|views| {
+                views.iter().filter_map(|(pane, view)| {
+                    let view = view.upgrade()?;
+                    let view = view.read(cx);
+                    (view.address == terminal).then_some((pane, view))
+                }).max_by_key(|(pane, view)| {
+                    (view.owns_keyboard_focus(window, cx), view.on_screen_this_frame(), own_pane == Some(pane.as_str()))
+                }).map(|(_, view)| view.text_rows(from, count))
+            })
+        })
+    }).flatten();
+
+    let Some(rows) = rows else { return Ok(HostValue::Null) };
+    let rows_value = rows.rows.into_iter().map(|row| HostValue::Object(vec![
+        ("cells".into(), HostValue::Array(row.cells.into_iter().map(|cell| HostValue::Object(vec![
+            ("text".into(), HostValue::Str(cell.text)),
+            ("wide".into(), HostValue::Bool(cell.wide)),
+        ])).collect())),
+        ("wrapped".into(), HostValue::Bool(row.wrapped)),
+    ])).collect();
+    Ok(HostValue::Object(vec![
+        ("total".into(), HostValue::Number(rows.total as f64)),
+        ("rows".into(), HostValue::Array(rows_value)),
+    ]))
+}
+
+fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    move |_| Ok(read(&reads, key, f))
+}
+
+/// Reads in callbacks and child views count too: keep their dependencies until the copy unloads.
+pub fn snapshot_changed(copy: u64) -> bool {
+    LIVE_READS.with_borrow(|copies| {
+        copies.get(&copy).and_then(Weak::upgrade).is_some_and(|reads| {
+            REVISIONS.with_borrow(|r| reads.borrow_mut().changed(r))
+        })
+    })
 }
 
 /// Delivers `command` to every shown copy of `mod`. Returns whether any listens.
@@ -634,6 +996,19 @@ pub fn send_command(name: &str, command: &str) -> bool {
             }
         }
         any
+    })
+}
+
+/// Delivers `command` to one shown copy (the block given the keyboard, not
+/// every copy of its mod).
+pub fn send_command_to(copy: u64, command: &str) -> bool {
+    if !SHOWN_COPIES.with(|s| s.borrow().contains(&copy)) {
+        return false;
+    }
+    COMMANDS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|(_, _, tx)| !tx.is_closed());
+        c.iter().any(|(id, _, tx)| *id == copy && tx.try_send(command.to_owned()).is_ok())
     })
 }
 
@@ -696,26 +1071,65 @@ fn opt_str(v: Option<&HostValue>, key: &str) -> Option<String> {
 }
 
 const EXEC_LIMIT: Duration = Duration::from_secs(30);
+const EXEC_MAX: Duration = Duration::from_secs(600);
 const EXEC_OUTPUT: u64 = 8 << 20;
 
-fn run_blocking(command: &str, args: &[String], cwd: Option<String>) -> Result<(i32, String, String), String> {
+fn exec_limit(options: Option<&HostValue>) -> Result<Duration, HostError> {
+    match options.and_then(|o| o.get("timeout")) {
+        // `timeout: undefined` reaches here as Null: both mean the default, as omitting it does.
+        None | Some(HostValue::Null) => Ok(EXEC_LIMIT),
+        Some(HostValue::Number(ms)) if ms.is_finite() && *ms > 0.0 => Ok(Duration::from_secs_f64(ms.min(EXEC_MAX.as_millis() as f64) / 1000.0)),
+        _ => Err(HostError::new("timeout must be a positive number of milliseconds")),
+    }
+}
+
+fn wsl_host_command(args: &[String], cwd: Option<&str>) -> Result<std::process::Command, String> {
+    let cwd = match cwd {
+        Some(path) => crate::wsl::host_path_if_active(Path::new(path))?,
+        None => os_home(),
+    };
+    let mut c = crate::wsl::host_command();
+    c.args(args).current_dir(cwd);
+    Ok(c)
+}
+
+fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
+    if wsl_list { crate::wsl::decode_output(bytes) } else { String::from_utf8_lossy(bytes).into_owned() }
+}
+
+pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
     use std::io::Read;
-    let mut child = crate::spawn::command(command)
-        .args(args)
-        .current_dir(cwd.map(PathBuf::from).unwrap_or_else(home))
+    let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
+    // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
+    let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
+    let mut cmd = if wsl_host {
+        wsl_host_command(args, cwd.as_deref())?
+    } else if crate::wsl::active().is_some() {
+        let mut c = crate::wsl::command(program, cwd.as_deref());
+        c.args(args);
+        c
+    } else {
+        let mut c = crate::spawn::detached_command(program);
+        c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home));
+        c
+    };
+    // Only distro listings use wsl.exe's legacy UTF-16 output. Guest programs
+    // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
+    let wsl_list = wsl_host && args.first().is_some_and(|a| a == "--list" || a == "-l");
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {command}: {e}"))?;
     // Bounded: a chatty command can't fill memory; the rest is drained and dropped.
-    let drain = |r: Box<dyn Read + Send>| {
+    let drain = move |r: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let mut r = r;
             let _ = (&mut r).take(EXEC_OUTPUT).read_to_end(&mut buf);
             let _ = std::io::copy(&mut r, &mut std::io::sink());
-            String::from_utf8_lossy(&buf).into_owned()
+            exec_output(&buf, wsl_list)
         })
     };
     let out = drain(Box::new(child.stdout.take().unwrap()));
@@ -724,10 +1138,10 @@ fn run_blocking(command: &str, args: &[String], cwd: Option<String>) -> Result<(
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() > EXEC_LIMIT => {
+            Ok(None) if start.elapsed() > limit => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{command} took longer than 30 s and was stopped"));
+                return Err(format!("{command} took longer than {} s and was stopped", limit.as_secs_f64()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => return Err(e.to_string()),
@@ -738,51 +1152,46 @@ fn run_blocking(command: &str, args: &[String], cwd: Option<String>) -> Result<(
 
 /// Runs a program on another machine through the core's exec: its exact output.
 pub fn run_remote(machine: &str, command: &str, args: &[String], cwd: Option<String>) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    run_remote_with_limit(machine, command, args, cwd, EXEC_LIMIT)
+}
+
+fn run_remote_with_limit(machine: &str, command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     use base64::Engine;
-    let mut hc_args: Vec<String> = vec!["exec".into(), "--json".into(), "--on".into(), machine.into(), "--timeout".into(), EXEC_LIMIT.as_secs().to_string()];
+    let mut hc_args: Vec<String> = vec!["exec".into(), "--json".into(), "--on".into(), machine.into(), "--timeout".into(), limit.as_secs_f64().to_string()];
     if let Some(c) = cwd {
         hc_args.extend(["--cwd".into(), c]);
     }
     hc_args.push("--".into());
     hc_args.push(command.into());
     hc_args.extend(args.iter().cloned());
-    let (_, out, err) = run_blocking("hc", &hc_args, None)?;
+    // Let the remote timeout end the program and deliver its result before the wrapper expires.
+    let (_, out, err) = run_blocking("hc", &hc_args, None, limit + Duration::from_secs(5))?;
     let v: Value = serde_json::from_str(out.trim()).or_else(|_| serde_json::from_str(err.trim())).map_err(|_| format!("hc exec: {}", err.trim()))?;
     if let Some(e) = v.get("error") {
         return Err(e.get("message").and_then(Value::as_str).unwrap_or("hc exec failed").to_owned());
     }
     if v.get("timed_out").and_then(Value::as_bool) == Some(true) {
-        return Err(format!("{command} took longer than {} s on {machine} and was stopped", EXEC_LIMIT.as_secs()));
+        return Err(format!("{command} took longer than {} s on {machine} and was stopped", limit.as_secs_f64()));
     }
     let bytes = |k: &str| base64::engine::general_purpose::STANDARD.decode(v.get(k).and_then(Value::as_str).unwrap_or_default()).map_err(|e| e.to_string());
     let code = v.get("code").and_then(Value::as_i64).map_or(-1, |c| c as i32);
     Ok((code, bytes("stdout")?, bytes("stderr")?))
 }
 
-/// A program's output here, if it ran (for the app's own checks).
-pub fn run_here(command: &str, args: &[String]) -> Option<String> {
-    run_blocking(command, args, None).ok().map(|(_, out, _)| out)
-}
-
-/// A program's output on another machine, if it ran.
-pub fn run_on(machine: &str, command: &str, args: &[String]) -> Option<String> {
-    run_remote(machine, command, args, None).ok().map(|(_, out, _)| String::from_utf8_lossy(&out).into_owned())
-}
-
 /// The agents a machine can start (`knownAgents()`), asked at most once a minute.
-fn known_agents(on: Option<String>, list: Vec<Value>) -> Value {
+fn known_agents(on: Option<String>, list: Vec<Value>) -> Result<Value, String> {
     type InstalledCache = std::collections::HashMap<Option<String>, (std::time::Instant, Vec<String>, Vec<String>)>;
     static SEEN: std::sync::Mutex<Option<InstalledCache>> = std::sync::Mutex::new(None);
     let commands: Vec<String> = list.iter().filter_map(|a| a["run"][0].as_str().map(str::to_owned)).collect();
     let cached = SEEN.lock().ok().and_then(|s| s.as_ref()?.get(&on).filter(|(at, checked, _)| at.elapsed().as_secs() < 60 && checked == &commands).map(|(_, _, v)| v.clone()));
-    let have = cached.unwrap_or_else(|| {
-        let found = crate::programs::installed(&commands, on.as_deref());
+    let have = if let Some(cached) = cached { cached } else {
+        let found = crate::programs::installed(&commands, on.as_deref())?;
         if let Ok(mut s) = SEEN.lock() {
             s.get_or_insert_with(std::collections::HashMap::new).insert(on.clone(), (std::time::Instant::now(), commands, found.clone()));
         }
         found
-    });
-    Value::Array(
+    };
+    Ok(Value::Array(
         list.into_iter()
             .map(|mut a| {
                 let run = a["run"][0].as_str().unwrap_or_default().to_owned();
@@ -790,14 +1199,122 @@ fn known_agents(on: Option<String>, list: Vec<Value>) -> Value {
                 a
             })
             .collect(),
-    )
+    ))
 }
 
-/// A text file on another machine: `cat`, or `type` where there is none (Windows).
+/// A text file on this machine (or inside the active WSL distribution).
+fn read_local(path: &str) -> Result<Option<String>, String> {
+    crate::mod_files::read(&crate::wsl::host_path_if_active(Path::new(path))?)
+}
+
+/// Only open regular files, and return at most one byte over the preview limit.
 fn read_remote(machine: &str, path: &str) -> Result<Option<String>, String> {
-    let (code, out, _) = match run_remote(machine, "cat", &["--".into(), path.into()], None) {
-        Err(e) if e.contains("cannot start") => run_remote(machine, "cmd", &["/d".into(), "/c".into(), "type".into(), path.replace('/', "\\")], None)?,
-        r => r?,
+    read_remote_with(path, |command, args| run_remote(machine, command, args, None))
+}
+
+fn windows_preview_path_allowed(path: &str) -> bool {
+    if path.starts_with(r"\??\") {
+        return false;
+    }
+    let Some(unc) = path.strip_prefix(r"\\") else { return true };
+    let mut parts = unc.split('\\').filter(|part| !part.is_empty());
+    let dot_alias = |part: &str| part.trim_end_matches([' ', '.']).is_empty();
+    let Some(server) = parts.next() else { return false };
+    let share = if matches!(server, "." | "?") {
+        let Some(device) = parts.next() else { return false };
+        if device.eq_ignore_ascii_case("UNC") {
+            if parts.next().is_none_or(dot_alias) {
+                return false;
+            }
+            parts.next()
+        } else {
+            let file_device = matches!(device.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':'])
+                || device.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Volume{"))
+                    && device.ends_with('}')
+                    && device[7..device.len() - 1].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+            if !file_device {
+                return false;
+            }
+            None
+        }
+    } else {
+        if dot_alias(server) {
+            return false;
+        }
+        parts.next()
+    };
+    if let Some(share) = share {
+        let share = share.trim_end_matches([' ', '.']);
+        if share.is_empty() || share.eq_ignore_ascii_case("pipe") || share.eq_ignore_ascii_case("IPC$") {
+            return false;
+        }
+    }
+    // MSYS can resolve .. above the share or device root before checking the file.
+    let mut depth = 0;
+    for part in parts {
+        match part.trim_end_matches(' ') {
+            "" | "." => {}
+            ".." if depth == 0 => return false,
+            ".." => depth -= 1,
+            _ => depth += 1,
+        }
+    }
+    true
+}
+
+fn read_remote_with(
+    path: &str,
+    mut run: impl FnMut(&str, &[String]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
+) -> Result<Option<String>, String> {
+    let max = crate::mod_files::LIMIT + 1;
+    let windows_path = path.replace('/', "\\");
+    let mut native = windows_path.as_str();
+    while let Some((_, tail)) = native.split_once("::")
+        .filter(|(provider, _)| provider.eq_ignore_ascii_case("FileSystem")
+            || provider.eq_ignore_ascii_case(r"Microsoft.PowerShell.Core\FileSystem"))
+    {
+        native = tail;
+    }
+    let windows_path_allowed = windows_preview_path_allowed(native);
+    // Git's sh can expand path arguments before the script runs.
+    if !windows_path_allowed {
+        let probe = run("sh", &["-c".into(), r#"[ "${OS-}" != Windows_NT ]"#.into()]);
+        match probe {
+            Ok((0, _, _)) => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.starts_with("cannot start sh:") => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    let script = r#"test -f "$1" || { [ "${OS-}" = Windows_NT ] && exit 127; exit 1; }
+        exec head -c "$2" -- "$1""#;
+    let read = run("sh", &["-c".into(), script.into(), "sh".into(), path.into(), max.to_string()]);
+    let use_powershell = match &read {
+        Ok((126 | 127, _, _)) => true,
+        Err(e) => e.starts_with("cannot start sh:"),
+        _ => false,
+    };
+    let (code, out, _) = if use_powershell {
+        if !windows_path_allowed {
+            return Ok(None);
+        }
+        let path = crate::programs::powershell_quote(native);
+        let script = format!(r#"
+            $path = {path}
+            if ($path -match '^[a-z]:\\' -or $path.StartsWith('\\')) {{
+                try {{ $full = [IO.Path]::GetFullPath($path) }} catch {{ exit 1 }}
+                if ($full -match '^[a-z]:\\') {{ $path = '\\?\' + $full }}
+                elseif ($full.StartsWith('\\') -and $full -notmatch '^\\\\[?.]\\') {{ $path = '\\?\UNC\' + $full.Substring(2) }}
+            }}
+            $file = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            if ($file -isnot [IO.FileInfo]) {{ exit 1 }}
+            $reader = [IO.BinaryReader]::new($file.OpenRead())
+            try {{ $bytes = $reader.ReadBytes({max}); [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length) }}
+            finally {{ $reader.Dispose() }}
+        "#);
+        run("powershell.exe", &["-NoProfile".into(), "-Command".into(), script])?
+    } else {
+        read?
     };
     if code != 0 {
         return Ok(None);
@@ -808,47 +1325,76 @@ fn read_remote(machine: &str, path: &str) -> Result<Option<String>, String> {
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
 }
 
-fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
+fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
-    std::thread::spawn(move || {
+    let run = move || {
         let r = match on {
-            Some(m) => run_remote(&m, &command, &args, cwd).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
-            None => run_blocking(&command, &args, cwd),
+            Some(m) => run_remote_with_limit(&m, &command, &args, cwd, limit).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
+            None => run_blocking(&command, &args, cwd, limit),
         };
         let _ = tx.send_blocking(r);
-    });
+    };
+    #[cfg(not(test))]
+    std::thread::spawn(run);
+    // GPUI tests cannot be woken from a foreign thread. Queue the real result
+    // before polling the receiver, without changing production dispatch.
+    #[cfg(test)]
+    run();
     async move {
         let (code, stdout, stderr) = rx.recv().await.map_err(|_| HostError::new("the command was lost"))?.map_err(HostError::new)?;
         Ok(HostObject::new().field("code", code as f64).field("stdout", stdout).field("stderr", stderr).into())
     }
 }
 
+fn settings_frame_declarations() -> String {
+    format!("{DECLARATIONS}\nexport function unavailableLayoutOptions(): unknown;")
+}
+
 fn module(inst: Instance, copy: u64) -> HostModule {
+    let reads = Rc::new(RefCell::new(LiveReads::default()));
+    LIVE_READS.with_borrow_mut(|copies| {
+        copies.retain(|_, reads| reads.strong_count() > 0);
+        copies.insert(copy, Rc::downgrade(&reads));
+    });
     let props = inst.props.clone();
     let feedback_frame = inst.name == "frame-feedback";
+    let settings_frame = inst.name == "frame-settings";
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
-    COMMANDS.with(|c| c.borrow_mut().push((copy, inst.name.clone(), cmd_tx)));
-    HostModule::new("herdr")
-        .declarations(DECLARATIONS)
+    COMMANDS.with_borrow_mut(|commands| {
+        commands.retain(|(_, _, tx)| !tx.is_closed());
+        commands.push((copy, inst.name.clone(), cmd_tx));
+    });
+    let module = HostModule::new("herdr")
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
-            Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on")))
+            if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
+            Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), exec_limit(a.get(2))?))
         })
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");
-            Ok(crate::mod_files::read_with(move || match on {
-                Some(m) => read_remote(&m, &path),
-                None => crate::mod_files::read(Path::new(&path)),
-            }))
+            let read = crate::mod_files::read_with(on, path, |on, path| match on {
+                Some(m) => read_remote(m, path),
+                None => read_local(path),
+            });
+            Ok(async move {
+                let text = read.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(text.map(HostValue::from).unwrap_or(HostValue::Null))
+            })
         })
         .async_function("writeTextFile", |a| {
             let expected = a.get(2).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });
-            Ok(crate::mod_files::write_text(a.string(0)?.to_owned(), a.string(1)?.to_owned(), expected))
+            let path = a.string(0)?.to_owned();
+            if checking() { tracing::warn!("check: mod wrote `{path}`; the write lands for real"); }
+            Ok(crate::mod_files::write_text(path, a.string(1)?.to_owned(), expected))
         })
-        .async_function("hc", |a| Ok(exec_future("hc".into(), strings(a.get(0)), None, None)))
+        .async_function("hc", |a| {
+            if checking() { tracing::warn!("check: mod called hc; it runs for real"); }
+            Ok(exec_future("hc".into(), strings(a.get(0)), None, None, EXEC_LIMIT))
+        })
+        .function("checking", |_| Ok(HostValue::Bool(checking())))
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
@@ -865,7 +1411,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("feedbackPasteImage", move |_| {
             if !feedback_frame { return Err(HostError::new("feedback screenshots are frame-only")); }
-            let bytes = gpui_shell::with_current_app(|cx| {
+            let bytes = herdr_shell::with_current_app(|cx| {
                 cx.read_from_clipboard()?.entries().iter().find_map(|e| match e {
                     gpui::ClipboardEntry::Image(i) => Some(i.bytes.clone()),
                     _ => None,
@@ -883,7 +1429,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .async_function("feedbackPickImages", move |_| {
             if !feedback_frame { return Err(HostError::new("feedback screenshots are frame-only")); }
-            let picked = gpui_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
+            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
                 files: true, directories: false, multiple: true, prompt: Some("Add".into()),
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
@@ -900,16 +1446,36 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             std::thread::spawn(move || {
                 let _ = tx.send_blocking(known_agents(on, list));
             });
-            Ok(async move { Ok(to_host(&rx.recv().await.unwrap_or(Value::Array(Vec::new())))) })
+            Ok(async move {
+                let agents = rx.recv().await.map_err(|_| HostError::new("the agent check was lost"))?.map_err(HostError::new)?;
+                Ok(to_host(&agents))
+            })
         })
         .async_function("pickFolder", |a| {
             let prompt = a.get(0).map(from_host).and_then(|v| v.get("prompt").and_then(Value::as_str).map(str::to_owned)).unwrap_or_else(|| "Open".into());
-            let picked = gpui_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
+            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
                 files: false, directories: true, multiple: false, prompt: Some(prompt.into()),
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
                 let path = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
-                Ok(path.map(|p| HostValue::Str(p.to_string_lossy().into_owned())).unwrap_or(HostValue::Null))
+                let Some(path) = path else { return Ok(HostValue::Null) };
+                let (tx, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || { let _ = tx.send_blocking(crate::wsl::linux_path_if_active(&path)); });
+                let path = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(HostValue::Str(path))
+            })
+        })
+        .async_function("pickFiles", |a| {
+            let options = a.get(0);
+            let prompt = opt_str(options, "prompt").unwrap_or_else(|| "Open".into());
+            let multiple = options.and_then(|o| o.get("multiple")).and_then(HostValue::as_bool).unwrap_or(false);
+            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true, directories: false, multiple, prompt: Some(prompt.into()),
+            })).ok_or_else(|| HostError::new("no window to pick from"))?;
+            Ok(async move {
+                let paths = picked.await.map_err(|_| HostError::new("the file picker was lost"))?
+                    .map_err(|error| HostError::new(error.to_string()))?;
+                picked_files(paths)
             })
         })
         .function("feedbackClearImages", move |_| {
@@ -952,17 +1518,35 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             }
             Ok(HostValue::Null)
         })
-        .function("spaces", |_| Ok(read(|s| &s.spaces)))
-        .function("machines", |_| Ok(read(|s| &s.machines)))
-        .function("agents", |_| Ok(read(|s| &s.agents)))
-        .function("panes", |_| Ok(read(|s| &s.panes)))
+        .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
+        .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
+        .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
+        .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)
         })
-        .function("terminals", |_| Ok(read(|s| &s.terminals)))
-        .function("focused", |_| Ok(read(|s| &s.focused)))
-        .function("layout", |_| Ok(read(|s| &s.layout)))
+        .function("setWindowTitle", |a| {
+            let title = match a.get(0) {
+                Some(v) if !v.is_null() => Some(a.string(0)?.to_owned()),
+                _ => None,
+            };
+            request(Request::SetWindowTitle(title));
+            Ok(HostValue::Null)
+        })
+        .function("setBadge", |a| {
+            let text = match a.get(0) {
+                Some(v) if !v.is_null() => Some(a.string(0)?.to_owned()),
+                _ => None,
+            };
+            request(Request::SetBadge(text));
+            Ok(HostValue::Null)
+        })
+        .function("terminals", reader(reads.clone(), "terminals", |s| &s.terminals))
+        .function("terminalRows", terminal_rows)
+        .function("focused", reader(reads.clone(), "focused", |s| &s.focused))
+        .function("layout", reader(reads.clone(), "layout", |s| &s.layout))
+        .function("layoutOptions", reader(reads.clone(), "layoutOptions", |s| &s.layout_options))
         .function("layouts", |_| Ok(to_host(&json!(crate::window::layout_names()))))
         .function("commands", |_| {
             let list: Vec<Value> = crate::commands::COMMANDS
@@ -974,7 +1558,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 .collect();
             Ok(to_host(&Value::Array(list)))
         })
-        .function("window", |_| Ok(read(|s| &s.window)))
+        .function("window", reader(reads.clone(), "window", |s| &s.window))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
         .function("settings", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::get()).unwrap_or(Value::Null))))
         .function("keys", |_| {
@@ -1007,7 +1591,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("placement", {
             let float = props.get("float").and_then(Value::as_str).map(str::to_owned);
-            move |_| Ok(float.as_ref().map_or(HostValue::Null, |id| read(|s| s.floats.get(id).unwrap_or(&Value::Null))))
+            let reads = reads.clone();
+            move |_| Ok(float.as_ref().map_or(HostValue::Null, |id| read(&reads, "floats", |s| s.floats.get(id).unwrap_or(&Value::Null))))
         })
         .function("props", move |_| Ok(to_host(&props)))
         .function("shared", |a| {
@@ -1018,19 +1603,39 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             set_shared(a.string(0)?.to_owned(), from_host(a.value(1)?));
             Ok(HostValue::Null)
         })
-        .async_function("watchFolder", |a| {
+        .cancellable_async_function("watchFolder", HostValue::Array(vec![]), |a| {
             let path = a.string(0)?.to_owned();
-            Ok(async move { crate::files::next_change(path).await.map(|v| to_host(&json!(v))).map_err(HostError::new) })
+            let executor = if crate::wsl::active().is_some() {
+                Some(herdr_shell::with_current_app(|cx| cx.background_executor().clone())
+                    .ok_or_else(|| HostError::new("no app to watch folders"))?)
+            } else {
+                None
+            };
+            Ok(async move {
+                let watch = crate::files::next_change(path);
+                let result = match executor {
+                    Some(executor) => executor.spawn(watch).await,
+                    None => watch.await,
+                };
+                result.map(|v| to_host(&json!(v))).map_err(HostError::new)
+            })
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
             Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
-        })
+        });
+    if settings_frame {
+        module
+            .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
+            .declarations(settings_frame_declarations())
+    } else {
+        module.declarations(DECLARATIONS)
+    }
 }
 
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
-    gpui_shell::init(cx);
+    herdr_shell::init(cx);
     apply_theme(cx);
 }
 
@@ -1060,9 +1665,20 @@ pub fn apply_theme(cx: &mut App) {
 }
 
 fn capabilities() -> Capabilities {
+    capabilities_at(home(), app_dir(), false)
+}
+
+fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities {
+    let mut read_roots = vec![home];
+    if crate::wsl::active().is_some() {
+        read_roots.push(os_home());
+    }
+    if read_mods {
+        read_roots.push(app.join("mods"));
+    }
     Capabilities::new()
-        .read_roots([home()])
-        .write_roots([app_dir()])
+        .read_roots(read_roots)
+        .write_roots([app])
         .execute(ExecuteGrant::Unrestricted)
         .network(NetworkGrant::Unrestricted)
         .storage(true)
@@ -1070,9 +1686,18 @@ fn capabilities() -> Capabilities {
         .clipboard_write(true)
 }
 
-/// What mods may touch, and the `herdr` module they import. Also used by `herdr-app check`.
+/// Checks exercise shared state in memory, without reading or writing the person's
+/// file. A check still loads the mod for real, so mods are told (`herdr.checking()`)
+/// and its exec and write side effects warn.
+pub fn install_check_policy() {
+    CHECKING.with(|c| c.set(true));
+    SHARED.with_borrow_mut(|slot| *slot = Some(SharedStore { values: Default::default(), path: app_dir().join("shared.json"), writable: false, writer: None }));
+    install_policy();
+}
+
+/// What mods may touch, and the `herdr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
-    gpui_shell::policy::update_default(|p| {
+    herdr_shell::policy::update_default(|p| {
         p.with_capabilities(capabilities())
             .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
             .expect("herdr module is valid")
@@ -1084,16 +1709,33 @@ pub fn install_policy() -> async_channel::Receiver<Request> {
 
 /// Gives the next mod copy to load a policy of its own: its `herdr` module
 /// (its props, its identity) and its localStorage file. The shell hands every
-/// view a copy of the default that *shares* modules and storage, so each copy
-/// needs a fresh default rather than an edit of the old one.
+/// view a copy of the default, so each copy needs a fresh policy for its host
+/// module. Persistent storage is shared by path.
 /// Readies the next load of `inst`; returns the copy's number (for commands).
 pub fn prepare_load(inst: &Instance) -> u64 {
+    let (copy, policy) = mod_policy(inst);
+    herdr_shell::policy::set_default(policy);
+    copy
+}
+
+fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
     let copy = COPY_SEQ.with(|s| {
         s.set(s.get() + 1);
         s.get()
     });
-    let dir = app_dir().join("data").join(&inst.name);
-    let _ = std::fs::create_dir_all(&dir);
+    let path = mod_store_path(&app_dir(), inst);
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    let policy = herdr_shell::policy::Policy::new()
+        .with_application(inst.key())
+        // The shipped palette reads manifests even when the app home is outside the login home.
+        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
+        .with_shared_storage_path(path)
+        .with_host_module(module(inst.clone(), copy))
+        .expect("herdr module is valid");
+    (copy, policy)
+}
+
+fn mod_store_path(home: &Path, inst: &Instance) -> PathBuf {
     let file = if inst.props.is_null() {
         "store.json".to_owned()
     } else {
@@ -1102,29 +1744,519 @@ pub fn prepare_load(inst: &Instance) -> u64 {
         inst.props.to_string().hash(&mut h);
         format!("store-{:016x}.json", h.finish())
     };
-    let policy = gpui_shell::policy::Policy::new()
-        .with_application(inst.key())
-        .with_capabilities(capabilities())
-        .with_storage_path(dir.join(file))
-        .with_host_module(module(inst.clone(), copy))
-        .expect("herdr module is valid");
-    gpui_shell::policy::set_default(policy);
-    copy
+    home.join("data").join(&inst.name).join(file)
+}
+
+pub fn handle_link(
+    name: &str,
+    dir: &Path,
+    click: &Value,
+    window: &mut gpui::Window,
+    cx: &mut App,
+) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
+    use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
+    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
+    let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
+    let timeout = cx.background_executor().timer(Duration::from_secs(30));
+    async move {
+        let mut call = pin!(call);
+        let mut timeout = pin!(timeout);
+        poll_fn(|cx| {
+            if let Poll::Ready(result) = call.as_mut().poll(cx) {
+                return Poll::Ready(result);
+            }
+            timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("The link handler did not answer within 30 seconds.")))
+        }).await
+    }
+}
+
+pub fn check_link_mod(dir: &Path) -> anyhow::Result<bool> {
+    let has_link = dir.join("link.js").is_file();
+    let standalone = has_link && !dir.join("main.js").is_file();
+    let source = std::fs::read_to_string(dir.join("mod.json"));
+    let rules = parse_link_rules(&source, standalone).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(rules.is_empty() || has_link, "mod.json declares link_handlers but link.js is missing");
+    let handles_links = standalone || !rules.is_empty();
+    if handles_links {
+        herdr_shell::ShellRuntime::check_module(dir, "link.js", "handleLink")?;
+    }
+    Ok(handles_links)
+}
+
+fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
+    let Some(paths) = paths.filter(|paths| !paths.is_empty()) else {
+        return Ok(HostValue::Null);
+    };
+    paths.into_iter().map(|path| {
+        path.into_os_string().into_string().map(HostValue::Str)
+            .map_err(|_| HostError::new("a selected file path is not valid UTF-8"))
+    }).collect::<Result<Vec<_>, _>>().map(HostValue::Array)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {
+        let cwd = Path::new(r"C:\Users\Alice Smith\repo");
+        let command = wsl_host_command(&["-e".into(), "pwd".into()], Some(cwd.to_str().unwrap())).unwrap();
+        assert_eq!(command.get_current_dir(), Some(cwd));
+        assert_eq!(exec_output(b"a\0b\r\n", false), "a\0b\r\n");
+        let list: Vec<u8> = "Ubuntu\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(exec_output(&list, true), "Ubuntu\n");
+    }
+
+    #[test]
+    fn link_check_requires_the_named_export_without_running_the_module() {
+        let dir = crate::test_tmp().join(format!("herdr-link-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("link.js");
+        std::fs::write(&entry, "export default function handleLink() {}").unwrap();
+        let error = check_link_mod(&dir).unwrap_err().to_string();
+        assert!(error.contains("handleLink"), "{error}");
+
+        std::fs::write(dir.join("implementation.js"), r#"
+            throw new Error("dependency ran");
+            export function open() { throw new Error("handler ran"); }
+        "#).unwrap();
+        std::fs::write(&entry, r#"
+            throw new Error("module ran");
+            export { open as handleLink } from "./implementation.js";
+        "#).unwrap();
+        assert!(check_link_mod(&dir).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scan_and_check_reject_a_broken_manifest_when_the_mod_handles_links() {
+        let root = std::env::temp_dir().join(format!("herdr-link-manifest-{}", std::process::id()));
+        let dir = root.join("example");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
+        std::fs::write(dir.join("mod.json"), r#"{"place":"none",}"#).unwrap();
+
+        let views = scan_dir(&root, "", &BTreeMap::new());
+        assert!(!check_link_mod(&dir).unwrap(), "a plain view still runs the normal view check");
+        assert!(views["example"].manifest_error.is_none());
+
+        std::fs::write(dir.join("link.js"), "export function helper() {}").unwrap();
+        assert!(!check_link_mod(&dir).unwrap(), "a view with an ordinary helper still uses the view check");
+        let helpers = scan_dir(&root, "", &views);
+        assert!(helpers["example"].manifest_error.is_none());
+
+        let manifest = dir.join("mod.json");
+        std::fs::write(&manifest, r#"{"link_handlers":[{"kind":"url","pattern":"^http://localhost:"}]}"#).unwrap();
+        assert!(check_link_mod(&dir).unwrap_err().to_string().contains("handleLink"));
+
+        std::fs::remove_file(dir.join("main.js")).unwrap();
+        std::fs::write(&manifest, r#"{"place":"none",}"#).unwrap();
+        let error = check_link_mod(&dir).unwrap_err().to_string();
+        assert!(error.starts_with("mod.json:"), "{error}");
+        let links = scan_dir(&root, "", &views);
+        assert_eq!(links["example"].manifest_error.as_deref(), Some(error.as_str()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_nonobject_link_manifest_is_rejected_and_keeps_working_rules() {
+        let root = std::env::temp_dir().join(format!("herdr-link-manifest-object-{}", std::process::id()));
+        let dir = root.join("example");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("link.js"), "export function handleLink() {}").unwrap();
+        let manifest = dir.join("mod.json");
+        std::fs::write(&manifest, r#"{"link_handlers":[{"kind":"url","pattern":"^http://localhost:"}]}"#).unwrap();
+        let original = scan_dir(&root, "", &BTreeMap::new());
+        assert_eq!(original["example"].link_rules.len(), 1);
+
+        for invalid in ["[]", "null", "\"rules\"", "7", "false"] {
+            std::fs::write(&manifest, invalid).unwrap();
+            let error = "mod.json: expected a top-level object";
+            assert_eq!(check_link_mod(&dir).unwrap_err().to_string(), error);
+            let found = scan_dir(&root, "", &original);
+            assert_eq!(found["example"].manifest_error.as_deref(), Some(error));
+            assert!(Rc::ptr_eq(&found["example"].link_rules, &original["example"].link_rules));
+        }
+
+        std::fs::write(&manifest, "{}").unwrap();
+        assert!(check_link_mod(&dir).unwrap());
+        let found = scan_dir(&root, "", &original);
+        assert!(found["example"].link_rules.is_empty());
+        assert!(found["example"].manifest_error.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_input_selection_uses_the_theme_selection_colour() {
+        let mut tokens = gpui_base::SemanticThemeTokens::default();
+        tokens.colors.accent = gpui::hsla(0.1, 0.5, 0.5, 1.0);
+        tokens.colors.selection = gpui::hsla(0.6, 0.5, 0.5, 0.3);
+
+        let style = gpui_base::input::InputEditorStyle::default().resolved(&tokens);
+
+        assert_eq!(style.selection, tokens.colors.selection);
+    }
+
+    #[test]
+    fn remote_preview_falls_back_when_the_shell_reader_is_unavailable() {
+        let path = r"C:\test/a [b]'é.txt";
+        for shell in [
+            Ok((126, vec![], vec![])),
+            Ok((127, vec![], vec![])),
+            Err("cannot start sh: program not found".into()),
+        ] {
+            let mut commands = [
+                ("sh", shell),
+                ("powershell.exe", Ok((0, b"preview".to_vec(), vec![]))),
+            ].into_iter();
+            let text = read_remote_with(path, |command, args| {
+                let (expected, result) = commands.next().expect("unexpected remote command");
+                assert_eq!(command, expected);
+                match command {
+                    "sh" => assert_eq!(args[3], path),
+                    "powershell.exe" => {
+                        assert_eq!(&args[..2], ["-NoProfile", "-Command"]);
+                        assert!(args[2].contains(r"$path = 'C:\test\a [b]''é.txt'"));
+                    }
+                    _ => unreachable!(),
+                }
+                result
+            }).unwrap();
+            assert_eq!(text.as_deref(), Some("preview"));
+            assert!(commands.next().is_none());
+        }
+    }
+
+    #[test]
+    fn remote_preview_returns_shell_reads_misses_and_transport_errors() {
+        let long_path = format!("C:/test/{}/{}/README.md", "a".repeat(150), "b".repeat(150));
+        for (path, shell, expected) in [
+            ("/c/test/README.md", Ok((0, b"preview".to_vec(), vec![])), Ok(Some("preview".into()))),
+            (&long_path, Ok((0, b"preview".to_vec(), vec![])), Ok(Some("preview".into()))),
+            ("/test/README.md", Ok((1, vec![], vec![])), Ok(None)),
+            ("/test/README.md", Err("sh took longer than 30 s".into()), Err("sh took longer than 30 s".into())),
+        ] {
+            let mut reply = Some(shell);
+            let actual = read_remote_with(path, |command, args| {
+                assert_eq!(command, "sh");
+                assert_eq!(args[3], path);
+                reply.take().expect("unexpected retry")
+            });
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn remote_preview_confirms_only_windows_shell_misses() {
+        for (os, expected) in [("Windows_NT", Some("preview")), ("Linux", None)] {
+            let path = r"C:\test\don't.md";
+            let actual = read_remote_with(path, |command, args| {
+                if command == "sh" {
+                    let output = std::process::Command::new("sh")
+                        .args(args)
+                        .env("OS", os)
+                        .output()
+                        .unwrap();
+                    return Ok((output.status.code().unwrap(), output.stdout, output.stderr));
+                }
+                assert_eq!(command, "powershell.exe");
+                assert!(args[2].contains(r"$path = 'C:\test\don''t.md'"));
+                Ok((0, b"preview".to_vec(), vec![]))
+            }).unwrap();
+            assert_eq!(actual.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn remote_preview_guards_windows_pipe_paths_before_metadata_checks() {
+        for path in [
+            r"\\.\pipe\preview",
+            r"//localhost/pipe/preview",
+            r"\\..\localhost\pipe\preview",
+            r"//../localhost/pipe/preview",
+            r"\\localhost\\IPC$\preview",
+            r"\\localhost\c$\..\pipe\preview",
+            r"\\.\C:\..\pipe\preview",
+            r"\\.\UNC\localhost\c$\..\pipe\preview",
+            r"\\?\UNC\localhost\.\pipe\preview",
+            r"FileSystem::\\?\GLOBALROOT\Device\NamedPipe\preview",
+            r"FileSystem::FileSystem::\\.\pipe\preview",
+            r"Microsoft.PowerShell.Core\FileSystem::FileSystem::\\.\pipe\preview",
+            r"\\localhost\pipe\{preview,preview}",
+            r"\??\pipe\preview",
+        ] {
+            let actual = read_remote_with(path, |command, args| {
+                assert_eq!(command, "sh");
+                assert_eq!(args.len(), 2);
+                Ok((1, vec![], vec![]))
+            });
+            assert_eq!(actual, Ok(None), "{path}");
+        }
+        for path in [r"C:\pipe\file", r"\\server\share\folder\..\pipe\file", r"\\?\C:\pipe\file", r"\\?\UNC\server\share\file"] {
+            assert!(windows_preview_path_allowed(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn picked_files_keep_the_pickers_order_and_cancel_is_null() {
+        let picked = picked_files(Some(vec!["/b/2.txt".into(), "/a/1.txt".into()])).unwrap();
+        assert_eq!(from_host(&picked), json!(["/b/2.txt", "/a/1.txt"]));
+        assert_eq!(picked_files(None).unwrap(), HostValue::Null);
+        assert_eq!(picked_files(Some(vec![])).unwrap(), HostValue::Null);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn picked_files_rejects_a_path_that_would_name_a_different_file_after_conversion() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let exact = "/a/bad-\u{fffd}.txt";
+        let invalid = std::ffi::OsString::from_vec(b"/a/bad-\xff.txt".to_vec());
+        let picked = picked_files(Some(vec![exact.into()])).unwrap();
+        assert_eq!(from_host(&picked), json!([exact]));
+        assert!(picked_files(Some(vec![exact.into(), invalid.into()])).is_err());
+    }
+
+    #[test]
+    fn exec_timeout_defaults_caps_and_rejects_invalid_values() {
+        assert_eq!(exec_limit(None).unwrap(), EXEC_LIMIT);
+        assert_eq!(exec_limit(Some(&HostObject::new().field("timeout", HostValue::Null).into())).unwrap(), EXEC_LIMIT);
+        let options = |ms| HostObject::new().field("timeout", ms).into();
+        assert_eq!(exec_limit(Some(&options(1250.0))).unwrap(), Duration::from_millis(1250));
+        assert_eq!(exec_limit(Some(&options(900_000.0))).unwrap(), EXEC_MAX);
+        for ms in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(exec_limit(Some(&options(ms))).is_err());
+        }
+        assert!(exec_limit(Some(&HostObject::new().field("timeout", "30").into())).is_err());
+    }
+
+    #[test]
+    fn hc_runs_the_core_the_app_uses_even_without_an_hc_link() {
+        const CHILD: &str = "HERDR_TEST_HC_IS_THE_CORE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "mods::tests::hc_runs_the_core_the_app_uses_even_without_an_hc_link", "--nocapture"])
+                .env(CHILD, "1").output().unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("herdr-hc-is-the-core-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        let core = {
+            use std::os::unix::fs::PermissionsExt;
+            let core = dir.join("herdr-core");
+            std::fs::write(&core, "#!/bin/sh\necho \"the chosen core: $*\"\n").unwrap();
+            std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+            core
+        };
+        #[cfg(windows)]
+        let core = {
+            let core = dir.join("herdr-core.cmd");
+            std::fs::write(&core, "@echo the chosen core: %*\r\n").unwrap();
+            core
+        };
+        crate::core_bin::use_core(core);
+        let (code, stdout, stderr) = run_blocking("hc", &["ls".into()], None, Duration::from_secs(5)).unwrap();
+        assert_eq!((code, stdout.trim()), (0, "the chosen core: ls"), "{stderr}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_uses_the_requested_deadline_and_reports_it() {
+        let args = ["-c".into(), "sleep 0.15; printf done".into()];
+        let error = run_blocking("sh", &args, None, Duration::from_millis(30)).unwrap_err();
+        assert!(error.contains("0.03 s"), "{error}");
+        let (code, stdout, _) = run_blocking("sh", &args, None, Duration::from_secs(2)).unwrap();
+        assert_eq!((code, stdout.as_str()), (0, "done"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exec_keeps_a_background_job_running() {
+        const CHILD: &str = "HERDR_TEST_BACKGROUND_EXEC";
+        if std::env::var_os(CHILD).is_some() {
+            let args = ["--noprofile", "--norc", "-ic", "printf ready"].map(String::from);
+            let (code, stdout, stderr) = run_blocking("/bin/bash", &args, None, Duration::from_secs(2)).unwrap();
+            assert_eq!((code, stdout.as_str()), (0, "ready"), "{stderr}");
+            return;
+        }
+
+        // util-linux `script` gives Bash a real controlling PTY; some desktops don't have it.
+        if std::process::Command::new("script").arg("--version").output().is_err() {
+            eprintln!("skipped: util-linux script is not installed");
+            return;
+        }
+        // Give Bash a real controlling PTY and run the test in a background job.
+        let output = std::process::Command::new("timeout")
+            .args([
+                "15s",
+                "script",
+                "-qec",
+                r#"exec /bin/bash --noprofile --norc -mc '
+                    "$HERDR_TEST_BINARY" --exact mods::tests::exec_keeps_a_background_job_running &
+                    child=$!
+                    wait "$child"
+                    status=$?
+                    if [ "$status" -ne 0 ]; then
+                        jobs -l
+                        kill -KILL -- "-$child" 2>/dev/null || :
+                    fi
+                    exit "$status"
+                '"#,
+                "/dev/null",
+            ])
+            .env(CHILD, "1")
+            .env("HERDR_TEST_BINARY", std::env::current_exe().unwrap())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "background job: {}\n{}{}", output.status, String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn exec_returns_real_output_and_errors_under_the_test_scheduler(_cx: &mut gpui::TestAppContext) {
+        let result = exec_future("sh".into(), vec!["-c".into(), "printf out; printf err >&2; exit 7".into()], None, None, EXEC_LIMIT).await.unwrap();
+        assert!(matches!(result.get("code"), Some(HostValue::Number(7.0))));
+        assert!(matches!(result.get("stdout"), Some(HostValue::Str(s)) if s == "out"));
+        assert!(matches!(result.get("stderr"), Some(HostValue::Str(s)) if s == "err"));
+        assert!(exec_future("herdr_test_missing_command_638".into(), vec![], None, None, EXEC_LIMIT).await.is_err());
+        let error = exec_future("sh".into(), vec!["-c".into(), "sleep 0.15; printf late".into()], None, None, Duration::from_millis(30)).await.unwrap_err();
+        assert!(error.to_string().contains("0.03 s"), "{error}");
+    }
+
+    #[test]
+    fn live_reads_ignore_unread_inputs_and_keep_pending_changes() {
+        let mut revisions = HashMap::new();
+        let mut list = LiveReads::default();
+        let mut chrome = LiveReads::default();
+        list.record("agents", &revisions);
+        chrome.record("layout", &revisions);
+        revisions.insert("terminals", 1);
+        assert!(!list.changed(&revisions));
+        assert!(!chrome.changed(&revisions));
+        revisions.insert("agents", 1);
+        // A callback reading the new snapshot must not swallow a pending redraw.
+        list.record("agents", &revisions);
+        assert!(list.changed(&revisions));
+        assert!(!chrome.changed(&revisions));
+        assert!(!list.changed(&revisions));
+        // Dependencies first read by a child or a callback remain subscribed.
+        list.record("focused", &revisions);
+        revisions.insert("focused", 1);
+        assert!(list.changed(&revisions));
+    }
+
+    #[test]
+    fn selection_snapshots_survive_core_refresh() {
+        std::thread::spawn(|| {
+            let list = json!([{"address":"t1"}, {"address":"t2"}]);
+            publish_terminals(list.clone());
+            let selection = json!({"start":{"row":5,"col":2},"end":{"row":1,"col":8}});
+            publish_selection("t1", selection.clone());
+            publish_terminals(list);
+            SNAPSHOT.with_borrow(|s| {
+                assert_eq!(s.terminals[0]["selection"], selection);
+                assert_eq!(s.terminals[1]["selection"], Value::Null);
+            });
+            publish_selection("t1", Value::Null);
+            SNAPSHOT.with_borrow(|s| assert_eq!(s.terminals[0]["selection"], Value::Null));
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn panes_expose_program_background_without_a_window_scope() {
+        std::thread::spawn(|| {
+            publish_panes(json!([{"pane":"p1"}, {"pane":"p2"}]));
+            assert!(publish_pane_program_background("p1", Some(crate::vt::Rgb(24, 87, 149))));
+            let panes = read(&RefCell::new(LiveReads::default()), "panes", |s| &s.panes);
+            assert_eq!(panes, to_host(&json!([
+                {"pane":"p1", "program_background":"#185795"},
+                {"pane":"p2", "program_background":null},
+            ])));
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn equal_snapshots_do_not_refresh_readers() {
+        std::thread::spawn(|| {
+            let reads = Rc::new(RefCell::new(LiveReads::default()));
+            LIVE_READS.with_borrow_mut(|copies| { copies.insert(1, Rc::downgrade(&reads)); });
+            read(&reads, "agents", |s| &s.agents);
+            assert!(!snapshot_changed(1));
+            assert!(!publish_agents(json!([])));
+            assert!(!snapshot_changed(1));
+            assert!(publish_terminals(json!([{"address":"t1"}])));
+            assert!(!snapshot_changed(1));
+            assert!(publish_agents(json!([{"address":"t1","status":"working"}])));
+            assert!(snapshot_changed(1));
+            assert!(!snapshot_changed(1));
+            assert!(!publish_agents(json!([{"address":"t1","status":"working"}])));
+            assert!(!snapshot_changed(1));
+            drop(reads);
+            assert!(!snapshot_changed(1));
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn loading_copies_reclaims_closed_command_channels_without_dispatch() {
+        std::thread::spawn(|| {
+            let inst = Instance { name: "test".into(), props: Value::Null };
+            let live = module(inst.clone(), 1);
+            for copy in 2..102 {
+                drop(module(inst.clone(), copy));
+                COMMANDS.with_borrow(|commands| assert!(commands.len() <= 2));
+            }
+            drop(live);
+            let last = module(inst, 102);
+            COMMANDS.with_borrow(|commands| assert_eq!(commands.len(), 1));
+            drop(last);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn keyboard_focus_is_opt_in_and_commands_only_reach_the_shown_copy() {
+        for metadata in [json!({}), json!({"focusable": false})] {
+            assert!(!serde_json::from_value::<Hint>(metadata).unwrap().focusable);
+        }
+        assert!(serde_json::from_value::<Hint>(json!({"focusable": true})).unwrap().focusable);
+
+        let (first_tx, first) = async_channel::unbounded();
+        let (second_tx, second) = async_channel::unbounded();
+        let (hidden_tx, hidden) = async_channel::unbounded();
+        COMMANDS.with_borrow_mut(|c| *c = vec![
+            (1, "same-mod".into(), first_tx),
+            (2, "same-mod".into(), second_tx),
+            (3, "same-mod".into(), hidden_tx),
+        ]);
+        set_shown_copies([1, 2].into());
+        assert!(send_command_to(2, "focus"));
+        assert_eq!(second.try_recv().unwrap(), "focus");
+        assert!(first.is_empty());
+        assert!(hidden.is_empty());
+        assert!(!send_command_to(3, "focus"));
+        assert!(!send_command_to(99, "focus"));
+        // Existing mod key bindings still broadcast to every shown copy.
+        assert!(send_command("same-mod", "existing-key"));
+        assert_eq!(first.try_recv().unwrap(), "existing-key");
+        assert_eq!(second.try_recv().unwrap(), "existing-key");
+        assert!(hidden.is_empty());
+        COMMANDS.with_borrow_mut(Vec::clear);
+        set_shown_copies(Default::default());
+    }
+
     #[cfg(unix)]
     #[test]
     fn known_agents_uses_snapshot_and_refreshes_changed_commands() {
         let snapshot = vec![json!({"key": "claude", "run": ["herdr_issue57_not_installed"]})];
-        let first = std::thread::spawn(move || known_agents(None, snapshot)).join().unwrap();
+        let first = std::thread::spawn(move || known_agents(None, snapshot)).join().unwrap().unwrap();
         assert_eq!(first[0]["run"], json!(["herdr_issue57_not_installed"]));
         assert_eq!(first[0]["installed"], false);
         let snapshot = vec![json!({"key": "claude", "run": ["printf"]}), json!({"key": "claude-alt", "run": ["printf"]})];
-        let next = std::thread::spawn(move || known_agents(None, snapshot)).join().unwrap();
+        let next = std::thread::spawn(move || known_agents(None, snapshot)).join().unwrap().unwrap();
         assert_eq!(next.as_array().unwrap().len(), 2);
         assert_eq!(next[0]["installed"], true);
         assert_eq!(next[1]["key"], "claude-alt");
@@ -1133,7 +2265,7 @@ mod tests {
 
     #[test]
     fn shared_bursts_persist_only_complete_snapshots_and_finish_at_final_state() {
-        let root = if cfg!(target_os = "linux") { PathBuf::from("/var/tmp") } else { std::env::temp_dir() };
+        let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
         let dir = root.join(format!("herdr-shared-stress-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shared.json");
@@ -1145,6 +2277,9 @@ mod tests {
                 while reading.load(std::sync::atomic::Ordering::Relaxed) {
                     match std::fs::read(&path) {
                         Ok(bytes) => { serde_json::from_slice::<Value>(&bytes).unwrap(); }
+                        // Windows refuses to open a file while a rename replaces it. The reader
+                        // got no bytes, so that is not a torn snapshot.
+                        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {}
                         Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
                     }
                     std::thread::yield_now();
@@ -1171,7 +2306,7 @@ mod tests {
 
     #[test]
     fn corrupt_shared_file_is_kept_before_starting_empty() {
-        let root = if cfg!(target_os = "linux") { PathBuf::from("/var/tmp") } else { std::env::temp_dir() };
+        let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
         let dir = root.join(format!("herdr-shared-corrupt-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shared.json");
@@ -1262,17 +2397,71 @@ mod tests {
         let mut file: Node = serde_json::from_str(shipped).unwrap();
         file.size = Some(Size::Px { px: 400.0 });
         std::fs::write(dir.join("main.json"), crate::layout_sync::text_of(&file)).unwrap();
+        let path = root.join("settings.json");
+        std::fs::write(&path, r#"{"layouts":{"main":{"compact":true},"main-edited":{"keep":false}},"extra":17}"#).unwrap();
         let mut shown = file.clone();
         shown.size = Some(Size::Px { px: 500.0 });
         let mut state = State::between(&file, &shown);
         state.file = serde_json::to_value(&file).ok();
         std::fs::write(dir.join(".state/main.json"), serde_json::to_string(&state).unwrap()).unwrap();
         sync_layouts(&root, &[("main", shipped)]).unwrap();
-        let mut rescued: Node = serde_json::from_str(&std::fs::read_to_string(dir.join("main-edited.json")).unwrap()).unwrap();
-        let mut clicks: State = serde_json::from_str(&std::fs::read_to_string(dir.join(".state/main-edited.json")).unwrap()).unwrap();
+        let mut rescued: Node = serde_json::from_str(&std::fs::read_to_string(dir.join("main-edited-2.json")).unwrap()).unwrap();
+        let mut clicks: State = serde_json::from_str(&std::fs::read_to_string(dir.join(".state/main-edited-2.json")).unwrap()).unwrap();
         clicks.forget_since_saved(&rescued);
         clicks.apply(&mut rescued);
         assert_eq!(rescued.size, Some(Size::Px { px: 500.0 }));
+        let settings: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(settings, json!({"layouts":{"main":{"compact":true},"main-edited":{"keep":false},"main-edited-2":{"compact":true}},"extra":17}));
+
+        std::fs::write(dir.join("main.json"), crate::layout_sync::text_of(&file)).unwrap();
+        let oversized_copy = json!({"layouts":{"main":{"keep":"x".repeat(crate::mod_files::LIMIT as usize * 3 / 4)}}}).to_string();
+        std::fs::write(&path, &oversized_copy).unwrap();
+        sync_layouts(&root, &[("main", shipped)]).unwrap();
+        assert!(dir.join("main-edited.json").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), oversized_copy);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversized_legacy_stores_do_not_create_a_replacement() {
+        let root = std::env::temp_dir().join(format!("herdr-legacy-store-size-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("data/tabs")).unwrap();
+        let source = root.join("data/tabs/store.json");
+        let destination = Instance { name: "sheet-tabs".into(), props: Value::Null };
+        let path = mod_store_path(&root, &destination);
+        let seed = || import_shipped_store(&root, "tabs", &destination, &[("panels", "panels")]);
+
+        for data in [
+            json!({"panels": "{}", "ignored": "x".repeat(8 * 1024 * 1024)}),
+            json!({"panels": "\"".repeat(512 * 1024)}),
+        ] {
+            std::fs::write(&source, data.to_string()).unwrap();
+            assert!(seed().is_err());
+            assert!(!path.exists());
+        }
+
+        let at_limit = json!({"panels": "x".repeat(1024 * 1024 - 2)});
+        std::fs::write(source, at_limit.to_string()).unwrap();
+        seed().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(), at_limit);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_untouched_preview_layout_is_upgraded_without_a_rescue_copy() {
+        let root = std::env::temp_dir().join(format!("herdr-preview-layout-{}", std::process::id()));
+        let dir = root.join("layouts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let preview = r#"{"id":"root","type":"block","options":{"z":{"kind":"switch","label":"Z","default":false},"a":{"kind":"switch","label":"A","default":false}}}"#;
+        let shipped = r#"{"id":"root","type":"block","padding":8}"#;
+        let hash = layout_fingerprint(preview);
+        assert_ne!(hash.sorted, hash.ordered);
+        std::fs::write(dir.join("main.json"), preview).unwrap();
+        std::fs::write(root.join("installed.json"), json!({"layout:main": {"json": hash.ordered}}).to_string()).unwrap();
+        sync_layouts(&root, &[("main", shipped)]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
+        assert!(!dir.join("main-edited.json").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
