@@ -90,6 +90,8 @@ try {
     if (-not (Test-Path $core) -and -not (Get-Command herdr-core -ErrorAction SilentlyContinue)) {
         try {
             $env:HERDR_RELEASES_URL = $releases
+            # bond-app: the herdr-core version Bond is pinned to (src/brand.rs CORE_VERSION).
+            if (-not $env:HC_VERSION) { $env:HC_VERSION = "0.1.22" }
             Invoke-RestMethod "$releases/core/install.ps1" | Invoke-Expression
         } catch {
             Write-Host "herdr-core didn't install; Bond will offer it when it opens."

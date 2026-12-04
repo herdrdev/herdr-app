@@ -139,7 +139,8 @@ fi
 # The core: installed only if there's none yet. One that's already there
 # (yours, or from a package manager) is left alone; the app updates it.
 if [ ! -e "$bin/herdr-core" ] && ! command -v herdr-core >/dev/null 2>&1; then
-  curl -fsSL "$releases/core/install.sh" | HC_INSTALL_DIR="$bin" HERDR_RELEASES_URL="$releases" sh || say "herdr-core didn't install; Bond will offer it when it opens."
+  # bond-app: the herdr-core version Bond is pinned to (src/brand.rs CORE_VERSION).
+  curl -fsSL "$releases/core/install.sh" | HC_VERSION="${HC_VERSION:-0.1.22}" HC_INSTALL_DIR="$bin" HERDR_RELEASES_URL="$releases" sh || say "herdr-core didn't install; Bond will offer it when it opens."
 fi
 
 say "Bond is installed. Open it from your apps, or run: bond-app"

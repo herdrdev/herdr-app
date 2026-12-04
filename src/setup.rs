@@ -20,11 +20,18 @@ const ICON: &[u8] = include_bytes!("../assets/icons/herdr-ui-icon-clean.png");
 const APP_INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/bond-labs-hq/bond-app/main/distribution/install.sh | sh";
 #[cfg(windows)]
 const APP_INSTALL: &str = "powershell -c \"irm https://raw.githubusercontent.com/bond-labs-hq/bond-app/main/distribution/install.ps1 | iex\"";
-const LINUX_CORE_INSTALL: &str = "curl -fsSL https://releases.herdr.dev/core/install.sh | sh";
+// bond-app: the core installer, pinned to brand::CORE_VERSION.
+fn linux_core_install() -> String {
+    format!("curl -fsSL https://releases.herdr.dev/core/install.sh | HC_VERSION={} sh", crate::brand::CORE_VERSION)
+}
 #[cfg(not(windows))]
-const CORE_INSTALL: &str = LINUX_CORE_INSTALL;
+fn core_install() -> String {
+    linux_core_install()
+}
 #[cfg(windows)]
-const CORE_INSTALL: &str = "powershell -c \"irm https://releases.herdr.dev/core/install.ps1 | iex\"";
+fn core_install() -> String {
+    format!("powershell -c \"$env:HC_VERSION='{}'; irm https://releases.herdr.dev/core/install.ps1 | iex\"", crate::brand::CORE_VERSION)
+}
 const CORE_PLACE: &str = if cfg!(windows) { r"%LOCALAPPDATA%\Programs\herdr-core" } else { "~/.local/bin" };
 
 /// What's missing before the main window can open.
@@ -178,7 +185,7 @@ impl Setup {
     /// Title, what's going on, and the line under the buttons.
     fn words(&self) -> (String, String, String) {
         let wsl = crate::wsl::active();
-        let (place, installer) = if wsl.is_some() { ("~/.local/bin", LINUX_CORE_INSTALL) } else { (CORE_PLACE, CORE_INSTALL) };
+        let (place, installer) = if wsl.is_some() { ("~/.local/bin", linux_core_install()) } else { (CORE_PLACE, core_install()) };
         match &self.need {
             Need::Install => (
                 match wsl {

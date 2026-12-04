@@ -15,7 +15,7 @@ Names and addresses that differ from upstream live in [`src/brand.rs`](src/brand
 - **Core document:** the window's structure is kept in the core as `bond-app` instead of `herdr-app`, so Bond and Herdr on the same core don't share spaces and tabs.
 - **No usage data:** telemetry has no endpoint and Settings has no Privacy section.
 - **Feedback:** opens a prefilled GitHub issue in this repo instead of sending to herdr.dev.
-- **Updates:** the app updates from this repo's GitHub releases (`latest.json`, `v<version>/changelog.md`); herdr-core still updates from `releases.herdr.dev`.
+- **Updates:** the app updates from this repo's GitHub releases (`latest.json`, `v<version>/changelog.md`). herdr-core is pinned (`brand::CORE_VERSION`, 0.1.22): the app installs and offers exactly that version from `releases.herdr.dev` and never looks up upstream's latest. Raising it is a deliberate change, together with bond-orchestrator's `HC_VERSION` and its runner image.
 - **Release notes:** from [`CHANGELOG.bond.md`](CHANGELOG.bond.md); upstream's `CHANGELOG.md` stays as is.
 - **Layout:** Bond ships one layout, `bond`, with the `bond-*` mods (board, console tabs and pane headers, agents, title bar, status bar, settings) and the `bond-light`/`bond-dark` themes. It is the default and the fallback. Upstream's `main` and `terminals` aren't installed; their files are test fixtures in `tests/fixtures/layouts`. The `bond-*` mods call the orchestrator's CLI as `bond-orchestrator`.
 - **Removed:** the Herdr 98 layout, its theme, mod and fonts.
