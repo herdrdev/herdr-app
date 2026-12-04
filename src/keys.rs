@@ -1,4 +1,4 @@
-//! ~/.config/herdr-app/keys.json: string or object actions, reloaded live.
+//! ~/.config/bond-app/keys.json: string or object actions, reloaded live.
 //!
 //! ```json
 //! {
@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 pub const ESCAPE_HATCH: &str = "ctrl-alt-shift-escape";
 
 /// The shipped keys: prefix-free; plain ctrl+letter always stays with the
-/// program. Herdr uses ctrl+shift (defaults/keys.json), or cmd on macOS
+/// program. Bond uses ctrl+shift (defaults/keys.json), or cmd on macOS
 /// (defaults/keys.macos.json, with Mac terminal editing keys).
 #[cfg(not(target_os = "macos"))]
 pub const DEFAULTS: &str = include_str!("../defaults/keys.json");
@@ -261,7 +261,7 @@ pub fn parse(text: &str, cx: &App) -> Result<Vec<KeyBinding>, String> {
                 }
             }
             if keys == ESCAPE_HATCH {
-                problems.push(format!("{ESCAPE_HATCH} is reserved for resetting Herdr"));
+                problems.push(format!("{ESCAPE_HATCH} is reserved for resetting Bond"));
                 continue;
             }
             let action: Box<dyn gpui::Action> = if let Binding::Object(value) = action {

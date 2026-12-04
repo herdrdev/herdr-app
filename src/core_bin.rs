@@ -22,10 +22,10 @@ pub fn install_cli_link() {
     if let Err(e) = std::thread::Builder::new().name("cli-link".into()).spawn(|| {
         let result = std::env::current_exe().and_then(|exe| cli_link::ensure(&crate::mods::home(), &exe));
         if let Err(e) = result {
-            tracing::warn!("cannot install herdr-app CLI link: {e}");
+            tracing::warn!("cannot install bond-app CLI link: {e}");
         }
     }) {
-        tracing::warn!("cannot start herdr-app CLI setup: {e}");
+        tracing::warn!("cannot start bond-app CLI setup: {e}");
     }
 }
 
@@ -144,7 +144,7 @@ fn find_host(configured: Option<&str>) -> Option<PathBuf> {
     if let Some(found) = pick(configured.map(|c| vec![expand(c, &home)]).unwrap_or_default()) {
         return Some(found);
     }
-    // Tests: HERDR_CORE_DIRS replaces every place Herdr would look.
+    // Tests: HERDR_CORE_DIRS replaces every place Bond would look.
     if let Some(dirs) = std::env::var_os("HERDR_CORE_DIRS") {
         return pick(std::env::split_paths(&dirs).flat_map(|d| names(&d)).collect());
     }
@@ -170,7 +170,7 @@ fn dirs_on(path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
     std::env::split_paths(path)
 }
 
-/// Where herdr-core gets installed: its own installer and Herdr 1.x's
+/// Where herdr-core gets installed: its own installer and Bond 1.x's
 /// (~/.local/bin), Homebrew, mise, Nix, cargo.
 fn usual_dirs(home: &Path) -> Vec<PathBuf> {
     if cfg!(windows) {
@@ -479,7 +479,7 @@ mod tests {
 
     /// Folders under a fresh temp root, each holding the named (empty) programs.
     fn bin_dirs(test: &str, dirs: &[(&str, &[&str])]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("herdr-app-core-path-{test}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("bond-app-core-path-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for (dir, programs) in dirs {
             std::fs::create_dir_all(root.join(dir)).unwrap();

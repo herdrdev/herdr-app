@@ -1,7 +1,7 @@
 //! The app's shared world, the same for every layout: spaces, each with
 //! tabs (named pieces of work), each tab holding its terminals and
 //! how they're split. Plus which pane has focus and agent attention (done vs
-//! seen) with Herdr's rollup. Pure data; the window drives it.
+//! seen) with Bond's rollup. Pure data; the window drives it.
 
 use crate::layout::{Axis, Content, Node};
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ pub struct Tab {
 pub struct Space {
     pub id: String,
     /// The name someone gave it; empty: named after where its first
-    /// terminal is (Herdr's way, `Model::space_name`).
+    /// terminal is (Bond's way, `Model::space_name`).
     pub name: String,
     pub folder: String,
     /// The machine its terminals run on (`hc machine ls`); None: this one.
@@ -94,7 +94,7 @@ pub struct Model {
     pub folder_info: HashMap<String, FolderInfo>,
 }
 
-/// Herdr's attention priority: blocked > done > working > idle > nothing.
+/// Bond's attention priority: blocked > done > working > idle > nothing.
 pub fn priority(status: Option<&str>) -> u8 {
     match status {
         Some("blocked") => 4,
@@ -267,7 +267,7 @@ impl Model {
 
     /// Adds a space at the end and selects it.
     /// What a space is called: its name, else its first terminal's checkout
-    /// (a worktree's own folder; outside git its folder), as Herdr names workspaces.
+    /// (a worktree's own folder; outside git its folder), as Bond names workspaces.
     pub fn space_name(&self, p: &Space, home: &str) -> String {
         if !p.name.is_empty() {
             return p.name.clone();
@@ -527,7 +527,7 @@ impl Model {
         self.tabs().flat_map(|c| addresses(&c.root)).collect()
     }
 
-    /// Applies a status word from core (Herdr's seen rules).
+    /// Applies a status word from core (Bond's seen rules).
     pub fn set_word(&mut self, address: &str, word: Option<String>, app: Option<String>, looking: bool) -> bool {
         let a = self.agents.entry(address.to_owned()).or_insert_with(|| Agent { seen: true, ..Default::default() });
         a.app = app.or(a.app.take());
@@ -548,7 +548,7 @@ impl Model {
         true
     }
 
-    /// Herdr's attention rule for a change of 7501 word: needing you always
+    /// Bond's attention rule for a change of 7501 word: needing you always
     /// alerts; finishing alerts only if the person wasn't looking.
     pub fn alert(prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
         let blocked = |w: Option<&str>| matches!(w, Some("blocked" | "error"));
@@ -664,7 +664,7 @@ pub struct FolderInfo {
 }
 
 /// A space as mods see it. `name` is what to call it; `named`: someone gave it
-/// (else it's Herdr's automatic name, which a mod may show its own way).
+/// (else it's Bond's automatic name, which a mod may show its own way).
 pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home: &str) -> Value {
     let active = p.active_tab().map(|c| c.id.clone());
     let tabs: Vec<Value> = p

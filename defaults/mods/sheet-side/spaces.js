@@ -1,4 +1,4 @@
-// Workspace spaces adapted from Herdr's shipped spaces mod. Worktrees sit under their checkout,
+// Workspace spaces adapted from Bond's shipped spaces mod. Worktrees sit under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
 // switch, right-click for its menu, drag to reorder.
@@ -43,7 +43,7 @@ const repoName = (common) => {
   const own = base(common);
   return own === ".bare" ? base(common.slice(0, -own.length - 1)) : own.replace(/\.git$/, "");
 };
-// Changes made outside Herdr (an editor's save, a commit in another app): looked
+// Changes made outside Bond (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
 // Places looked at together (two git runs each). All at once, a few hundred spaces

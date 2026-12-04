@@ -2,14 +2,14 @@
 
 # Commands
 
-Inspect the window with `herdr-app ls` and `herdr-app status`.
-`herdr-app commands` lists the app actions below, even without an open window.
+Inspect the window with `bond-app ls` and `bond-app status`.
+`bond-app commands` lists the app actions below, even without an open window.
 
-Run an action in the open window with `herdr-app do`:
+Run an action in the open window with `bond-app do`:
 
 ```sh
-herdr-app do pane.split --direction right
-herdr-app do pane.split '{"direction":"right"}'
+bond-app do pane.split --direction right
+bond-app do pane.split '{"direction":"right"}'
 ```
 
 Arguments can be named flags or one JSON object. Required arguments are marked below.
@@ -151,7 +151,7 @@ Take a terminal's pane away and disable core keep; it keeps running (a sub-agent
 
 ## `terminal.right_click`
 
-Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: "program" or "menu" (Herdr's, the default). Shift+right-click is always the menu.
+Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: "program" or "menu" (Bond's, the default). Shift+right-click is always the menu.
 
 | Argument | Required |
 |---|---|
@@ -160,7 +160,7 @@ Where right-clicks in a terminal (default: the focused one) go when its program 
 
 ## `terminal.pin`
 
-Pin an agent to the top of the agent lists (pinned true) or unpin it (false). Pins are kept with the terminal, so every Herdr client shows them, and end with it.
+Pin an agent to the top of the agent lists (pinned true) or unpin it (false). Pins are kept with the terminal, so every Bond client shows them, and end with it.
 
 | Argument | Required |
 |---|---|
@@ -348,7 +348,7 @@ No arguments.
 
 ## `terminal.scroll`
 
-Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: "top" (oldest history) or "bottom" (the live screen). This scrolls Herdr's view, not the program.
+Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: "top" (oldest history) or "bottom" (the live screen). This scrolls Bond's view, not the program.
 
 | Argument | Required |
 |---|---|
@@ -533,7 +533,7 @@ No arguments.
 
 ## `app.feedback`
 
-Draft feedback for the person to review and send (from: person or agent).
+Open a new GitHub issue with this feedback for the person to review and submit (from: person or agent).
 
 | Argument | Required |
 |---|---|
@@ -556,7 +556,7 @@ Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboa
 
 ## `app.check_updates`
 
-Look for a newer Herdr and herdr-core now.
+Look for a newer Bond and herdr-core now.
 
 No arguments.
 
@@ -600,13 +600,13 @@ No arguments.
 
 ## `app.update`
 
-Restart into the update Herdr downloaded (your terminals keep running).
+Restart into the update Bond downloaded (your terminals keep running).
 
 No arguments.
 
 ## `app.restart`
 
-Restart Herdr without requiring a downloaded update (your terminals keep running).
+Restart Bond without requiring a downloaded update (your terminals keep running).
 
 No arguments.
 
@@ -652,4 +652,4 @@ Maximize the window, or back.
 
 No arguments.
 
-[Back to Herdr](../README.md)
+[Back to Bond](../README.md)

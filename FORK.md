@@ -1,0 +1,25 @@
+# Bond, a fork of Herdr
+
+`bond-labs-hq/bond-app` is a fork of [`herdrdev/herdr-app`](https://github.com/herdrdev/herdr-app), licensed under Apache-2.0. Files in this repository may have been modified by the bond-labs-hq contributors; this file and the git history say what changed.
+
+## Branches
+
+- `master` is an exact copy of upstream's `master`. Never commit to it. Sync it with `gh repo sync bond-labs-hq/bond-app -b master` (or GitHub's "Sync fork").
+- `main` is Bond, the default branch. Upstream changes reach it by merging `master` into `main`.
+
+## What Bond changes
+
+Names and addresses that differ from upstream live in [`src/brand.rs`](src/brand.rs). Internal names stay upstream's to keep merges small: crates (`herdr-shell`), the mod API (`herdr.d.ts`, `import … from "herdr"`) and `HERDR_*` environment variables.
+
+- **Identity:** command, package and Linux/Windows app id `bond-app`; macOS bundle `Bond.app` (`io.github.bond-labs-hq.app`); home `~/.config/bond-app`; control socket `bond-app.sock`; icons from bond's brand; "Bond" in the interface.
+- **Core document:** the window's structure is kept in the core as `bond-app` instead of `herdr-app`, so Bond and Herdr on the same core don't share spaces and tabs.
+- **No usage data:** telemetry has no endpoint and Settings has no Privacy section.
+- **Feedback:** opens a prefilled GitHub issue in this repo instead of sending to herdr.dev.
+- **Updates:** the app updates from this repo's GitHub releases (`latest.json`, `v<version>/changelog.md`); herdr-core still updates from `releases.herdr.dev`.
+- **Release notes:** from [`CHANGELOG.bond.md`](CHANGELOG.bond.md); upstream's `CHANGELOG.md` stays as is.
+- **Removed:** the Herdr 98 layout, its theme, mod and fonts.
+
+## Pending
+
+- Installers (`distribution/`) and release workflows still follow upstream's release host and signing.
+- Bond's layout, mods and themes as the default.

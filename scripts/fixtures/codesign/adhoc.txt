@@ -1,5 +1,5 @@
-Executable=/private/tmp/herdr-codesign2/Herdr.app/Contents/MacOS/Herdr
-Identifier=dev.herdr.app
+Executable=/private/tmp/herdr-codesign2/Bond.app/Contents/MacOS/Bond
+Identifier=io.github.bond-labs-hq.app
 Format=app bundle with Mach-O thin (arm64)
 CodeDirectory v=20400 size=124710 flags=0x2(adhoc) hashes=3891+3 location=embedded
 Signature=adhoc

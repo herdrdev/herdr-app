@@ -1,13 +1,13 @@
 #!/bin/bash
 # Builds a release of the app for this machine and packs it:
 #
-#   scripts/package            -> dist/herdr-app-<os>-<arch>.tar.gz
+#   scripts/package            -> dist/bond-app-<os>-<arch>.tar.gz
 #   scripts/package <triple>   -> the same for another supported Rust target
 #
-# Linux: a folder holding herdr-app and the icon.
-# macOS: Herdr.app, signed with APPLE_CERTIFICATE_P12 when available,
+# Linux: a folder holding bond-app and the icon.
+# macOS: Bond.app, signed with APPLE_CERTIFICATE_P12 when available,
 # otherwise ad hoc. The notarized DMG is a separate, non-blocking CI job.
-# Windows (Git Bash): a folder holding herdr-app.exe and the icon.
+# Windows (Git Bash): a folder holding bond-app.exe and the icon.
 # Windows has curl and tar too, so the app updates the same way.
 # No core inside: the installer and the app install the core's own release
 # (distribution/core-version is the oldest core this app works with).
@@ -49,7 +49,7 @@ target="$os-$arch"
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
-echo "package: herdr-app $version for $target"
+echo "package: bond-app $version for $target"
 for notice in LICENSE THIRD-PARTY-NOTICES; do
   [[ -s $notice ]] || { echo "package: $notice is missing or empty" >&2; exit 1; }
 done
@@ -60,43 +60,43 @@ if [[ $os == linux ]]; then export TMPDIR=${TMPDIR:-/var/tmp}; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p dist
-out="dist/herdr-app-$target.tar.gz"
+out="dist/bond-app-$target.tar.gz"
 if [[ $os == linux || $os == windows ]]; then
-  dir="$work/herdr-app"
+  dir="$work/bond-app"
   mkdir -p "$dir"
-  if [[ $os == windows ]]; then cp "$bin/herdr-app.exe" "$dir/"; else cp "$bin/herdr-app" "$dir/"; fi
-  cp assets/icons/herdr-ui-icon-clean.svg "$dir/herdr-app.svg"
+  if [[ $os == windows ]]; then cp "$bin/bond-app.exe" "$dir/"; else cp "$bin/bond-app" "$dir/"; fi
+  cp assets/icons/herdr-ui-icon-clean.svg "$dir/bond-app.svg"
   cp LICENSE THIRD-PARTY-NOTICES "$dir/"
-  notices_path=herdr-app/THIRD-PARTY-NOTICES
-  tar -czf "$out" -C "$work" herdr-app
+  notices_path=bond-app/THIRD-PARTY-NOTICES
+  tar -czf "$out" -C "$work" bond-app
 else
-  app="$work/Herdr.app"
+  app="$work/Bond.app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-  cp "$bin/herdr-app" "$app/Contents/MacOS/Herdr"
-  cp assets/icons/Herdr.icns "$app/Contents/Resources/Herdr.icns"
+  cp "$bin/bond-app" "$app/Contents/MacOS/Bond"
+  cp assets/icons/Bond.icns "$app/Contents/Resources/Bond.icns"
   cp LICENSE THIRD-PARTY-NOTICES "$app/Contents/Resources/"
-  notices_path=Herdr.app/Contents/Resources/THIRD-PARTY-NOTICES
+  notices_path=Bond.app/Contents/Resources/THIRD-PARTY-NOTICES
   cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-    <key>CFBundleExecutable</key><string>Herdr</string>
-    <key>CFBundleIdentifier</key><string>dev.herdr.app</string>
-    <key>CFBundleName</key><string>Herdr</string>
-    <key>CFBundleDisplayName</key><string>Herdr</string>
-    <key>CFBundleIconFile</key><string>Herdr</string>
+    <key>CFBundleExecutable</key><string>Bond</string>
+    <key>CFBundleIdentifier</key><string>io.github.bond-labs-hq.app</string>
+    <key>CFBundleName</key><string>Bond</string>
+    <key>CFBundleDisplayName</key><string>Bond</string>
+    <key>CFBundleIconFile</key><string>Bond</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
-    <key>NSMicrophoneUsageDescription</key><string>Terminal programs running in Herdr can use the microphone, for example for voice input.</string>
-    <key>NSCameraUsageDescription</key><string>Terminal programs running in Herdr can use the camera.</string>
-    <key>NSAppleEventsUsageDescription</key><string>Terminal programs running in Herdr can use AppleScript to control other apps.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Terminal programs running in Bond can use the microphone, for example for voice input.</string>
+    <key>NSCameraUsageDescription</key><string>Terminal programs running in Bond can use the camera.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Terminal programs running in Bond can use AppleScript to control other apps.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSEnvironment</key><dict/></dict></plist>
 PLIST
   scripts/mac-sign "$app"
-  tar -czf "$out" -C "$work" Herdr.app
+  tar -czf "$out" -C "$work" Bond.app
 fi
 tar -xOf "$out" "$notices_path" | cmp - THIRD-PARTY-NOTICES
 license_path="${notices_path%/*}/LICENSE"

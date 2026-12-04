@@ -140,7 +140,7 @@ test("opening an agent from the + menu leaves the tab label free to follow the s
   }
 });
 
-test("a tab Herdr named after its agent follows the agent's session title", () => {
+test("a tab Bond named after its agent follows the agent's session title", () => {
   expect(label({ name: "Claude Code", named: true }, claude)).toBe("my-task");
   expect(label({ name: "", named: false }, claude)).toBe("my-task");
   expect(label({ name: "", named: false }, { ...claude, title: "✦ [web] login" })).toBe("[web] login");
