@@ -108,6 +108,7 @@ export default class BondBoard extends View {
     }
     if (this.view === "tunnels") {
       this.tunnelPort = InputState.new({ value: "5173", placeholder: "5173" });
+      this.tunnelLocalPort = InputState.new({ value: "", placeholder: "auto (o igual)" });
       this.tunnels = null;
       this.loadTunnels(cx);
       return;
@@ -768,22 +769,33 @@ export default class BondBoard extends View {
     });
   }
 
-  addTunnel(cx) {
+  addTunnel(cx, samePort = false) {
     const p = props() ?? {};
     const port = Number(String(this.tunnelPort?.value?.() ?? "").trim());
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      this.error = "Introduce un puerto válido (1–65535)";
+      this.error = "Introduce un puerto de contenedor válido (1–65535)";
       cx.notify();
       return;
+    }
+    const localRaw = samePort ? String(port) : String(this.tunnelLocalPort?.value?.() ?? "").trim();
+    let localPort;
+    if (localRaw !== "") {
+      localPort = Number(localRaw);
+      if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
+        this.error = "Introduce un puerto local válido (1–65535) o déjalo vacío";
+        cx.notify();
+        return;
+      }
     }
     this.busy = true;
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        const body = localPort !== undefined ? { port, local_port: localPort } : { port };
         const res = await api(`/runs/${encodeURIComponent(p.runId)}/tunnels`, {
           method: "POST",
-          body: { port },
+          body,
         });
         const list = await api(`/runs/${encodeURIComponent(p.runId)}/tunnels`);
         this.tunnels = list?.tunnels ?? [];
@@ -2649,10 +2661,14 @@ export default class BondBoard extends View {
     if (this.view === "tunnels") {
       const list = this.tunnels;
       return this.renderDialog(`Puertos web · «${p.title ?? ""}»`, [
-        div().text_size(12).text_color(t.muted).child("Abre un túnel loopback (127.0.0.1) hacia un servidor que esté escuchando dentro del contenedor (React, Vite, API, informes QA…)."),
+        div().text_size(12).text_color(t.muted).child("Abre un túnel loopback (127.0.0.1) hacia un servidor dentro del contenedor. Deja «Local» vacío para puerto automático o indica el mismo puerto (1:1)."),
         h_flex().gap(8).items_center()
-          .child(div().w(120).child(Input.new(this.tunnelPort).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-          .child(this.button("dlg-tunnel-open", this.busy ? "Abriendo…" : "Abrir puerto", "primary", (cx) => this.addTunnel(cx))),
+          .child(div().text_size(11.5).text_color(t.muted).child("Contenedor:"))
+          .child(div().w(85).child(Input.new(this.tunnelPort).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+          .child(div().text_size(11.5).text_color(t.muted).child("Local:"))
+          .child(div().w(110).child(Input.new(this.tunnelLocalPort).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+          .child(this.button("dlg-tunnel-open", this.busy ? "Abriendo…" : "Abrir", "primary", (cx) => this.addTunnel(cx, false)))
+          .child(this.button("dlg-tunnel-same", "1:1", "plain", (cx) => this.addTunnel(cx, true))),
         list === null
           ? div().text_size(11.5).text_color(t.dim).child("Comprobando túneles activos…")
           : list.length === 0
