@@ -60,7 +60,7 @@ fn a_short_pill_at_either_end_of_a_top_or_bottom_bar_has_one_fill() {
                 let actual = strips(&screen, BASE);
                 assert_eq!(
                     actual[strip],
-                    vec![RED; 20],
+                    vec![BASE; 20],
                     "row {row}, start {start}, width {width}"
                 );
                 assert_eq!([actual[2][row], actual[3][row]], [RED; 2]);
@@ -97,7 +97,7 @@ fn a_full_width_bar_reaches_the_margin_beside_a_sidebar() {
             let mut expected_side = vec![GREEN; 12];
             expected_side[row] = RED;
             let actual = strips(&screen, BASE);
-            assert_eq!(actual[strip], vec![RED; 20]);
+            assert_eq!(actual[strip], vec![BASE; 20], "the padding past the bar");
             assert_eq!(actual[side], expected_side, "row {row}, column {col}");
         }
     }

@@ -498,9 +498,11 @@ layout's look and a block can differ:
   screen fill the padding with the terminal's default background unless one
   single color covers at least 80% of the visible cells. That color stays
   while it covers at least 70% of the visible cells or 80% of the perimeter.
-  A different color reaches the padding when it forms a full-width top or
-  bottom bar or a full-height sidebar. A short colored accent can interrupt
-  that band. Tabs and pills that occupy only part of an edge stay in the grid.
+  A full-width top or bottom bar reaches the side margins beside its row, and
+  a full-height sidebar reaches its side margin. The top and bottom padding
+  keep the base color, so a bar keeps its own height. A short colored accent can
+  interrupt that band. Tabs and pills that occupy only part of an edge stay in
+  the grid.
   A terminal also displayed in an agent block keeps its existing padding colors.
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.

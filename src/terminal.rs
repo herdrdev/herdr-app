@@ -2732,14 +2732,14 @@ fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(Grid
     let cols = first.len();
     let top = padding_edge_band(cols, |x| first[x].bg, base).unwrap_or(base);
     let bottom = padding_edge_band(cols, |x| frame.rows[rows - 1].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
-    if let Some(color) = top {
+    // A bar keeps its row's height: painting the padding above or below it
+    // makes a one-row band look twice as tall.
+    if let Some(color) = base {
         paint(Top, 0..cols, hsla(color));
-    }
-    if let Some(color) = bottom {
         paint(Bottom, 0..cols, hsla(color));
     }
     for (edge, x) in [(Left, 0), (Right, cols - 1)] {
-        // A full-width bar also covers the side margins beside its first or last row.
+        // A full-width bar covers the side margins beside its first or last row.
         let start = usize::from(top != base);
         let end = rows.saturating_sub(usize::from(bottom != base)).max(start);
         let side = padding_edge_band(end - start, |y| frame.rows[start + y].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
@@ -5444,7 +5444,7 @@ mod tests {
         fill(&mut vt);
         vt.write(b"\x1b[10;1H\x1b[48;2;65;43;21m\x1b[2K\x1b[0m");
         assert_eq!(runs(&mut vt), [
-            (Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(band)),
+            (Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(base)),
             (Left, 0..9, hsla(base)), (Left, 9..10, hsla(band)),
             (Right, 0..9, hsla(base)), (Right, 9..10, hsla(band)),
         ]);
@@ -5533,7 +5533,7 @@ mod tests {
         let mut runs = Vec::new();
         padding_runs(&frame, Some(blue), |edge, cells, color| runs.push((edge, cells, color)));
         assert_eq!(runs, [
-            (Top, 0..14, pink), (Bottom, 0..14, hsla(blue)),
+            (Top, 0..14, hsla(blue)), (Bottom, 0..14, hsla(blue)),
             (Left, 0..1, pink), (Left, 1..8, hsla(blue)),
             (Right, 0..1, pink), (Right, 1..8, hsla(blue)),
         ]);
@@ -5549,8 +5549,6 @@ mod tests {
         let mut runs = Vec::new();
         padding_runs(&frame, None, |edge, cells, color| runs.push((edge, cells, color)));
         assert_eq!(runs, [
-            (GridEdge::Top, 0..8, hsla(vt::theme().palette16[2])),
-            (GridEdge::Bottom, 0..8, hsla(vt::theme().palette16[1])),
             (GridEdge::Left, 0..1, hsla(vt::theme().palette16[2])),
             (GridEdge::Left, 5..6, hsla(vt::theme().palette16[1])),
             (GridEdge::Right, 0..1, hsla(vt::theme().palette16[2])),
