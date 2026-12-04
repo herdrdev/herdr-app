@@ -40,6 +40,33 @@ const values: Record<string, unknown> = {
 };
 const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
 
+test("tab menu merges the clicked tab into the active tab in either direction", async () => {
+  const source = await readFile(new URL("../defaults/mods/menu/main.js", import.meta.url), "utf8");
+  const calls: unknown[] = [];
+  let target = "t1";
+  const menuValues = {
+    ...values, v_flex: element, keys: () => [],
+    spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", active: false }, { id: "t2", active: true }] }],
+    props: () => ({ tab: "tab", target: { id: target, space: "s1" } }),
+    closeOverlay() {},
+    run(command: string, args: unknown) { calls.push({ command, args }); },
+  };
+  const Menu = new Function(...Object.keys(menuValues),
+    source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(...Object.values(menuValues));
+  // Render the popup and invoke the same click handlers as the two menu rows.
+  const menu = new Menu();
+  const tree = menu.render() as Element;
+  for (const id of ["mi-2", "mi-3"]) {
+    const click = tree.findById(id)?.calls.on_click[0] as Handler;
+    click({});
+  }
+  expect(calls).toEqual(["right", "down"].map(direction => ({
+    command: "tab.merge", args: { id: "t1", target: "t2", direction },
+  })));
+  target = "t2";
+  expect((menu.render() as Element).findById("mi-3")).toBeUndefined();
+});
+
 let now = 1_000_000;
 function wheel() {
   const view = new Tabs();
