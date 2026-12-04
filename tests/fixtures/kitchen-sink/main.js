@@ -4,6 +4,8 @@ import {
   div,
   svg,
   image,
+  live_image,
+  LiveImage,
   list,
   uniform_list,
   PathBuilder,
@@ -238,6 +240,12 @@ export default class KitchenSink extends View {
     this.vListHandle.scroll_to_item(1, "top");
     this.vListHandle.scroll_to_bottom();
     this.scrollHandle.scroll_to_item(0);
+
+    // Live image feed
+    this.liveFeed = LiveImage.new();
+    this.liveFeed.put(new Uint8Array([0, 128, 255, 255]), 1, 1, "bgra");
+    this.liveFeed.disconnect();
+    this.liveFeed.stats();
 
     // Retained input states
     this.input = InputState.new({ placeholder: "Type here", value: "hello" });
@@ -537,6 +545,7 @@ export default class KitchenSink extends View {
     this.calendar.release();
     this.scrollHandle.release();
     this.vListHandle.release();
+    this.liveFeed.release();
     this.dock.release();
     this.keyFocus.release();
     this.altFocus.release();
@@ -848,6 +857,7 @@ export default class KitchenSink extends View {
           .gap(4)
           .child(svg("icon.svg").size(16).spin(1200))
           .child(image("pixel.png").size(16).loop("opacity", { from: 0.5, to: 1, period: 1000 }))
+          .child(live_image(this.liveFeed).size(16).rounded(4))
           .child(div().frames(["-", "\\", "|", "/"], 100))
           .child(window.paint_path(fillPath, grad).size(24))
           .child(window.paint_path(strokePath, "#38bdf8").size(24))

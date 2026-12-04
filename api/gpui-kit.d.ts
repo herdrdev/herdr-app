@@ -20341,6 +20341,40 @@ declare module "gpui-kit" {
    */
   export function image(path: string): NativeElement;
 
+  /**
+   * A picture the mod keeps replacing (a device simulator's screen, a video, a remote
+   * desktop): the newest frame of `feed`, fitted inside the element (as `object-fit: contain`),
+   * with the element's corner radii. The element's size is its layout's, never the frame's.
+   * Each new frame redraws only the views showing the feed; the script does not run.
+   */
+  export function live_image(feed: LiveImage): NativeElement;
+
+  /**
+   * A feed of frames for `live_image`. It holds only the newest frame and ends with
+   * `release()`, its view, or its mod's reload. Make it in `init` or an event handler.
+   */
+  export interface LiveImage {
+    /**
+     * Shows `bytes`: raw pixels (`"bgra"`, GPUI's order, or `"rgba"`; `width * height * 4`
+     * bytes) or an encoded image (`"encoded"`: PNG, JPEG, ...; decoded off the main thread).
+     */
+    put(bytes: Uint8Array, width: number, height: number, format?: "bgra" | "rgba" | "encoded"): void;
+    /**
+     * Reads frames from the Unix socket at `path` on a thread of its own (they never pass
+     * through the script), reconnecting while the feed lives. Each message: u32 width,
+     * u32 height, u32 length (little endian), then `length` bytes: BGRA when
+     * `length == width * height * 4`, else an encoded image. macOS and Linux; on Windows
+     * it throws, and frames come from `put`.
+     */
+    connect(path: string): void;
+    /** Stops reading the socket; the newest frame stays shown. `connect` starts again. */
+    disconnect(): void;
+    /** Frames received and frames shown since the feed was made. */
+    stats(): { received: number; shown: number };
+    release(): void;
+  }
+  export const LiveImage: { new: () => LiveImage };
+
   /** The visible items, as a half-open `[start, end)` interval. */
   export interface ItemRange {
     start: number;
