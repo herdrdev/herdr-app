@@ -6261,7 +6261,12 @@ mod tests {
         cx.update(|window, cx| {
             let state = live_text_selection_state(window, cx).unwrap();
             assert!(state.read(cx).is_selecting());
-            assert!(state.read(cx).mouse_down_prepared);
+            // `mouse_down_prepared` lives for one dispatch: the paint handler
+            // sets it on mouse down and a deferred callback clears it. A
+            // harness that flushes effects between dispatches (Linux draws on
+            // every dispatch) has released it by now, so asserting it is set
+            // here would test the scheduler, not the selection. The latch's
+            // own invariant is asserted after the buttonless move below.
         });
         let selected_before = cx.update(|window, cx| TextSelection::selected_text(window, cx));
         // The matching button-up is swallowed: no mouse_up is delivered.
