@@ -1093,7 +1093,7 @@ fn materialize_component(
             materialize_flex_component(runtime, id, component, parts, window, cx)
         }
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
-        Component::TextView(spec) => materialize_text_view(runtime, spec, parts, cx),
+        Component::TextView(spec) => materialize_text_view(runtime, spec, parts, window, cx),
         Component::Text(value) => materialize_text_run(value, parts),
         Component::Button(id) => materialize_button(runtime, id, parts, window),
         Component::Link(id) => materialize_link(runtime, id, parts),
@@ -1222,6 +1222,7 @@ fn materialize_text_view(
     runtime: &Rc<ShellRuntime>,
     spec: crate::spec::TextViewSpec,
     parts: Box<MaterializeParts>,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let MaterializeParts {
@@ -1229,13 +1230,20 @@ fn materialize_text_view(
         behavior,
         ..
     } = *parts;
-    // HERDR: a cheap clone, for the offsets below.
-    let source_text = spec.text.clone();
-    let mut view = match spec.format {
-        crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
-        crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
-    }
-    .style(TextViewStyle::from_theme(&Theme::global(cx)));
+    // Retain TextViewState and intern SharedString in a bounded per-window
+    // LRU cache so virtualized rows re-entering overscan reuse parsed/shaped
+    // state without re-parsing Markdown, re-shaping text, or flashing at 0px.
+    let (state, source_text) = text_view::acquire_cached_state(
+        window.window_handle().window_id(),
+        Rc::as_ptr(runtime) as usize,
+        Rc::as_ptr(&spec.policy) as usize,
+        spec.format,
+        &spec.id,
+        &spec.text,
+        cx,
+    );
+    let mut view = TextView::new(&state)
+        .style(TextViewStyle::from_theme(&Theme::global(cx)));
     if let Some(selectable) = behavior.selectable {
         view = view.selectable(selectable);
     }
