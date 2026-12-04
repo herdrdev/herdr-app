@@ -169,6 +169,38 @@
           "label": "Hide"
         }
       ]
+    },
+    "space_marks": {
+      "kind": "choice",
+      "label": "Space marks",
+      "description": "How spaces are marked in the sidebar.",
+      "default": "color",
+      "choices": [
+        {
+          "value": "color",
+          "label": "Color"
+        },
+        {
+          "value": "letter",
+          "label": "Letter"
+        }
+      ]
+    },
+    "helpers": {
+      "kind": "choice",
+      "label": "Helpers",
+      "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
+      "default": "show",
+      "choices": [
+        {
+          "value": "show",
+          "label": "Show"
+        },
+        {
+          "value": "folded",
+          "label": "Folded"
+        }
+      ]
     }
   },
   "preview": "mods/sheet-tabs/preview.svg",
@@ -396,14 +428,12 @@
           ]
         },
         {
-          "id": "status",
-          "type": "block",
+          "id": "work-bottom",
+          "type": "row",
           "size": {
-            "px": 32
+            "px": 8
           },
-          "content": {
-            "mod": "sheet-status"
-          }
+          "children": []
         }
       ]
     }

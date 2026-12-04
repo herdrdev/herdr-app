@@ -1,5 +1,35 @@
 # Herdr changelog
 
+## [0.1.20] - 2026-12-03
+
+### Fixed
+- **Tab bars and key bars at the edge of full-screen programs no longer look twice as tall.** OpenCode, htop, Vim and man showed their colors stretched into the space around the terminal.
+- On Windows with WSL, opening a worktree is faster, shows the real error when something goes wrong, and no longer runs commands in the wrong folder when a space's folder is gone.
+
+## [0.1.19] - 2026-12-03
+<!-- spotlight -->
+
+### New
+- **A new look for the Herdr layout.** Tab, header and program are one surface, and its color follows the program you run. Pane headers show the folder and branch, and full-screen apps go edge to edge. The status row is gone; agent counts sit in the Agents heading.
+![Switching from btop to Vim in the new layout](https://media.herdr.dev/0.1.19/layout.webp)
+- **Spaces keep their color dots, or show letters.** Switch in Settings › Look › Space marks.
+![Spaces with color dots, and the same spaces with letters](https://media.herdr.dev/0.1.19/space-marks.webp)
+- **Run your terminals in WSL.** Pick a distro under Settings › Machines and restart. Your terminals, agents and files live on Linux, and Herdr stays a Windows app. (#872, thanks @hayatosc)
+<!-- only windows -->
+![Picking Ubuntu under Settings, then a shell running in WSL](https://media.herdr.dev/0.1.19/wsl.webp)
+- Hebrew and Arabic read in the right order in terminals when you set terminal_rtl to true in settings.json. (#1199, thanks @barnuri)
+- Settings › Look also sets pane gaps, what the sidebar button does (fold to a rail or hide), and whether an agent's helpers start folded.
+- **For layout and mod authors.** Layouts can declare their own options in Settings › Look, round corners and pane frames, and embed a bare Files or Changes. Mods can read terminal rows, select exact ranges, send keys and see when an agent's state changed.
+
+### Fixed
+- **Agent tabs follow the program that's running,** and go back to the shell's name when it exits. (#1447, thanks @yurii-merker)
+- Two Herdr windows on the same machine arrange new terminals the same way.
+- If your settings file can't be saved, Setup still uses the herdr-core you picked and leaves the file as it was.
+- Full-screen programs fill the pane's edges, and short highlights stay out of the padding.
+- Kitty images honor their placement offsets and stacking.
+- Terminal search results stay on one line, narrow windows keep the tab and window controls visible, and clicking a button dismisses its tooltip.
+- Dim text is easier to read in light themes, and shortcut labels look the same everywhere.
+
 ## [0.1.18] - 2026-11-24
 
 ### New

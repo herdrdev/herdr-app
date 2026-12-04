@@ -130,6 +130,16 @@ terminal was created, not that its program started correctly. If it exits
 with a nonzero code within two seconds, the window shows an error toast with
 the exit code and last output lines.
 
+On Windows, Settings → Machines can run "This computer" inside a WSL
+distribution. Choose Restart or run `app.restart` to apply a selection; until
+then the current environment stays active. If the selected distribution lacks
+herdr-core, Setup offers to install it there. Herdr keeps WSL running after
+closing the window. Switching environments lets the old distro stop.
+`app.restart` saves layout
+documents before relaunching and keeps terminals running; `app.update` requires
+a downloaded update. Local folders, shells, and commands use that distribution,
+while the app home stays on Windows.
+
 A terminal started with hc opts into the window with `herdr.space=<id>`.
 `herdr.tab=<id>` chooses its tab; without it, Herdr creates a tab in that space.
 Workers without a label or a pane stay hidden. Do not add labels just to run a
@@ -161,9 +171,12 @@ those files or the generated guide. The app rewrites them on start.
   that same color to round each pane. The focus line and program fill follow
   the curve. A lone pane still rounds when its frame is hidden.
   An enclosing container cover takes precedence.
-- Herdr (`main`) offers Pane gaps and Sidebar button in Settings > Look.
+- Herdr (`main`) offers Pane gaps, Sidebar button, Space marks and Helpers
+  in Settings > Look.
   Pane gaps can be off or 4, 8 or 12 pixels. The sidebar button can fold
-  the sidebar to a narrow rail or hide it.
+  the sidebar to a narrow rail or hide it. Space marks use colors or letters.
+  Helpers start shown or folded in the agents list, and Herdr remembers your
+  own folds.
 - A layout can declare switches and short choices with root `options`.
   Settings > Look shows them for the active layout. Choices live in
   `settings.json` under `layouts.<layout name>`. Mods read the resolved
