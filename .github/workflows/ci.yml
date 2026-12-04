@@ -87,8 +87,24 @@ jobs:
         run: scripts/ci-sources restore
       # Compile the screenshot harness everywhere, even without a desktop.
       # Disable optimized dev dependencies in CI to reduce test compile time.
+      # herdr-shell's own tests run on Linux only until their macOS and
+      # Windows failures (which predate running them anywhere) are sorted out.
+      - name: Pick packages
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            echo "PKGS=-p herdr-app -p herdr-shell" >>"$GITHUB_ENV"
+          else
+            echo "PKGS=-p herdr-app" >>"$GITHUB_ENV"
+          fi
       - name: Build tests
-        run: cargo test --locked --config 'profile.dev.package."*".opt-level=0' --no-run
+        run: |
+          cargo test --locked $PKGS \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            --no-run
+          if [ "$RUNNER_OS" = Linux ]; then
+            bash scripts/test-base --no-opt --no-run
+          fi
       - name: Note the sources the cache was built from
         if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record
@@ -112,7 +128,10 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             threads=(-- --test-threads 4)
           fi
-          cargo test --locked --config 'profile.dev.package."*".opt-level=0' "${only[@]}" "${threads[@]}"
+          cargo test --locked $PKGS \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            "${only[@]}" "${threads[@]}"
       # Windows runners lack an interactive desktop. Linux uses headless Vulkan
       # in the suite above; macOS exercises the native window renderer here.
       - name: Screenshot pixels
@@ -120,18 +139,32 @@ jobs:
         timeout-minutes: 5
         env:
           HERDR_SHOT_NATIVE_TEST: "1"
-        run: cargo test --locked --config 'profile.dev.package."*".opt-level=0' --test shot_pixels
+        run: |
+          cargo test --locked $PKGS \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            --test shot_pixels
+      - name: Test vendored gpui-base
+        if: matrix.platform == 'linux-x86_64'
+        run: bash scripts/test-base --no-opt -- --test-threads 4
       - name: Check release packaging
         if: matrix.platform == 'linux-x86_64' || runner.os == 'macOS'
         run: python3 -m unittest discover -s scripts -p 'test_*distribution.py'
       - name: Install Bun
         if: matrix.platform == 'linux-x86_64'
-        run: curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.4"
+        run: |
+          curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.4"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Test Bun scripts
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          bun install --frozen-lockfile
+          bun run test:scripts
       - name: Check documentation
         if: matrix.platform == 'linux-x86_64'
         run: |
-          ~/.bun/bin/bun test scripts/docs.test.ts
-          ~/.bun/bin/bun scripts/docs.ts check
+          bun test scripts/docs.test.ts
+          bun scripts/docs.ts check
 
   # Keep the required check name stable while requiring every platform.
   test:
