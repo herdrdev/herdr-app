@@ -2328,6 +2328,11 @@ fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowText
         return None;
     }
     let first = c.text.chars().next()?;
+    // Thai and Lao fallback letters are a little wider than a cell. Shrinking
+    // them one cell at a time breaks the script apart; let them shape in the run, as Ghostty does.
+    if matches!(first, '\u{0e00}'..='\u{0eff}') {
+        return None;
+    }
     let size = px(crate::settings::font_size());
     let primary = ts.resolve_font(font);
     if ts.advance(primary, size, first).is_ok() {
@@ -5049,6 +5054,29 @@ mod tests {
             }
         }).unwrap();
         crate::settings::set((*original).clone());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn thai_and_lao_fallback_letters_are_not_shrunk() {
+        use super::*;
+        use std::borrow::Cow;
+        let thai = ["/usr/share/fonts/noto/NotoSansThai-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf"]
+            .iter().find_map(|p| std::fs::read(p).ok());
+        let Some(thai) = thai else {
+            eprintln!("skipped: no Noto Sans Thai on this machine");
+            return;
+        };
+        let system = Arc::new(TextSystem::new(Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT))));
+        system.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")), Cow::Owned(thai)]).unwrap();
+        let ts = WindowTextSystem::new(system);
+        let primary = font(crate::settings::DEFAULT_FONT);
+        // Narrower than any Thai letter, so the old fitting would shrink every one.
+        let cell = px(2.);
+        for text in ["ท", "ที่", "ำ", "ລ"] {
+            let c = vt::Cell { text: text.into(), ..Default::default() };
+            assert_eq!(fallback_size(&c, &primary, cell, &ts), None, "{text}");
+        }
     }
 
     #[test]
