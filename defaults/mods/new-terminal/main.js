@@ -205,12 +205,12 @@ export default class NewTerminal extends View {
         const label = tabLabel(tab, lead);
         const text = { tab: label, program: lead?.program?.name ?? "", name: s.name, machine: s.machine ?? "this computer" };
         const m = match(this.filter, text, TAB_FIELDS);
-        if (m?.hits.tab) found.push({ kind: "tab", s, tab, label, text, i: i++, m });
+        if (m?.hits.tab) found.push({ kind: "tab", s, tab, label, text, agent: !!lead?.program?.agent, i: i++, m });
       }
     }
     return found
       .sort((a, b) => b.m.score - a.m.score || a.i - b.i)
-      .map((r) => ({ kind: r.kind, s: r.s, tab: r.tab, label: r.label, text: r.text, hits: r.m.hits }));
+      .map((r) => ({ kind: r.kind, s: r.s, tab: r.tab, label: r.label, text: r.text, agent: r.agent, hits: r.m.hits }));
   }
 
   // newSpace: Cmd+Enter, a new space where the row's space is.
@@ -259,7 +259,7 @@ export default class NewTerminal extends View {
           .flex_1()
           .min_w(0)
           .overflow_hidden()
-          .child(h_flex().gap(8).items_center().child(this.marked(t, r.label, r.hits.tab, t.foreground)).when(!!r.text.program && r.text.program !== r.label, (el) => el.child(h_flex().text_size(11).child(this.marked(t, r.text.program, r.hits.program, t.dim)))))
+          .child(h_flex().gap(8).items_center().child(this.marked(t, r.label, r.hits.tab, t.foreground)).when(!!r.agent && !!r.text.program && r.text.program !== r.label, (el) => el.child(h_flex().text_size(11).child(this.marked(t, r.text.program, r.hits.program, t.dim)))))
           .child(h_flex().gap(4).text_size(11).child(div().text_color(t.dim).child("tab in")).child(this.marked(t, r.s.name, r.hits.name, t.dim))),
       )
       .when(remote || !!r.hits.machine, (el) => el.child(h_flex().flex_none().text_size(11).child(this.marked(t, r.text.machine, r.hits.machine, t.muted))))
@@ -271,7 +271,7 @@ export default class NewTerminal extends View {
     const rows = this.rows();
     const remote = spaces().some((s) => s.machine);
     // Opens on the shown space.
-    if (this.at === null) this.at = Math.max(0, rows.findIndex((r) => r.s.active));
+    if (this.at === null) this.at = this.filter.trim() ? 0 : Math.max(0, rows.findIndex((r) => r.kind === "space" && r.s.active));
     this.at = Math.max(0, Math.min(this.at, rows.length - 1));
     if (this.at < this.top) this.top = this.at;
     if (this.at >= this.top + VISIBLE) this.top = this.at - VISIBLE + 1;
