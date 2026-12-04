@@ -172,6 +172,8 @@ fn main() {
     let fresh = !settings::path().exists();
     // The core people installed; without one, the setup screen installs it.
     let person = settings::load_person();
+    #[cfg(target_os = "linux")]
+    gpui_wgpu::linux_adapters::set_preferred(person.rendering_gpu.as_deref());
     let choices = settings::load_connection_choices().unwrap_or_default();
     wsl::init(choices.wsl);
     let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {

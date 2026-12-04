@@ -441,6 +441,25 @@ export default class Settings extends View {
       );
   }
 
+  graphics(t, graphics) {
+    const selected = this.person.rendering_gpu ?? null;
+    const choices = [{ value: null, label: "Automatic" }, ...graphics.adapters.map(([value, label]) => ({ value, label }))];
+    const blocked = {};
+    if (selected && !choices.some(({ value }) => value === selected)) {
+      choices.push({ value: selected, label: `${selected} (unavailable)` });
+      blocked[selected] = true;
+    }
+    const picker = this.layoutOptionPicker(t, "st-rendering-gpu", choices, selected, (value, cx) => {
+      this.change(p => {
+        if (value === null) delete p.rendering_gpu;
+        else p.rendering_gpu = value;
+      }, cx);
+    }, blocked);
+    return this.group(t, "Graphics", [
+      this.row(t, "Rendering GPU", graphics.active ? `Active: ${graphics.active}` : null, picker),
+    ], "Quit and reopen Herdr to apply your choice.");
+  }
+
   appearancePicker(t, cx) {
     const now = this.person.appearance ?? null;
     return h_flex()
@@ -666,7 +685,8 @@ export default class Settings extends View {
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(this.group(t, "Size and fonts", typography));
+      .child(this.group(t, "Size and fonts", typography))
+      .when(Boolean(props()?.graphics), el => el.child(this.graphics(t, props().graphics)));
   }
 
   keyboard(t) {

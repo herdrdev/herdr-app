@@ -3973,7 +3973,17 @@ impl AppWindow {
                     self.close_overlay("settings", window, cx);
                 }
                 if !open || section.is_some() {
-                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 880, "props": { "section": section } });
+                    let props = json!({ "section": section });
+                    #[cfg(target_os = "linux")]
+                    let props = {
+                        let mut props = props;
+                        props["graphics"] = json!({
+                            "adapters": gpui_wgpu::linux_adapters::available(),
+                            "active": window.gpu_specs().map(|gpu| gpu.device_name),
+                        });
+                        props
+                    };
+                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 880, "props": props });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
                 return;

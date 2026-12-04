@@ -5,6 +5,8 @@ use crate::{WgpuRenderer, WgpuSurfaceConfig};
 use anyhow::Context as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_util::ResultExt;
+#[cfg(target_os = "linux")]
+use crate::linux_adapters;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -545,6 +547,19 @@ impl WgpuContext {
         }
 
         Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
+
+        #[cfg(target_os = "linux")]
+        {
+            // Keep the existing backend/compositor order among matches and fallbacks.
+            let infos = adapters.iter().map(|adapter| adapter.get_info());
+            linux_adapters::record(infos.map(|info| (info.vendor, info.device, info.name)));
+            if device_id_filter.is_none() && let Some(id) = linux_adapters::preferred() {
+                adapters.sort_by_key(|adapter| {
+                    let info = adapter.get_info();
+                    (info.vendor, info.device) != id
+                });
+            }
+        }
 
         // Log all available adapters (in sorted order)
         log::info!("Found {} GPU adapter(s):", adapters.len());

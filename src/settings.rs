@@ -376,6 +376,9 @@ pub struct Person {
     /// Windows only: the WSL distribution that runs "This computer" (wsl.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wsl: Option<String>,
+    /// Linux rendering adapter (hexadecimal PCI vendor:device). None uses automatic selection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rendering_gpu: Option<String>,
     /// Fonts for layouts that don't set their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
@@ -471,6 +474,7 @@ impl Default for Person {
             sounds: Sounds::default(),
             core: None,
             wsl: None,
+            rendering_gpu: None,
             font: None,
             font_size: None,
             font_weight: None,
