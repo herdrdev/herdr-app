@@ -873,6 +873,7 @@ impl Platform for MacPlatform {
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (done_tx, done_rx) = oneshot::channel();
+        let parent = NSApplication::sharedApplication(self.1).mainWindow();
         self.foreground_executor()
             .spawn(async move {
                 // AppKit can return nil despite the nonnull annotation used by objc2's
@@ -918,7 +919,12 @@ impl Platform for MacPlatform {
                     panel.setPrompt(Some(&NSString::from_str(prompt.as_str())));
                 }
 
-                panel.beginWithCompletionHandler(&handler);
+                // Keep the picker with the window that opened it when focus moves away.
+                if let Some(parent) = parent {
+                    panel.beginSheetModalForWindow_completionHandler(&parent, &handler);
+                } else {
+                    panel.beginWithCompletionHandler(&handler);
+                }
             })
             .detach();
         done_rx
