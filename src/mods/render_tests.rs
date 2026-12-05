@@ -1160,6 +1160,29 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn terminal_font_size_steps_change_a_layouts_own_size(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(true, props(), updates("current", "current"));
+    values.insert("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/terminals.json")).unwrap());
+    values.insert("unavailableLayoutOptions".into(), json!({}));
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let policy = Policy::new().with_host_module(module(values, calls.clone())).unwrap();
+    let root = staged.wrapper("frame/settings", "this.stepFontSize(1, cx);");
+    let window = cx.add_window(|_, _| Empty);
+    window.update(cx, |_, window, cx| {
+        DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap();
+        window.remove_window();
+    }).unwrap();
+    cx.run_until_parked();
+    let calls = calls.borrow();
+    assert!(calls.unexpected.is_empty(), "{:?}", calls.unexpected);
+    let set = calls.effects.iter().find(|(name, args)| name == "run" && args.first() == Some(&json!("layout.set")));
+    let set = set.unwrap_or_else(|| panic!("the step must change the layout's own size: {:?}", calls.effects));
+    assert_eq!(set.1[1]["layout"]["font_size"].as_f64(), Some(16.0));
+}
+
+#[gpui::test]
 fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
