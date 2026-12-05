@@ -5272,6 +5272,44 @@ mod tests {
         crate::settings::set((*original).clone());
     }
 
+    // A real shaper runs its own bidi over a run and mirrors brackets again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rtl_brackets_are_drawn_mirrored_once() {
+        use super::*;
+        use std::borrow::Cow;
+        let fonts = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+        fonts.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"))]).unwrap();
+        let mut cx = gpui::TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, fonts);
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.terminal_rtl = true;
+        crate::settings::set(settings);
+        let window = cx.add_window(|_, _| Empty);
+        window.update(&mut cx, |_, window, _| {
+            // Wide enough for the fallback Hebrew, which a narrower cell shapes letter by letter.
+            let cell = size(px(12.), px(16.));
+            let ops = |text: &str, window: &mut Window| {
+                let row: Vec<_> = text.chars().map(|ch| vt::Cell { text: ch.to_string(), ..Default::default() }).collect();
+                row_ops(&row, cell, None, window)
+            };
+            let glyphs = |ops: Vec<RowOp>| ops.into_iter().filter_map(|op| match op {
+                RowOp::Text { line, .. } => Some(line.runs.iter().flat_map(|run| &run.glyphs)
+                    .map(|glyph| (line.text[glyph.index..].chars().next().unwrap(), glyph.id)).collect::<Vec<_>>()),
+                _ => None,
+            }).flatten().collect::<Vec<_>>();
+            for text in ["(שלום)", "זה (שלום) עולם", "שלום [א] {ב}"] {
+                for (ch, id) in glyphs(ops(text, window)) {
+                    if mirrored_bracket(ch).is_some() {
+                        let alone = glyphs(ops(&ch.to_string(), window));
+                        assert_eq!(id, alone[0].1, "{text}: {ch} drawn as another glyph");
+                    }
+                }
+            }
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
     #[gpui::test]
     fn copy_on_select_can_be_turned_off(cx: &mut gpui::TestAppContext) {
         use gpui::*;
