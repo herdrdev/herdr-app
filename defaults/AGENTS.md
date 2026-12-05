@@ -194,16 +194,17 @@ you when agents are grouped by space), and pane headers
 show their folder's git branch.
 
 Under Settings > Look, Pane gaps sets the space between split panes
-(off, 4, 8 or 12), and Sidebar button chooses whether the button folds
-the sidebar to a rail or hides it. Space marks shows each space as a
-color dot or as a colored square with its first letter or leading emoji,
-also on the rail. Helpers sets whether an agent's helpers start shown or
-folded; a person's own fold per agent is kept across restarts, and a
-helper that needs you always shows. These choices are saved under
-`settings.json`'s `layouts.main` as `pane_gaps`, `sidebar_button`,
-`space_marks` and `helpers`. The sidebar remembers its size, and machine
-groups remember their folds. The Idle section remembers whether it is
-open. Other agent groups fold for the current session.
+(off, 4, 8 or 12). Vertical terminal padding sets the space above and below
+the terminal grid (0, 6 or 18 pixels at zoom 1, default 0). Sidebar button
+chooses whether the button folds the sidebar to a rail or hides it. Space
+marks shows each space as a color dot or as a colored square with its first
+letter or leading emoji, also on the rail. Helpers sets whether an agent's
+helpers start shown or folded. A person's own fold per agent is kept across
+restarts, and a helper that needs you always shows. These choices are saved under
+`settings.json`'s `layouts.main` as `pane_gaps`, `vertical_terminal_padding`,
+`sidebar_button`, `space_marks` and `helpers`. The sidebar remembers its
+size, and machine groups remember their folds. The Idle section remembers
+whether it is open. Other agent groups fold for the current session.
 
 Herdr also ships `terminals` ("Terminals", with tabs in the title bar and
 a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).
@@ -493,7 +494,9 @@ layout's look and a block can differ:
 - `terminal_cell_width`: column width multiplier (default 1, clamped to 0.8..2),
   like Ghostty's `adjust-cell-width` as a percentage (`-5%` is 0.95). Glyphs
   are placed in their cells as Ghostty places them.
-- `terminal_padding`: space around the terminal grid, in pixels at zoom 1.
+- `terminal_padding`: `[horizontal, vertical]` space around the terminal grid,
+  in pixels at zoom 1. At zero vertical padding, the first row starts at
+  the top of the terminal area and any unused space sits below the grid.
   In tab panes with a square frame, full-screen programs on the alternate
   screen fill the padding with the terminal's default background unless one
   single color covers at least 80% of the visible cells. That color stays
