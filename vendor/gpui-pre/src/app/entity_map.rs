@@ -218,6 +218,15 @@ impl EntityMap {
         );
     }
 
+    /// HERDR: whether the entity still has a handle (it hasn't been released).
+    pub(crate) fn is_alive(&self, entity_id: EntityId) -> bool {
+        self.ref_counts
+            .read()
+            .counts
+            .get(entity_id)
+            .is_some_and(|count| count.load(SeqCst) > 0)
+    }
+
     /// Clears the accessed entities and ends any scope left open.
     pub fn clear_accessed(&mut self) {
         let accessed_entities = self.accessed_entities.get_mut();

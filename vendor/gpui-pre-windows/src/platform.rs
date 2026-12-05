@@ -42,6 +42,8 @@ use gpui::*;
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    // HERDR: set by PlatformWindow::schedule_frame / frame_waker when this window needs a frame.
+    frame_requested: Arc<AtomicBool>,
 }
 
 impl TrackedWindow {
@@ -57,6 +59,8 @@ pub struct WindowsPlatform {
     initial_windowing: RefCell<Option<WindowingRequest>>,
     /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
     vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
+    /// HERDR: parks `VSyncProvider` while all windows are idle and wakes it on frame demand.
+    vsync_wake: Arc<VSyncWake>,
     // The below members will never change throughout the entire lifecycle of the app.
     /// Created with `headless()`: never windowed, and without a real text system.
     headless: bool,
@@ -80,6 +84,7 @@ pub struct WindowsPlatform {
 struct WindowsPlatformInner {
     state: WindowsPlatformState,
     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+    vsync_wake: Arc<VSyncWake>,
     // The below members will never change throughout the entire lifecycle of the app.
     validation_number: usize,
     main_receiver: PriorityQueueReceiver<RunnableVariant>,
@@ -200,11 +205,13 @@ impl WindowsPlatform {
             rand::random::<u32>() as usize
         };
         let raw_window_handles = Arc::new(RwLock::new(SmallVec::new()));
+        let vsync_wake = Arc::new(VSyncWake::new());
 
         register_platform_window_class();
         let mut context = PlatformWindowCreateContext {
             inner: None,
             raw_window_handles: Arc::downgrade(&raw_window_handles),
+            vsync_wake: vsync_wake.clone(),
             validation_number,
             main_sender: Some(main_sender),
             main_receiver: Some(main_receiver),
@@ -273,6 +280,7 @@ impl WindowsPlatform {
             raw_window_handles,
             initial_windowing: RefCell::new(None),
             vsync_stop: RefCell::new(None),
+            vsync_wake,
             headless,
             icon,
             background_executor,
@@ -316,6 +324,7 @@ impl WindowsPlatform {
             disable_direct_composition: self.disable_direct_composition,
             directx_devices: self.inner.state.directx_devices.borrow().clone().unwrap(),
             invalidate_devices: self.invalidate_devices.clone(),
+            vsync_wake: self.vsync_wake.clone(),
             draw_coordinator: self.inner.state.draw_coordinator.clone(),
         }
     }
@@ -422,6 +431,7 @@ impl WindowsPlatform {
             // Not joined: the thread can be sending this thread a message. It exits after its
             // next vsync, and drops its reference to the devices then.
             stop.store(true, Ordering::Release);
+            self.vsync_wake.wake();
         }
         self.inner.state.directx_devices.borrow_mut().take();
     }
@@ -437,17 +447,41 @@ impl WindowsPlatform {
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
         let invalidate_devices = self.invalidate_devices.clone();
+        let vsync_wake = self.vsync_wake.clone();
 
         std::thread::Builder::new()
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
+                let mut last_tick: Option<std::time::Instant> = None;
                 loop {
-                    let signal_source = vsync_provider.wait_for_vsync();
+                    // HERDR: park when no window has pending frame demand instead of waking
+                    // every display refresh (e.g. 164 Hz) while idle or between timed animations.
+                    vsync_wake.wait_for_work(|| {
+                        stop.load(Ordering::Acquire)
+                            || invalidate_devices.load(Ordering::Acquire)
+                            || all_windows.upgrade().is_none_or(|windows| {
+                                windows
+                                    .read()
+                                    .iter()
+                                    .any(|w| w.frame_requested.load(Ordering::Acquire))
+                            })
+                    });
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let signal_source = if last_tick
+                        .is_some_and(|last| last.elapsed() < vsync_provider.interval())
+                    {
+                        vsync_provider.wait_for_vsync()
+                    } else {
+                        FrameRequestSource::LocalSchedule
+                    };
                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
+                    let mut device_recovered = false;
                     if check_device_lost(&directx_device.device)
                         || invalidate_devices.fetch_and(false, Ordering::Acquire)
                     {
@@ -459,11 +493,18 @@ impl WindowsPlatform {
                         ) {
                             panic!("Device lost: {err}");
                         }
+                        device_recovered = true;
                     }
                     let Some(all_windows) = all_windows.upgrade() else {
                         break;
                     };
+                    let mut invalidated_any = false;
                     for hwnd in all_windows.read().iter() {
+                        if !hwnd.frame_requested.swap(false, Ordering::AcqRel) && !device_recovered
+                        {
+                            continue;
+                        }
+                        invalidated_any = true;
                         unsafe {
                             if let Some(signal_at) = signal_at {
                                 if IsWindowVisible(hwnd.as_raw()).as_bool()
@@ -479,6 +520,9 @@ impl WindowsPlatform {
                                 .ok()
                                 .log_err();
                         }
+                    }
+                    if invalidated_any {
+                        last_tick = Some(std::time::Instant::now());
                     }
                 }
             })
@@ -752,7 +796,9 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            frame_requested: window.state.frame_requested.clone(),
         });
+        self.vsync_wake.wake();
 
         Ok(Box::new(window))
     }
@@ -1159,6 +1205,7 @@ impl WindowsPlatformInner {
         Ok(Rc::new(Self {
             state,
             raw_window_handles: context.raw_window_handles.clone(),
+            vsync_wake: context.vsync_wake.clone(),
             dispatcher: context
                 .dispatcher
                 .as_ref()
@@ -1252,6 +1299,8 @@ impl WindowsPlatformInner {
     }
 
     fn handle_display_change(&self, handle: HWND) -> Option<isize> {
+        // HERDR: wake the VSync thread to check for device loss after display changes.
+        self.vsync_wake.wake();
         // Broadcasts can be delivered while the app is mid-update, e.g. inside a
         // COM call, so report the change from the message loop instead.
         unsafe {
@@ -1408,6 +1457,7 @@ impl WindowsPlatformInner {
                 self.with_callback(|callbacks| &callbacks.system_sleep, |callback| callback());
             }
             PBT_APMRESUMEAUTOMATIC => {
+                self.vsync_wake.wake();
                 self.with_callback(|callbacks| &callbacks.system_wake, |callback| callback());
             }
             PBT_POWERSETTINGCHANGE => {
@@ -1459,6 +1509,7 @@ impl Drop for WindowsPlatform {
     fn drop(&mut self) {
         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
             stop.store(true, Ordering::Release);
+            self.vsync_wake.wake();
         }
         unsafe {
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
@@ -1490,6 +1541,7 @@ pub(crate) struct WindowCreationInfo {
     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
     /// as resizing them has failed, causing us to have lost at least the render target.
     pub(crate) invalidate_devices: Arc<AtomicBool>,
+    pub(crate) vsync_wake: Arc<VSyncWake>,
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
 }
@@ -1497,6 +1549,7 @@ pub(crate) struct WindowCreationInfo {
 struct PlatformWindowCreateContext {
     inner: Option<Result<Rc<WindowsPlatformInner>>>,
     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+    vsync_wake: Arc<VSyncWake>,
     validation_number: usize,
     main_sender: Option<PriorityQueueSender<RunnableVariant>>,
     main_receiver: Option<PriorityQueueReceiver<RunnableVariant>>,
