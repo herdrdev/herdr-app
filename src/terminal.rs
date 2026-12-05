@@ -181,6 +181,9 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
+    /// The cursor's line for assistive technology, from the last paint;
+    /// `None` while none is connected.
+    caret_line: Option<CaretLine>,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -433,6 +436,7 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
+                caret_line: None,
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -3157,6 +3161,23 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     {
         let mut g = grid.borrow_mut();
         g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(at(visual_column(x, y), y as usize), cell));
+        let caret_line = frame.cursor_cell.filter(|_| window.is_a11y_active()).map(|(x, y)| {
+            let shown = visual_row(y as usize);
+            let row = match &shown {
+                Some(BidiRow { cells, .. }) => cells.as_slice(),
+                None => frame.rows.get(y as usize).map_or(&[][..], |r| r.as_slice()),
+            };
+            let cells = row.iter().map(|c| (c.text.clone(), c.wide)).collect();
+            CaretLine { row: y as usize, origin: at(0, y as usize), cell, cells, caret: visual_column(x, y) }
+        });
+        if g.caret_line != caret_line {
+            g.caret_line = caret_line;
+            // The accessibility tree was built before this paint moved the
+            // caret: build it once more so it follows.
+            if window.is_a11y_active() {
+                window.request_animation_frame();
+            }
+        }
         // As in Herdr, hide on the alternate screen and below five columns.
         g.thumb = None;
         g.track = None;
@@ -3246,6 +3267,73 @@ impl EntityInputHandler for TerminalView {
     }
 }
 
+/// The cursor's line as assistive technology reads it (Zoom following the
+/// text cursor, VoiceOver, input method popups): what shows on it and the
+/// caret's cell. Recorded only while assistive technology is connected.
+#[derive(Clone, Debug, PartialEq)]
+struct CaretLine {
+    row: usize,
+    /// The line's first cell, in window coordinates.
+    origin: Point<Pixels>,
+    cell: Size<Pixels>,
+    /// Each cell's text (empty when blank or a wide character's second half)
+    /// and whether it holds a wide character, in the order they show.
+    cells: Vec<(String, bool)>,
+    /// The cursor's column as shown.
+    caret: usize,
+}
+
+impl CaretLine {
+    /// The line as one text run with the caret on it. Geometry is in
+    /// physical pixels, as GPUI gives every node's bounds; from it AccessKit
+    /// answers AXBoundsForRange for the caret.
+    fn accessibility(&self, scale: f32, run: accesskit::NodeId) -> (accesskit::Node, accesskit::TextSelection) {
+        let is_wide = |column: usize| self.cells.get(column).is_some_and(|(_, wide)| *wide);
+        // On a wide character's second half, the cursor shows on the character.
+        let caret_column = match self.caret.checked_sub(1) {
+            Some(head) if is_wide(head) && self.cells.get(self.caret).is_some_and(|(text, _)| text.is_empty()) => head,
+            _ => self.caret,
+        };
+        // Up to the caret or the last text, whichever is further, with all of
+        // a wide character: trailing blanks say nothing.
+        let last_text = self.cells.iter().rposition(|(text, _)| !text.is_empty()).map_or(0, |i| i + 1);
+        let end = last_text.max(caret_column + 1);
+        let end = (end + usize::from(is_wide(end - 1))).min(self.cells.len());
+        let (w, h) = (f32::from(self.cell.width) * scale, f32::from(self.cell.height) * scale);
+        let (mut value, mut lengths, mut positions, mut widths) = (String::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut caret, mut tail) = (None, false);
+        for (column, (text, wide)) in self.cells[..end].iter().enumerate() {
+            if caret.is_none() && column >= caret_column {
+                caret = Some(lengths.len());
+            }
+            // A wide character's second half belongs to it.
+            if std::mem::replace(&mut tail, *wide) && text.is_empty() {
+                continue;
+            }
+            // AccessKit counts a character's bytes in a u8.
+            let text = match text.as_str() {
+                "" => " ",
+                text if text.len() > usize::from(u8::MAX) => "\u{fffd}",
+                text => text,
+            };
+            value.push_str(text);
+            lengths.push(text.len() as u8);
+            positions.push(column as f32 * w);
+            widths.push(if *wide { 2.0 * w } else { w });
+        }
+        let caret = accesskit::TextPosition { node: run, character_index: caret.unwrap_or(lengths.len()) };
+        let (x, y) = (f32::from(self.origin.x) * scale, f32::from(self.origin.y) * scale);
+        let mut node = accesskit::Node::new(Role::TextRun);
+        node.set_bounds(accesskit::Rect { x0: x.into(), y0: y.into(), x1: (x + end as f32 * w).into(), y1: (y + h).into() });
+        node.set_value(value);
+        node.set_character_lengths(lengths);
+        node.set_character_positions(positions);
+        node.set_character_widths(widths);
+        node.set_text_direction(accesskit::TextDirection::LeftToRight);
+        (node, accesskit::TextSelection { anchor: caret, focus: caret })
+    }
+}
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.publish_scroll_if_changed(cx);
@@ -3307,6 +3395,25 @@ impl Render for TerminalView {
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
             .track_focus(&self.focus)
+            // Focused with the pane, so assistive technology finds the text
+            // cursor here (AXFocusedUIElement, AXSelectedTextRange).
+            .role(Role::Terminal)
+            .when(window.is_a11y_active(), |pane| {
+                let (grid, scale) = (self.grid.clone(), window.scale_factor());
+                pane.a11y_synthetic_children(move |tree| {
+                    let g = grid.borrow();
+                    let Some(line) = g.caret_line.as_ref() else { return };
+                    // A new row is a new run, so a caret moving straight up
+                    // or down still changes the selection that macOS announces.
+                    let run = tree.synthetic_node_id(("caret-line", line.row));
+                    let (node, caret) = line.accessibility(scale, run);
+                    // Only the focused pane has a caret: output in the others
+                    // must not announce theirs.
+                    if tree.push_child(run, node) && terminal_focused {
+                        tree.parent_node().set_text_selection(caret);
+                    }
+                })
+            })
             .key_context("Terminal")
             .size_full()
             .relative()
@@ -3699,6 +3806,66 @@ impl Focusable for TerminalView {
 mod tests {
     use super::{ScrollTarget, pages_to_lines, scroll_target, scroll_state_changed};
     use serde_json::{Value, json};
+
+    #[test]
+    fn caret_line_puts_the_caret_on_the_cursor_cell_for_assistive_technology() {
+        use super::CaretLine;
+        use gpui::accesskit::{NodeId, Rect, Role, TextDirection};
+        use gpui::{point, px, size};
+
+        let cell = |text: &str, wide: bool| (text.to_owned(), wide);
+        // "$ 日x", the cursor on column 5 (after "x"), then trailing blanks.
+        let line = CaretLine {
+            row: 3,
+            origin: point(px(10.), px(64.)),
+            cell: size(px(8.), px(18.)),
+            cells: vec![cell("$", false), cell("", false), cell("日", true), cell("", false), cell("x", false), cell("", false), cell("", false), cell("", false)],
+            caret: 5,
+        };
+        let run_id = NodeId(42);
+        let (run, selection) = line.accessibility(2.0, run_id);
+
+        assert_eq!(run.role(), Role::TextRun);
+        // The wide character's tail half is not a character; blanks read as
+        // spaces; the line ends at the caret's cell.
+        assert_eq!(run.value(), Some("$ 日x "));
+        assert_eq!(run.character_lengths(), &[1, 1, 3, 1, 1]);
+        assert_eq!(run.character_positions(), Some(&[0., 16., 32., 64., 80.][..]));
+        assert_eq!(run.character_widths(), Some(&[16., 16., 32., 16., 16.][..]));
+        assert_eq!(run.text_direction(), Some(TextDirection::LeftToRight));
+        assert_eq!(run.bounds(), Some(Rect { x0: 20., y0: 128., x1: 116., y1: 164. }));
+
+        // A caret, not a selection: both ends on the cursor's character.
+        assert_eq!(selection.anchor, selection.focus);
+        assert_eq!(selection.focus.node, run_id);
+        assert_eq!(selection.focus.character_index, 4);
+        // What AccessKit reports as the caret's bounds (AXBoundsForRange):
+        // the run's left edge plus the caret character's position.
+        let bounds = run.bounds().unwrap();
+        let caret_x = bounds.x0 + f64::from(run.character_positions().unwrap()[selection.focus.character_index]);
+        assert_eq!((caret_x, bounds.y0, bounds.y1), (f64::from(10. + 8. * 5.) * 2., 64. * 2., (64. + 18.) * 2.));
+    }
+
+    #[test]
+    fn caret_on_a_wide_character_covers_all_of_it() {
+        use super::CaretLine;
+        use gpui::accesskit::NodeId;
+        use gpui::{point, px, size};
+
+        // "a日", the core's cursor on the wide character's second half.
+        let line = CaretLine {
+            row: 0,
+            origin: point(px(0.), px(0.)),
+            cell: size(px(8.), px(18.)),
+            cells: vec![("a".into(), false), ("日".into(), true), (String::new(), false), (String::new(), false)],
+            caret: 2,
+        };
+        let (run, selection) = line.accessibility(1.0, NodeId(1));
+        // The caret sits on the character it shows on, as the cursor is drawn.
+        assert_eq!(selection.focus.character_index, 1);
+        // The run reaches the wide character's right edge.
+        assert_eq!(run.bounds().map(|b| b.x1), Some(24.));
+    }
 
     #[test]
     fn scroll_refreshes_only_when_leaving_or_reaching_end_or_alternate_screen() {
