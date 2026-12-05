@@ -5957,17 +5957,23 @@ fn dock(root: &mut Node, block: Node, place: &str, wrapper_id: String) {
         return;
     }
     let mut old = std::mem::replace(root, Node::new("", Kind::Row { children: vec![] }));
-    let toast = old.toast.take();
-    let terminal_menu = old.terminal_menu.take();
-    let link_handlers = std::mem::take(&mut old.link_handlers);
-    let options = old.options.take();
-    let children = if first { vec![block, old] } else { vec![old, block] };
-    let mut wrapper = Node::container(wrapper_id, axis, children);
-    wrapper.options = options;
-    wrapper.toast = toast;
-    wrapper.terminal_menu = terminal_menu;
-    wrapper.link_handlers = link_handlers;
-    wrapper.divider = Some(Divider { width: 1.0, color: "border".into(), hover: None, active: None });
+    // What only the root sets goes to the new root.
+    let mut wrapper = Node {
+        cloned_from: old.cloned_from.take(),
+        options: old.options.take(),
+        title: old.title.take(),
+        look: std::mem::take(&mut old.look),
+        titlebar: old.titlebar.take(),
+        traffic_lights: old.traffic_lights.take(),
+        preview: old.preview.take(),
+        terminal_menu: old.terminal_menu.take(),
+        link_handlers: std::mem::take(&mut old.link_handlers),
+        toast: old.toast.take(),
+        window_blur: std::mem::take(&mut old.window_blur),
+        divider: Some(Divider { width: 1.0, color: "border".into(), hover: None, active: None }),
+        ..Node::container(wrapper_id, axis, vec![])
+    };
+    wrapper.children_mut().unwrap().extend(if first { [block, old] } else { [old, block] });
     *root = wrapper;
 }
 
@@ -9775,6 +9781,31 @@ export default class Probe extends View { render() { return div().child("probe")
             this.sync(window, cx);
         });
         check_handlers(cx);
+    }
+
+    #[test]
+    fn docking_across_the_root_moves_what_only_the_root_sets() {
+        use serde_json::json;
+        let layout = json!({
+            "id": "root", "type": "column", "title": "Mine", "preview": "layouts/mine.svg",
+            "cloned_from": { "name": "terminals", "version": "0.1.20" },
+            "titlebar": "none", "traffic_lights": [16, 18], "window_blur": true,
+            "theme": "graphite", "font_size": 15, "colors": { "accent": "#3b82f6" },
+            "padding": [6, 6], "children": [{ "id": "tabs", "type": "block", "content": { "mod": "tabs" } }]
+        });
+        let mut root: super::Node = serde_json::from_value(layout).unwrap();
+        let file = root.clone();
+        let block = super::Node::block("b1", crate::layout::Content::Mod { name: "hello".into(), props: serde_json::Value::Null });
+        super::dock(&mut root, block, "right", "r1".into());
+        assert_eq!((root.id.as_str(), root.axis()), ("r1", Some(crate::layout::Axis::Row)));
+        assert_eq!((root.titlebar, root.traffic_lights, root.window_blur), (file.titlebar, file.traffic_lights, true));
+        assert_eq!(root.look, file.look);
+        assert_eq!((&root.title, &root.preview, &root.cloned_from), (&file.title, &file.preview, &file.cloned_from));
+        // The old root keeps what it draws and gives up what only a root sets.
+        let old = root.find("root").unwrap();
+        assert_eq!(old.padding, file.padding);
+        assert_eq!((old.titlebar, old.traffic_lights, old.window_blur), (None, None, false));
+        assert_eq!((&old.look, &old.title, &old.preview, &old.cloned_from), (&Default::default(), &None, &None, &None));
     }
 
     #[test]
