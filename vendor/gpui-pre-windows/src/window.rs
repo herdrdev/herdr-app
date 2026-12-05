@@ -6,7 +6,10 @@ use std::{
     path::PathBuf,
     rc::{Rc, Weak},
     str::FromStr,
-    sync::{Arc, Once, atomic::AtomicBool},
+    sync::{
+        Arc, Once,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -55,6 +58,9 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    // HERDR: per-window demand flag and shared VSync waker so idle windows stop waking every vsync.
+    pub frame_requested: Arc<AtomicBool>,
+    pub vsync_wake: Arc<VSyncWake>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -123,6 +129,7 @@ impl WindowsWindowState {
         appearance: WindowAppearance,
         disable_direct_composition: bool,
         invalidate_devices: Arc<AtomicBool>,
+        vsync_wake: Arc<VSyncWake>,
         draw_coordinator: Rc<DrawCoordinator>,
     ) -> Result<Self> {
         let scale_factor = {
@@ -171,6 +178,8 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_requested: Arc::new(AtomicBool::new(true)),
+            vsync_wake,
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -194,6 +203,12 @@ impl WindowsWindowState {
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
         })
+    }
+
+    #[inline]
+    pub(crate) fn request_frame(&self) {
+        self.frame_requested.store(true, Ordering::Release);
+        self.vsync_wake.wake();
     }
 
     #[inline]
@@ -281,6 +296,7 @@ impl WindowsWindowInner {
             context.appearance,
             context.disable_direct_composition,
             context.invalidate_devices.clone(),
+            context.vsync_wake.clone(),
             context.draw_coordinator.clone(),
         )?;
 
@@ -432,6 +448,7 @@ struct WindowCreateContext {
     disable_direct_composition: bool,
     directx_devices: DirectXDevices,
     invalidate_devices: Arc<AtomicBool>,
+    vsync_wake: Arc<VSyncWake>,
     draw_coordinator: Rc<DrawCoordinator>,
     parent_hwnd: Option<HWND>,
 }
@@ -460,6 +477,7 @@ impl WindowsWindow {
             disable_direct_composition,
             directx_devices,
             invalidate_devices,
+            vsync_wake,
             draw_coordinator,
         } = creation_info;
         register_window_class(icon);
@@ -545,6 +563,7 @@ impl WindowsWindow {
             disable_direct_composition,
             directx_devices,
             invalidate_devices,
+            vsync_wake,
             draw_coordinator,
             parent_hwnd,
         };
@@ -1041,6 +1060,20 @@ impl PlatformWindow for WindowsWindow {
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
             .log_err();
+    }
+
+    // HERDR: wake the demand-driven VSync thread when GPUI needs another frame.
+    fn schedule_frame(&self) {
+        self.state.request_frame();
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let frame_requested = self.state.frame_requested.clone();
+        let vsync_wake = self.state.vsync_wake.clone();
+        Some(Rc::new(move || {
+            frame_requested.store(true, Ordering::Release);
+            vsync_wake.wake();
+        }))
     }
 
     // HERDR: expose offscreen frame capture under render-to-image.

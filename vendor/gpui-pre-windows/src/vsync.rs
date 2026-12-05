@@ -6,6 +6,7 @@ use std::{
 use anyhow::{Context, Result};
 use gpui::FrameRequestSource;
 use gpui_util::ResultExt;
+use parking_lot::{Condvar, Mutex};
 use windows::Win32::{
     Foundation::HWND,
     Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
@@ -36,6 +37,11 @@ impl VSyncProvider {
             .unwrap_or(DEFAULT_VSYNC_INTERVAL);
         let f = Box::new(|| unsafe { DwmFlush().is_ok() });
         Self { interval, f }
+    }
+
+    // HERDR: expose refresh interval so demand-driven wakes skip DwmFlush after idle periods.
+    pub(crate) fn interval(&self) -> Duration {
+        self.interval
     }
 
     pub(crate) fn wait_for_vsync(&self) -> FrameRequestSource {
@@ -84,9 +90,48 @@ fn retrieve_duration(counts: u64, ticks_per_second: u64) -> Duration {
     Duration::from_micros(counts / ticks_per_microsecond)
 }
 
+/// HERDR: parks the Windows VSync thread while every window is idle and wakes
+/// it as soon as any window requests a frame, device recovery, or shutdown.
+#[derive(Default)]
+pub(crate) struct VSyncWake {
+    signaled: Mutex<bool>,
+    condvar: Condvar,
+}
+
+impl VSyncWake {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn wake(&self) {
+        let mut signaled = self.signaled.lock();
+        if !*signaled {
+            *signaled = true;
+            self.condvar.notify_one();
+        }
+    }
+
+    /// Waits until woken or `has_work()` returns true. Returns `true` if the
+    /// thread actually parked on the condvar before waking.
+    pub(crate) fn wait_for_work(&self, mut has_work: impl FnMut() -> bool) -> bool {
+        let mut signaled = self.signaled.lock();
+        let mut parked = false;
+        while !*signaled && !has_work() {
+            parked = true;
+            self.condvar.wait(&mut signaled);
+        }
+        *signaled = false;
+        parked
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     #[test]
     fn successful_compositor_wait_reports_native_callback() {
@@ -115,5 +160,45 @@ mod tests {
         };
 
         assert_eq!(provider.wait_for_vsync(), FrameRequestSource::LocalSchedule);
+    }
+
+    #[test]
+    fn vsync_wake_parks_when_idle_and_wakes_on_demand() {
+        let wake = Arc::new(VSyncWake::new());
+        let has_work = Arc::new(AtomicBool::new(false));
+
+        let wake_bg = wake.clone();
+        let has_work_bg = has_work.clone();
+        let handle = std::thread::spawn(move || {
+            wake_bg.wait_for_work(|| has_work_bg.load(Ordering::Acquire))
+        });
+
+        std::thread::sleep(Duration::from_millis(10));
+        has_work.store(true, Ordering::Release);
+        wake.wake();
+
+        assert!(
+            handle.join().unwrap(),
+            "idle VSync thread must park until demand arrives"
+        );
+    }
+
+    #[test]
+    fn vsync_wake_does_not_lose_wake_sent_before_wait() {
+        let wake = VSyncWake::new();
+        wake.wake();
+        assert!(
+            !wake.wait_for_work(|| false),
+            "a wake signaled before waiting must be observed without parking"
+        );
+    }
+
+    #[test]
+    fn vsync_wake_skips_park_when_work_is_already_pending() {
+        let wake = VSyncWake::new();
+        assert!(
+            !wake.wait_for_work(|| true),
+            "pending demand must not park the VSync thread"
+        );
     }
 }
