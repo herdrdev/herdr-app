@@ -27,7 +27,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 | `quickjs-jit-runtime` | `vendor/quickjs-jit-runtime` | `0.12.11` | 2 | Kept untouched for Stage 2a; verified `0.14.1` still lacks both Q1 and Q2 |
 | `zed-xim` | `vendor/zed-xim` | `0.4.0-zed` | 2 | Kept untouched (`gpui-pre-linux 0.3.14` still pins `0.4.0-zed`) |
 | `xim-ctext` | `vendor/xim-ctext` | `0.3.0` | 1 | Kept untouched (`zed-xim 0.4.0-zed` still pins `0.3.0`) |
-| `gpui-base` | `vendor/gpui-kit/crates/base` | `832cfdc0` (v0.11.0+) | 27 | Updated `1ccf011 -> 832cfdc0` (B1, B6, B7 dropped; B5 literal HTML; B13–B28, B30 preserve master input, focus, scroll, selection, slider, scrollbar, tab-stop, backspace, and caret behavior; B31 replaces `instant`; tested on Linux via `just test-base`) |
+| `gpui-base` | `vendor/gpui-kit/crates/base` | `832cfdc0` (v0.11.0+) | 28 | Updated `1ccf011 -> 832cfdc0` (B1, B6, B7 dropped; B5 literal HTML; B13–B28, B30 preserve master input, focus, scroll, selection, slider, scrollbar, tab-stop, backspace, and caret behavior; B31 replaces `instant`; B32 adds macOS input editing keys; tested on Linux via `just test-base`) |
 | `gpui-fps` | `vendor/gpui-kit/crates/fps` | `832cfdc0` (v0.11.0+) | 0 | Updated `1ccf011 -> 832cfdc0` (pristine upstream, 0 patches) |
 | `taffy` | *(deleted)* | `0.15.x` (crates.io) | 0 | Dropped — fix is upstream in `taffy 0.15.0` (used by `gpui-pre 0.3.14`) |
 
@@ -170,7 +170,7 @@ Pristine import commit: `chore(vendor): import gpui-pre-windows 0.3.14`
 
 Base import commit: `chore(vendor): import gpui-kit base and fps at 832cfdc0`
 
-#### Carried patches (26)
+#### Carried patches (28)
 
 | Crate | Patch / Commit | What | Why | Upstream status (`832cfdc0`) | How it's tested | Delete-when |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -201,6 +201,7 @@ Base import commit: `chore(vendor): import gpui-kit base and fps at 832cfdc0`
 | `gpui-base` | B28 · `fix(vendor): keep macOS and Linux native tab stops in inputs and editors` | Returns `px(0.)` from `tab_stop_width` on macOS and Linux via `expands_tabs_for_os(OperatingSystem)` so only Windows DirectWrite runs custom tab expansion. (`src/input/base/tab_stops.rs`) | Preserves macOS CoreText and Linux cosmic-text (4-space) tab widths from `1ccf011` while keeping the Windows DirectWrite zero-width fix. | Diverges from upstream `#3622`/`#3983` on macOS/Linux by design | `just test-base tab_expansion_runs_only_on_windows` + `just test-base linux_keeps_native_cosmic_text_four_space_tab_width` (`test_prewrap_uses_the_configured_tab_stops` is `#[cfg(target_os = "windows")]` and does not run in Linux-only `gpui-base` CI; native Windows check still to do) | Herdr explicitly opts into custom tab-stop widths on macOS/Linux. |
 | `gpui-base` | B30 · `fix(vendor): keep Backspace deleting one code point back` | Adds `InputBaseState::previous_codepoint_boundary` and uses it in `backspace` while leaving arrow keys and forward `Delete` on grapheme-cluster boundaries. (`src/input/base/state.rs`) | Preserves `1ccf011` Backspace behavior so users editing decomposed accents or Indic/Thai vowel signs can delete a combining mark without erasing the base character. | Diverges from upstream `#3887` for Backspace by design | `just test-base backspace_deletes_one_code_point_while_arrows_and_delete_stay_grapheme` | Herdr explicitly opts into whole-grapheme Backspace. |
 | `gpui-base` | B31 · `61a8dc8` | Replaces `instant::Instant` with `web_time::Instant` and uses `std::time::Duration` where only durations are needed. Removes the `instant` dependency from the vendored workspace and base manifests. | Drops an unmaintained crate while keeping monotonic timing on native and browser targets. | Base `832cfdc0` uses `instant`. | `just test-base` | Upstream replaces `instant`. |
+| `gpui-base` | B32 · `fix(vendor): bind ctrl-f, ctrl-b, ctrl-h and ctrl-k in text inputs on macOS` | Binds `ctrl-f`, `ctrl-b`, `ctrl-h` and `ctrl-k` to `MoveRight`, `MoveLeft`, `Backspace` and `DeleteToEndOfLine` in the input key context on macOS. (`src/input/base/state.rs`) | These keys edit text in native macOS text fields, and did nothing in Herdr's text inputs. | **Merged upstream post-`832cfdc0`** (`longbridge/gpui-kit#4355`, merged 2026-12-05). | `herdr-app`: `src/keys.rs::mac_control_keys_edit_inputs` (the vendored `test_control_editing_keys_dispatch` is `#[cfg(target_os = "macos")]` and does not run in Linux-only `gpui-base` CI) | The gpui-kit PR is merged and the vendored copy is updated to a version that includes it. |
 
 #### Host compatibility overrides (not vendored — applied in `herdr-shell`)
 
