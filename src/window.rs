@@ -527,6 +527,7 @@ pub struct AppWindow {
     /// Connection epoch: ignore replies from an old connection.
     core_generation: u64,
     checking_closed: bool,
+    checking_adoptions: HashSet<String>,
     documents_watching: bool,
     draining: bool,
     changing_terminals: HashSet<String>,
@@ -647,6 +648,7 @@ impl AppWindow {
             born: RefCell::new(HashMap::new()),
             core_generation: 0,
             checking_closed: false,
+            checking_adoptions: HashSet::new(),
             documents_watching: false,
             draining: false,
             changing_terminals: HashSet::new(),
@@ -1775,7 +1777,13 @@ impl AppWindow {
             let rec = self.live.get(&address);
             let dim = |k: &str, d: u64| rec.and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(d) as u16;
             let size_hint = (dim("cols", 120), dim("rows", 40));
-            let view = cx.new(|cx| TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx));
+            let view = cx.new(|cx| {
+                let mut view = TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx);
+                if !displayed.contains(&id) {
+                    view.blur();
+                }
+                view
+            });
             self.tell_term(&view, &address, cx);
             mods::track_pane_view(id.clone(), &view);
             let (block, addr) = (id.clone(), address.clone());
@@ -2492,10 +2500,10 @@ impl AppWindow {
         self.link_tasks.insert(id, task);
     }
 
-    /// What a terminal view takes from the core's facts: its folder, where right-clicks go.
     fn tell_term(&self, view: &Entity<TerminalView>, addr: &str, cx: &mut Context<Self>) {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
-        let to_program = self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
+        let record = self.live.get(addr);
+        let to_program = record.and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
         view.update(cx, |v, _| {
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
@@ -2634,45 +2642,69 @@ impl AppWindow {
         if !missing.is_empty() && !self.checking_closed {
             self.check_closed(missing, window, cx);
         }
-        let mut orphans = self.live.iter()
-            .filter(|(a, _)| self.model.pane_of(a).is_none() && !self.changing_terminals.contains(*a) && !self.closing_terminals.contains_key(*a))
-            .filter_map(|(a, r)| {
-                let machine = a.split_once('/').map(|(m, _)| m);
-                if !self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.available) { return None; }
-                let labels = r.get("labels")?;
-                let space = labels.get("herdr.space")?.as_str().filter(|s| !s.is_empty())?;
-                let tab = labels.get("herdr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
-                Some((a.clone(), crate::mirror::qualify(space, machine), tab.map(|t| crate::mirror::qualify(t, machine))))
-            }).collect::<Vec<_>>();
-        orphans.sort();
-        for (addr, space, tab) in orphans {
-            self.start_adoption(addr, space, tab, window, cx);
+        let mut orphans = BTreeMap::<String, Vec<Adoption>>::new();
+        for (addr, record) in &self.live {
+            let machine = addr.split_once('/').map(|(m, _)| m);
+            let key = machine.unwrap_or("");
+            if self.checking_adoptions.contains(key)
+                || !self.documents.get(key).is_some_and(|s| s.available)
+                || self.model.pane_of(addr).is_some()
+                || self.changing_terminals.contains(addr)
+                || self.closing_terminals.contains_key(addr)
+            {
+                continue;
+            }
+            let Some(space) = record.pointer("/labels/herdr.space").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue; };
+            let tab = record.pointer("/labels/herdr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
+            orphans.entry(key.to_owned()).or_default().push((
+                addr.clone(), crate::mirror::qualify(space, machine), tab.map(|t| crate::mirror::qualify(t, machine)),
+            ));
+        }
+        for (machine, orphans) in orphans {
+            self.start_adoptions(machine, orphans, window, cx);
         }
         false
     }
 
-    fn start_adoption(&mut self, addr: String, space: String, tab: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.changing_terminals.insert(addr.clone());
-        let core = self.core.clone();
+    fn start_adoptions(&mut self, machine: String, orphans: Vec<Adoption>, window: &mut Window, cx: &mut Context<Self>) {
+        self.checking_adoptions.insert(machine.clone());
         let generation = self.core_generation;
+        let mut checks = Vec::with_capacity(orphans.len());
+        for (addr, space, tab) in orphans {
+            self.changing_terminals.insert(addr.clone());
+            let core = self.core.clone();
+            checks.push(cx.background_executor().spawn(async move {
+                let ready = (|| {
+                    let record = core.call("terminal.get", json!({"terminal":addr}))?;
+                    let machine = addr.split_once('/').map(|(m, _)| m);
+                    if !adoptable(&record, &space, tab.as_deref(), machine) { return Ok(false); }
+                    if record["keep"].as_bool() != Some(true) {
+                        core.call("terminal.keep", json!({"terminal":addr,"keep":true}))?;
+                    }
+                    anyhow::Ok(true)
+                })();
+                ((addr, space, tab), matches!(ready, Ok(true)))
+            }));
+        }
         cx.spawn_in(window, async move |this, cx| {
-            let (address, wanted_space, wanted_tab) = (addr.clone(), space.clone(), tab.clone());
-            let ready = cx.background_executor().spawn(async move {
-                let record = core.call("terminal.get", json!({"terminal":address}))?;
-                let machine = address.split_once('/').map(|(m, _)| m);
-                if !adoptable(&record, &wanted_space, wanted_tab.as_deref(), machine) { return Ok(false); }
-                if record["keep"].as_bool() != Some(true) {
-                    core.call("terminal.keep", json!({"terminal":address,"keep":true}))?;
-                }
-                anyhow::Ok(true)
-            }).await;
+            let mut checked = Vec::with_capacity(checks.len());
+            for check in checks {
+                checked.push(check.await);
+            }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.changing_terminals.remove(&addr);
-                if generation != this.core_generation || this.draining { return; }
-                if matches!(ready, Ok(true)) && this.model.pane_of(&addr).is_none()
-                    && this.require_document(addr.split_once('/').map(|(m, _)| m)).is_ok()
-                {
-                    this.adopt(&addr, &space, tab.as_deref());
+                this.checking_adoptions.remove(&machine);
+                for ((addr, _, _), _) in &checked {
+                    this.changing_terminals.remove(addr);
+                }
+                let on = (!machine.is_empty()).then_some(machine.as_str());
+                if generation != this.core_generation || this.draining || this.require_document(on).is_err() { return; }
+                let verified = checked.into_iter().filter_map(|((addr, space, tab), ready)| {
+                    (ready && this.model.pane_of(&addr).is_none()
+                        && this.live.get(&addr).is_some_and(|r| adoptable(r, &space, tab.as_deref(), on)))
+                        .then_some((addr, space, tab))
+                }).collect::<Vec<_>>();
+                if !verified.is_empty() {
+                    this.adopt(verified);
                     this.sync(window, cx);
                     this.flush_documents(false, window, cx);
                 }
@@ -2680,11 +2712,8 @@ impl AppWindow {
         }).detach();
     }
 
-    /// Puts a live terminal where its labels say, without changing what's
-    /// shown. A space or tab the app doesn't know is made under the label's
-    /// id, unnamed (called Herdr's way).
-    fn adopt(&mut self, addr: &str, space: &str, ctx: Option<&str>) {
-        adopt_layout(&mut self.model, addr, space, ctx, || {
+    fn adopt(&mut self, verified: Vec<Adoption>) {
+        adopt_layouts(&mut self.model, verified, |addr| {
             // Its live folder may not be read yet: the core's record has it.
             let rec = self.live.get(addr);
             self.cwds
@@ -4009,11 +4038,6 @@ impl AppWindow {
                         }
                     }
                     self.drain_documents(window, cx);
-                }
-                if !updating && crate::wsl::active().is_some()
-                    && settings::load_person().is_ok_and(|person| person.wsl.as_deref() != crate::wsl::active())
-                {
-                    crate::wsl::keep_awake(false);
                 }
                 if !crate::update::relaunch() && !updating {
                     return self.fail("cannot restart Herdr; close and reopen it to switch");
@@ -6003,6 +6027,17 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
 
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
+}
+
+type Adoption = (String, String, Option<String>);
+
+fn adopt_layouts(model: &mut Model, mut verified: Vec<Adoption>, mut folder: impl FnMut(&str) -> String) {
+    // Each split uses the last pane. Apply a machine's batch in address order,
+    // so the same terminals produce the same document on every screen.
+    verified.sort_unstable();
+    for (addr, space, tab) in verified {
+        adopt_layout(model, &addr, &space, tab.as_deref(), || folder(&addr));
+    }
 }
 
 // Automatic adoption must produce the same document on every screen.
@@ -9920,10 +9955,10 @@ export default class Probe extends View { render() { return div().child("probe")
         for tab in [None, Some("tab")] {
             let mut local = Model::default();
             let mut remote = Model::default();
-            super::adopt_layout(&mut local, "t1", "space", tab, || "/work".into());
-            super::adopt_layout(&mut remote, "server/t1", "server/space", tab.map(|_| "server/tab"), || "/work".into());
-            super::adopt_layout(&mut local, "t2", "space", tab, || "/work".into());
-            super::adopt_layout(&mut remote, "server/t2", "server/space", tab.map(|_| "server/tab"), || "/work".into());
+            let local_results = ["t1", "t2"].map(|addr| (addr.into(), "space".into(), tab.map(str::to_owned)));
+            let remote_results = ["server/t2", "server/t1"].map(|addr| (addr.into(), "server/space".into(), tab.map(|_| "server/tab".into())));
+            super::adopt_layouts(&mut local, local_results.into(), |_| "/work".into());
+            super::adopt_layouts(&mut remote, remote_results.into(), |_| "/work".into());
             let expected = Document::capture(&local, None);
             assert_eq!(expected, Document::capture(&remote, Some("server")));
             super::adopt_layout(&mut local, "t2", "space", tab, || "/work".into());

@@ -401,30 +401,32 @@ try {
     }
 }
 
+// wsl.exe --cd can print a chdir error and still run the program in `/`.
+const EXEC_IN_DIR: &str = r#"
+dir=$1
+shift
+case "$dir" in
+    '~') dir=$HOME ;;
+    '~/'*) dir=$HOME/${dir#??} ;;
+    [A-Za-z]:*|'\\'*|//*) dir=$(command -p wslpath -a -u "$dir") || exit ;;
+    /*) ;;
+    *) printf 'WSL working directory must be absolute: %s\n' "$dir" >&2; exit 1 ;;
+esac
+CDPATH= cd -P -- "$dir" || exit
+exec "$@"
+"#;
+
 /// Builds a command that runs `program` inside the active WSL distribution.
 pub fn command(program: impl AsRef<OsStr>, cwd: Option<&str>) -> Command {
     let distro = active().unwrap_or_default();
-    let dir = match cwd.filter(|d| !d.is_empty()) {
-        None | Some("~") => {
-            env().map_or_else(|| "~".into(), |e| e.home.to_string_lossy().into_owned())
-        }
-        Some(d) if d.starts_with("~/") => match env() {
-            Some(e) => format!(
-                "{}/{}",
-                e.home.to_string_lossy().trim_end_matches('/'),
-                &d[2..]
-            ),
-            None => d.to_owned(),
-        },
-        // --cd accepts Windows paths itself, using this distro's actual mounts.
-        Some(d) => guest_path(Path::new(d), distro).unwrap_or_else(|| d.to_owned()),
-    };
+    let env = env();
+    let home = env.as_ref().map_or_else(|| "~".into(), |e| e.home.to_string_lossy());
     let mut c = host_command();
     if !distro.is_empty() {
         c.args(["-d", distro]);
     }
-    c.args(["--cd", &dir, "-e", "env", "--"]);
-    if let Some(e) = env() {
+    c.args(["--cd", &home, "-e", "env", "--"]);
+    if let Some(e) = env {
         let path = match EXTRA_PATH
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -438,6 +440,10 @@ pub fn command(program: impl AsRef<OsStr>, cwd: Option<&str>) -> Command {
     // WSL does not inherit arbitrary host variables. Preserve the core session
     // explicitly, without replacing the guest's HOME or other Linux settings.
     append_session(&mut c, std::env::var_os("HC_SESSION"));
+    if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
+        let dir = guest_path(Path::new(dir), distro).unwrap_or_else(|| dir.to_owned());
+        c.args(["/bin/sh", "-c", EXEC_IN_DIR, "sh", &dir]);
+    }
     c.arg(program);
     c
 }
@@ -670,6 +676,27 @@ pub fn host_path_if_active(path: &Path) -> Result<PathBuf, String> {
     active().map_or_else(|| Ok(path.to_path_buf()), |d| host_path(path, d))
 }
 
+pub fn file_link_paths(path: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let Some(distro) = active() else { return Ok((path.to_path_buf(), path.to_path_buf())) };
+    let guest = path.to_string_lossy();
+    if !guest.starts_with('/') || guest.starts_with("//") || !guest.split('/').any(|part| part == "..") {
+        return Ok((host_path(path, distro)?, path.to_path_buf()));
+    }
+    // Resolve in the guest first so that a symlink followed by ".." keeps
+    // its Linux meaning when handed to the Windows opener.
+    let mut cmd = host_command();
+    cmd.args(["-d", distro, "-e", "realpath", &guest]);
+    let out = run_wsl_timed(cmd, WSL_TIMEOUT)?;
+    require_success(&out, "Cannot resolve file link in WSL")?;
+    let resolved = std::str::from_utf8(&out.stdout)
+        .ok()
+        .and_then(|path| path.strip_suffix('\n'))
+        .filter(|path| path.starts_with('/'))
+        .ok_or("WSL did not return an absolute UTF-8 path for the file link")?;
+    let resolved = PathBuf::from(resolved);
+    Ok((host_path(&resolved, distro)?, resolved))
+}
+
 pub fn linux_path_if_active(path: &Path) -> Result<String, String> {
     active().map_or_else(
         || Ok(path.to_string_lossy().into_owned()),
@@ -682,6 +709,26 @@ mod tests {
     use super::*;
     // The cleanup assertion inventories this process's capture files.
     static CAPTURE_TESTS: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
+    #[test]
+    fn guest_exec_requires_the_working_directory() {
+        let run = |dir: &Path| {
+            Command::new("sh").args(["-c", EXEC_IN_DIR, "sh"]).arg(dir)
+                .args(["printf", "%s", "literal $HOME; *"])
+                .output().unwrap()
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let valid = run(root);
+        assert!(valid.status.success());
+        assert_eq!(valid.stdout, b"literal $HOME; *");
+
+        let missing = root.join("Cargo.toml/missing");
+        let invalid = run(&missing);
+        assert!(!invalid.status.success());
+        assert!(invalid.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains(&*missing.to_string_lossy()));
+    }
 
     #[test]
     fn session_is_a_literal_environment_assignment() {
@@ -696,7 +743,7 @@ mod tests {
     #[test]
     fn guest_saves_preserve_modes_links_and_reject_stale_content() {
         let _guard = CAPTURE_TESTS.lock().unwrap();
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::{ffi::OsStrExt, fs::{PermissionsExt, symlink}};
         let root = std::env::temp_dir().join(format!("herdr-guest-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&root).unwrap();
         let save = |path: &Path, text: &str, expected| write_text_with(Command::new("sh"), path.to_str().unwrap(), text, expected);
@@ -704,11 +751,25 @@ mod tests {
             let path = root.join(format!("日本語 ' $x back\\slash {mode}. \n"));
             save(&path, "original\n", None).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            let xattr = b"project";
+            // SAFETY: the path, name and payload remain valid for the call.
+            let set = unsafe {
+                libc::setxattr(c_path.as_ptr(), c"user.herdr-test".as_ptr(), xattr.as_ptr().cast(), xattr.len(), 0)
+            };
+            assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
             let link = root.join(format!("link-{mode}"));
             symlink(&path, &link).unwrap();
             save(&link, "new\0日本語\n", Some("original\n")).unwrap();
             assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, mode);
+            let mut copied = [0u8; 7];
+            // SAFETY: the output buffer is writable for the size passed.
+            let read = unsafe {
+                libc::getxattr(c_path.as_ptr(), c"user.herdr-test".as_ptr(), copied.as_mut_ptr().cast(), copied.len())
+            };
+            assert_eq!(read, xattr.len() as isize, "{}", std::io::Error::last_os_error());
+            assert_eq!(&copied, xattr);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\0日本語\n");
             assert!(save(&path, "bad", Some("original\n")).is_err());
             assert!(save(&path, "bad", None).is_err());

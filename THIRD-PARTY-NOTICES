@@ -2,8 +2,8 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: ecedf5d93b0c8584fbd8479f39c547a331beac987c23ddcccae9da88b2e925e6 Cargo.lock
-Input-SHA256: 9bd7aff03974b3b74eba715d9690856275cec037a14c24417a700078bd2dfbbd Cargo.toml
+Input-SHA256: fd36806b0bbd7ec5c118bc5c11dc208de3677e376438fda37455712925fa5fe0 Cargo.lock
+Input-SHA256: 335a511a7487c53ab03a571a77f8c4f48c5ee594135ed9f8a19a1956626c9219 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
@@ -11,7 +11,7 @@ Input-SHA256: 30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad a
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: 9ccb6b1a96db08162bbeea238747fcf1e6d08537260f92529ae2eebe74d0f1b3 crates/ghostty-sys/Cargo.toml
 Input-SHA256: fbc6bf4ca768aadc8a6fed045721777034e8d4e2679af7cac7facac54dbce432 crates/ghostty-sys/build.rs
-Input-SHA256: 70e4a1252cbf8d3cd3ac0cc79b42ac6f9f3ae1fb15c41ec765d3ee6d25b5c416 crates/herdr-shell/Cargo.toml
+Input-SHA256: bf4459da803344bfefa26ce32b2c7e9cb26f909ab6a4f7b22fe0e7a7f909ceba crates/herdr-shell/Cargo.toml
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 crates/herdr-shell/LICENSE-APACHE
 Input-SHA256: cd6a0e1b53913eb4f2559b79aae3b7877b41e9c559c56a0231501cbd0fe2ad3a crates/herdr-shell/rquickjs-compat/Cargo.toml
 Input-SHA256: add9d7531d1b21646317a8958e38fc727506fa39d24bdecb44154d943c82753a defaults/icons/LICENSE-LobeHub.txt
@@ -51,9 +51,9 @@ Input-SHA256: e9a4a14099a87ae063a84f7d903535dc4d9977d2554775f561db4320436fce69 v
 Input-SHA256: fc90571cbef7acefb618bfef0cf9e301d8609ecfd229f17cfce8a935be6efa28 vendor/ghostty/pkg/wuffs/build.zig.zon
 Input-SHA256: cfaa8ecc23407128fab02c87ef67d9d36ec4c0e43274b359600014a38eb8c89f vendor/ghostty/src/build/GhosttyLibVt.zig
 Input-SHA256: 447c5e414458a29d38e260621e584118e77e02e692e05ffab08107e5ab4f03da vendor/ghostty/src/build/GhosttyZig.zig
-Input-SHA256: f98869ec6c93ba8130aea60c860302377f20dbf530f2d306111aa5d61537d15f vendor/gpui-kit/Cargo.toml
+Input-SHA256: 931d7bde4b1373f7a8f4ec6e2f8d9a9859a36b2c17b2e8b52e42162eb6ba4d1f vendor/gpui-kit/Cargo.toml
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 vendor/gpui-kit/LICENSE-APACHE
-Input-SHA256: 3e1539ae3870dd5f792baf21e904b726635c2ecab9ba82195a56187f38e4a36b vendor/gpui-kit/crates/base/Cargo.toml
+Input-SHA256: 2738c5f86caab96d98e5f4ef4104c5f2ad19bf22e0fcf3972368bb30a8e7ddef vendor/gpui-kit/crates/base/Cargo.toml
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 vendor/gpui-kit/crates/base/LICENSE-APACHE
 Input-SHA256: 505ef2dd3cdc534e9e4297ff816c925035fdcae6dbd3152bf5a8faa78d14bb42 vendor/gpui-kit/crates/fps/Cargo.toml
 Input-SHA256: 0838f0ded17ca74e141f90bbf19110d7d7d87962ab86dd036285edffc78a7451 vendor/gpui-pre-apple/Cargo.toml
@@ -704,7 +704,7 @@ Apache License 2.0 (Apache-2.0)
   as-raw-xcb-connection 1.0.1 — https://github.com/psychon/as-raw-xcb-connection
   clang-sys 1.9.1 — https://github.com/KyleMayes/clang-sys
   cmov 0.5.4 — https://github.com/RustCrypto/utils
-  ctutils 0.4.2 — https://github.com/RustCrypto/utils
+  ctutils 0.4.8 — https://github.com/RustCrypto/utils
   encoding_rs 0.8.35 — https://github.com/hsivonen/encoding_rs
   halfbrown 0.4.0 — https://github.com/Licenser/halfbrown
   kurbo 0.13.1 — https://github.com/linebender/kurbo
@@ -946,7 +946,7 @@ Apache License 2.0 (Apache-2.0)
   linux-raw-sys 0.12.1 — https://github.com/sunfishcode/linux-raw-sys
   regalloc2 0.11.2 — https://github.com/bytecodealliance/regalloc2
   rustix-linux-procfs 0.1.1 — https://github.com/sunfishcode/rustix-linux-procfs
-  rustix 1.1.4 — https://github.com/bytecodealliance/rustix
+  rustix 1.1.6 — https://github.com/bytecodealliance/rustix
   target-lexicon 0.13.5 — https://github.com/bytecodealliance/target-lexicon
   wasi 0.11.1+wasi-snapshot-preview1 — https://github.com/bytecodealliance/wasi
   wasip2 1.0.4+wasi-0.2.12 — https://github.com/bytecodealliance/wasi-rs
@@ -2751,7 +2751,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.18
+  herdr-app 0.1.20
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2957,7 +2957,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.18
+  herdr-app 0.1.20
   codespan-reporting 0.13.1 — https://github.com/brendanzab/codespan
   crypto-primes 0.7.2 — https://github.com/entropyxyz/crypto-primes
   self_cell 1.3.0 — https://github.com/Voultapher/self_cell
@@ -5058,7 +5058,7 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  gpui-pre-reqwest 0.12.15 — https://github.com/seanmonstar/reqwest
+  reqwest 0.12.15 — https://github.com/seanmonstar/reqwest
 
                               Apache License
                         Version 2.0, January 2004
@@ -7347,7 +7347,7 @@ Apache License 2.0 (Apache-2.0)
   arbitrary 1.4.2 — https://github.com/rust-fuzz/arbitrary/
   arrayvec 0.7.8 — https://github.com/bluss/arrayvec
   async-channel 2.5.0 — https://github.com/smol-rs/async-channel
-  async-executor 1.14.0 — https://github.com/smol-rs/async-executor
+  async-executor 1.14.1 — https://github.com/smol-rs/async-executor
   async-fs 2.2.0 — https://github.com/smol-rs/async-fs
   async-io 2.6.0 — https://github.com/smol-rs/async-io
   async-lock 3.4.2 — https://github.com/smol-rs/async-lock
@@ -7397,9 +7397,8 @@ Apache License 2.0 (Apache-2.0)
   fixedbitset 0.5.7 — https://github.com/petgraph/fixedbitset
   flate2 1.1.10 — https://github.com/rust-lang/flate2-rs
   fnv 1.0.7 — https://github.com/servo/rust-fnv
-  form_urlencoded 1.2.2 — https://github.com/servo/rust-url
+  form_urlencoded 1.2.3 — https://github.com/servo/rust-url
   fs-set-times 0.20.3 — https://github.com/bytecodealliance/fs-set-times
-  fs2 0.4.3 — https://github.com/danburkert/fs2-rs
   futf 0.1.5 — https://github.com/servo/futf
   futures-lite 2.6.1 — https://github.com/smol-rs/futures-lite
   gethostname 1.1.0 — https://codeberg.org/swsnr/gethostname.rs.git
@@ -7413,7 +7412,7 @@ Apache License 2.0 (Apache-2.0)
   hashbrown 0.16.1 — https://github.com/rust-lang/hashbrown
   hashbrown 0.17.1 — https://github.com/rust-lang/hashbrown
   hdrhistogram 7.6.0 — https://github.com/HdrHistogram/HdrHistogram_rust.git
-  heapless 0.9.3 — https://github.com/rust-embedded/heapless
+  heapless 0.9.4 — https://github.com/rust-embedded/heapless
   heck 0.4.1 — https://github.com/withoutboats/heck
   heck 0.5.0 — https://github.com/withoutboats/heck
   hermit-abi 0.5.3 — https://github.com/hermit-os/hermit-rs
@@ -7480,10 +7479,10 @@ Apache License 2.0 (Apache-2.0)
   rustc-hash 1.1.0 — https://github.com/rust-lang-nursery/rustc-hash
   rustc_version 0.4.1 — https://github.com/djc/rustc-version-rs
   rustix-linux-procfs 0.1.1 — https://github.com/sunfishcode/rustix-linux-procfs
-  rustix 1.1.4 — https://github.com/bytecodealliance/rustix
+  rustix 1.1.6 — https://github.com/bytecodealliance/rustix
   rustls-native-certs 0.8.4 — https://github.com/rustls/rustls-native-certs
   rustls-pemfile 2.2.0 — https://github.com/rustls/pemfile
-  rustls 0.23.43 — https://github.com/rustls/rustls
+  rustls 0.23.48 — https://github.com/rustls/rustls
   rusty-fork 0.3.1 — https://github.com/altsysrq/rusty-fork
   scoped-tls 1.0.1 — https://github.com/alexcrichton/scoped-tls
   scopeguard 1.2.0 — https://github.com/bluss/scopeguard
@@ -7516,7 +7515,7 @@ Apache License 2.0 (Apache-2.0)
   unicode-segmentation 1.13.3 — https://github.com/unicode-rs/unicode-segmentation
   unicode-vo 0.1.0 — https://github.com/RazrFalcon/unicode-vo
   unicode-width 0.2.2 — https://github.com/unicode-rs/unicode-width
-  url 2.5.8 — https://github.com/servo/rust-url
+  url 2.5.9 — https://github.com/servo/rust-url
   uuid 1.26.0 — https://github.com/uuid-rs/uuid
   version_check 0.9.5 — https://github.com/SergioBenitez/version_check
   wait-timeout 0.2.1 — https://github.com/alexcrichton/wait-timeout
@@ -8389,7 +8388,7 @@ Apache License 2.0 (Apache-2.0)
   cpubits 0.1.1 — https://github.com/RustCrypto/utils
   cpufeatures 0.2.17 — https://github.com/RustCrypto/utils
   cpufeatures 0.3.1 — https://github.com/RustCrypto/utils
-  crypto-bigint 0.7.5 — https://github.com/RustCrypto/crypto-bigint
+  crypto-bigint 0.7.11 — https://github.com/RustCrypto/crypto-bigint
   crypto-common 0.1.7 — https://github.com/RustCrypto/traits
   crypto-common 0.2.2 — https://github.com/RustCrypto/traits
   ctr 0.10.1 — https://github.com/RustCrypto/block-modes
@@ -8425,7 +8424,7 @@ Apache License 2.0 (Apache-2.0)
   signature 3.0.0 — https://github.com/RustCrypto/traits
   spki 0.8.0 — https://github.com/RustCrypto/formats
   universal-hash 0.6.1 — https://github.com/RustCrypto/traits
-  wnaf 0.14.0 — https://github.com/RustCrypto/elliptic-curves
+  wnaf 0.14.1 — https://github.com/RustCrypto/elliptic-curves
 
                               Apache License
                         Version 2.0, January 2004
@@ -11843,7 +11842,7 @@ Apache License 2.0 (Apache-2.0)
   pathfinder_geometry 0.5.1 — https://github.com/servo/pathfinder
   pathfinder_simd 0.5.6 — https://github.com/servo/pathfinder
   pin-project-internal 1.1.13 — https://github.com/taiki-e/pin-project
-  pin-project-lite 0.2.17 — https://github.com/taiki-e/pin-project-lite
+  pin-project-lite 0.2.19 — https://github.com/taiki-e/pin-project-lite
   pin-project 1.1.13 — https://github.com/taiki-e/pin-project
   portable-atomic-util 0.2.7 — https://github.com/taiki-e/portable-atomic-util
   portable-atomic 1.15.0 — https://github.com/taiki-e/portable-atomic
@@ -11908,8 +11907,6 @@ Apache License 2.0 (Apache-2.0)
   wgpu 30.0.2 — https://github.com/gfx-rs/wgpu
   winapi-i686-pc-windows-gnu 0.4.0 — https://github.com/retep998/winapi-rs
   winapi-x86_64-pc-windows-gnu 0.4.0 — https://github.com/retep998/winapi-rs
-  zstd-safe 7.2.4 — https://github.com/gyscos/zstd-rs
-  zstd-sys 2.0.16+zstd.1.5.7 — https://github.com/gyscos/zstd-rs
   zune-inflate 0.2.54
 
 Apache License
@@ -11989,12 +11986,12 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.18
-  herdr-app 0.1.18
-  herdr-app 0.1.18
-  herdr-app 0.1.18
-  herdr-app 0.1.18
-  herdr-app 0.1.18
+  herdr-app 0.1.20
+  herdr-app 0.1.20
+  herdr-app 0.1.20
+  herdr-app 0.1.20
+  herdr-app 0.1.20
+  herdr-app 0.1.20
   gpui-pre 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-apple 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-linux 0.3.14 — https://github.com/zed-industries/zed
@@ -12242,9 +12239,9 @@ Apache License
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.18
-  herdr-app 0.1.18
-  herdr-app 0.1.18
+  herdr-app 0.1.20
+  herdr-app 0.1.20
+  herdr-app 0.1.20
   herdr-shell 0.7.1
   gpui-base 0.11.0 — https://github.com/longbridge/gpui-kit
 
@@ -12720,6 +12717,41 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ----------------------------------------------------------------------
+BSD 2-Clause &quot;Simplified&quot; License (BSD-2-Clause)
+  zstd-sys 2.2.0+zstd.1.6.0 — https://github.com/gyscos/zstd-rs
+
+The decoders for legacy formats, in zstd/lib/legacy/, include code under the
+2-clause BSD license:
+
+BSD 2-Clause License
+
+Copyright (C) 2013-2016, Yann Collet.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+----------------------------------------------------------------------
 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
   encoding_rs 0.8.35 — https://github.com/hsivonen/encoding_rs
 
@@ -12816,6 +12848,78 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------
 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
+  zstd-safe 7.4.2 — https://github.com/gyscos/zstd-rs
+  zstd-sys 2.2.0+zstd.1.6.0 — https://github.com/gyscos/zstd-rs
+  zstd 0.13.6 — https://github.com/gyscos/zstd-rs
+
+BSD 3-Clause License
+
+Copyright (c) 2026, Alexandre Bury
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+----------------------------------------------------------------------
+BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
+  zstd-sys 2.2.0+zstd.1.6.0 — https://github.com/gyscos/zstd-rs
+
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+----------------------------------------------------------------------
+BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
   tiny-skia-path 0.11.4 — https://github.com/RazrFalcon/tiny-skia/tree/master/path
   tiny-skia 0.11.4 — https://github.com/RazrFalcon/tiny-skia
 
@@ -12907,10 +13011,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------
 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
-  curve25519-dalek 5.0.0 — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
+  curve25519-dalek 5.1.0 — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
@@ -13123,6 +13228,44 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+----------------------------------------------------------------------
+BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
+  zstd-sys 2.2.0+zstd.1.6.0 — https://github.com/gyscos/zstd-rs
+
+The auto-generated bindings are under the 3-clause BSD license:
+
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ----------------------------------------------------------------------
@@ -14101,7 +14244,7 @@ THIS SOFTWARE.
 
 ----------------------------------------------------------------------
 ISC License (ISC)
-  rustls-webpki 0.103.15 — https://github.com/rustls/webpki
+  rustls-webpki 0.103.17 — https://github.com/rustls/webpki
 
 Except as otherwise noted, this project is licensed under the following
 (ISC-style) terms:
@@ -16383,7 +16526,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----------------------------------------------------------------------
 MIT License (MIT)
   tokio-util 0.7.19 — https://github.com/tokio-rs/tokio
-  tokio 1.53.1 — https://github.com/tokio-rs/tokio
+  tokio 1.54.1 — https://github.com/tokio-rs/tokio
 
 MIT License
 
@@ -17313,20 +17456,6 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
-
-
-----------------------------------------------------------------------
-MIT License (MIT)
-  zstd 0.13.3 — https://github.com/gyscos/zstd-rs
-
-The MIT License (MIT)
-Copyright (c) 2016 Alexandre Bury
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 ----------------------------------------------------------------------

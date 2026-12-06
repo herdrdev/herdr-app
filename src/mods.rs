@@ -78,6 +78,27 @@ const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
 /// mods. Shipped mods are replaced whole; edits are first moved to a clone.
 pub fn write_workspace() -> std::io::Result<()> {
     let dir = app_dir();
+    for (legacy, destination, keys) in [
+        (
+            "spaces",
+            Instance { name: "sheet-side".into(), props: json!({"part": "spaces"}) },
+            &[("machines.reconnecting", "machines.reconnecting"), ("machines.folded", "machines.folded")][..],
+        ),
+        (
+            "tabs",
+            Instance { name: "sheet-tabs".into(), props: Value::Null },
+            &[("panels", "panels")][..],
+        ),
+        (
+            "agents",
+            Instance { name: "sheet-side".into(), props: json!({"part": "agents"}) },
+            &[("pins", "agents.pendingPins"), ("changed", "agents.changed")][..],
+        ),
+    ] {
+        if let Err(error) = import_shipped_store(&dir, legacy, &destination, keys) {
+            tracing::warn!("cannot import the old {legacy} store: {error}");
+        }
+    }
     std::fs::create_dir_all(mods_dir())?;
     write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;
     // Agents read AGENTS.md now; the pointer file we used to write goes (only ours).
@@ -94,6 +115,55 @@ pub fn write_workspace() -> std::io::Result<()> {
         std::fs::write(&file, bytes)?;
     }
     sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS)
+}
+
+// Seed a shipped replacement before any view can open its store. A store the
+// replacement has already written stays authoritative across downgrades.
+fn import_shipped_store(
+    home: &Path,
+    legacy: &str,
+    destination: &Instance,
+    keys: &[(&str, &str)],
+) -> std::io::Result<()> {
+    let path = mod_store_path(home, destination);
+    if path.try_exists()? {
+        return Ok(());
+    }
+    let source = home.join("data").join(legacy).join("store.json");
+    use std::io::Read as _;
+    // Match herdr-shell's storage limits so the new store can be opened.
+    const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_VALUE_BYTES: usize = 1024 * 1024;
+
+    let file = match std::fs::File::open(source) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let too_large = || std::io::Error::other("store exceeds the 8 MiB limit");
+    if file.metadata()?.len() > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    let mut old: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
+    let values: serde_json::Map<String, Value> = keys.iter().filter_map(|&(from, to)| {
+        old.remove(from).filter(Value::is_string).map(|value| (to.into(), value))
+    }).collect();
+    for (key, value) in &values {
+        if serde_json::to_vec(value)?.len() > MAX_VALUE_BYTES {
+            return Err(std::io::Error::other(format!("store value {key} exceeds the 1 MiB limit")));
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&values)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    crate::persist::write_atomic(&path, bytes)
 }
 
 static SYNC_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -161,7 +231,7 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
     let dropped: Vec<String> = installed.keys().filter(|k| k.strip_prefix("layout:").is_some_and(|n| !layouts.iter().any(|(name, _)| *name == n))).cloned().collect();
     for key in dropped {
         let path = dir.join(format!("{}.json", &key["layout:".len()..]));
-        if path.exists() && installed[&key].get("json").is_some_and(|hash| std::fs::read_to_string(&path).is_ok_and(|text| layout_fingerprint(&text) == *hash)) {
+        if std::fs::read_to_string(&path).is_ok_and(|text| layout_fingerprint(&text).matches(&installed[&key])) {
             std::fs::remove_file(path)?;
             let _ = std::fs::remove_file(dir.join(".state").join(format!("{}.json", &key["layout:".len()..])));
         }
@@ -173,49 +243,72 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
         let path = dir.join(format!("{name}.json"));
         if path.exists() {
             let current = layout_fingerprint(&std::fs::read_to_string(&path)?);
-            let Some(was) = installed.get(&key).and_then(|f| f.get("json")) else {
-                // From 0.1.x, which recorded no layouts: whether it was edited is
-                // unknowable, so no rescue copy and no toast; kept aside, quietly.
-                if current != hash {
-                    std::fs::rename(&path, dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))))?;
+            if current != hash {
+                match installed.get(&key).filter(|entry| entry.contains_key("json")) {
+                    None => {
+                        // Without an installed fingerprint there is no way to tell
+                        // if the layout was edited. Keep it aside quietly.
+                        std::fs::rename(&path, dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))))?;
+                    }
+                    Some(was) if !current.matches(was) => {
+                        let reserved = crate::settings::saved_layout_names(home);
+                        let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| {
+                            reserved.as_ref().is_some_and(|names| names.contains(name))
+                        });
+                        copy_layout_state(home, name, &clone)?;
+                        std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
+                        if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
+                            tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
+                        }
+                        edited_note(&clone);
+                    }
+                    Some(_) => {}
                 }
-                std::fs::write(&path, text)?;
-                installed.insert(key, [("json".into(), hash)].into());
-                continue;
-            };
-            if current != *was && current != hash {
-                let reserved = crate::settings::saved_layout_names(home);
-                let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| {
-                    reserved.as_ref().is_some_and(|names| names.contains(name))
-                });
-                copy_layout_state(home, name, &clone)?;
-                std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
-                if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
-                    tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
-                }
-                edited_note(&clone);
             }
         }
         std::fs::write(&path, text)?;
-        installed.insert(key, [("json".into(), hash)].into());
+        installed.insert(key, [("json".into(), hash.sorted), ("json_ordered".into(), hash.ordered)].into());
     }
     write_if_changed(&record, serde_json::to_string_pretty(&installed).unwrap() + "\n")
 }
 
-fn layout_fingerprint(text: &str) -> String {
-    let canonical = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok().map(|mut v| {
-        crate::layout_sync::normalize(&mut v);
-        let options = v.get("options").and_then(Value::as_object).cloned();
-        v.sort_all_objects();
-        if let Some(options) = options {
-            v["options"] = Value::Object(options.into_iter().map(|(key, mut option)| {
-                option.sort_all_objects();
-                (key, option)
-            }).collect());
+#[derive(PartialEq, Eq)]
+struct LayoutFingerprint {
+    sorted: String,
+    ordered: String,
+}
+
+impl LayoutFingerprint {
+    fn matches(&self, installed: &Files) -> bool {
+        // 0.1.18 used the sorted hash and preview builds used the ordered
+        // hash. Once both are recorded, reordering options counts as an edit.
+        if let Some(ordered) = installed.get("json_ordered") {
+            ordered == &self.ordered
+        } else {
+            installed.get("json").is_some_and(|hash| hash == &self.sorted || hash == &self.ordered)
         }
-        v.to_string()
-    });
-    fingerprint(canonical.as_deref().unwrap_or(text).as_bytes())
+    }
+}
+
+fn layout_fingerprint(text: &str) -> LayoutFingerprint {
+    let Ok(mut value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+        let sorted = fingerprint(text.as_bytes());
+        return LayoutFingerprint { ordered: sorted.clone(), sorted };
+    };
+    crate::layout_sync::normalize(&mut value);
+    let options = value.get("options").and_then(Value::as_object).cloned();
+    value.sort_all_objects();
+    let sorted = fingerprint(value.to_string().as_bytes());
+    let ordered = if let Some(options) = options {
+        value["options"] = Value::Object(options.into_iter().map(|(key, mut option)| {
+            option.sort_all_objects();
+            (key, option)
+        }).collect());
+        fingerprint(value.to_string().as_bytes())
+    } else {
+        sorted.clone()
+    };
+    LayoutFingerprint { sorted, ordered }
 }
 
 pub fn copy_layout_state(home: &Path, name: &str, to: &str) -> std::io::Result<()> {
@@ -1630,8 +1723,19 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         s.set(s.get() + 1);
         s.get()
     });
-    let dir = app_dir().join("data").join(&inst.name);
-    let _ = std::fs::create_dir_all(&dir);
+    let path = mod_store_path(&app_dir(), inst);
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    let policy = herdr_shell::policy::Policy::new()
+        .with_application(inst.key())
+        // The shipped palette reads manifests even when the app home is outside the login home.
+        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
+        .with_shared_storage_path(path)
+        .with_host_module(module(inst.clone(), copy))
+        .expect("herdr module is valid");
+    (copy, policy)
+}
+
+fn mod_store_path(home: &Path, inst: &Instance) -> PathBuf {
     let file = if inst.props.is_null() {
         "store.json".to_owned()
     } else {
@@ -1640,14 +1744,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         inst.props.to_string().hash(&mut h);
         format!("store-{:016x}.json", h.finish())
     };
-    let policy = herdr_shell::policy::Policy::new()
-        .with_application(inst.key())
-        // The shipped palette reads manifests even when the app home is outside the login home.
-        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
-        .with_shared_storage_path(dir.join(file))
-        .with_host_module(module(inst.clone(), copy))
-        .expect("herdr module is valid");
-    (copy, policy)
+    home.join("data").join(&inst.name).join(file)
 }
 
 pub fn handle_link(
@@ -2323,6 +2420,48 @@ mod tests {
         assert!(dir.join("main-edited.json").exists());
         assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
         assert_eq!(std::fs::read_to_string(path).unwrap(), oversized_copy);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversized_legacy_stores_do_not_create_a_replacement() {
+        let root = std::env::temp_dir().join(format!("herdr-legacy-store-size-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("data/tabs")).unwrap();
+        let source = root.join("data/tabs/store.json");
+        let destination = Instance { name: "sheet-tabs".into(), props: Value::Null };
+        let path = mod_store_path(&root, &destination);
+        let seed = || import_shipped_store(&root, "tabs", &destination, &[("panels", "panels")]);
+
+        for data in [
+            json!({"panels": "{}", "ignored": "x".repeat(8 * 1024 * 1024)}),
+            json!({"panels": "\"".repeat(512 * 1024)}),
+        ] {
+            std::fs::write(&source, data.to_string()).unwrap();
+            assert!(seed().is_err());
+            assert!(!path.exists());
+        }
+
+        let at_limit = json!({"panels": "x".repeat(1024 * 1024 - 2)});
+        std::fs::write(source, at_limit.to_string()).unwrap();
+        seed().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(), at_limit);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_untouched_preview_layout_is_upgraded_without_a_rescue_copy() {
+        let root = std::env::temp_dir().join(format!("herdr-preview-layout-{}", std::process::id()));
+        let dir = root.join("layouts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let preview = r#"{"id":"root","type":"block","options":{"z":{"kind":"switch","label":"Z","default":false},"a":{"kind":"switch","label":"A","default":false}}}"#;
+        let shipped = r#"{"id":"root","type":"block","padding":8}"#;
+        let hash = layout_fingerprint(preview);
+        assert_ne!(hash.sorted, hash.ordered);
+        std::fs::write(dir.join("main.json"), preview).unwrap();
+        std::fs::write(root.join("installed.json"), json!({"layout:main": {"json": hash.ordered}}).to_string()).unwrap();
+        sync_layouts(&root, &[("main", shipped)]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
+        assert!(!dir.join("main-edited.json").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
