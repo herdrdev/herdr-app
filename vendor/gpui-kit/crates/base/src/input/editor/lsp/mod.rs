@@ -158,12 +158,61 @@ impl std::fmt::Display for OverlappingEdits {
 
 impl std::error::Error for OverlappingEdits {}
 
+pub(super) fn merge_non_overlapping_edits(
+    mut edits: Vec<(std::ops::Range<usize>, String)>,
+) -> Result<Vec<(std::ops::Range<usize>, String)>, OverlappingEdits> {
+    // HERDR: stable sort by (start, !is_empty) so inserts at one position keep
+    // LSP array order and sit before any replace starting there, regardless of
+    // input order, while overlapping non-empty ranges are still rejected.
+    edits.sort_by_key(|(range, _)| (range.start, !range.is_empty()));
+    if edits.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
+        return Err(OverlappingEdits);
+    }
+    // HERDR: edits at one position become one, their texts in LSP's order,
+    // so no edit relies on how the batch orders equal starts.
+    let mut merged: Vec<(std::ops::Range<usize>, String)> = Vec::with_capacity(edits.len());
+    for (range, text) in edits {
+        match merged.last_mut() {
+            Some((last, last_text)) if last.start == range.start => {
+                last.end = last.end.max(range.end);
+                last_text.push_str(&text);
+            }
+            _ => merged.push((range, text)),
+        }
+    }
+    Ok(merged)
+}
+
+fn adjust_offset_for_edits(
+    offset: usize,
+    shift_insert_at_offset: bool,
+    edits: &[(std::ops::Range<usize>, String)],
+) -> usize {
+    edits
+        .iter()
+        .fold(offset as isize, |pos, (range, text)| {
+            let before = if shift_insert_at_offset {
+                range.end <= offset
+            } else {
+                range.end < offset || (range.end == offset && !range.is_empty())
+            };
+            if before {
+                pos + text.len() as isize - range.len() as isize
+            } else if range.start < offset {
+                pos + (range.start + text.len()) as isize - offset as isize
+            } else {
+                pos
+            }
+        })
+        .max(0) as usize
+}
+
 impl InputBaseState<EditorMode> {
     /// Apply [`lsp_types::TextEdit`]s as one undo step.
     ///
     /// Every range is read against the document before any of the edits, as
-    /// LSP defines them, and the caret stays on the text it was on. Changes
-    /// nothing if the ranges overlap, which LSP forbids.
+    /// LSP defines them, and the caret/selection stays on the text it was on.
+    /// Changes nothing if the ranges overlap, which LSP forbids.
     pub fn apply_lsp_edits(
         &mut self,
         text_edits: &[lsp_types::TextEdit],
@@ -173,7 +222,7 @@ impl InputBaseState<EditorMode> {
         if text_edits.is_empty() || !self.is_editable() {
             return Ok(());
         }
-        let mut edits: Vec<(std::ops::Range<usize>, String)> = text_edits
+        let edits: Vec<(std::ops::Range<usize>, String)> = text_edits
             .iter()
             .map(|edit| {
                 let start = self.text.position_to_offset(&edit.range.start);
@@ -181,36 +230,22 @@ impl InputBaseState<EditorMode> {
                 (start.min(end)..start.max(end), edit.new_text.clone())
             })
             .collect();
-        // Stable, so edits at one position keep the order LSP gives them in.
-        edits.sort_by_key(|(range, _)| range.start);
-        if edits.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
-            return Err(OverlappingEdits);
-        }
-        // HERDR: edits at one position become one, their texts in LSP's order,
-        // so no edit relies on how the batch orders equal starts.
-        let mut merged: Vec<(std::ops::Range<usize>, String)> = Vec::with_capacity(edits.len());
-        for (range, text) in edits {
-            match merged.last_mut() {
-                Some((last, last_text)) if last.start == range.start => {
-                    last.end = last.end.max(range.end);
-                    last_text.push_str(&text);
+        let merged = merge_non_overlapping_edits(edits)?;
+        let adjusted_selections: Vec<(std::ops::Range<usize>, bool)> = self
+            .selection_ranges()
+            .into_iter()
+            .map(|(range, reversed)| {
+                if range.is_empty() {
+                    let pos = adjust_offset_for_edits(range.start, true, &merged);
+                    (pos..pos, false)
+                } else {
+                    let start = adjust_offset_for_edits(range.start, true, &merged);
+                    let end = adjust_offset_for_edits(range.end, false, &merged);
+                    (start.min(end)..start.max(end), reversed)
                 }
-                _ => merged.push((range, text)),
-            }
-        }
-
-        let cursor = self.cursor();
-        let caret = merged.iter().fold(cursor as isize, |caret, (range, text)| {
-            if range.end <= cursor {
-                caret + text.len() as isize - range.len() as isize
-            } else if range.start < cursor {
-                caret + (range.start + text.len()) as isize - cursor as isize
-            } else {
-                caret
-            }
-        }) as usize;
-        self.replace_text_in_ranges(&merged, window, cx);
-        self.set_selected_range(caret..caret, cx);
+            })
+            .collect();
+        self.replace_text_in_ranges_with_selections(&merged, &adjusted_selections, window, cx);
         Ok(())
     }
 }
@@ -228,5 +263,18 @@ mod tests {
         let replacement: Rc<CompletionHighlighter> = Rc::new(highlight_characters);
         lsp.set_completion_highlighter(replacement.clone());
         assert!(Rc::ptr_eq(lsp.completion_highlighter(), &replacement));
+    }
+
+    #[test]
+    fn merge_non_overlapping_edits_handles_insert_after_replace_at_same_start() {
+        let merged = merge_non_overlapping_edits(vec![
+            (0..5, "B".into()),
+            (0..0, "A".into()),
+        ])
+        .expect("insert at replace start is valid in LSP");
+        assert_eq!(merged, vec![(0..5, "AB".into())]);
+
+        let overlap = merge_non_overlapping_edits(vec![(0..3, "A".into()), (0..5, "B".into())]);
+        assert_eq!(overlap, Err(OverlappingEdits));
     }
 }

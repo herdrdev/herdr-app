@@ -695,7 +695,16 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                         _ => crate::editor_language::cursor_json(state),
                     }
                 })
-                .ok_or_else(|| needs_call(&ctx, "cursor()"))
+                .ok_or_else(|| {
+                    needs_call(
+                        &ctx,
+                        if what == "selection" {
+                            "selection()"
+                        } else {
+                            "cursor()"
+                        },
+                    )
+                })
             },
         ),
     )?;
@@ -1680,6 +1689,7 @@ fn editor_write(
             scope::with_current_app(|cx| {
                 state.update(cx, |state, cx| {
                     set_diagnostics(state, list);
+                    state.clear_diagnostic_popover(cx);
                     cx.notify();
                 });
                 Ok(())

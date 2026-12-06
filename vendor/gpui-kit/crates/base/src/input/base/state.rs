@@ -1365,7 +1365,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.emit_events = true;
 
         self.reset_selection();
-        self.reset_lsp_state();
+        self.reset_lsp_state(cx);
         self.reset_scroll_to_start();
 
         self.undo_manager.clear();
@@ -1389,7 +1389,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.replace_text(text, window, cx);
         self.reset_selection();
-        self.reset_lsp_state();
+        self.reset_lsp_state(cx);
         self.reset_scroll_to_start();
 
         cx.notify();
@@ -1472,11 +1472,30 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    fn reset_lsp_state(&mut self) {
+    fn reset_lsp_state(&mut self, cx: &mut Context<Self>) {
         if self.is_code_editor() {
             self._pending_update = true;
             M::reset_language_features(self);
+            // HERDR: whole-document replacement (`set_value`/`replace_all`) drops
+            // prior diagnostics and popovers rather than sliding them onto the new file.
+            if let Some(diagnostics) = self.mode.diagnostics_mut() {
+                diagnostics.reset(&self.text);
+            }
+            self.diagnostic_popover = None;
+            M::clear_hover_state(self, cx);
         }
+    }
+
+    /// Monotonic counter bumped on every document mutation.
+    pub fn document_revision(&self) -> u64 {
+        self.document_revision
+    }
+
+    pub(crate) fn selection_ranges(&self) -> Vec<(Range<usize>, bool)> {
+        self.selections
+            .iter()
+            .map(|sel| (sel.start..sel.end, sel.reversed))
+            .collect()
     }
 
     fn reset_scroll_to_start(&mut self) {
@@ -4641,14 +4660,41 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Every edit invalidates provider responses for the previous document,
         // including deletion and indentation which do not trigger completion.
         M::hide_context_menu(self, cx);
-        self.apply_text_edits(edits, window, cx);
+        self.apply_text_edits_with_selections(edits, None, window, cx);
+    }
+
+    /// HERDR: like [`Self::replace_text_in_ranges`], but sets explicit post-edit
+    /// selections before recording undo history and emitting `Change`.
+    pub(crate) fn replace_text_in_ranges_with_selections(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        selections: &[(Range<usize>, bool)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_editable() || edits.is_empty() {
+            return;
+        }
+
+        M::hide_context_menu(self, cx);
+        self.apply_text_edits_with_selections(edits, Some(selections), window, cx);
     }
 
     /// HERDR: [`Self::replace_text_in_ranges`] without closing the context
-    /// menu, for a keystroke that extends the completion menu's word.
+    /// menu, for a keystroke that extends or trims the completion menu's word.
     fn apply_text_edits(
         &mut self,
         edits: &[(Range<usize>, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_text_edits_with_selections(edits, None, window, cx);
+    }
+
+    fn apply_text_edits_with_selections(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        override_selections: Option<&[(Range<usize>, bool)]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4799,45 +4845,68 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.update_search(cx);
 
         // Compute the resulting cursors.
-        // One collapsed cursor per edit, at the end of its inserted text.
-        let mut ascending: Vec<(Range<usize>, &str)> = sorted.clone();
-        ascending.sort_by_key(|edit| edit.0.start);
         let text_len = self.text.len();
-        let mut delta: isize = 0;
-        let mut edit_results = Vec::with_capacity(ascending.len());
-        for (range, new_text) in &ascending {
-            let offset = ((range.start as isize + delta) as usize + new_text.len()).min(text_len);
-            edit_results.push((range.clone(), offset));
-            delta += new_text.len() as isize - (range.end as isize - range.start as isize);
-        }
-
-        let mut used = vec![false; edit_results.len()];
-        let mut new_selections: Vec<CursorSelection> = Vec::with_capacity(ascending.len());
-        for selection in original_selections {
-            if let Ok(index) = edit_results
-                .binary_search_by_key(&(selection.start, selection.end), |(range, _)| {
-                    (range.start, range.end)
+        let new_selections: Vec<CursorSelection> = if let Some(overrides) = override_selections {
+            overrides
+                .iter()
+                .map(|(range, reversed)| {
+                    let start = self
+                        .text
+                        .clip_offset(range.start.min(text_len), Bias::Left);
+                    let end = self.text.clip_offset(range.end.min(text_len), Bias::Right);
+                    let mut selection = CursorSelection::new(
+                        self.selections.generate_id(),
+                        start.min(end),
+                        start.max(end),
+                    );
+                    selection.reversed = *reversed && !selection.is_empty();
+                    selection
                 })
-                && !used[index]
-            {
-                let offset = edit_results[index].1;
-                used[index] = true;
-                let mut selection = selection;
-                selection.place_at(offset, None);
-                new_selections.push(selection);
+                .collect()
+        } else {
+            // One collapsed cursor per edit, at the end of its inserted text.
+            let mut ascending: Vec<(Range<usize>, &str)> = sorted.clone();
+            ascending.sort_by_key(|edit| edit.0.start);
+            let mut delta: isize = 0;
+            let mut edit_results = Vec::with_capacity(ascending.len());
+            for (range, new_text) in &ascending {
+                let offset =
+                    ((range.start as isize + delta) as usize + new_text.len()).min(text_len);
+                edit_results.push((range.clone(), offset));
+                delta += new_text.len() as isize - (range.end as isize - range.start as isize);
             }
-        }
-        for (index, (_, offset)) in edit_results.into_iter().enumerate() {
-            if !used[index] {
-                new_selections.push(CursorSelection::new(
-                    self.selections.generate_id(),
-                    offset,
-                    offset,
-                ));
+
+            let mut used = vec![false; edit_results.len()];
+            let mut new_selections: Vec<CursorSelection> = Vec::with_capacity(ascending.len());
+            for selection in original_selections {
+                if let Ok(index) = edit_results
+                    .binary_search_by_key(&(selection.start, selection.end), |(range, _)| {
+                        (range.start, range.end)
+                    })
+                    && !used[index]
+                {
+                    let offset = edit_results[index].1;
+                    used[index] = true;
+                    let mut selection = selection;
+                    selection.place_at(offset, None);
+                    new_selections.push(selection);
+                }
             }
+            for (index, (_, offset)) in edit_results.into_iter().enumerate() {
+                if !used[index] {
+                    new_selections.push(CursorSelection::new(
+                        self.selections.generate_id(),
+                        offset,
+                        offset,
+                    ));
+                }
+            }
+            new_selections
+        };
+        if !new_selections.is_empty() {
+            self.selections.replace_all(new_selections);
+            self.selections.merge_overlapping();
         }
-        self.selections.replace_all(new_selections);
-        self.selections.merge_overlapping();
 
         // Record the cursor snapshots for undo/redo restore.
         let selections_after: Vec<CursorSelection> = self.selections.iter().copied().collect();

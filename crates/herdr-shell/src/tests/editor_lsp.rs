@@ -1043,3 +1043,428 @@ fn popups_draw_over_the_editor_without_disturbing_it(cx: &mut TestAppContext) {
     h.draw();
     assert_eq!(h.text(), "one\ntwo");
 }
+
+#[gpui::test]
+fn zero_width_diagnostic_never_inverts_and_set_value_clears_diagnostics(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        r#"
+  init() {
+    this.log = [];
+    const at = (a, b) => ({ start: { line: 0, character: a }, end: { line: 0, character: b } });
+    this.code = EditorState.new({ value: "hello world" });
+    this.code.set_diagnostics([
+      { range: at(0, 0), severity: 1, message: "bof" },
+      { range: at(5, 5), severity: 2, message: "mid" },
+    ]);
+  }
+"#,
+    );
+    let editor = h.editor.clone();
+    h.focus();
+    h.context
+        .update(|_, cx| editor.update(cx, |state, cx| state.set_selected_range(5..5, cx)));
+    h.context.simulate_input("xy");
+    h.settle();
+    h.context.update(|_, cx| {
+        let set = editor.read(cx).diagnostics().expect("diagnostics");
+        for entry in set.iter() {
+            assert!(
+                entry.range.start <= entry.range.end,
+                "inverted diagnostic range: {:?}",
+                entry.range
+            );
+        }
+        assert_eq!(set.len(), 2);
+    });
+
+    // Present a diagnostic popover, then verify set_diagnostics clears it.
+    h.context.update(|_, cx| {
+        editor.update(cx, |state, cx| {
+            let entry = state.diagnostics().unwrap().iter().next().unwrap().clone();
+            state.present_diagnostic(entry, cx);
+        });
+    });
+    assert!(h.context.update(|_, cx| editor.read(cx).diagnostic_popover().is_some()));
+    h.context.update(|window, cx| {
+        editor.update(cx, |state, cx| {
+            state.set_value("brand new file", window, cx);
+        });
+    });
+    h.settle();
+    h.context.update(|_, cx| {
+        let state = editor.read(cx);
+        assert_eq!(state.diagnostics().expect("set").len(), 0);
+        assert!(state.diagnostic_popover().is_none());
+    });
+}
+
+#[gpui::test]
+fn zero_match_complete_list_closes_overlay_for_ctrl_space_and_code_actions(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open(
+        cx,
+        r#"
+  init() {
+    this.log = [];
+    this.code = EditorState.new({
+      value: "",
+      lsp: {
+        completion: (_, cx) => {
+          this.log.push("comp");
+          cx.notify();
+          return [{ label: "focus" }];
+        },
+        code_actions: () => [{ title: "Fix it" }],
+        perform_code_action: (action, cx) => {
+          this.log.push("act-" + action.title);
+          cx.notify();
+        },
+      },
+    });
+  }
+"#,
+    );
+    let editor = h.editor.clone();
+    h.focus();
+    h.context.simulate_input("f");
+    h.settle();
+    assert!(menu_open(&mut h));
+    h.context.simulate_input("z");
+    h.settle();
+    assert!(
+        !menu_open(&mut h),
+        "zero-match complete list closes the overlay in gpui-base too"
+    );
+
+    // Ctrl+Space still works instead of bailing on a stale `open` flag.
+    h.context
+        .update(|window, cx| editor.update(cx, |state, cx| state.show_completions(window, cx)));
+    h.settle();
+    assert_eq!(h.log(), "comp,comp");
+
+    // Reopen completions on `f`, then open code actions directly while completions are open.
+    h.context.update(|window, cx| {
+        editor.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+    });
+    h.settle();
+    h.context.simulate_input("f");
+    h.settle();
+    assert!(menu_open(&mut h));
+    h.context.update(|window, cx| {
+        editor.update(cx, |state, cx| state.handle_code_action_trigger(window, cx))
+    });
+    h.settle();
+    assert!(!menu_open(&mut h), "code actions closed completions");
+    h.context.simulate_keystrokes("enter");
+    h.settle();
+    assert_eq!(h.log(), "comp,comp,comp,act-Fix it");
+}
+
+#[gpui::test]
+fn backspace_keeps_completion_menu_open_within_the_word(cx: &mut TestAppContext) {
+    let mut h = open(cx, &counting_provider(false));
+    h.focus();
+    h.context.simulate_input("f");
+    h.settle();
+    h.context.simulate_input("o");
+    h.settle();
+    assert!(menu_open(&mut h));
+    h.context.simulate_keystrokes("backspace");
+    h.settle();
+    assert_eq!(h.text(), "f");
+    assert!(menu_open(&mut h), "backspacing into the word keeps menu open");
+    assert_eq!(h.log(), "ask", "complete list re-widens without asking again");
+    h.context.simulate_keystrokes("enter");
+    h.settle();
+    assert_eq!(h.text(), "fax", "`fax` reappeared at the top");
+
+    // Backspacing the last char of the word closes the menu.
+    h.context.update(|window, cx| {
+        let editor = h.editor.clone();
+        editor.update(cx, |state, cx| state.set_value("", window, cx));
+    });
+    h.settle();
+    h.context.simulate_input("f");
+    h.settle();
+    assert!(menu_open(&mut h));
+    h.context.simulate_keystrokes("backspace");
+    h.settle();
+    assert!(!menu_open(&mut h));
+}
+
+#[gpui::test]
+fn completion_context_distinguishes_trigger_char_word_and_incomplete(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        r#"
+  init() {
+    this.log = [];
+    this.code = EditorState.new({
+      value: "",
+      lsp: {
+        completion_triggers: ["."],
+        completion: ({ context }, cx) => {
+          this.log.push(context.triggerKind + ":" + (context.triggerCharacter ?? "none"));
+          cx.notify();
+          return { isIncomplete: true, items: [{ label: "foo" }] };
+        },
+      },
+    });
+  }
+"#,
+    );
+    h.focus();
+    h.context.simulate_input("f");
+    h.settle();
+    h.context.simulate_input("o");
+    h.settle();
+    h.context.simulate_input(".");
+    h.settle();
+    assert_eq!(h.log(), "1:none,3:none,2:.");
+}
+
+#[gpui::test]
+fn tab_replace_after_typing_and_post_caret_additional_edits_undo_as_one(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        r#"
+  init() {
+    this.log = [];
+    const at = (line, a, b) => ({ start: { line, character: a }, end: { line, character: b } });
+    this.code = EditorState.new({
+      value: "fxyz\ntail",
+      lsp: {
+        completion: () => ({
+          isIncomplete: false,
+          items: [{
+            label: "focus",
+            textEdit: { newText: "focus", insert: at(0, 0, 1), replace: at(0, 0, 4) },
+            additionalTextEdits: [{ range: at(1, 0, 4), newText: "TAIL" }],
+          }],
+        }),
+      },
+    });
+  }
+"#,
+    );
+    let editor = h.editor.clone();
+    h.focus();
+    h.context
+        .update(|_, cx| editor.update(cx, |state, cx| state.set_selected_range(1..1, cx)));
+    h.context
+        .update(|window, cx| editor.update(cx, |state, cx| state.show_completions(window, cx)));
+    h.settle();
+    assert!(menu_open(&mut h));
+    h.context.simulate_input("o");
+    h.settle();
+    assert_eq!(h.text(), "foxyz\ntail");
+    h.context.simulate_keystrokes("tab");
+    h.settle();
+    assert_eq!(
+        h.text(),
+        "focus\nTAIL",
+        "replace covered the shifted suffix and post-caret additionalTextEdits applied cleanly"
+    );
+    assert_eq!(h.cursor(), "focus".len());
+
+    h.context.simulate_keystrokes("ctrl-z");
+    h.settle();
+    assert_eq!(
+        h.text(),
+        "foxyz\ntail",
+        "completion and additionalTextEdits undo in one step"
+    );
+}
+
+#[gpui::test]
+fn apply_edits_order_independent_preserves_selection_and_redo(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        r#"
+  init() {
+    this.log = [];
+    const at = (line, a, b) => ({ start: { line, character: a }, end: { line, character: b } });
+    this.code = EditorState.new({ value: "hello\nworld" });
+    this.code.on("change", (_, cx) => {
+      const sel = this.code.selection();
+      this.log.push(sel ? `${sel.start.line}:${sel.start.character}-${sel.end.line}:${sel.end.character}` : "none");
+      cx.notify();
+    });
+    this.code.set_selection(at(1, 1, 4));
+    // Non-empty replace followed by insert at same start: valid in LSP regardless of order.
+    this.code.apply_edits([
+      { range: at(0, 0, 5), newText: "B" },
+      { range: at(0, 0, 0), newText: "A" },
+    ]);
+  }
+"#,
+    );
+    assert_eq!(h.text(), "AB\nworld");
+    assert_eq!(
+        h.log(),
+        "1:1-1:4",
+        "on(change) observes the preserved selection"
+    );
+    h.focus();
+    h.context.simulate_keystrokes("ctrl-z");
+    h.settle();
+    assert_eq!(h.text(), "hello\nworld");
+    h.context.simulate_keystrokes("ctrl-y");
+    h.settle();
+    assert_eq!(h.text(), "AB\nworld");
+    let editor = h.editor.clone();
+    let sel = h.context.update(|_, cx| editor.read(cx).selected_range());
+    assert_eq!(sel, 4..7, "redo restores the preserved selection on `orl`");
+}
+
+#[gpui::test]
+fn code_actions_preserve_numeric_code_and_work_without_prior_focus(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        r#"
+  init() {
+    this.log = [];
+    const at = (a, b) => ({ start: { line: 0, character: a }, end: { line: 0, character: b } });
+    this.code = EditorState.new({
+      value: "let x = 1",
+      lsp: {
+        code_actions: ({ context }, cx) => {
+          const d = context.diagnostics[0];
+          this.log.push((typeof d.code) + ":" + d.code);
+          cx.notify();
+          return [{ title: "Fix" }];
+        },
+        perform_code_action: () => {},
+      },
+    });
+    this.code.set_diagnostics([{ range: at(4, 5), severity: 1, code: 2304, message: "err" }]);
+    this.code.set_cursor({ line: 0, character: 4 });
+    this.code.show_code_actions();
+  }
+"#,
+    );
+    assert_eq!(h.log(), "number:2304");
+    let editor = h.editor.clone();
+    let open = h
+        .context
+        .update(|_, cx| editor.read(cx).code_action_menu_state().open);
+    assert!(open, "show_code_actions focuses and opens even from unfocused state");
+}
+
+#[gpui::test]
+fn show_document_error_or_stale_edit_does_not_jump_and_unfocused_go_to_definition_works(
+    cx: &mut TestAppContext,
+) {
+    // Handler throws: must not jump to a foreign line in the current file.
+    let mut throwing = open(
+        cx,
+        &definition_source(
+            r#"show_document: async () => { throw new Error("cannot open"); },"#,
+        ),
+    );
+    let editor = throwing.editor.clone();
+    // Intentionally NOT calling throwing.focus() first!
+    throwing
+        .context
+        .update(|_, cx| editor.update(cx, |state, cx| state.set_selected_range(1..1, cx)));
+    throwing.context.update(|window, cx| {
+        editor.update(cx, |state, cx| state.go_to_definition_at_cursor(window, cx))
+    });
+    throwing.settle();
+    assert_eq!(
+        throwing.cursor(),
+        1,
+        "a failing show_document handler must not jump inside the current buffer"
+    );
+
+    // Document changes while awaiting show_document: must not apply stale jump.
+    let mut stale = open(
+        cx,
+        &definition_source(
+            r#"show_document: async () => { this.code.set_value("replaced\ntwo\nthree"); return false; },"#,
+        ),
+    );
+    go_to_definition(&mut stale);
+    assert_eq!(
+        stale.cursor(),
+        0,
+        "set_value bumped revision so stale fallback jump is skipped"
+    );
+}
+
+#[gpui::test]
+fn cursor_event_fires_when_equal_byte_edit_changes_line_and_column(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        r#"
+  init() {
+    this.log = [];
+    this.code = EditorState.new({ value: "abc\ndef" });
+    this.code.set_cursor({ line: 1, character: 0 });
+    this.code.on("cursor", ({ position }, cx) => {
+      this.log.push(position.line + ":" + position.character);
+      cx.notify();
+    });
+  }
+"#,
+    );
+    let editor = h.editor.clone();
+    // Replaces 4 bytes ("abc\n") with 4 bytes ("wxyz"): byte offset stays 4, position becomes 0:4.
+    h.context.update(|window, cx| {
+        editor.update(cx, |state, cx| {
+            state
+                .apply_lsp_edits(
+                    &[lsp_types::TextEdit::new(
+                        lsp_types::Range::new(
+                            lsp_types::Position::new(0, 0),
+                            lsp_types::Position::new(1, 0),
+                        ),
+                        "wxyz".into(),
+                    )],
+                    window,
+                    cx,
+                )
+                .expect("disjoint edit");
+        });
+    });
+    assert_eq!(h.text(), "wxyzdef");
+    assert_eq!(h.log(), "0:4");
+}
+
+#[gpui::test]
+fn invalid_lsp_options_reject_without_leaking_editor_entities(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    for (lsp, wanted) in [
+        ("42", "lsp must be an object"),
+        ("{ hover: 123 }", "lsp.hover must be a function"),
+        ("{ completion_triggers: '.' }", "completion_triggers"),
+    ] {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        cx.update(|cx| runtime.set_global(cx));
+        let source = format!(
+            r#"
+import {{ View }} from "gpui-kit";
+import {{ EditorState }} from "gpui-base";
+export default class Code extends View {{
+  init() {{ this.code = EditorState.new({{ lsp: {lsp} }}); }}
+  render() {{ return "x"; }}
+}}
+"#
+        );
+        let view_type = runtime.load_source("code", &source).expect("load");
+        let window = cx.add_empty_window();
+        let failure = window
+            .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+            .err()
+            .expect("init threw");
+        assert!(failure.to_string().contains(wanted), "{failure}");
+        assert!(
+            runtime.entities().first_editor().is_none(),
+            "failed EditorState.new must not leak an editor entity"
+        );
+    }
+}

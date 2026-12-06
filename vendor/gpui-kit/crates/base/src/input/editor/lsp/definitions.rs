@@ -117,6 +117,9 @@ impl InputBaseState<EditorMode> {
         let Some(provider) = self.extras.lsp.definition_provider.clone() else {
             return;
         };
+        // HERDR: focus before attaching `on_blur` so toolbar/palette calls work
+        // while blurring mid-request still cancels the jump.
+        self.focus(window, cx);
         let text = self.text.clone();
         let response = provider.definitions(&text, offset, window, cx);
         let blur_subscription = cx.on_blur(&self.focus_handle, window, |editor, _, _| {

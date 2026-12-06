@@ -4,19 +4,20 @@
 use std::rc::{Rc, Weak};
 
 use gpui::{
-    Action, Anchor, AnyElement, Context, Entity, Hsla, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, anchored, deferred, div, px, uniform_list,
+    Action, Anchor, AnyElement, Context, Entity, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Pixels, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Subscription, UniformListScrollHandle, WeakEntity, Window, anchored, deferred, div, px,
+    uniform_list,
 };
 use gpui_base::input::lsp_types::{
-    CompletionItem, Documentation, Hover, HoverContents, MarkedString,
+    CompletionItem, Documentation, Hover, HoverContents, MarkedString, MarkupKind,
 };
 use gpui_base::{
     SemanticThemeTokens, Theme,
     input::{
         CodeActionItem, CompletionInsert, DiagnosticSeverity, EditorState, Enter, Escape,
-        IndentInline, InputOverlayKind, MoveDown, MoveUp,
+        IndentInline, InputOverlayKind, MoveDown, MoveUp, highlight_characters,
     },
     text::TextView,
 };
@@ -48,6 +49,11 @@ pub(crate) struct EditorPopups {
     list: UniformListScrollHandle,
     completion_accepted: Option<Weak<ScriptHandler>>,
     drawn_at: Option<gpui::Point<Pixels>>,
+    settling_anchor: bool,
+    had_overlay: bool,
+    last_scroll: gpui::Point<Pixels>,
+    editor_hovered: bool,
+    card_hovered: bool,
     _state_changed: Subscription,
 }
 
@@ -61,13 +67,17 @@ impl EditorPopups {
                     .unwrap_or(false)
             });
         });
-        let caret = {
+        let (caret, last_scroll) = {
             let state = state.read(cx);
-            (state.cursor(), state.selected_range())
+            (
+                (state.cursor(), state.selected_range()),
+                state.scroll_offset(),
+            )
         };
         let state_changed = cx.observe(&state, |this, _, cx| {
-            this.sync(cx);
-            cx.notify();
+            if this.sync(cx) {
+                cx.notify();
+            }
         });
         Self {
             state,
@@ -80,6 +90,11 @@ impl EditorPopups {
             list: UniformListScrollHandle::new(),
             completion_accepted: None,
             drawn_at: None,
+            settling_anchor: false,
+            had_overlay: false,
+            last_scroll,
+            editor_hovered: false,
+            card_hovered: false,
             _state_changed: state_changed,
         }
     }
@@ -88,10 +103,65 @@ impl EditorPopups {
         self.completion_accepted = handler;
     }
 
-    fn sync(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn on_editor_hover(
+        &mut self,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_hovered = hovered;
+        if !hovered {
+            self.schedule_hover_dismiss(window, cx);
+        }
+    }
+
+    fn on_card_hover(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.card_hovered = hovered;
+        if !hovered {
+            self.schedule_hover_dismiss(window, cx);
+        }
+    }
+
+    fn schedule_hover_dismiss(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let popups = cx.weak_entity();
+        window.defer(cx, move |_, cx| {
+            popups
+                .update(cx, |popups, cx| {
+                    if !popups.editor_hovered && !popups.card_hovered {
+                        popups.state.update(cx, |state, cx| {
+                            state.clear_hover_state(cx);
+                            state.clear_diagnostic_popover(cx);
+                        });
+                    }
+                })
+                .ok();
+        });
+    }
+
+    /// Returns whether anything visible changed and `EditorPopups` needs to repaint.
+    fn sync(&mut self, cx: &mut Context<Self>) -> bool {
         let state = self.state.read(cx);
         let completion = state.completion_menu_state();
         let code_action = state.code_action_menu_state();
+        let showing_info = state.hover_popover().is_some() || state.diagnostic_popover().is_some();
+        let has_any_overlay = completion.open || code_action.open || showing_info;
+
+        let caret = (state.cursor(), state.selected_range());
+        let caret_moved = caret != self.caret;
+        self.caret = caret;
+
+        if !has_any_overlay {
+            self.chosen = None;
+            let was_shown = self.had_overlay;
+            self.had_overlay = false;
+            if was_shown {
+                self.completions = Rc::default();
+                self.actions = Rc::default();
+                self.menu_key = (0, 0, String::new());
+            }
+            return was_shown;
+        }
+
         let word = state
             .text()
             .slice(state.completion_word_range().start..state.cursor())
@@ -100,7 +170,8 @@ impl EditorPopups {
             self.chosen = None;
         }
         let key = (completion.revision(), code_action.revision(), word);
-        if key != self.menu_key {
+        let menu_changed = key != self.menu_key;
+        if menu_changed {
             self.completions = Rc::new(visible_completions(&completion.items, &key.2));
             self.actions = Rc::new(code_action.items.clone());
             self.menu_key = key;
@@ -127,18 +198,29 @@ impl EditorPopups {
         };
         self.selected = self.selected.min(shown.saturating_sub(1));
 
-        let caret = (state.cursor(), state.selected_range());
-        let showing_info = state.hover_popover().is_some() || state.diagnostic_popover().is_some();
-        if caret != self.caret {
-            self.caret = caret;
-            // These answer for where the pointer was on the old text.
-            if showing_info {
-                self.state.update(cx, |state, cx| {
+        // HERDR: once a complete list narrows to zero matches, close the overlay in
+        // gpui-base too so Ctrl+Space, inline completions, and Code Actions keep working.
+        let dismiss_empty_complete =
+            completion.open && !completion.is_incomplete && self.completions.is_empty();
+        let scroll = state.scroll_offset();
+        let scroll_changed = scroll != self.last_scroll;
+        self.last_scroll = scroll;
+        let newly_opened = !self.had_overlay;
+        self.had_overlay = !dismiss_empty_complete || code_action.open || showing_info;
+
+        if dismiss_empty_complete || (caret_moved && showing_info) {
+            self.state.update(cx, |state, cx| {
+                if dismiss_empty_complete {
+                    state.dismiss_completion_overlay(cx);
+                }
+                if caret_moved && showing_info {
+                    // These answer for where the pointer was on the old text.
                     state.clear_hover_state(cx);
                     state.clear_diagnostic_popover(cx);
-                });
-            }
+                }
+            });
         }
+        newly_opened || menu_changed || caret_moved || scroll_changed || showing_info
     }
 
     fn on_action(
@@ -222,7 +304,7 @@ impl EditorPopups {
     fn menu(
         &self,
         kind: InputOverlayKind,
-        rows: Rc<Vec<(SharedString, Option<SharedString>)>>,
+        rows: Rc<Vec<(SharedString, Option<SharedString>, Vec<std::ops::Range<usize>>)>>,
         tokens: &SemanticThemeTokens,
         window: &Window,
         cx: &mut Context<Self>,
@@ -235,9 +317,25 @@ impl EditorPopups {
         let list = uniform_list("editor-popup-menu", count, move |range, _, _| {
             range
                 .map(|index| {
-                    let (label, detail) = rows[index].clone();
+                    let (label, detail, highlights) = rows[index].clone();
                     let popups = popups.clone();
                     let active = index == selected;
+                    let label_element: AnyElement = if highlights.is_empty() {
+                        label.into_any_element()
+                    } else {
+                        let bold = HighlightStyle {
+                            font_weight: Some(FontWeight::BOLD),
+                            ..Default::default()
+                        };
+                        StyledText::new(label)
+                            .with_highlights(highlights.into_iter().map(|span| (span, bold)))
+                            .into_any_element()
+                    };
+                    let detail_color = if active {
+                        colors.accent_foreground.opacity(0.75)
+                    } else {
+                        colors.muted_foreground
+                    };
                     div()
                         .id(index)
                         .h(row_height)
@@ -248,7 +346,9 @@ impl EditorPopups {
                         .gap(px(12.))
                         .cursor_pointer()
                         .when_active(active, colors.accent, colors.accent_foreground)
-                        .hover(move |style| style.bg(colors.accent))
+                        .hover(move |style| {
+                            style.bg(colors.accent).text_color(colors.accent_foreground)
+                        })
                         .on_click(move |_, window, cx| {
                             popups
                                 .update(cx, |popups, cx| {
@@ -256,13 +356,13 @@ impl EditorPopups {
                                 })
                                 .ok();
                         })
-                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(div().flex_1().min_w_0().truncate().child(label_element))
                         .children(detail.map(|detail| {
                             div()
                                 .flex_shrink_0()
                                 .max_w(scaled_px(MENU_WIDTH / 2.))
                                 .truncate()
-                                .text_color(colors.muted_foreground)
+                                .text_color(detail_color)
                                 .child(detail)
                         }))
                 })
@@ -272,7 +372,7 @@ impl EditorPopups {
         .h(row_height * count.min(MENU_ROWS) as f32)
         .w_full();
         let state = self.state.clone();
-        popup_frame(&state, tokens)
+        popup_frame(Some(&state), tokens)
             .on_mouse_down_out(move |_, _, cx| {
                 state.update(cx, |state, cx| state.dismiss_lsp_overlays(cx));
             })
@@ -283,12 +383,13 @@ impl EditorPopups {
 
     fn info_card(
         &self,
-        hover: Option<&Hover>,
+        hover: Option<HoverBody>,
         diagnostic: Option<(SharedString, Hsla)>,
         tokens: &SemanticThemeTokens,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let markdown = hover.map(hover_markdown).filter(|text| !text.is_empty());
-        popup_frame(&self.state, tokens)
+        let popups = cx.weak_entity();
+        popup_frame(None, tokens)
             .id("editor-popup-info")
             .max_w(scaled_px(CARD_WIDTH))
             .max_h(scaled_px(CARD_HEIGHT))
@@ -297,6 +398,11 @@ impl EditorPopups {
             .flex()
             .flex_col()
             .gap(px(6.))
+            .on_hover(move |&hovered, window, cx| {
+                popups
+                    .update(cx, |popups, cx| popups.on_card_hover(hovered, window, cx))
+                    .ok();
+            })
             .children(diagnostic.map(|(message, color)| {
                 div()
                     .border_l_2()
@@ -304,24 +410,31 @@ impl EditorPopups {
                     .pl(px(6.))
                     .child(message)
             }))
-            .children(markdown.map(|markdown| {
-                TextView::markdown("editor-popup-hover", markdown).selectable(false)
+            .children(hover.map(|body| match body {
+                HoverBody::Markdown(markdown) => TextView::markdown("editor-popup-hover", markdown)
+                    .selectable(false)
+                    .into_any_element(),
+                HoverBody::Plain(text) => div().child(text).into_any_element(),
             }))
             .into_any_element()
     }
 
     /// Popups draw from the editor's last layout, and the frame that moved it
-    /// lays out after this view renders. Look once more when that frame is done.
+    /// lays out after this view renders. Schedule one post-layout check so scroll
+    /// and resize movements settle without looping when stationary.
     fn watch_anchor(
         &mut self,
         anchor: gpui::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drawn_at == Some(anchor) {
+        let moved = self.drawn_at != Some(anchor);
+        self.drawn_at = Some(anchor);
+        if self.settling_anchor && !moved {
+            self.settling_anchor = false;
             return;
         }
-        self.drawn_at = Some(anchor);
+        self.settling_anchor = true;
         let popups: WeakEntity<Self> = cx.weak_entity();
         window.on_next_frame(move |_, cx| {
             popups.update(cx, |_, cx| cx.notify()).ok();
@@ -343,8 +456,8 @@ impl<T: gpui::Styled> WhenActive for T {
     }
 }
 
-fn popup_frame(state: &Entity<EditorState>, tokens: &SemanticThemeTokens) -> gpui::Div {
-    let state = state.clone();
+fn popup_frame(focus_target: Option<&Entity<EditorState>>, tokens: &SemanticThemeTokens) -> gpui::Div {
+    let focus_target = focus_target.cloned();
     let mut frame = div()
         .occlude()
         .bg(tokens.colors.surface)
@@ -358,7 +471,9 @@ fn popup_frame(state: &Entity<EditorState>, tokens: &SemanticThemeTokens) -> gpu
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
             window.prevent_default();
-            state.update(cx, |state, cx| state.focus(window, cx));
+            if let Some(state) = &focus_target {
+                state.update(cx, |state, cx| state.focus(window, cx));
+            }
         });
     frame.style().box_shadow = Some(tokens.shadow.md.clone());
     frame
@@ -390,12 +505,6 @@ fn insert(
     cx: &mut Context<EditorState>,
 ) {
     state.insert_completion(item, how, window, cx);
-    // Edits outside the completion's own, an auto-import most often. They read
-    // against the document from before the insert, which only moved what's
-    // after it, and servers put them before it.
-    if let Some(edits) = &item.additional_text_edits {
-        state.apply_lsp_edits(edits, window, cx).ok();
-    }
 }
 
 /// How well an item's filter text matches the typed word, best first.
@@ -421,8 +530,10 @@ fn visible_completions(items: &[CompletionItem], word: &str) -> Vec<CompletionIt
             Some((match_quality(text, word)?, item))
         })
         .collect();
-    let key = |item: &CompletionItem| item.sort_text.clone().unwrap_or_else(|| item.label.clone());
-    visible.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| key(a.1).cmp(&key(b.1))));
+    fn sort_key(item: &CompletionItem) -> &str {
+        item.sort_text.as_deref().unwrap_or(&item.label)
+    }
+    visible.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| sort_key(a.1).cmp(sort_key(b.1))));
     visible.into_iter().map(|(_, item)| item.clone()).collect()
 }
 
@@ -466,40 +577,97 @@ fn starts_word(text: &[char], i: usize) -> bool {
 }
 
 /// The typed word, split into runs, each the start of a later word in `text`.
+/// Uses O(|starts| * |word|) DP to avoid exponential backtracking on long identifiers.
 fn matches_word_starts(
     text: &[char],
     starts: &[usize],
     word: &[char],
     same: &impl Fn(char, char) -> bool,
 ) -> bool {
-    let Some((&first, rest)) = starts.split_first() else {
-        return word.is_empty();
-    };
     if word.is_empty() {
         return true;
     }
-    let run = text[first..]
-        .iter()
-        .zip(word)
-        .take_while(|&(&a, &b)| same(a, b))
-        .count();
-    (1..=run)
-        .rev()
-        .any(|taken| matches_word_starts(text, rest, &word[taken..], same))
-        || matches_word_starts(text, rest, word, same)
+    let word_len = word.len();
+    let mut reachable = vec![false; word_len + 1];
+    reachable[0] = true;
+    for &first in starts {
+        let mut next = reachable.clone();
+        let mut filled_to = 0usize;
+        for j in 0..word_len {
+            if !reachable[j] {
+                continue;
+            }
+            let run = text[first..]
+                .iter()
+                .zip(&word[j..])
+                .take_while(|&(&a, &b)| same(a, b))
+                .count();
+            if run == 0 {
+                continue;
+            }
+            let end = j + run;
+            let fill_from = (j + 1).max(filled_to);
+            if fill_from <= end {
+                next[fill_from..=end].fill(true);
+                filled_to = end + 1;
+            }
+        }
+        if next[word_len] {
+            return true;
+        }
+        reachable = next;
+    }
+    false
 }
 
-fn hover_markdown(hover: &Hover) -> String {
+enum HoverBody {
+    Markdown(String),
+    Plain(String),
+}
+
+fn fenced_code(language: &str, value: &str) -> String {
+    let mut max_run = 0usize;
+    let mut run = 0usize;
+    for ch in value.chars() {
+        if ch == '`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run.max(2) + 1);
+    format!("{fence}{language}\n{value}\n{fence}")
+}
+
+fn hover_body(hover: &Hover) -> Option<HoverBody> {
     let marked = |text: &MarkedString| match text {
         MarkedString::String(text) => text.clone(),
-        MarkedString::LanguageString(code) => {
-            format!("```{}\n{}\n```", code.language, code.value)
-        }
+        MarkedString::LanguageString(code) => fenced_code(&code.language, &code.value),
     };
     match &hover.contents {
-        HoverContents::Scalar(text) => marked(text),
-        HoverContents::Array(parts) => parts.iter().map(marked).collect::<Vec<_>>().join("\n\n"),
-        HoverContents::Markup(markup) => markup.value.clone(),
+        HoverContents::Scalar(text) => {
+            let text = marked(text);
+            (!text.is_empty()).then_some(HoverBody::Markdown(text))
+        }
+        HoverContents::Array(parts) => {
+            let joined = parts
+                .iter()
+                .map(marked)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            (!joined.is_empty()).then_some(HoverBody::Markdown(joined))
+        }
+        HoverContents::Markup(markup) => {
+            if markup.value.is_empty() {
+                return None;
+            }
+            Some(match markup.kind {
+                MarkupKind::PlainText => HoverBody::Plain(markup.value.clone()),
+                MarkupKind::Markdown => HoverBody::Markdown(markup.value.clone()),
+            })
+        }
     }
 }
 
@@ -526,13 +694,20 @@ impl Render for EditorPopups {
         let completion = state.completion_menu_state();
 
         let mut anchor = None;
+        let word = &self.menu_key.2;
         let menu = if completion.open && !self.completions.is_empty() {
             let start = state.completion_word_range().start;
             state.range_to_bounds(&(start..start)).map(|bounds| {
                 let rows = self
                     .completions
                     .iter()
-                    .map(|item| (item.label.clone().into(), completion_detail(item)))
+                    .map(|item| {
+                        (
+                            item.label.clone().into(),
+                            completion_detail(item),
+                            highlight_characters(word, item),
+                        )
+                    })
                     .collect();
                 (bounds, InputOverlayKind::Completion, Rc::new(rows))
             })
@@ -542,7 +717,7 @@ impl Render for EditorPopups {
                 let rows = self
                     .actions
                     .iter()
-                    .map(|item| (item.action.title.clone().into(), None))
+                    .map(|item| (item.action.title.clone().into(), None, Vec::new()))
                     .collect();
                 (bounds, InputOverlayKind::CodeAction, Rc::new(rows))
             })
@@ -551,12 +726,18 @@ impl Render for EditorPopups {
         };
 
         let hover = state.hover_popover().cloned();
+        let hover_content = hover.as_ref().and_then(|hover| hover_body(&hover.hover));
         let diagnostic = state.diagnostic_popover();
-        let info = hover
-            .as_ref()
-            .map(|hover| hover.symbol_range.start)
-            .or(diagnostic.as_ref().map(|entry| entry.range.start))
-            .and_then(|start| state.range_to_bounds(&(start..start)));
+        let info = if hover_content.is_some() || diagnostic.is_some() {
+            hover
+                .as_ref()
+                .filter(|_| hover_content.is_some())
+                .map(|hover| hover.symbol_range.start)
+                .or(diagnostic.as_ref().map(|entry| entry.range.start))
+                .and_then(|start| state.range_to_bounds(&(start..start)))
+        } else {
+            None
+        };
         let diagnostic = diagnostic.map(|entry| {
             let colors = state.editor_style().diagnostics;
             let color = match entry.severity {
@@ -581,11 +762,7 @@ impl Render for EditorPopups {
             .with_priority(PRIORITY)
         });
         let info = info.map(|bounds| {
-            let element = self.info_card(
-                hover.as_ref().map(|hover| &hover.hover),
-                diagnostic,
-                &tokens,
-            );
+            let element = self.info_card(hover_content, diagnostic, &tokens, cx);
             anchor.get_or_insert(bounds.origin);
             // Above the line when the card fits, so it doesn't cover the code
             // being read under the pointer.
@@ -607,7 +784,10 @@ impl Render for EditorPopups {
 
         match anchor {
             Some(anchor) => self.watch_anchor(anchor, window, cx),
-            None => self.drawn_at = None,
+            None => {
+                self.drawn_at = None;
+                self.settling_anchor = false;
+            }
         }
         root.children(menu).children(info)
     }
@@ -649,5 +829,48 @@ mod tests {
             ranked(&["get_by_name", "target_by"], "getby"),
             ["get_by_name", "target_by"]
         );
+    }
+
+    #[test]
+    fn matches_word_starts_stays_fast_on_many_repeated_segments() {
+        let long_name = "a_".repeat(40);
+        let failing_word = format!("{}z", "a".repeat(20));
+        assert!(match_quality(&long_name, &failing_word).is_none());
+        let matching_word = "a".repeat(20);
+        assert!(match_quality(&long_name, &matching_word) == Some(Match::WordStarts));
+    }
+
+    #[test]
+    fn hover_body_respects_plain_text_empty_contents_and_code_fences() {
+        let plain = Hover {
+            contents: HoverContents::Markup(gpui_base::input::lsp_types::MarkupContent {
+                kind: MarkupKind::PlainText,
+                value: "int *a, int *b".into(),
+            }),
+            range: None,
+        };
+        assert!(matches!(hover_body(&plain), Some(HoverBody::Plain(s)) if s == "int *a, int *b"));
+
+        let empty = Hover {
+            contents: HoverContents::Array(Vec::new()),
+            range: None,
+        };
+        assert!(hover_body(&empty).is_none());
+
+        let fenced = Hover {
+            contents: HoverContents::Scalar(MarkedString::LanguageString(
+                gpui_base::input::lsp_types::LanguageString {
+                    language: "md".into(),
+                    value: "```\ncode\n```".into(),
+                },
+            )),
+            range: None,
+        };
+        match hover_body(&fenced) {
+            Some(HoverBody::Markdown(md)) => {
+                assert!(md.starts_with("````md\n") && md.ends_with("\n````"), "{md}");
+            }
+            _ => panic!("expected markdown"),
+        }
     }
 }

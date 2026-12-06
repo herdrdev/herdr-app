@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _,
-    Refineable as _, StyleRefinement, Styled as _, div,
+    Refineable as _, StatefulInteractiveElement as _, StyleRefinement, Styled as _, div,
 };
 use gpui_base::input::{Editor, InputBase};
 
@@ -55,6 +55,15 @@ pub(in crate::materialize) fn editor(
     frame.extend(children);
     let frame = with_hover(frame, &states);
     let frame = with_active_and_focus(frame, &states);
+    let frame = if let Some(popups_hover) = popups.as_ref().map(|p| p.downgrade()) {
+        frame.on_hover(move |&hovered, window, cx| {
+            popups_hover
+                .update(cx, |popups, cx| popups.on_editor_hover(hovered, window, cx))
+                .ok();
+        })
+    } else {
+        frame
+    };
     frame
         .child(Editor::new(&state))
         .children(popups)

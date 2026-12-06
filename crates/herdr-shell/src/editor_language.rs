@@ -5,7 +5,7 @@ use anyhow::{Result, anyhow};
 use gpui::{App, Entity, SharedString, Task, Window};
 use gpui_base::input::lsp_types::{
     self, CodeAction, CodeActionOrCommand, CompletionContext, CompletionResponse,
-    GotoDefinitionResponse, Hover, LocationLink, NumberOrString, ShowDocumentParams,
+    CompletionTriggerKind, GotoDefinitionResponse, Hover, LocationLink, ShowDocumentParams,
 };
 use gpui_base::input::{
     CodeActionProvider, CompletionProvider, DefinitionProvider, Diagnostic, DiagnosticSeverity,
@@ -158,6 +158,30 @@ impl CompletionProvider for ScriptCompletion {
         self.triggers.iter().any(|trigger| trigger == new_text)
             || new_text.chars().any(|ch| ch.is_alphanumeric() || ch == '_')
     }
+
+    fn completion_context(
+        &self,
+        new_text: &str,
+        _query: &str,
+        is_incomplete_refinement: bool,
+    ) -> CompletionContext {
+        if self.triggers.iter().any(|trigger| trigger == new_text) {
+            CompletionContext {
+                trigger_kind: CompletionTriggerKind::TRIGGER_CHARACTER,
+                trigger_character: Some(new_text.to_owned()),
+            }
+        } else if is_incomplete_refinement {
+            CompletionContext {
+                trigger_kind: CompletionTriggerKind::TRIGGER_FOR_INCOMPLETE_COMPLETIONS,
+                trigger_character: None,
+            }
+        } else {
+            CompletionContext {
+                trigger_kind: CompletionTriggerKind::INVOKED,
+                trigger_character: None,
+            }
+        }
+    }
 }
 
 struct ScriptDefinition(Weak<ScriptHandler>);
@@ -268,10 +292,7 @@ fn lsp_diagnostic(diagnostic: &Diagnostic) -> lsp_types::Diagnostic {
             DiagnosticSeverity::Info => lsp_types::DiagnosticSeverity::INFORMATION,
             DiagnosticSeverity::Hint => lsp_types::DiagnosticSeverity::HINT,
         }),
-        code: diagnostic
-            .code
-            .as_ref()
-            .map(|code| NumberOrString::String(code.to_string())),
+        code: diagnostic.lsp_code(),
         code_description: diagnostic.code_description.clone(),
         source: diagnostic.source.as_ref().map(ToString::to_string),
         message: diagnostic.message.to_string(),
@@ -290,22 +311,33 @@ pub(crate) fn install(state: &Entity<EditorState>, handlers: &LanguageHandlers, 
                 move |params: &ShowDocumentParams, window: &mut Window, cx: &mut App| {
                     // Base wants the answer now, from inside its update, where a
                     // handler that reads the editor would panic. So claim the
-                    // document and fall back once the mod has really answered.
+                    // document, capture the revision once the update ends, and
+                    // fall back only if the mod declined and the text didn't change.
                     let params = params.clone();
-                    let shown = ask::<Option<bool>>(&handler, params.clone(), window, cx);
                     let editor = editor.clone();
-                    window
-                        .spawn(cx, async move |cx| {
-                            if matches!(shown.await, Ok(Some(true))) {
-                                return;
-                            }
-                            editor
-                                .update(cx, |editor, cx| {
-                                    editor.show_document_default(&params, cx);
-                                })
-                                .ok();
-                        })
-                        .detach();
+                    let handler = handler.clone();
+                    window.defer(cx, move |window, cx| {
+                        let Ok(revision) = editor
+                            .read_with(cx, |editor, _| editor.document_revision())
+                        else {
+                            return;
+                        };
+                        let shown = ask::<Option<bool>>(&handler, params.clone(), window, cx);
+                        window
+                            .spawn(cx, async move |cx| {
+                                if !matches!(shown.await, Ok(Some(false) | None)) {
+                                    return;
+                                }
+                                editor
+                                    .update(cx, |editor, cx| {
+                                        if editor.document_revision() == revision {
+                                            editor.show_document_default(&params, cx);
+                                        }
+                                    })
+                                    .ok();
+                            })
+                            .detach();
+                    });
                     true
                 },
             )

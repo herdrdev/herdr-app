@@ -564,8 +564,23 @@ impl EntityStore {
             return false;
         };
         let caret = |state: &EditorState| {
+            use gpui_base::input::RopeExt as _;
             let selected = state.selected_range();
-            (state.cursor(), selected.start, selected.end)
+            let sel_pos = if selected.is_empty() {
+                None
+            } else {
+                Some((
+                    state.text().offset_to_position(selected.start),
+                    state.text().offset_to_position(selected.end),
+                ))
+            };
+            (
+                state.cursor(),
+                selected.start,
+                selected.end,
+                state.cursor_position(),
+                sel_pos,
+            )
         };
         let last = std::cell::Cell::new(caret(state.read(cx)));
         subscriptions.push(

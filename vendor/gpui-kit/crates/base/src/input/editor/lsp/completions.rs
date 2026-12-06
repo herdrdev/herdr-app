@@ -211,6 +211,20 @@ pub trait CompletionProvider {
     ///
     /// This is called on the main thread.
     fn is_completion_trigger(&self, offset: usize, new_text: &str, cx: &mut App) -> bool;
+
+    /// HERDR: builds the LSP `CompletionContext` for a typed edit so providers can
+    /// distinguish explicit trigger characters from word typing and incomplete refinements.
+    fn completion_context(
+        &self,
+        _new_text: &str,
+        query: &str,
+        _is_incomplete_refinement: bool,
+    ) -> CompletionContext {
+        CompletionContext {
+            trigger_kind: lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER,
+            trigger_character: Some(query.to_owned()),
+        }
+    }
 }
 
 pub(crate) struct InlineCompletion {
@@ -258,6 +272,27 @@ impl InputBaseState<EditorMode> {
             return;
         };
 
+        // HERDR: Backspace inside the latched word leaves the menu open (`new_text` is empty);
+        // keep `query` in sync and re-ask only when the server marked the list incomplete.
+        if new_text.is_empty() {
+            if !self.extras.context_menu_content.completion.open {
+                return;
+            }
+            let Some(start_offset) = self.completion_word_start(new_offset) else {
+                self.hide_context_menu(cx);
+                return;
+            };
+            let query = self.text.slice(start_offset..new_offset).to_string();
+            let completion = &mut self.extras.context_menu_content.completion;
+            if !completion.is_incomplete {
+                completion.query = query;
+                return;
+            }
+            let context = provider.completion_context("", &query, true);
+            self.request_completions(provider, start_offset, query, context, window, cx);
+            return;
+        }
+
         if !provider.is_completion_trigger(start, new_text, cx) {
             return;
         }
@@ -282,17 +317,10 @@ impl InputBaseState<EditorMode> {
             completion.query = query;
             return;
         }
-        self.request_completions(
-            provider,
-            start_offset,
-            query.clone(),
-            CompletionContext {
-                trigger_kind: lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER,
-                trigger_character: Some(query),
-            },
-            window,
-            cx,
-        );
+        let is_incomplete_refinement =
+            latched.is_some() && completion.open && completion.is_incomplete;
+        let context = provider.completion_context(new_text, &query, is_incomplete_refinement);
+        self.request_completions(provider, start_offset, query, context, window, cx);
     }
 
     pub(crate) fn on_action_show_completions(
@@ -372,19 +400,29 @@ impl InputBaseState<EditorMode> {
         })
     }
 
-    /// HERDR: whether typing `text` over `range` (pre-edit offsets) extends the
-    /// word the open menu is for. Such a keystroke leaves the menu up, its
-    /// items filtered by the longer word, so it doesn't blink out at every key
-    /// while the next answer is on its way.
+    /// HERDR: whether typing or backspacing `text` over `range` (pre-edit offsets)
+    /// stays inside the word the open menu is for. Such a keystroke leaves the menu
+    /// up, its items filtered by the updated word, so it doesn't blink out at every
+    /// key while the next answer is on its way.
     pub(crate) fn typing_extends_completion(&self, range: &Range<usize>, text: &str) -> bool {
-        self.extras.context_menu_content.completion.open
-            && self.ime_marked_range.is_none()
-            && self.selections.is_single()
-            && range.is_empty()
-            && range.start == self.cursor()
-            && !text.is_empty()
-            && text.chars().all(is_word_char)
-            && self.completion_word_start(range.start).is_some()
+        if !self.extras.context_menu_content.completion.open
+            || self.ime_marked_range.is_some()
+            || !self.selections.is_single()
+        {
+            return false;
+        }
+        if !text.is_empty() {
+            range.is_empty()
+                && range.start == self.cursor()
+                && text.chars().all(is_word_char)
+                && self.completion_word_start(range.start).is_some()
+        } else {
+            !range.is_empty()
+                && range.end == self.cursor()
+                && self
+                    .completion_word_start(range.end)
+                    .is_some_and(|latched| range.start > latched)
+        }
     }
 
     /// The word around the caret: what completion filters by and replaces.
@@ -482,8 +520,11 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let closes_overlay =
-            crate::input::Enter::is_primary(&*action) || action.partial_eq(&crate::input::Escape);
+        // HERDR: Tab accepts a completion like Enter, so it must also close the
+        // overlay synchronously to cancel pending requests and block double-accept.
+        let closes_overlay = crate::input::Enter::is_primary(&*action)
+            || action.partial_eq(&crate::input::Escape)
+            || action.partial_eq(&crate::input::IndentInline);
         let kind = if self.extras.context_menu_content.completion.open {
             Some(super::InputOverlayKind::Completion)
         } else if self.extras.context_menu_content.code_action.open {

@@ -6480,12 +6480,26 @@ globalThis.__gpui = (() => {
   // HERDR: Rust sends a code editor's requests here as JSON. A task rather than a
   // plain call so an answering handler can await, with a `cx` that survives it.
   const editorLanguage = (lsp) => {
+    if (typeof lsp !== "object" || lsp === null || Array.isArray(lsp)) {
+      throw new TypeError("lsp must be an object");
+    }
     const known = __editor_lsp_handlers;
     for (const name of Object.keys(lsp)) {
       if (name !== "completion_triggers" && !known.includes(name)) {
         throw new TypeError(
           "unknown lsp handler `" + name + "`; expected one of: " + known.join(", "),
         );
+      }
+    }
+    if (
+      lsp.completion_triggers !== undefined &&
+      !Array.isArray(lsp.completion_triggers)
+    ) {
+      throw new TypeError("lsp.completion_triggers must be an array of strings");
+    }
+    for (const name of known) {
+      if (lsp[name] !== undefined && lsp[name] !== null && typeof lsp[name] !== "function") {
+        throw new TypeError("lsp." + name + " must be a function");
       }
     }
     if (lsp.code_actions && !lsp.perform_code_action) {
@@ -7408,8 +7422,9 @@ globalThis.__gpui = (() => {
     EditorState: {
       new: (options = {}) => {
         const { lsp, ...rest } = options;
+        const language = lsp === undefined || lsp === null ? null : editorLanguage(lsp);
         const handle = __editor_state_new(JSON.stringify(rest));
-        if (lsp) __editor_set_language(handle, editorLanguage(lsp));
+        if (language) __editor_set_language(handle, language);
         const write = (what, value) => __editor_write(handle, what, JSON.stringify(value ?? null));
         return {
           __handle: handle,

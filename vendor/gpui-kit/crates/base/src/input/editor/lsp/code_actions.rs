@@ -56,6 +56,13 @@ impl InputBaseState<EditorMode> {
         cx: &mut Context<Self>,
     ) {
         let providers = self.extras.lsp.code_action_providers.clone();
+        if providers.is_empty() {
+            return;
+        }
+        // HERDR: close any open completion menu (including a zero-match one) and
+        // focus the editor, matching `show_completions`, so toolbar/palette calls work.
+        self.hide_context_menu(cx);
+        self.focus(window, cx);
         let range = self.selected_range();
 
         let state = cx.entity();
