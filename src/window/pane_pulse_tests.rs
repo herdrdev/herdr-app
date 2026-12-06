@@ -15,10 +15,11 @@ fn typing_pulse_lifecycle(cx: &mut TestAppContext) {
     if !running_alone("typing_pulse_lifecycle") {
         return;
     }
-    let (view, cx) = open_window(cx, "unused", "", json!({
+    let (view, cx) = open_window(cx, "header", "export default () => null;", json!({
         "id": "tab", "type": "block",
         "content": { "tab": "active", "pane": {
-            "lone": true, "focus": { "width": 2, "color": "accent" }
+            "lone": true, "focus": { "width": 2, "color": "accent" },
+            "header": { "content": { "mod": "header" }, "program_background": true }
         }}
     }));
     cx.update(|window, _| window.activate_window());
@@ -65,7 +66,14 @@ fn typing_pulse_lifecycle(cx: &mut TestAppContext) {
     emit_input(&first, cx);
     assert!(pulse(cx).is_none(), "a zero-width border cannot pulse");
 
-    edit_frame(cx, |frame| frame.focus.as_mut().unwrap().width = 2.0);
+    edit_frame(cx, |frame| {
+        frame.focus.as_mut().unwrap().width = 2.0;
+        frame.focus_lone = Some(false);
+    });
+    emit_input(&first, cx);
+    assert!(pulse(cx).is_none(), "a hidden focus line cannot pulse without a resting border");
+
+    edit_frame(cx, |frame| frame.focus_lone = None);
     assert!(view.read_with(cx, |app, _| app.pane_term("p1").unwrap().typing_observer.is_some()));
     let second = cx.update(|window, cx| view.update(cx, |app, cx| {
         assert!(app.model.split("p1", super::Axis::Row, "p2", "t2"));
@@ -87,6 +95,7 @@ fn typing_pulse_lifecycle(cx: &mut TestAppContext) {
     emit_input(&first, cx);
     let initial = pulse(cx).unwrap();
     assert_eq!(initial.0, first.entity_id());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 
     let tick = Duration::from_millis(1);
     cx.executor().advance_clock(DEFAULT_DURATION - tick);

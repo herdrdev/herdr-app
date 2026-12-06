@@ -1,8 +1,8 @@
-use super::{AppWindow, SWAP, pane_size};
+use super::{AppWindow, SWAP};
 use crate::layout::{Line, TypingPulse, TypingPulseStep};
 use crate::settings;
 use crate::terminal::KeyboardInputQueued;
-use gpui::{AnyElement, App, BorderStyle, Context, Corners, Div, Edges, EntityId, Hsla, IntoElement, ParentElement, Pixels, Styled, Task, Window, canvas, quad, rgb};
+use gpui::{App, BorderStyle, Context, Corners, Div, Edges, EntityId, Hsla, ParentElement, Pixels, Styled, Task, Window, canvas, quad, rgb};
 use std::collections::HashSet;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,8 +21,9 @@ impl AppWindow {
 
     fn typing_pulse_timing(&self) -> Option<&TypingPulse> {
         let frame = self.pane_frame()?;
-        let border = pane_size::frame_border(frame, true)?;
-        (frame.typing_pulse.is_enabled() && border.width > 0.0).then_some(&frame.typing_pulse)
+        let border = frame.border(true)?;
+        let timing = &frame.style.typing_pulse;
+        (timing.is_enabled() && border.width > 0.0).then_some(timing)
     }
 
     pub(super) fn sync_typing_observers(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -92,16 +93,16 @@ pub(super) fn finish_frame(
     line: Option<&Line>,
     radius: Option<f32>,
     cx: &App,
-) -> AnyElement {
+) -> Div {
     if let (Some(pulse), Some(line)) = (pulse, line)
         && !cx.reduce_motion()
     {
         let color = settings::color_or_literal(&line.color);
         let radius = settings::z(radius.unwrap_or_default());
         let now = cx.background_executor().now();
-        return pulse.paint(frame, color, radius, now).into_any_element();
+        return pulse.paint(frame, color, radius, now);
     }
-    frame.into_any_element()
+    frame
 }
 
 pub(super) struct PaneTypingPulse {
@@ -201,8 +202,10 @@ impl PaneTypingPulse {
             .map(|(width, opacity)| (settings::z(width), opacity));
 
         // Paint the inset glow over the frame without taking space or input.
-        frame.border_color(color.blend(light.alpha(strength))).child(
-            canvas(|_, _, _| (), move |bounds, _, window, _| {
+        // Keep the frame's child order intact: the header can prepaint after the body.
+        gpui::div().size_full().relative()
+            .child(frame.border_color(color.blend(light.alpha(strength))))
+            .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
                 for (width, opacity) in layers {
                     let width = width.min(bounds.size.width.min(bounds.size.height) / 2.);
                     window.paint_quad(quad(

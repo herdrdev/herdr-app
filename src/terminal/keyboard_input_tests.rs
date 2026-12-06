@@ -1,7 +1,7 @@
 #[gpui::test]
 fn keyboard_activity_observer_is_optional(cx: &mut gpui::TestAppContext) {
     use gpui::*;
-    use gpui_shell::action::ShellAction;
+    use herdr_shell::action::ShellAction;
     use std::{cell::Cell, rc::Rc};
 
     const CHANNEL: u32 = 7;
@@ -56,6 +56,9 @@ fn keyboard_activity_observer_is_optional(cx: &mut gpui::TestAppContext) {
     let observer = terminal.update(cx, |terminal, _| terminal.enable_keyboard_input_observer());
     cx.simulate_keystrokes("a");
     expect("ordinary key with an observer enabled", 1, &[b"a"]);
+
+    terminal.update(cx, |terminal, cx| terminal.send_key("c", cx).unwrap());
+    expect("synthetic key sent by a command", 0, &[b"c"]);
 
     cx.update(|window, app| terminal.update(app, |terminal, cx| {
         terminal.replace_and_mark_text_in_range(None, "nihon", None, window, cx);

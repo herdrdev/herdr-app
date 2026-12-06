@@ -35,7 +35,12 @@ pub fn parse(text: &str) -> Vec<Note> {
 fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
     let mut notes: Vec<Note> = Vec::new();
     let mut fixed = false;
-    for line in text.lines().map(str::trim) {
+    let mut item_visible = true;
+    let applies = |platforms: &str| {
+        platforms.trim().is_empty() || platforms.split_whitespace().any(|platform| platform == os)
+    };
+    let mut lines = text.lines().map(str::trim).peekable();
+    while let Some(line) = lines.next() {
         if let Some(heading) = line.strip_prefix("## [") {
             if let Some((version, date)) = heading.split_once("] - ") {
                 notes.push(Note { version: version.into(), date: date.into(), ..Note::default() });
@@ -43,14 +48,19 @@ fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
             }
         } else if let Some(note) = notes.last_mut() {
             if let Some(platforms) = line.strip_prefix("<!-- spotlight ").and_then(|s| s.strip_suffix("-->")) {
-                note.spotlight |= platforms.trim().is_empty() || platforms.split_whitespace().any(|platform| platform == os);
+                note.spotlight |= applies(platforms);
             } else if line.starts_with("### ") {
                 fixed = line == "### Fixed";
             } else if let Some(url) = line.strip_prefix("![").and_then(|s| s.split_once("](")).and_then(|(_, s)| s.strip_suffix(')')) {
-                if url.starts_with("https://") && let Some(item) = note.items.last_mut() {
+                if item_visible && url.starts_with("https://") && let Some(item) = note.items.last_mut() {
                     item.media.push(Media { path: url.into(), ..Media::default() });
                 }
             } else if let Some(text) = line.strip_prefix("- ") {
+                item_visible = lines.peek()
+                    .and_then(|line| line.strip_prefix("<!-- only "))
+                    .and_then(|line| line.strip_suffix("-->"))
+                    .is_none_or(applies);
+                if !item_visible { continue; }
                 let (headline, detail) = text.strip_prefix("**").and_then(|s| s.split_once("**"))
                     .map_or(("", text), |(headline, detail)| (headline, detail.trim()));
                 note.items.push(Item { headline: headline.into(), detail: detail.into(), fixed, ..Item::default() });
@@ -117,6 +127,8 @@ fn save(record: &Record) {
 
 /// Called once the live window has connected and synchronized successfully.
 pub fn started(first_install: bool) {
+    // Test windows aren't launches: a spotlight release would open What's new over every one.
+    if cfg!(test) { return; }
     let mut launch = LAUNCH.lock().unwrap();
     if launch.is_some() { return; }
     let record = std::fs::read(path("update-notes.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -295,6 +307,28 @@ mod tests {
         for marker in ["<!-- spotlightmacos -->", "<!-- spotlighted -->", "<!-- spotlight macos", "- <!-- spotlight macos -->"] {
             let text = format!("## [1.8.0] - 2026-10-23\n{marker}\n");
             assert!(!parse_for_os(&text, "macos")[0].spotlight);
+        }
+    }
+    #[test]
+    fn item_platform_filter_keeps_media_with_its_item() {
+        let text = "## [1.8.0] - 2026-10-23\n<!-- spotlight -->\n### New\n- Main layout\n- WSL support\n<!-- only windows -->\n![wsl](https://example.com/wsl.webp)\n### Fixed\n- Linux and macOS fix\n<!-- only linux macos -->\n- General fix\n## [1.7.0] - 2026-10-22\n- Previous release\n";
+        for (os, extra) in [("windows", "WSL support"), ("linux", "Linux and macOS fix"), ("macos", "Linux and macOS fix")] {
+            let notes = parse_for_os(text, os);
+            let items = &notes[0].items;
+            assert!(notes[0].spotlight);
+            assert_eq!(items.iter().map(|item| item.detail.as_str()).collect::<Vec<_>>(), ["Main layout", extra, "General fix"]);
+            assert!(items[0].media.is_empty());
+            assert_eq!(items[1].media.len(), usize::from(os == "windows"));
+            assert_eq!(items[1].fixed, os != "windows");
+            assert!(items[2].fixed);
+            assert_eq!(notes[1].items[0].detail, "Previous release");
+        }
+    }
+    #[test]
+    fn item_platform_filter_requires_its_own_comment_after_the_item() {
+        for marker in ["<!-- onlywindows -->", "<!-- only windows", "<!-- only windows --> extra", "\n<!-- only windows -->", "<!-- only -->"] {
+            let text = format!("## [1.8.0] - 2026-10-23\n- Still visible\n{marker}\n");
+            assert_eq!(parse_for_os(&text, "linux")[0].items[0].detail, "Still visible");
         }
     }
     #[test]
