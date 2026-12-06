@@ -1,8 +1,7 @@
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use anyhow::Result;
 use gpui::{App, Context, HighlightStyle, SharedString, Task, Window};
-use instant::Duration;
 use lsp_types::{Position, SemanticTokens, SemanticTokensLegend};
 use ropey::Rope;
 
