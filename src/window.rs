@@ -10051,6 +10051,69 @@ export default class Probe extends View { render() { return div().child("probe")
     }
 
 
+    #[test]
+    fn resizable_window_overlay_uses_native_grips() {
+        in_own_process("resizable_window_overlay");
+    }
+
+    #[gpui::test]
+    fn resizable_window_overlay(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, VisualTestContext};
+        use serde_json::json;
+        if !running_alone("resizable_window_overlay") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "resize-fixture", "export default () => null;", json!({ "id": "root", "type": "row", "children": [] }));
+        let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = |id: &str, cx: &mut VisualTestContext| {
+            view.update(cx, |this, _| *this.bounds.borrow().get(&format!("overlay:{id}")).expect("overlay was painted"))
+        };
+        let drag = |from, to, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: from, ..Default::default() });
+            draw(cx);
+            cx.simulate_event(MouseMoveEvent { pressed_button: Some(MouseButton::Left), position: to, ..Default::default() });
+            draw(cx);
+            cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: to, ..Default::default() });
+        };
+
+        view.update_in(cx, |this, window, cx| {
+            this.open_overlay("resizable".into(), json!({ "kind": "window", "mod": "resize-fixture", "width": 300, "height": 220, "resizable": true }), window, cx);
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let initial = bounds("resizable", cx);
+        drag(point(initial.right() - px(2.0), initial.center().y), point(initial.right() + px(38.0), initial.center().y), cx);
+        let (size_after_right, place_after_right) = view.update(cx, |this, _| {
+            let o = this.overlays.iter().find(|o| o.id == "resizable").unwrap();
+            (o.size, o.place)
+        });
+        assert_eq!(size_after_right, size(340.0, 220.0));
+        assert_eq!(place_after_right, Some(initial.origin - point(px(1.0), px(1.0))));
+
+        let after_right = bounds("resizable", cx);
+        drag(after_right.origin + point(px(2.0), px(2.0)), after_right.origin + point(px(42.0), px(32.0)), cx);
+        let (size_after_corner, place_after_corner) = view.update(cx, |this, _| {
+            let o = this.overlays.iter().find(|o| o.id == "resizable").unwrap();
+            (o.size, o.place)
+        });
+        assert_eq!(size_after_corner, size(300.0, 190.0));
+        assert_eq!(place_after_corner, Some(after_right.origin + point(px(39.0), px(29.0))));
+
+        view.update_in(cx, |this, window, cx| {
+            this.close_overlay("resizable", window, cx);
+            this.open_overlay("legacy".into(), json!({ "kind": "window", "mod": "resize-fixture", "width": 300, "height": 220, "at": { "x": 80, "y": 80 } }), window, cx);
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let legacy = bounds("legacy", cx);
+        drag(point(legacy.right() - px(2.0), legacy.center().y), point(legacy.right() + px(38.0), legacy.center().y), cx);
+        let (legacy_size, legacy_place) = view.update(cx, |this, _| {
+            let o = this.overlays.iter().find(|o| o.id == "legacy").unwrap();
+            (o.size, o.place)
+        });
+        assert_eq!(legacy_size, size(300.0, 220.0));
+        assert_eq!(legacy_place, Some(legacy.origin + point(px(40.0), px(0.0))));
+    }
 
     /// A popup opened near the right edge must snap back inside the window
     /// with the 8 px margin: its body may not paint past the window border

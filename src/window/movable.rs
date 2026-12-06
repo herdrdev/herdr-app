@@ -138,7 +138,7 @@ impl AppWindow {
             .size_full()
         };
         let (raise, press) = (o.id.clone(), o.id.clone());
-        let body = body
+        let mut body = body
             .relative()
             .child(measure)
             // Pressed anywhere, even on the mod's own controls: to the front.
@@ -150,6 +150,30 @@ impl AppWindow {
                     this.window_press(&press, ev.position, cx);
                 }),
             );
+        if o.resizable {
+            let hit = settings::z(6.0);
+            let grip = |part: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
+                let id = o.id.clone();
+                div()
+                    .id(SharedString::from(format!("ov-rz-{id}-{part}")))
+                    .absolute()
+                    .occlude()
+                    .cursor(cursor)
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.window_resize_press(&id, edge, ev.position, cx);
+                    }))
+            };
+            body = body
+                .child(grip("top", ResizeEdge::Top, CursorStyle::ResizeUpDown).top_0().left(hit).right(hit).h(hit))
+                .child(grip("bottom", ResizeEdge::Bottom, CursorStyle::ResizeUpDown).bottom_0().left(hit).right(hit).h(hit))
+                .child(grip("left", ResizeEdge::Left, CursorStyle::ResizeLeftRight).left_0().top(hit).bottom(hit).w(hit))
+                .child(grip("right", ResizeEdge::Right, CursorStyle::ResizeLeftRight).right_0().top(hit).bottom(hit).w(hit))
+                .child(grip("top-left", ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight).top_0().left_0().size(hit * 2.0))
+                .child(grip("top-right", ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft).top_0().right_0().size(hit * 2.0))
+                .child(grip("bottom-left", ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft).bottom_0().left_0().size(hit * 2.0))
+                .child(grip("bottom-right", ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight).bottom_0().right_0().size(hit * 2.0));
+        }
         div().absolute().left(x).top(y).when(measured.is_none(), |d| d.opacity(0.0)).child(body).into_any_element()
     }
 
@@ -178,6 +202,9 @@ impl AppWindow {
 
     pub(super) fn window_resize_press(&mut self, id: &str, edge: ResizeEdge, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(bounds) = self.bounds.borrow().get(&format!("overlay:{id}")).copied() else { return };
+        // The measured canvas is inside the window's 1px border; resize the full frame.
+        let border = settings::z(1.0);
+        let bounds = Bounds::new(bounds.origin - point(border, border), size(bounds.size.width + border * 2.0, bounds.size.height + border * 2.0));
         self.win_drag = Some(WinDrag { id: id.to_owned(), grab: at - bounds.origin, down: at, pointer: at, moving: false, resize: Some((edge, bounds)) });
         cx.notify();
     }
