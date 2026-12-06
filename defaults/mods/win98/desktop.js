@@ -6,7 +6,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { spaces, run } from "herdr";
+import { spaces, run, window } from "herdr";
 import { C, unit, root, icon, openMenu, openDialog, perform, sfx } from "./kit.js";
 import { closeSpaceAsk } from "./taskbar.js";
 
@@ -72,6 +72,8 @@ export default class Desktop {
 
   render(_cx) {
     const u = unit();
+    const w = window();
+    const top = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen ? 32 : 6;
     const all = spaces();
     const badgeOf = (s) => (s.status === "blocked" ? "warn-badge" : s.status === "working" ? "hourglass" : s.status === "done" ? "check-badge" : null);
     const items = [
@@ -112,7 +114,7 @@ export default class Desktop {
       v_flex()
         .id("desktop")
         .size_full()
-        .pt(u(6))
+        .pt(u(top))
         .items_center()
         .overflow_y_scroll()
         .on_mouse_down("left", (_e, cx) => {
