@@ -795,6 +795,7 @@ pub const RESERVED_SPECIFIERS: &[&str] = &[
     "console",
     "crypto",
     "fs/promises",
+    "http",
     "net",
     "os",
     "path",

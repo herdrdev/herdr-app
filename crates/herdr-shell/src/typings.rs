@@ -4005,6 +4005,41 @@ declare module "net" {
   const net: { connect: typeof connect };
   export default net;
 }
+declare module "http" {
+  export interface HttpRequest {
+    readonly method: string;
+    /** Request path, including any query string. */
+    readonly path: string;
+    /** Lower-case header names; repeated values are joined with a comma. */
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: string;
+    /**
+     * Submit one buffered UTF-8 text response (up to 1 MiB body, 16 KiB headers;
+     * host controls HTTP framing). Rejects if already answered, if the 120s
+     * handler deadline expired, if the client disconnected or the listener
+     * closed, or if response delivery misses the 10s deadline.
+     */
+    respond(response: { status: number; headers?: Record<string, string>; body?: string }): Promise<void>;
+  }
+  export interface HttpServer {
+    /** Actual bound port, including when port zero was requested. */
+    readonly port: number;
+    /**
+     * Wait for the next request. Resolves to null on intentional close;
+     * rejects if the listener fails unexpectedly.
+     */
+    nextRequest(): Promise<HttpRequest | null>;
+    /** Close the listener and active connections; resolves after release. */
+    close(): Promise<void>;
+  }
+  /**
+   * Trusted mods only; plain HTTP/1 on loopback by default, or an explicit
+   * private IPv4 address. Serves up to 4 concurrent connections with 10s
+   * request header/body, 120s handler, and 10s response delivery deadlines.
+   * Closed with its owning view.
+   */
+  export function listen(options: { host?: string; port: number }): Promise<HttpServer>;
+}
 declare module "websocket" {
   export interface WebSocketSocket {
     /** Waits for the next text or binary message. */
@@ -4692,6 +4727,7 @@ mod tests {
             "os",
             "fs/promises",
             "net",
+            "http",
         ] {
             assert!(
                 declarations.contains(&format!("declare module \"{name}\"")),

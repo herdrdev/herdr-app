@@ -1486,6 +1486,25 @@ All of it is in `herdr.d.ts`. In short:
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`).
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
+For a small inbound HTTP service, `import { listen } from "http"` and call
+`await listen({ host: "127.0.0.1", port: 8080 })` from an owning view's
+`cx.spawn` task (skip it during `checking()`). The listener serves plain HTTP/1
+with up to 4 bounded concurrent connections, on loopback by default or an
+explicitly selected private IPv4 address (no wildcard or public IP binding).
+Await `server.nextRequest()` for `{method, path, headers, body, respond}`: it
+resolves to `null` on intentional close and rejects if the listener fails.
+Then `await request.respond({status: 200, headers: {"Content-Type": "application/json"}, body: "{}"})`,
+which rejects if already answered, if the request expired or the client
+disconnected, if the listener closed, or if response delivery fails or times
+out. For concurrent handling, dispatch each request in its own `cx.spawn`
+task instead of waiting for its response in the receive loop.
+Bodies are UTF-8 text limited to 1 MiB (headers 16 KiB), with bounded
+deadlines of 10 seconds to read request headers/body, 120 seconds for the
+handler to respond, and 10 seconds to deliver the response.
+`await server.close()` releases the port and closes active connections;
+unloading/reloading the view also closes it. Handle authentication before doing
+any work for a request. TLS, streaming responses and public binding are outside
+this interface. Use a trusted LAN only for unencrypted remote requests.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
 
