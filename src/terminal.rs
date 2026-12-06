@@ -2,6 +2,7 @@
 //! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
 
 mod drag_paths;
+mod ime;
 
 use crate::hc::{Core, Stream};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
@@ -177,10 +178,9 @@ struct Grid {
     link_spans: vt::Spans,
     /// Text an input method is still composing ("nihao" before "\u{4f60}\u{597d}"),
     /// drawn at the cursor; the program sees only the finished text.
-    marked: Option<String>,
-    /// The cursor's cell in window coordinates, from the last paint: where the
-    /// input method puts its candidate window.
-    cursor_at: Option<Bounds<Pixels>>,
+    marked: Option<ime::MarkedText>,
+    /// Last painted grid geometry for the input method's candidate window.
+    ime_viewport: Option<ime::Viewport>,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -432,7 +432,7 @@ impl TerminalView {
                 hover: None,
                 link_spans: Vec::new(),
                 marked: None,
-                cursor_at: None,
+                ime_viewport: None,
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -2896,7 +2896,6 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
     g.images.retain(|k, _| keep.contains(k));
     let link_spans = g.link_spans.clone();
-    let marked = g.marked.clone();
     drop(g);
 
     window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
@@ -3134,29 +3133,18 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             _ => window.paint_quad(outline(snap_box(Bounds::new(p, size(w, cell.height))), color, BorderStyle::Solid)),
         }
     }
-    // What an input method is composing, at the cursor (hidden or not):
-    // underlined, on the terminal's background so the cells under it don't
-    // show through.
-    if let (Some((cx_, cy_)), Some(text)) = (frame.cursor_cell, marked.filter(|t| !t.is_empty())) {
-        let p = at(visual_column(cx_, cy_), cy_ as usize);
-        let fg = hsla(vt::theme().fg);
-        let run = TextRun {
-            len: text.len(),
-            font: cell_font(false, false),
-            color: fg,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = window.text_system().shape_line(text.into(), px(crate::settings::font_size()), &[run], None);
-        window.paint_quad(fill(snap_box(Bounds::new(p, size(line.width, cell.height))), hsla(frame.bg)));
-        paint_cell_text(&line, p, metrics, window, cx);
-        let underline = Bounds::new(p + point(px(0.0), metrics.underline), size(line.width, metrics.underline_thickness));
-        window.paint_quad(fill(snap_box(underline), fg));
+    let ime_viewport = frame.cursor_cell.map(|(x, y)| ime::Viewport {
+        cursor: Bounds::new(at(visual_column(x, y), y as usize), cell),
+        origin,
+        cols: frame.rows.first().map_or(0, |row| row.len()),
+        rows: frame.rows.len(),
+    });
+    if let (Some(viewport), Some(text)) = (ime_viewport, grid.borrow().marked.as_ref()) {
+        viewport.paint(text, metrics, hsla(frame.bg), snap_box, window, cx);
     }
     {
         let mut g = grid.borrow_mut();
-        g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(at(visual_column(x, y), y as usize), cell));
+        g.ime_viewport = ime_viewport;
         // As in Herdr, hide on the alternate screen and below five columns.
         g.thumb = None;
         g.track = None;
@@ -3186,20 +3174,21 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
 /// `key_bytes`. The program gets the finished text as it is.
 impl EntityInputHandler for TerminalView {
     fn text_for_range(&mut self, range: std::ops::Range<usize>, adjusted: &mut Option<std::ops::Range<usize>>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<String> {
-        let marked = self.grid.borrow().marked.clone().unwrap_or_default();
-        let units: Vec<u16> = marked.encode_utf16().collect();
+        let grid = self.grid.borrow();
+        let units = grid.marked.as_ref().map_or(&[][..], ime::MarkedText::units);
         let range = range.start.min(units.len())..range.end.min(units.len());
-        *adjusted = Some(range.clone());
-        Some(String::from_utf16_lossy(&units[range]))
+        let text = units.get(range.clone())?;
+        *adjusted = Some(range);
+        Some(String::from_utf16_lossy(text))
     }
 
     fn selected_text_range(&mut self, _ignore_disabled: bool, _w: &mut Window, _cx: &mut Context<Self>) -> Option<UTF16Selection> {
-        let len = self.grid.borrow().marked.as_ref().map_or(0, |m| m.encode_utf16().count());
+        let len = self.grid.borrow().marked.as_ref().map_or(0, |m| m.units().len());
         Some(UTF16Selection { range: len..len, reversed: false })
     }
 
     fn marked_text_range(&self, _w: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
-        self.grid.borrow().marked.as_ref().filter(|m| !m.is_empty()).map(|m| 0..m.encode_utf16().count())
+        self.grid.borrow().marked.as_ref().map(|m| 0..m.units().len())
     }
 
     fn unmark_text(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
@@ -3231,14 +3220,13 @@ impl EntityInputHandler for TerminalView {
         if self.find_field_focused(window, cx) {
             return;
         }
-        self.grid.borrow_mut().marked = (!text.is_empty()).then(|| text.to_owned());
+        self.grid.borrow_mut().marked = (!text.is_empty()).then(|| ime::MarkedText::new(text));
         cx.notify();
     }
 
-    fn bounds_for_range(&mut self, range: std::ops::Range<usize>, _element: Bounds<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+    fn bounds_for_range(&mut self, range: std::ops::Range<usize>, _element: Bounds<Pixels>, window: &mut Window, _cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let g = self.grid.borrow();
-        let at = g.cursor_at?;
-        Some(Bounds::new(at.origin + point(g.cell.width * range.start as f32, px(0.0)), at.size))
+        Some(g.ime_viewport?.candidate_bounds(g.marked.as_ref(), range.start, window))
     }
 
     fn character_index_for_point(&mut self, _point: Point<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
@@ -4522,6 +4510,121 @@ mod tests {
         assert_eq!(selected_row(cx), vec![0], "the second press up is the older match");
         click(cx, "find-down");
         assert_eq!(selected_row(cx), vec![2]);
+    }
+
+    #[gpui::test]
+    fn terminal_draws_multiline_input_method_previews(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| {
+            let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx);
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?25l\x1b[1;5H");
+            terminal
+        });
+        cx.update(|window, app| {
+            terminal.update(app, |terminal, cx| terminal.focus.focus(window, cx));
+        });
+
+        for (text, visible_rows, last_line_start) in [
+            ("First paragraph.", &[0][..], None),
+            ("First paragraph.\nSecond paragraph.", &[0, 1][..], Some((17, 1))),
+            ("First paragraph.\r\nSecond paragraph.", &[0, 1][..], Some((18, 1))),
+            ("First paragraph.\rSecond paragraph.", &[0, 1][..], Some((17, 1))),
+            ("First paragraph.\n\nSecond paragraph.", &[0, 2][..], Some((18, 2))),
+            ("First paragraph.\n", &[0][..], Some((17, 1))),
+            ("Done \u{2705}\nNext \u{1f4dd}\nLast", &[0, 1, 2][..], Some((15, 2))),
+            ("", &[][..], None),
+        ] {
+            cx.update(|window, app| {
+                terminal.update(app, |terminal, cx| {
+                    terminal.replace_and_mark_text_in_range(None, text, None, window, cx);
+                });
+                // Paint this update before the next one replaces it.
+                window.refresh();
+                window.draw(app).clear(app);
+                terminal.update(app, |terminal, cx| {
+                    let (cursor, left) = {
+                        let grid = terminal.grid.borrow();
+                        (grid.ime_viewport.unwrap().cursor, grid.origin.x)
+                    };
+                    let metrics = super::cell_metrics(window);
+                    let scale = window.scale_factor();
+                    let foreground: Background = super::hsla(crate::vt::theme().fg).into();
+                    let underlines: Vec<_> = window.painted_quads().into_iter()
+                        .filter(|quad| quad.background == foreground)
+                        .map(|quad| quad.bounds.origin)
+                        .collect();
+                    let expected: Vec<_> = visible_rows.iter().map(|&row| {
+                        let x = if row == 0 { cursor.origin.x } else { left };
+                        let y = cursor.origin.y + cursor.size.height * row as f32 + metrics.underline;
+                        point(x, y).scale(scale).map(|v| ScaledPixels::from(f64::from(v).round() as f32))
+                    }).collect();
+                    assert_eq!(underlines, expected, "preview rows for {text:?}");
+                    if let Some((offset, row)) = last_line_start {
+                        let at = terminal.bounds_for_range(offset..offset, Bounds::default(), window, cx).unwrap();
+                        assert_eq!(at.origin, point(left, cursor.origin.y + cursor.size.height * row as f32), "candidate position for {text:?}");
+                    }
+                    let range = 0..text.encode_utf16().count();
+                    assert_eq!(
+                        terminal.marked_text_range(window, cx),
+                        (!text.is_empty()).then(|| range.clone()),
+                        "drawing must preserve the marked range for {text:?}",
+                    );
+                    assert_eq!(
+                        terminal.text_for_range(range, &mut None, window, cx).as_deref(),
+                        Some(text),
+                        "drawing must preserve the original marked text",
+                    );
+                });
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn multiline_input_method_preview_stays_inside_the_pane(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| {
+            super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)
+        });
+        cx.simulate_resize(size(px(400.0), px(180.0)));
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            let rows = terminal.read(app).grid.borrow().vt.rows as usize;
+            assert!(rows >= 2);
+            terminal.update(app, |terminal, cx| {
+                terminal.grid.borrow_mut().vt.write(b"\x1b[?25l\x1b[999;5H");
+                terminal.replace_and_mark_text_in_range(None, "First line\nLast line", None, window, cx);
+            });
+            window.refresh();
+            window.draw(app).clear(app);
+            terminal.update(app, |terminal, cx| {
+                let first = terminal.bounds_for_range(0..0, Bounds::default(), window, cx).unwrap();
+                let last = terminal.bounds_for_range(11..11, Bounds::default(), window, cx).unwrap();
+                let grid = terminal.grid.borrow();
+                let cursor = grid.ime_viewport.unwrap().cursor;
+                assert_eq!(first.origin, cursor.origin - point(px(0.0), grid.cell.height));
+                assert_eq!(last.origin, point(grid.origin.x, cursor.origin.y));
+            });
+
+            let text = "Earlier line\n".repeat(rows) + "Last line";
+            terminal.update(app, |terminal, cx| {
+                terminal.replace_and_mark_text_in_range(None, &text, None, window, cx);
+            });
+            window.refresh();
+            window.draw(app).clear(app);
+            terminal.update(app, |terminal, cx| {
+                let offset = 13 * rows;
+                let last = terminal.bounds_for_range(offset..offset, Bounds::default(), window, cx).unwrap();
+                let grid = terminal.grid.borrow();
+                assert_eq!(last.origin, point(grid.origin.x, grid.ime_viewport.unwrap().cursor.origin.y));
+            });
+            let foreground: Background = super::hsla(crate::vt::theme().fg).into();
+            let underlines = window.painted_quads().into_iter().filter(|quad| quad.background == foreground).count();
+            assert_eq!(underlines, rows, "only the last visible rows of the preview are painted");
+        });
     }
 
     #[gpui::test]
