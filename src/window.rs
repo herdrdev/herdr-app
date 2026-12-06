@@ -10113,6 +10113,21 @@ export default class Probe extends View { render() { return div().child("probe")
         });
         assert_eq!(legacy_size, size(300.0, 220.0));
         assert_eq!(legacy_place, Some(legacy.origin + point(px(40.0), px(0.0))));
+
+        view.update_in(cx, |this, window, cx| {
+            this.close_overlay("legacy", window, cx);
+            this.open_overlay("bare".into(), json!({ "kind": "window", "mod": "resize-fixture", "width": 300, "height": 220, "frame": "none", "resizable": true, "at": { "x": 80, "y": 80 } }), window, cx);
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let bare = bounds("bare", cx);
+        drag(point(bare.right() - px(2.0), bare.center().y), point(bare.right() + px(38.0), bare.center().y), cx);
+        let (bare_size, bare_place) = view.update(cx, |this, _| {
+            let o = this.overlays.iter().find(|o| o.id == "bare").unwrap();
+            (o.size, o.place)
+        });
+        assert_eq!(bare_size, size(340.0, 220.0));
+        assert_eq!(bare_place, Some(bare.origin));
     }
 
     /// A popup opened near the right edge must snap back inside the window

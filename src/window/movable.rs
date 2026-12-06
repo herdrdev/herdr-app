@@ -202,8 +202,8 @@ impl AppWindow {
 
     pub(super) fn window_resize_press(&mut self, id: &str, edge: ResizeEdge, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(bounds) = self.bounds.borrow().get(&format!("overlay:{id}")).copied() else { return };
-        // The measured canvas is inside the window's 1px border; resize the full frame.
-        let border = settings::z(1.0);
+        // The measured canvas is inside the window's 1px border; bare frames have none.
+        let border = if self.overlays.iter().find(|o| o.id == id).is_some_and(|o| o.bare) { px(0.0) } else { settings::z(1.0) };
         let bounds = Bounds::new(bounds.origin - point(border, border), size(bounds.size.width + border * 2.0, bounds.size.height + border * 2.0));
         self.win_drag = Some(WinDrag { id: id.to_owned(), grab: at - bounds.origin, down: at, pointer: at, moving: false, resize: Some((edge, bounds)) });
         cx.notify();
