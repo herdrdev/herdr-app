@@ -5401,7 +5401,12 @@ impl AppWindow {
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
-            let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            let (mut w, mut h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            if o.kind == OverlayKind::Window && o.resizable {
+                let min = settings::z(movable::MIN_SIZE);
+                if o.size.width > 0.0 { w = w.max(min); }
+                if o.size.height > 0.0 { h = h.max(min); }
+            }
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
@@ -10128,6 +10133,32 @@ export default class Probe extends View { render() { return div().child("probe")
         });
         assert_eq!(bare_size, size(340.0, 220.0));
         assert_eq!(bare_place, Some(bare.origin));
+
+        view.update_in(cx, |this, window, cx| {
+            this.close_overlay("bare", window, cx);
+            this.open_overlay("small".into(), json!({ "kind": "window", "mod": "resize-fixture", "width": 80, "height": 0.01, "resizable": true, "at": { "x": 80, "y": 80 } }), window, cx);
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let small = bounds("small", cx);
+        assert!(small.size.width >= px(118.0) && small.size.height >= px(118.0), "resizable window must initially render at the 120px minimum: {small:?}");
+
+        view.update_in(cx, |this, window, cx| {
+            this.close_overlay("small", window, cx);
+            this.open_overlay("top-edge".into(), json!({ "kind": "window", "mod": "resize-fixture", "width": 300, "height": 220, "resizable": true, "at": { "x": 80, "y": 0 } }), window, cx);
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let top_before = bounds("top-edge", cx);
+        drag(point(top_before.center().x, top_before.top() + px(2.0)), point(top_before.center().x, top_before.top() - px(18.0)), cx);
+        let (top_size, top_place) = view.update(cx, |this, _| {
+            let o = this.overlays.iter().find(|o| o.id == "top-edge").unwrap();
+            (o.size, o.place)
+        });
+        assert_eq!(top_size.height, 240.0, "top-edge resize must retain its grown height");
+        assert!(top_place.is_some_and(|place| place.y < px(0.0)), "top-edge resize must retain its negative logical origin");
+        let top_after = bounds("top-edge", cx);
+        assert_eq!(top_after.bottom(), top_before.bottom(), "top-edge resize at y=0 must keep the opposite edge fixed");
     }
 
     /// A popup opened near the right edge must snap back inside the window

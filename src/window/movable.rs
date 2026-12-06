@@ -11,7 +11,7 @@ use super::*;
 const DRAG_START: f32 = 4.0;
 /// How much of a window stays on screen however far it's dragged, px.
 const KEEP_SHOWN: f32 = 48.0;
-const MIN_SIZE: f32 = 120.0;
+pub(super) const MIN_SIZE: f32 = 120.0;
 
 pub struct WinDrag {
     pub id: String,
@@ -122,7 +122,7 @@ impl AppWindow {
         };
         let keep = px(KEEP_SHOWN);
         let x = at.x.min(viewport.width - keep).max(keep - size.width);
-        let y = at.y.min(viewport.height - keep).max(px(0.0));
+        let y = at.y.min(viewport.height - keep).max(keep - size.height);
         let measure = {
             let (bounds, slot, known) = (self.bounds.clone(), o.slot.clone(), measured.is_some());
             canvas(
