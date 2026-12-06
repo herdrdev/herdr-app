@@ -11,6 +11,7 @@ use super::*;
 const DRAG_START: f32 = 4.0;
 /// How much of a window stays on screen however far it's dragged, px.
 const KEEP_SHOWN: f32 = 48.0;
+const MIN_SIZE: f32 = 120.0;
 
 pub struct WinDrag {
     pub id: String,
@@ -19,6 +20,31 @@ pub struct WinDrag {
     down: Point<Pixels>,
     pointer: Point<Pixels>,
     moving: bool,
+    resize: Option<(ResizeEdge, Bounds<Pixels>)>,
+}
+
+fn resize_bounds(edge: ResizeEdge, bounds: Bounds<Pixels>, down: Point<Pixels>, pointer: Point<Pixels>, zoom: f32) -> (Point<Pixels>, Size<f32>) {
+    let zoom = zoom.max(f32::EPSILON);
+    let dx = f32::from(pointer.x - down.x) / zoom;
+    let dy = f32::from(pointer.y - down.y) / zoom;
+    let mut place = bounds.origin;
+    let initial = size(f32::from(bounds.size.width) / zoom, f32::from(bounds.size.height) / zoom);
+    let mut resized = initial;
+    if matches!(edge, ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft) {
+        resized.width = (initial.width - dx).max(MIN_SIZE);
+        place.x += px((initial.width - resized.width) * zoom);
+    }
+    if matches!(edge, ResizeEdge::Right | ResizeEdge::TopRight | ResizeEdge::BottomRight) {
+        resized.width = (initial.width + dx).max(MIN_SIZE);
+    }
+    if matches!(edge, ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight) {
+        resized.height = (initial.height - dy).max(MIN_SIZE);
+        place.y += px((initial.height - resized.height) * zoom);
+    }
+    if matches!(edge, ResizeEdge::Bottom | ResizeEdge::BottomLeft | ResizeEdge::BottomRight) {
+        resized.height = (initial.height + dy).max(MIN_SIZE);
+    }
+    (place, resized)
 }
 
 // ---- windows.json: spots by key, and the kept windows of each layout
@@ -90,7 +116,7 @@ impl AppWindow {
         let measured = self.bounds.borrow().get(&o.slot).map(|b| b.size);
         let size = measured.unwrap_or_default();
         let at = match (&self.win_drag, o.place) {
-            (Some(d), _) if d.id == o.id && d.moving => d.pointer - d.grab,
+            (Some(d), _) if d.id == o.id && d.moving && d.resize.is_none() => d.pointer - d.grab,
             (_, Some(p)) => p,
             _ => point((viewport.width - size.width) / 2.0, (viewport.height - size.height) / 2.0),
         };
@@ -146,7 +172,13 @@ impl AppWindow {
             return;
         }
         let Some(b) = self.bounds.borrow().get(&format!("overlay:{id}")).copied() else { return };
-        self.win_drag = Some(WinDrag { id: id.to_owned(), grab: at - b.origin, down: at, pointer: at, moving: false });
+        self.win_drag = Some(WinDrag { id: id.to_owned(), grab: at - b.origin, down: at, pointer: at, moving: false, resize: None });
+        cx.notify();
+    }
+
+    pub(super) fn window_resize_press(&mut self, id: &str, edge: ResizeEdge, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(bounds) = self.bounds.borrow().get(&format!("overlay:{id}")).copied() else { return };
+        self.win_drag = Some(WinDrag { id: id.to_owned(), grab: at - bounds.origin, down: at, pointer: at, moving: false, resize: Some((edge, bounds)) });
         cx.notify();
     }
 
@@ -158,6 +190,18 @@ impl AppWindow {
             return;
         }
         d.pointer = at;
+        if let Some((edge, bounds)) = d.resize {
+            if at != d.down {
+                d.moving = true;
+                let (place, size) = resize_bounds(edge, bounds, d.down, at, settings::zoom());
+                if let Some(o) = self.overlays.iter_mut().find(|o| o.id == d.id) {
+                    o.place = Some(place);
+                    o.size = size;
+                }
+                cx.notify();
+            }
+            return;
+        }
         let dist = f32::from((at.x - d.down.x).abs()).max(f32::from((at.y - d.down.y).abs()));
         if d.moving || dist >= DRAG_START {
             d.moving = true;
@@ -172,6 +216,9 @@ impl AppWindow {
         cx.notify();
         if !d.moving {
             return false;
+        }
+        if d.resize.is_some() {
+            return true;
         }
         let at = d.pointer - d.grab;
         if let Some(o) = self.overlays.iter_mut().find(|o| o.id == d.id) {
@@ -209,5 +256,67 @@ impl AppWindow {
             .size_full()
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resize_bounds;
+    use gpui::{Bounds, Pixels, ResizeEdge, point, px, size};
+
+    fn bounds() -> Bounds<Pixels> {
+        Bounds::new(point(px(100.0), px(80.0)), size(px(300.0), px(220.0)))
+    }
+
+    #[test]
+    fn resize_right_grows_width_without_moving_origin() {
+        let (place, resized) = resize_bounds(
+            ResizeEdge::Right,
+            bounds(),
+            point(px(400.0), px(190.0)),
+            point(px(440.0), px(190.0)),
+            1.0,
+        );
+
+        assert_eq!(place, point(px(100.0), px(80.0)));
+        assert_eq!(resized, size(340.0, 220.0));
+    }
+
+    #[test]
+    fn resize_top_left_keeps_right_and_bottom_fixed() {
+        let (place, resized) = resize_bounds(
+            ResizeEdge::TopLeft,
+            bounds(),
+            point(px(100.0), px(80.0)),
+            point(px(140.0), px(110.0)),
+            1.0,
+        );
+
+        assert_eq!(place, point(px(140.0), px(110.0)));
+        assert_eq!(resized, size(260.0, 190.0));
+    }
+
+    #[test]
+    fn resize_clamps_and_converts_physical_delta_at_zoom() {
+        let (place, resized) = resize_bounds(
+            ResizeEdge::TopLeft,
+            bounds(),
+            point(px(100.0), px(80.0)),
+            point(px(500.0), px(480.0)),
+            1.0,
+        );
+
+        assert_eq!(place, point(px(280.0), px(180.0)));
+        assert_eq!(resized, size(120.0, 120.0));
+
+        let zoomed = Bounds::new(point(px(100.0), px(80.0)), size(px(600.0), px(440.0)));
+        let (_, resized) = resize_bounds(
+            ResizeEdge::Right,
+            zoomed,
+            point(px(700.0), px(300.0)),
+            point(px(740.0), px(300.0)),
+            2.0,
+        );
+        assert_eq!(resized.width, 320.0);
     }
 }
