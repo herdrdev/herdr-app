@@ -388,7 +388,7 @@ export default class Welcome extends View {
               .child("Add a machine"),
           ),
       )
-      .child(this.para(t, "Not now? Add machine is at the bottom of the sidebar too."));
+      .child(this.para(t, "Not now? Add machine is in the machine menu at the bottom of the sidebar."));
   }
 
   panelCard(t, p) {

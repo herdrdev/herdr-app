@@ -446,7 +446,7 @@ fn round_to_pixel(value: f32) -> f32 {
     (value.abs() - 0.5).ceil().copysign(value)
 }
 
-fn stroke_pixels(width: Pixels, scale: f32) -> f32 {
+pub(super) fn stroke_pixels(width: Pixels, scale: f32) -> f32 {
     round_to_pixel(f32::from(width).max(0.) * scale).max(1.)
 }
 
