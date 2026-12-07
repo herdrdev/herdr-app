@@ -2,7 +2,7 @@ Bond third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: fd36806b0bbd7ec5c118bc5c11dc208de3677e376438fda37455712925fa5fe0 Cargo.lock
+Input-SHA256: 409fb1039a52180aa64f22f8d3ed66aa8cff441efaf0f470002f1806d9fef4e6 Cargo.lock
 Input-SHA256: b7bc2dad44398978ce61589e0cb339b71d4af55393281aec88798fc24474d483 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -2748,7 +2748,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  bond-app 0.1.20
+  bond-app 1.0.2
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2954,7 +2954,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  bond-app 0.1.20
+  bond-app 1.0.2
   codespan-reporting 0.13.1 — https://github.com/brendanzab/codespan
   crypto-primes 0.7.2 — https://github.com/entropyxyz/crypto-primes
   self_cell 1.3.0 — https://github.com/Voultapher/self_cell
@@ -11869,7 +11869,7 @@ Apache License 2.0 (Apache-2.0)
   serde_core 1.0.229 — https://github.com/serde-rs/serde
   serde_derive 1.0.229 — https://github.com/serde-rs/serde
   serde_derive_internals 0.30.0 — https://github.com/serde-rs/serde
-  serde_json 1.0.151 — https://github.com/serde-rs/json
+  serde_json 1.0.157 — https://github.com/serde-rs/json
   serde_repr 0.1.21 — https://github.com/dtolnay/serde-repr
   serde_urlencoded 0.7.1 — https://github.com/nox/serde_urlencoded
   serde_yaml 0.9.34+deprecated — https://github.com/dtolnay/serde-yaml
@@ -11983,12 +11983,12 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  bond-app 0.1.20
-  bond-app 0.1.20
-  bond-app 0.1.20
-  bond-app 0.1.20
-  bond-app 0.1.20
-  bond-app 0.1.20
+  bond-app 1.0.2
+  bond-app 1.0.2
+  bond-app 1.0.2
+  bond-app 1.0.2
+  bond-app 1.0.2
+  bond-app 1.0.2
   gpui-pre 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-apple 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-linux 0.3.14 — https://github.com/zed-industries/zed
@@ -12236,9 +12236,9 @@ Apache License
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  bond-app 0.1.20
-  bond-app 0.1.20
-  bond-app 0.1.20
+  bond-app 1.0.2
+  bond-app 1.0.2
+  bond-app 1.0.2
   herdr-shell 0.7.1
   gpui-base 0.11.0 — https://github.com/longbridge/gpui-kit
 

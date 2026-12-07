@@ -1,5 +1,14 @@
 # Bond changelog
 
+## [1.0.2] - 2026-12-07
+
+### New
+- **A welcome about Bond.** The board, its runs and bond-orchestrator (with the setup command when it doesn't answer); then pick your agents and the runner image starts building right away, while you go on; then the terminals that outlive the window, and how to make Bond yours. Bond's setup (agent accounts, GitHub, integrations) opens after it and finds the image built or building.
+
+### Fixed
+- Dialogs with a lot in them, like «Iniciar loop» with many plans, scroll instead of losing their buttons below the window.
+- Bond's logo replaces herdr's in the welcome and What's new.
+
 ## [1.0.1] - 2026-12-04
 
 ### New
