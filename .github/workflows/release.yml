@@ -48,9 +48,13 @@ jobs:
           # glibc, so this sets how old a distro it runs on.
           - { target: linux-x86_64, runner: ubuntu-22.04 }
           - { target: linux-aarch64, runner: ubuntu-22.04-arm }
-          - { target: macos-aarch64, runner: macos-15 }
+          - { target: macos-aarch64, runner: macos-15, self_hosted: true }
           - { target: windows-x86_64, runner: windows-2022 }
-    runs-on: ${{ matrix.runner }}
+    # macOS builds on the maintainers' self-hosted Mac (labels self-hosted, macOS,
+    # ARM64): GitHub's macOS arm64 runners went hours without capacity. Only code
+    # from this repository gets there (pushes, tags, dispatches and PRs from its
+    # own branches); PRs from forks keep GitHub's runner and never reach the Mac.
+    runs-on: ${{ matrix.self_hosted && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64"]') || matrix.runner }}
     timeout-minutes: 60
     defaults:
       run:
@@ -66,7 +70,9 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
+      # The self-hosted Mac builds a release from a clean checkout, without the cache.
       - name: Restore build cache
+        if: runner.environment != 'self-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -110,7 +116,7 @@ jobs:
           tar -xOf "$archive" "$prefix/THIRD-PARTY-NOTICES" | cmp - THIRD-PARTY-NOTICES
           tar -xOf "$archive" "$prefix/LICENSE" | cmp - LICENSE
       - name: Save build cache
-        if: env.IS_TAG == 'true'
+        if: env.IS_TAG == 'true' && runner.environment != 'self-hosted'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
