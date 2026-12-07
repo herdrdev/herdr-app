@@ -10,9 +10,11 @@ use syntect::{
     util::LinesWithEndings,
 };
 
-/// Loading the default syntax definitions deserializes a few megabytes, so share
-/// one set across every highlighter instance.
-static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+/// Loading the syntax definitions deserializes a few megabytes, so share one set
+/// across every highlighter instance. bat's set, unlike syntect's defaults, has
+/// TypeScript and TSX: highlighted as JavaScript, their type arguments and JSX
+/// left strings open for the rest of the file (#1541).
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
 /// A small, WASM-compatible example adapter for Base's parser-independent
 /// highlighting API. Syntect identifies scopes; the application-owned resolver
@@ -79,6 +81,13 @@ impl SyntectHighlighter {
 }
 
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
+    // bat's JSX grammar needs regexes fancy-regex can't compile, so it isn't in
+    // the set; TSX's grammar reads JSX as well.
+    let language = match language {
+        "jsx" => "tsx",
+        "mjs" | "cjs" => "js",
+        other => other,
+    };
     SYNTAX_SET
         .find_syntax_by_token(language)
         .or_else(|| SYNTAX_SET.find_syntax_by_extension(language))
@@ -388,6 +397,81 @@ mod tests {
             !names
                 .iter()
                 .any(|(text, _)| matches!(*text, "strong" | "emphasis" | "literal")),
+            "{names:?}"
+        );
+    }
+
+    /// Every line parses: `reparse` drops a line whose grammar fails, which
+    /// would show as uncoloured text rather than an error.
+    fn assert_parses(language: &str, text: &str) {
+        let syntax = find_syntax(language).unwrap();
+        let mut parser = ParseState::new(syntax);
+        for line in LinesWithEndings::from(text) {
+            parser
+                .parse_line(line, &SYNTAX_SET)
+                .unwrap_or_else(|error| panic!("{language}: {line:?}: {error}"));
+        }
+    }
+
+    #[test]
+    fn typescript_and_jsx_have_their_own_grammars() {
+        for language in ["ts", "tsx", "jsx", "js", "mts", "cts", "mjs", "cjs"] {
+            assert!(find_syntax(language).is_some(), "{language}");
+        }
+        assert_ne!(find_syntax("ts").unwrap().name, find_syntax("js").unwrap().name);
+        assert_ne!(find_syntax("tsx").unwrap().name, find_syntax("ts").unwrap().name);
+    }
+
+    #[test]
+    fn jsx_closes_its_tags_and_template_strings() {
+        let text = concat!(
+            "export function Card({card, styles}) {\n",
+            "  return (\n",
+            "    <div>\n",
+            "      {card.title && <h3 className={`fs-title-2 ${styles['card-title']}`}>{card.title}</h3>}\n",
+            "      <span aria-hidden=\"true\">{card.text}</span>\n",
+            "    </div>\n",
+            "  );\n",
+            "}\n",
+            "const after = 1;\n",
+        );
+        for language in ["jsx", "tsx"] {
+            assert_parses(language, text);
+            let names = highlight_names(language, text);
+            assert!(names.contains(&("const", "keyword")), "{language}: {names:?}");
+            assert!(names.contains(&("1", "number")), "{language}: {names:?}");
+            assert!(
+                !names
+                    .iter()
+                    .any(|(text, name)| *name == "string" && text.contains("</h3>")),
+                "{language}: {names:?}"
+            );
+            assert!(
+                !names
+                    .iter()
+                    .any(|(text, name)| *name == "string" && text.contains("after")),
+                "{language}: {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tsx_type_arguments_do_not_open_strings() {
+        // From #1541.
+        let text = concat!(
+            "export function Card({ className = '', ...props }: ComponentProps<'article'>) {\n",
+            "  return <article className={`card ${className}`} {...props} />;\n",
+            "}\n",
+            "const after: number = 1;\n",
+        );
+        assert_parses("tsx", text);
+        let names = highlight_names("tsx", text);
+        assert!(names.contains(&("const", "keyword")), "{names:?}");
+        assert!(names.contains(&("1", "number")), "{names:?}");
+        assert!(
+            !names
+                .iter()
+                .any(|(text, name)| *name == "string" && text.contains("after")),
             "{names:?}"
         );
     }
