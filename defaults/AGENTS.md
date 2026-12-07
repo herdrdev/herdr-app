@@ -976,6 +976,11 @@ What's about the user, never a look:
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
+- On Linux, Settings → Look → Graphics shows the active rendering GPU. Choose Automatic or
+  an adapter and reopen the app to apply. `rendering_gpu` saves the hexadecimal PCI
+  vendor:device pair (e.g. `"10de:27e0"`); omit it for Automatic. The renderer tries
+  other available adapters if the preferred one cannot present the window. An explicit
+  valid `ZED_DEVICE_ID` takes precedence.
 - `terminal_rtl` reorders right-to-left text in terminal panes. Off by default.
   Programs that already reorder RTL text, such as terminal Emacs, will show it
   reversed. RTL columns separated by spaces can swap, and some Arabic letters

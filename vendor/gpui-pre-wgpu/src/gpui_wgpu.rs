@@ -2,6 +2,8 @@ mod colr;
 mod cosmic_text_system;
 mod wgpu_atlas;
 mod wgpu_context;
+#[cfg(target_os = "linux")]
+pub mod linux_adapters;
 mod wgpu_renderer;
 
 pub use cosmic_text_system::*;
