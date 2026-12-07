@@ -83,7 +83,8 @@ describe('the run’s loop strip (LOOP P3)', () => {
     assert.deepStrictEqual(m.loopStripOf(run({ loop_state: 'paused', loop_iteration: 3 }), t(null)).actions, ['message', 'resume', 'stop']);
     assert.strictEqual(m.loopStripOf(run({ loop_state: 'paused', loop_iteration: 3 }), t(null), en).label, 'Loop · paused · iteration 3 (no limit)');
     assert.strictEqual(m.loopStripOf(run({ loop_state: 'paused', loop_iteration: 3 }), t(null)).label, 'bond-agents.loop.paused_unlimited', 'without tr: the key');
-    assert.deepStrictEqual(m.loopStripOf(run({ loop_state: 'finished', loop_iteration: 1 }), t(10), en), { label: 'Loop · finished after 1 iteration', tone: 'dim', actions: [] });
+    assert.deepStrictEqual(m.loopStripOf(run({ loop_state: 'finished', loop_iteration: 1 }), t(10), en), { label: 'Loop · finished after 1 iteration', tone: 'dim', actions: ['start'], max: 10 }, 'a finished loop restarts while the run lives');
+    assert.deepStrictEqual(m.loopStripOf(run({ loop_state: 'finished', loop_iteration: 1, state: 'failed' }), t(10)).actions, [], 'no start on a run that is over');
     assert.deepStrictEqual(m.loopStripOf(run({ state: 'failed' }), t(10)).actions, [], 'no start on a run that is over');
     assert.strictEqual(m.loopActionPath('run 1', 'start'), '/runs/run%201/loop/start');
     // The limit chosen at «Iniciar loop» wins over the ticket's.

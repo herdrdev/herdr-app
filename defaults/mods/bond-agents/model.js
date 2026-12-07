@@ -700,7 +700,9 @@ export function loopStripOf(run, ticket, tr = keyOnly) {
     case "paused":
       return { label: label("paused"), tone: "waiting", actions: ["message", "resume", "stop"], max };
     case "finished":
-      return { label: tr("bond-agents.loop.finished", { count: n }), tone: "dim", actions: [] };
+      // A finished loop can start again while the run lives (a negative evaluation leaves it
+      // waiting for the person; the orchestrator restarts the loop from there).
+      return { label: tr("bond-agents.loop.finished", { count: n }), tone: "dim", actions: live ? ["start"] : [], max };
     case "stopped":
       return { label: tr("bond-agents.loop.stopped", { count: n }), tone: "blocked", actions: live ? ["start"] : [], max };
     default:
