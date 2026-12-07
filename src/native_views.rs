@@ -591,6 +591,10 @@ fn emit_scroll_axis(
     );
 }
 
+fn is_release_chord(ks: &Keystroke) -> bool {
+    ks.key == "escape" && ks.modifiers.shift && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform
+}
+
 struct LiveSurfaceView {
     name: String,
     hub: Arc<SurfaceHub>,
@@ -600,7 +604,9 @@ struct LiveSurfaceView {
     last_size_sent: Rc<Cell<(u32, u32, u32)>>,
     last_modifiers: Modifiers,
     pressed_keys: HashSet<u32>,
+    _focus_sub: Subscription,
     _blur_sub: Subscription,
+    _keystroke_sub: Subscription,
     _wake_task: gpui::Task<()>,
 }
 
@@ -626,6 +632,23 @@ impl LiveSurfaceView {
         self.last_modifiers = Modifiers::default();
     }
 
+    fn press_keystroke(&mut self, ks: &Keystroke) -> bool {
+        let Some(keycode) = gpui::current_evdev_keycode().or_else(|| keystroke_to_evdev(ks))
+        else {
+            return false;
+        };
+        if self.pressed_keys.insert(keycode) {
+            self.hub.emit_event(
+                &self.name,
+                &SurfaceInputEvent::Key {
+                    keycode,
+                    pressed: true,
+                },
+            );
+        }
+        true
+    }
+
     fn handle_mouse_move(&self, ev: &MouseMoveEvent) {
         if let Some((nx, ny)) = self.map_pointer(ev.position) {
             self.hub
@@ -635,6 +658,7 @@ impl LiveSurfaceView {
 
     fn handle_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        window.set_keyboard_shortcuts_inhibited(true);
         if let Some((nx, ny)) = self.map_pointer(ev.position) {
             self.hub
                 .emit_event(&self.name, &SurfaceInputEvent::PointerMove { nx, ny });
@@ -696,8 +720,9 @@ impl LiveSurfaceView {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if ev.keystroke.key == "escape" && ev.keystroke.modifiers.shift {
+        if is_release_chord(&ev.keystroke) {
             self.release_all_keys();
+            window.set_keyboard_shortcuts_inhibited(false);
             window.blur(cx);
             cx.stop_propagation();
             return;
@@ -706,20 +731,9 @@ impl LiveSurfaceView {
             cx.stop_propagation();
             return;
         }
-        let Some(keycode) = gpui::current_evdev_keycode().or_else(|| keystroke_to_evdev(&ev.keystroke))
-        else {
-            return;
-        };
-        if self.pressed_keys.insert(keycode) {
-            self.hub.emit_event(
-                &self.name,
-                &SurfaceInputEvent::Key {
-                    keycode,
-                    pressed: true,
-                },
-            );
+        if self.press_keystroke(&ev.keystroke) {
+            cx.stop_propagation();
         }
-        cx.stop_propagation();
     }
 
     fn handle_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
@@ -889,8 +903,33 @@ impl ComponentMaterializer for NativeSurfaceMaterializer {
                 let slot_name = name.clone();
                 let view = cx.new(|cx| {
                     let focus = cx.focus_handle();
-                    let blur_sub = cx.on_blur(&focus, window, |this: &mut LiveSurfaceView, _, _| {
+                    let focus_sub = cx.on_focus(&focus, window, |_this: &mut LiveSurfaceView, window, _| {
+                        window.set_keyboard_shortcuts_inhibited(true);
+                    });
+                    let blur_sub = cx.on_blur(&focus, window, |this: &mut LiveSurfaceView, window, _| {
                         this.release_all_keys();
+                        window.set_keyboard_shortcuts_inhibited(false);
+                    });
+                    let focus_for_intercept = focus.clone();
+                    let weak_view = cx.weak_entity();
+                    let keystroke_sub = cx.intercept_keystrokes(move |event, window, cx| {
+                        if !focus_for_intercept.is_focused(window) {
+                            return;
+                        }
+                        if event.keystroke.is_modifier_key() {
+                            return;
+                        }
+                        if is_release_chord(&event.keystroke) {
+                            let _ = weak_view.update(cx, |this, _| this.release_all_keys());
+                            window.set_keyboard_shortcuts_inhibited(false);
+                            window.blur(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        let _ = weak_view.update(cx, |this, _| {
+                            this.press_keystroke(&event.keystroke);
+                        });
+                        cx.stop_propagation();
                     });
                     let wake_task = cx.spawn(async move |this, cx| {
                         while rx.recv().await.is_ok() {
@@ -908,7 +947,9 @@ impl ComponentMaterializer for NativeSurfaceMaterializer {
                         last_size_sent: Rc::new(Cell::new((0, 0, 0))),
                         last_modifiers: Modifiers::default(),
                         pressed_keys: HashSet::new(),
+                        _focus_sub: focus_sub,
                         _blur_sub: blur_sub,
+                        _keystroke_sub: keystroke_sub,
                         _wake_task: wake_task,
                     }
                 });
@@ -1104,5 +1145,13 @@ mod tests {
         .unwrap();
         assert!((bottom_bar.0 - 0.5).abs() < 1e-6);
         assert_eq!(bottom_bar.1, 1.0);
+    }
+
+    #[test]
+    fn release_chord_matches_shift_escape_only() {
+        assert!(is_release_chord(&Keystroke::parse("shift-escape").unwrap()));
+        assert!(!is_release_chord(&Keystroke::parse("escape").unwrap()));
+        assert!(!is_release_chord(&Keystroke::parse("ctrl-shift-escape").unwrap()));
+        assert!(!is_release_chord(&Keystroke::parse("ctrl-shift-t").unwrap()));
     }
 }

@@ -2837,6 +2837,12 @@ impl Window {
         }
     }
 
+    /// Requests that the compositor inhibit global system shortcuts for this window
+    /// (used while an embedded remote surface owns keyboard focus).
+    pub fn set_keyboard_shortcuts_inhibited(&self, inhibited: bool) {
+        self.platform_window.set_keyboard_shortcuts_inhibited(inhibited);
+    }
+
     /// Blur the window and don't allow anything in it to be focused again.
     pub fn disable_focus(&mut self, cx: &mut App) {
         self.blur(cx);
