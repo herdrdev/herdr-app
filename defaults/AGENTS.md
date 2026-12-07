@@ -1486,6 +1486,20 @@ All of it is in `herdr.d.ts`. In short:
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`).
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
+To serve local HTTP/1 requests from a mod view, `import { listen } from "http"`.
+Call `await listen({ host: "127.0.0.1", port: 8080 })` inside a `cx.spawn` task.
+If `checking()` is true, do not call `listen`.
+The listener binds loopback by default, or a specific private IPv4 address.
+It refuses wildcard and public addresses.
+Call `await server.nextRequest()` in a loop to receive `{ method, path, headers, body, respond }`.
+It resolves to `null` after `server.close()` and rejects if the listener fails.
+To handle up to 4 requests at once, start a `cx.spawn` task for each request.
+Do not await `request.respond(...)` inside the receive loop.
+Authenticate each request before you act on it.
+Bind a private IPv4 address only on a trusted LAN because traffic is unencrypted.
+Call `await server.close()` to release the port and close active connections.
+Unloading or reloading the view also closes the listener.
+Read `gpui-kit.d.ts` for body limits, header limits, timeouts, and error rules.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
 

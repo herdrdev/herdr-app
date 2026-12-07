@@ -4005,6 +4005,39 @@ declare module "net" {
   const net: { connect: typeof connect };
   export default net;
 }
+declare module "http" {
+  export interface HttpRequest {
+    readonly method: string;
+    /** Request path, including any query string. */
+    readonly path: string;
+    /** Lower-case header names. Repeated values join with `", "`, except `cookie`, which joins with `"; "`. */
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: string;
+    /**
+     * Sends one buffered UTF-8 text response up to 1 MiB, with at most 64 headers and 16 KiB total header size.
+     * Throws on invalid options, framing headers, or a second call.
+     * Rejects if the 120-second handler timeout expires, the client disconnects, the listener closes, or writing times out after 10 seconds.
+     */
+    respond(response: { status: number; headers?: Record<string, string>; body?: string }): Promise<void>;
+  }
+  export interface HttpServer {
+    /** Actual bound port, including when you pass port 0. */
+    readonly port: number;
+    /**
+     * Waits for the next request.
+     * Resolves to null after `close()`, and rejects if the listener fails.
+     */
+    nextRequest(): Promise<HttpRequest | null>;
+    /** Closes the listener and active connections, then resolves when the port is free. */
+    close(): Promise<void>;
+  }
+  /**
+   * Starts a plain HTTP/1 listener for trusted mods on loopback by default, or on a specific private IPv4 address.
+   * Serves up to 4 concurrent connections with 10-second receive, 120-second handler, and 10-second write timeouts.
+   * Unloading or reloading the owning view closes the listener.
+   */
+  export function listen(options: { host?: string; port: number }): Promise<HttpServer>;
+}
 declare module "websocket" {
   export interface WebSocketSocket {
     /** Waits for the next text or binary message. */
@@ -4692,6 +4725,7 @@ mod tests {
             "os",
             "fs/promises",
             "net",
+            "http",
         ] {
             assert!(
                 declarations.contains(&format!("declare module \"{name}\"")),
