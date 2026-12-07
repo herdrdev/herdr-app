@@ -5,6 +5,14 @@ import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { theme, props, closeOverlay, presentUpdateNotes, updates } from "herdr";
 import { versionHeader, releaseItems } from "./release-notes.js";
 
+/** Bond's isotype that suits theme `t`: the dark version on dark bars (as bond-titlebar picks it). */
+function bondLogo(t) {
+  const c = String(t.chrome ?? t.background ?? "#ffffff").replace("#", "");
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) / 255 || 0);
+  return `frame/welcome/bond-${0.2126 * r + 0.7152 * g + 0.0722 * b < 0.4 ? "dark" : "light"}.svg`;
+}
+const LOGO_RATIO = 415 / 312; // the isotype's width per height
+
 export default class WhatsNew extends View {
   init(_props, cx) {
     this.notes = props()?.notes ?? [];
@@ -43,7 +51,7 @@ export default class WhatsNew extends View {
         }
       })
       .child(h_flex().flex_none().h(52).cursor_grab().pl(20).pr(12).gap(10).items_center().border_b(1).border_color(t.border)
-        .child(image("frame/welcome/herdr.png").w(24).h(24).rounded(6).flex_none())
+        .child(image(bondLogo(t)).w(22 * LOGO_RATIO).h(22).flex_none())
         .child(div().text_size(14).font_semibold().text_color(t.foreground).child("What's new in Bond"))
         .child(div().flex_1())
         .child(div().id("wn-close").size(26).rounded(7).flex().items_center().justify_center()

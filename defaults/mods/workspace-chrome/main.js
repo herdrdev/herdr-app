@@ -2,6 +2,14 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, props, window, shared, setShared, updates, layout } from "herdr";
 
+/** Bond's isotype that suits theme `t`: the dark version on dark bars (as bond-titlebar picks it). */
+function bondLogo(t) {
+  const c = String(t.chrome ?? t.background ?? "#ffffff").replace("#", "");
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) / 255 || 0);
+  return `frame/welcome/bond-${0.2126 * r + 0.7152 * g + 0.0722 * b < 0.4 ? "dark" : "light"}.svg`;
+}
+const LOGO_RATIO = 415 / 312; // the isotype's width per height
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -47,7 +55,7 @@ export default class WorkspaceChrome extends View {
     }
     return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
-      .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(5)).child(div().font_semibold().text_color(t.foreground).child("Bond"))))
+      .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image(bondLogo(t)).w(18 * LOGO_RATIO).h(18)).child(div().font_semibold().text_color(t.foreground).child("Bond"))))
       .when(!collapsed, el => el.child(this.button("search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" }))))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
       .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), toggleSidebar)));

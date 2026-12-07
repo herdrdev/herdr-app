@@ -1,24 +1,60 @@
 // First-run welcome over the live app; records finished/skipped in frame.welcomed.
+// Bond's tour: the board and its runs, the runner image (built here, early, because it
+// takes minutes), the terminals that outlive the window, and how to make Bond yours.
+// The board's setup (agent accounts, GitHub, integrations) waits until this closes.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window } from "herdr";
+import { run, theme, props, closeOverlay, setShared, home, appHome, readTextFile, writeTextFile, settings, keys, window } from "herdr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
 const PAGES = 4;
 const ASK = "Read ~/.config/bond-app/AGENTS.md, then tell me what you can change in Bond.";
-const MIGRATE = "Read `bond-app --skill`, then migrate my keybinds and settings from ~/.config/herdr/config.toml";
+const SETUP = "npx -y @bond-labs-hq/bond-orchestrator@latest setup";
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],
   ["dark", "Dark"],
 ];
-// The panels the layout offers (its "panel-body" stack), as the tab bar's buttons.
-const PANELS = [
-  { id: "files", icon: "files", title: "Files", about: "The folder you're in as a tree. Open a file to read it, highlighted." },
-  { id: "changes", icon: "git-compare", title: "Changes", about: "What your agents changed: every file with its diff, and a commit box." },
+// The agents a runner image can carry (bond-orchestrator's SETUP_AGENTS), in its order.
+const AGENTS = [
+  ["pi", "pi"],
+  ["claude", "Claude Code"],
+  ["codex", "Codex"],
+  ["copilot", "GitHub Copilot"],
+  ["agy", "Antigravity"],
 ];
+
+// bond-orchestrator's local API, as the bond-* mods reach it (their config.js and api.js:
+// a frame mod can't import them). The token is read from its 0600 file when needed.
+const API = "http://127.0.0.1:6969/api/v1";
+
+async function api(path, opts = {}) {
+  const token = ((await readTextFile(`${home()}/.bond-app/token`)) ?? "").trim();
+  if (!token) throw new Error("no token");
+  const headers = { Authorization: `Bearer ${token}` };
+  const init = { method: opts.method || "GET", headers };
+  if (opts.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(`${API}${path}`, init);
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {}
+  if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+  return data;
+}
+
+/** Bond's isotype that suits theme `t` (the dark version on dark bars), and its width per height. */
+function logo(t) {
+  const c = String(t.chrome ?? t.background ?? "#ffffff").replace("#", "");
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) / 255 || 0);
+  return { path: I(0.2126 * r + 0.7152 * g + 0.0722 * b < 0.4 ? "bond-dark" : "bond-light"), ratio: 415 / 312 };
+}
 
 function formatShortcut(keys, mac) {
   const labels = mac
@@ -72,22 +108,19 @@ function bound(action) {
   return formatShortcut(k?.keys, window()?.platform === "macos");
 }
 
-function find(node, id) {
-  if (!node) return null;
-  if (node.id === id) return node;
-  for (const c of node.children ?? []) {
-    const f = find(c, id);
-    if (f) return f;
-  }
-  return null;
-}
-
 export default class Welcome extends View {
   init(_props, cx) {
     this.page = 1;
-    this.machines = [];
     this.copied = null;
     this.appearance = null;
+    // The orchestrator, as last seen: null until asked, then "ok" or "down".
+    this.orch = null;
+    this.setup = null; // GET /setup: the agent selection and the image it has
+    this.rebuild = null; // GET /system/rebuild: the build in flight, or how the last one ended
+    this.agents = null; // the agents picked here (null: not touched, follow the setup)
+    this.starting = false;
+    this.startedAt = 0;
+    this.error = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
     // It opens while the window is still starting, which takes the keyboard
@@ -97,25 +130,30 @@ export default class Welcome extends View {
       try {
         this.appearance = JSON.parse((await readTextFile(`${appHome()}/settings.json`)) ?? "{}").appearance ?? null;
       } catch {}
-      await this.loadMachines();
+      await this.loadOrchestrator();
       cx.notify();
     });
-    // Machines added meanwhile (the Add a machine dialog) appear.
-    cx.timer.every(3000, (cx) => {
-      if (this.page !== 2) return;
+    // While a build runs, or on the image page, follow it.
+    cx.timer.every(2000, (cx) => {
+      if (this.page !== 2 && !this.rebuild?.running && !this.starting) return;
       cx.spawn(async (cx) => {
-        await this.loadMachines();
+        await this.loadOrchestrator();
         cx.notify();
       });
     });
   }
 
-  async loadMachines() {
-    const r = await hc(["machine", "ls", "--json"]).catch(() => null);
+  async loadOrchestrator() {
     try {
-      this.machines = r?.code === 0 ? (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary) : [];
+      const [setup, rebuild] = await Promise.all([api("/setup"), api("/system/rebuild")]);
+      this.setup = setup;
+      this.rebuild = rebuild;
+      this.orch = "ok";
+      // A build started here: done starting once it shows as running or as ended after it.
+      const ended = rebuild?.finished_at && Date.parse(rebuild.finished_at) >= (this.startedAt ?? 0);
+      if (this.starting && (rebuild?.running || ended || Date.now() - this.startedAt > 30000)) this.starting = false;
     } catch {
-      this.machines = [];
+      this.orch = "down";
     }
   }
 
@@ -126,7 +164,52 @@ export default class Welcome extends View {
 
   start() {
     this.done("finished");
-    if (spaces().length === 0) run("space.new");
+  }
+
+  /** The agents ticked: the ones picked here, else the setup's selection, else the image's, else pi. */
+  picked() {
+    if (this.agents) return this.agents;
+    const sel = this.setup?.agents_selected;
+    if (Array.isArray(sel) && sel.length) return sel;
+    const img = this.setup?.image?.agents;
+    return Array.isArray(img) && img.length ? img : ["pi"];
+  }
+
+  toggleAgent(id, cx) {
+    const now = this.picked();
+    const next = now.includes(id) ? now.filter((a) => a !== id) : AGENTS.map(([a]) => a).filter((a) => a === id || now.includes(a));
+    this.agents = next;
+    this.error = null;
+    cx.notify();
+  }
+
+  /** Save the selection and start the build; the timer follows it. The request lasts the
+   *  whole build, so nothing waits on it: GET /system/rebuild says how it goes. */
+  buildImage(cx) {
+    const agents = this.picked();
+    if (!agents.length) {
+      this.error = "Pick at least one agent.";
+      cx.notify();
+      return;
+    }
+    this.starting = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.setup = await api("/setup", { method: "PUT", body: { agents_selected: agents } });
+        this.startedAt = Date.now();
+        api("/system/rebuild", { method: "POST", body: { agents } }).catch((e) => {
+          this.error = String(e?.message ?? e);
+          this.starting = false;
+        });
+        // The timer sees the build start (or end) and clears `starting`.
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.starting = false;
+      }
+      cx.notify();
+    });
   }
 
   setAppearance(value, cx) {
@@ -151,25 +234,6 @@ export default class Welcome extends View {
       cx.notify();
     });
     cx.notify();
-  }
-
-  // The panels picked: the tab bar shows a button for each.
-  panels() {
-    return shared("workspace.panels") ?? PANELS.map((p) => p.id);
-  }
-
-  togglePanel(id) {
-    const on = this.panels().includes(id);
-    const next = on ? this.panels().filter((x) => x !== id) : [...this.panels(), id];
-    setShared("workspace.panels", next);
-    const L = layout();
-    if (!find(L, "panel")) return;
-    if (on) {
-      if (find(L, "panel-body")?.active === id || next.length === 0) run("layout.hide", { id: "panel" });
-    } else {
-      run("layout.select", { stack: "panel-body", child: id });
-      run("layout.show", { id: "panel" });
-    }
   }
 
   // Pieces -------------------------------------------------------------
@@ -304,25 +368,70 @@ export default class Welcome extends View {
       );
   }
 
-  comingFromHerdr(t) {
+  // Pieces only Bond's pages use ------------------------------------------
+
+  orchestratorDown(t) {
     return v_flex()
-      .gap(12)
-      .p(16)
+      .gap(10)
+      .p(14)
       .rounded(12)
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
-      .child(
-        h_flex()
-          .gap(10)
-          .items_center()
-          .child(svg(I("terminal")).size(16).text_color(t.muted))
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Coming from herdr?")),
-      )
-      .child(this.para(t, "This is a new app on a new core. Your herdr workspaces stay where they are; nothing moves over."))
-      .child(this.para(t, "Same idea as before: spaces, tabs and terminals."))
-      .child(this.para(t, "Want your keybinds and settings carried over? Give your agent this line:"))
-      .child(this.copyLine(t, MIGRATE, "w-migrate-copy"));
+      .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Bond can't reach bond-orchestrator"))
+      .child(this.para(t, `It should answer at ${API.replace("/api/v1", "")}. Its setup installs it as a service that starts with your session; run it in a terminal:`))
+      .child(this.copyLine(t, SETUP, "w-setup-copy"));
+  }
+
+  agentChip(t, id, label) {
+    const on = this.picked().includes(id);
+    return h_flex()
+      .id(`w-agent-${id}`)
+      .h(32)
+      .px(12)
+      .gap(8)
+      .items_center()
+      .rounded(8)
+      .border_1()
+      .border_color(on ? t.accent : t.input)
+      .when(on, (el) => el.bg(t.accent + "10"))
+      .cursor_pointer()
+      .text_size(13)
+      .text_color(on ? t.foreground : t.muted)
+      .hover((s) => s.border_color(on ? t.accent : t.ring))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => this.toggleAgent(id, cx))
+      .when(on, (el) => el.child(svg(I("check")).size(13).text_color(t.accent)))
+      .child(label);
+  }
+
+  /** What the image is doing: building, failed, ready, or not there yet. */
+  imageState(t) {
+    const rb = this.rebuild ?? {};
+    const img = this.setup?.image ?? {};
+    const box = (color, title, body) =>
+      v_flex()
+        .id("w-image-state")
+        .gap(4)
+        .p(12)
+        .rounded(10)
+        .bg(t.raised)
+        .border_1()
+        .border_color(color)
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).child(title))
+        .when(Boolean(body), (el) => el.child(this.para(t, body)));
+    if (rb.running || this.starting) {
+      const step = rb.total ? `Step ${rb.step} of ${rb.total}` : "Starting";
+      return box(t.accent, `Building the image… ${step}`, `${rb.detail ?? ""} You can go on: it keeps building, and Bond's setup shows how it ends.`.trim());
+    }
+    if (rb.ok === false) return box(t.blocked, "The last build failed", `${String(rb.error ?? "").slice(0, 200)} Check that Docker is running, then build again.`.trim());
+    const want = this.picked();
+    const has = Array.isArray(img.agents) ? img.agents : [];
+    if (img.present && want.every((a) => has.includes(a))) {
+      return box(t.ansi2, "The image is ready", `It carries ${has.join(", ")}. Picking another agent later means building it again, from Bond's setup or Settings › Image.`);
+    }
+    if (img.present) return box(t.border, "The image lacks some of these agents", `It carries ${has.join(", ") || "none"}. Build it again to add the rest.`);
+    return box(t.border, "No image yet", "Runs can't start until it exists. Building takes a few minutes the first time.");
   }
 
   // Pages ---------------------------------------------------------------
@@ -330,132 +439,44 @@ export default class Welcome extends View {
   pageOne(t) {
     return v_flex()
       .gap(18)
-      .child(this.title(t, "Bond runs your terminals in the background", "The terminals and agents you open here don't live in this window. They run in herdr-core, a small background program on your computer. Close Bond, update it, or let it crash, and your agents keep working. Open it again and everything is where you left it, as long as the computer is on."))
-      .child(this.feature(t, "bot", "Agents tell you when they need you", "A ring while one works, \u201cNeeds you\u201d when it asks something, a sound when it finishes."))
-      .child(this.feature(t, "messages", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
-      .child(this.feature(t, "layers", "Your other machines, in the same window", "A server or a Mac mini runs its own herdr-core, so its agents keep going even while this laptop sleeps."))
-      .child(div().h(1).bg(t.border))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)))
-      .child(this.comingFromHerdr(t));
-  }
-
-  machineRow(t, icon, name, note, ok) {
-    return h_flex()
-      .h(42)
-      .px(12)
-      .gap(10)
-      .items_center()
-      .border_b(1)
-      .border_color(t.border)
-      .child(svg(W(icon)).size(15).text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
-      .child(div().text_size(12).text_color(t.dim).child(note))
-      .child(div().w(8).h(8).rounded(4).bg(ok ? t.ansi2 : t.dim));
+      .child(this.title(t, "Your tickets, worked by coding agents", "Each ticket on the board becomes a run: a Docker container with its repository and the agents you pick, working on a branch of its own. bond-orchestrator, a small service on this computer, starts the runs and follows them."))
+      .child(this.feature(t, "layers", "The board", "Tickets move through Ready, Running, Waiting, Finished and Error. Launch one and it moves on its own as its agents work."))
+      .child(this.feature(t, "terminal", "The console", "Click a card and its run's terminals open below the board: the agents at work, a shell, everything they print."))
+      .child(this.feature(t, "bot", "The agents", "The panel on the right lists each run's agents and tells you when one needs you."))
+      .when(this.orch === "down", (el) => el.child(this.orchestratorDown(t)));
   }
 
   pageTwo(t) {
+    const down = this.orch === "down";
+    const busy = this.starting || Boolean(this.rebuild?.running);
     return v_flex()
-      .gap(18)
-      .child(this.title(t, "Add your other machines", "Pick a host from your ssh config. Bond connects, installs herdr-core there if it's missing, and lists that machine in the sidebar with its own spaces."))
-      .child(
-        v_flex()
-          .rounded(12)
-          .border_1()
-          .border_color(t.border)
-          .bg(t.background)
-          .overflow_hidden()
-          .child(this.machineRow(t, "monitor", "This computer", "here", true))
-          .children(this.machines.map((m) => v_flex()
-            .child(this.machineRow(t, "server", m.name, m.state === "connected" ? "connected" : (m.state ?? "offline").replace(/_/g, " "), m.state === "connected"))
-            .when(m.state === "needs_login", el => el.child(v_flex().p(12).gap(6)
-              .child(div().text_size(12).text_color(t.blocked).child("needs a login: run"))
-              .child(this.copyLine(t, `hc machine login ${m.name}`, `w-login-copy-${m.name}`))))))
+      .gap(16)
+      .child(this.title(t, "Get your environment ready", "Runs start from a Docker image that carries the agents you use. It takes a few minutes to build, so start it now: it keeps building while you go on, and you connect each agent's account afterwards in Bond's setup."))
+      .when(down, (el) => el.child(this.orchestratorDown(t)))
+      .when(!down, (el) =>
+        el
+          .child(div().text_size(13).text_color(t.muted).child("Agents in the image"))
+          .child(h_flex().flex_wrap().gap(8).children(AGENTS.map(([id, label]) => this.agentChip(t, id, label))))
+          .child(this.orch === null ? this.para(t, "Asking bond-orchestrator…") : this.imageState(t))
+          .when(Boolean(this.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(this.error)))
           .child(
-            h_flex()
-              .id("w-add-machine")
-              .h(42)
-              .px(12)
-              .gap(10)
-              .items_center()
-              .cursor_pointer()
-              .text_size(13)
-              .text_color(t.accent)
-              .hover((s) => s.bg(t.hover))
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click(() => run("mod.open", { name: "machine-add" }))
-              .child(svg(W("plus")).size(15))
-              .child("Add a machine"),
-          ),
-      )
-      .child(this.para(t, "Not now? Add machine is in the machine menu at the bottom of the sidebar."));
-  }
-
-  panelCard(t, p) {
-    const on = this.panels().includes(p.id);
-    return h_flex()
-      .id(`w-panel-${p.id}`)
-      .p(12)
-      .gap(12)
-      .items_start()
-      .rounded(12)
-      .border_1()
-      .border_color(on ? t.accent : t.input)
-      .when(on, (el) => el.bg(t.accent + "10"))
-      .cursor_pointer()
-      .hover((s) => s.border_color(on ? t.accent : t.ring))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        this.togglePanel(p.id);
-        cx.notify();
-      })
-      .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(W(p.icon)).size(16).text_color(t.foreground)))
-      .child(
-        v_flex()
-          .flex_1()
-          .min_w(0)
-          .gap(4)
-          .child(
-            h_flex()
-              .gap(8)
-              .items_center()
-              .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(p.title))
-              .child(div().px(6).py(0.5).rounded(5).bg(t.hover).text_size(11).text_color(t.dim).child(`mods/${p.id}`)),
+            h_flex().when(!busy && this.orch === "ok", (el) =>
+              el.child(this.button(t, "w-build", this.setup?.image?.present ? "Build again" : "Build the image", true, (_e, cx) => this.buildImage(cx))),
+            ),
           )
-          .child(this.para(t, p.about)),
-      )
-      .child(
-        div()
-          .flex_none()
-          .mt(4)
-          .w(34)
-          .h(20)
-          .rounded(10)
-          .p(2)
-          .bg(on ? t.accent : t.input)
-          .flex()
-          .when(on, (el) => el.justify_end())
-          .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted)),
+          .child(this.para(t, "Docker must be running. Tools and extra packages for the image are in Settings › Image.")),
       );
   }
 
   pageThree(t) {
-    // The first look at this page asks: nothing is picked yet (skipping the
-    // welcome leaves both on).
-    if (shared("workspace.panels") === undefined || shared("workspace.panels") === null) setShared("workspace.panels", []);
     return v_flex()
-      .gap(14)
-      .child(this.title(t, "Choose your panels", "Bond comes with a couple of panels. Turn one on and it appears beside your terminals. Drag this window aside to see it. Later, the buttons in the tab bar open and close them."))
-      .children(PANELS.map((p) => this.panelCard(t, p)))
-      .child(
-        h_flex()
-          .gap(10)
-          .items_start()
-          .p(12)
-          .rounded(10)
-          .bg(t.raised)
-          .child(this.para(t, "Ask your agent for a board of your agents, your pull requests, a cost meter, or the sidebar on the right. Not sure what's possible? Ask it that too.")),
-      );
+      .gap(18)
+      .child(this.title(t, "Your agents keep working", "A run's terminals don't live in this window. They run in herdr-core, a small background program on your computer. Close Bond, update it, or let it crash, and your agents keep working. Open it again and everything is where you left it, as long as the computer is on."))
+      .child(this.feature(t, "bot", "Agents tell you when they need you", "A ring while one works, “Needs you” when it asks something, a sound when it finishes."))
+      .child(this.feature(t, "messages", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
+      .child(div().h(1).bg(t.border))
+      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
+      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)));
   }
 
   pageFour(t) {
@@ -494,15 +515,6 @@ export default class Welcome extends View {
           .bg(t.raised)
           .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Your terminals, outside this window too"))
           .child(this.para(t, "hc is herdr-core's command line. In any terminal, hc ls lists everything running and hc attach t3 jumps into one. Your agents can use it to start and watch other agents for you. Tell them to read hc's help, or make it a skill.")),
-      )
-      .child(
-        v_flex()
-          .gap(10)
-          .p(12)
-          .rounded(10)
-          .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("More examples in Settings"))
-          .child(this.para(t, "Settings \u203a Look has more layouts to try or start from. Your agent can copy any of them and change anything.")),
       )
       .child(this.para(t, "Something off or missing? Settings \u203a Send feedback opens an issue on GitHub."));
   }
@@ -545,9 +557,8 @@ export default class Welcome extends View {
           .items_center()
           .border_b(1)
           .border_color(t.border)
-          .child(image("frame/welcome/herdr.png").w(24).h(24).rounded(6).flex_none())
+          .child(image(logo(t).path).w(22 * logo(t).ratio).h(22).flex_none())
           .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Welcome to Bond"))
-          .child(div().px(6).py(0.5).rounded(5).border_1().border_color(t.input).text_color(t.muted).text_size(10.5).font_semibold().child("BETA"))
           .child(div().flex_1())
           .child(div().text_size(11.5).text_color(t.dim).child("Drag to move"))
           .child(
@@ -600,8 +611,8 @@ export default class Welcome extends View {
           .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => go(this.page - 1, cx))))
           .child(
             this.page < PAGES
-              ? this.button(t, "w-next", this.page === 2 && !this.machines.length ? "Not now" : "Next", true, (_e, cx) => go(this.page + 1, cx), "arrow-right")
-              : this.button(t, "w-start", spaces().length ? "Done" : "Open a space", true, () => this.start(), "arrow-right"),
+              ? this.button(t, "w-next", "Next", true, (_e, cx) => go(this.page + 1, cx), "arrow-right")
+              : this.button(t, "w-start", "Start", true, () => this.start(), "arrow-right"),
           ),
       );
   }

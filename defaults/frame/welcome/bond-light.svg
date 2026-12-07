@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 415 312" width="415" height="312">
+  <!-- bond isotype (two chevrons), light version: redrawn from bondv2/bondfinallogo.png -->
+  <defs>
+    <linearGradient id="c1" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#01216a"/><stop offset="0.3" stop-color="#022871"/><stop offset="0.48" stop-color="#023c87"/><stop offset="0.66" stop-color="#015dab"/><stop offset="0.84" stop-color="#027fc9"/><stop offset="1" stop-color="#029adb"/></linearGradient>
+    <linearGradient id="c2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0180dc"/><stop offset="0.3" stop-color="#028fe4"/><stop offset="0.48" stop-color="#02a0ea"/><stop offset="0.66" stop-color="#02b3f0"/><stop offset="0.84" stop-color="#01c6f7"/><stop offset="1" stop-color="#02d0f9"/></linearGradient>
+  </defs>
+  <path d="M5 0H87L227 152L87 304H5L131 152Z" fill="url(#c1)" stroke="url(#c1)" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M185 0H267L407 152L267 304H185L311 152Z" fill="url(#c2)" stroke="url(#c2)" stroke-width="8" stroke-linejoin="round"/>
+</svg>
