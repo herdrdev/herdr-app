@@ -366,6 +366,19 @@ test("buckets: an agent put in one carries a note, and leaves with it when moved
     .toEqual({ buckets: [{ id: "x", name: "A" }], of: { t2: "x" }, notes: {} });
 });
 
+test("buckets forget agents that ended on a ready machine, and keep those on one that's away", () => {
+  const buckets = { buckets: [{ id: "b1", name: "A" }], of: { t1: "b1", t2: "b1", "away/t3": "b1" }, notes: { t2: "gone" } };
+  const saved: unknown[] = [];
+  const { agents } = harness([], {
+    machines: () => [{ name: null, layout: "ready" }, { name: "away", layout: "unavailable" }],
+    shared: () => buckets, setShared: (_key: string, value: unknown) => saved.push(value),
+  });
+  expect(agents.tidyBuckets([{ address: "t1" }]).of).toEqual({ t1: "b1", "away/t3": "b1" });
+  expect(saved).toEqual([{ buckets: buckets.buckets, of: { t1: "b1", "away/t3": "b1" }, notes: {} }]);
+  agents.tidyBuckets([{ address: "t1" }, { address: "t2" }]);
+  expect(saved).toHaveLength(1);
+});
+
 for (const sort of ["priority", "grouped"]) test(`${sort}: a bucket sits above the sections and its agent shows only there, with its note`, () => {
   const program = { name: "Claude", key: "claude", agent: true };
   const list = ["t1", "t2"].map((address, i) => ({
