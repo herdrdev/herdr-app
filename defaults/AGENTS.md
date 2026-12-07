@@ -1486,6 +1486,22 @@ All of it is in `herdr.d.ts`. In short:
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`).
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
+To serve local HTTP/1 requests from a mod view, `import { listen } from "http"`.
+Call `await listen({ host: "127.0.0.1", port: 8080 })` inside a `cx.spawn` task.
+If `checking()` is true, do not call `listen`.
+The listener binds loopback by default, or a specific private or overlay IP (RFC 1918, `100.64.0.0/10`, or IPv6 ULA `fc00::/7`).
+It refuses wildcard and public addresses, blocks loopback DNS rebinding, and blocks cross-site browser requests unless you set `allowCrossOrigin: true`.
+Call `await server.nextRequest()` in a loop to receive `{ method, path, remoteIp, headers, body, waitDisconnect, respond, stream }`.
+It resolves to `null` after `server.close()` and rejects if the listener fails.
+Use `respond({ status, headers, body })` for text or `Uint8Array` replies, or `stream({ status, headers })` for chunked responses such as SSE.
+To handle up to 16 requests at once, start a `cx.spawn` task for each request instead of awaiting replies in the receive loop.
+Call `request.waitDisconnect()` to detect a dropped client and stop in-flight work.
+Authenticate each request before you act on it.
+Bind an unencrypted LAN IP only on a trusted LAN.
+Call `await server.close()` (or `server.close({ drainMs })` to finish active replies) to release the port.
+Unloading or reloading the view also closes the listener.
+Active listeners appear in `herdr-app status` under `http_listeners`.
+Read `gpui-kit.d.ts` for body limits, header limits, timeouts, and error rules.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
 
