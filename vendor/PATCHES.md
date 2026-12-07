@@ -25,6 +25,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 | `gpui-pre-macos` | `vendor/gpui-pre-macos` | `0.3.14` | 8 | Updated `0.3.8 -> 0.3.14` (M1 dropped; M2 narrowed to macOS <= 13; M6 moved to A3; M8 added for Rust 1.95.0; M9 keeps `Selection` blur below macOS 26; M10 backports zed `#67486` `CADisplayLink`) |
 | `gpui-pre-windows` | `vendor/gpui-pre-windows` | `0.3.14` | 6 | Updated `0.3.8 -> 0.3.14` (Win6 dropped; Win7 reshaped for depth buffer + translucent-only path) |
 | `quickjs-jit-runtime` | `vendor/quickjs-jit-runtime` | `0.12.11` | 2 | Kept untouched for Stage 2a; verified `0.14.1` still lacks both Q1 and Q2 |
+| `quickjs-jit-sys` | `vendor/quickjs-jit-sys` | `0.12.11` | 1 | Added at the pinned `longbridge/quickjs-jit` rev `96593cd` (`sys/`) for S1; delete when the pin moves to a quickjs-ng `0.16` base |
 | `zed-xim` | `vendor/zed-xim` | `0.4.0-zed` | 2 | Kept untouched (`gpui-pre-linux 0.3.14` still pins `0.4.0-zed`) |
 | `xim-ctext` | `vendor/xim-ctext` | `0.3.0` | 1 | Kept untouched (`zed-xim 0.4.0-zed` still pins `0.3.0`) |
 | `gpui-base` | `vendor/gpui-kit/crates/base` | `832cfdc0` (v0.11.0+) | 27 | Updated `1ccf011 -> 832cfdc0` (B1, B6, B7 dropped; B5 literal HTML; B13–B28, B30 preserve master input, focus, scroll, selection, slider, scrollbar, tab-stop, backspace, and caret behavior; B31 replaces `instant`; tested on Linux via `just test-base`) |
@@ -222,6 +223,17 @@ Base import commit: `chore(vendor): import gpui-kit base and fps at 832cfdc0`
 
 - **0 downstream patches** (pristine upstream at `832cfdc0`; all 37 unit tests pass against `gpui-pre =0.3.14`).
 - Can optionally be unvendored in a future cleanup and depended on directly from crates.io (`gpui-fps = "0.11.0"`).
+
+---
+
+## 11. `quickjs-jit-sys` (`vendor/quickjs-jit-sys`, base `0.12.11`)
+
+> `sys/` of `longbridge/quickjs-jit` at the pinned rev `96593cd`, which builds quickjs-ng `0.15.1` with the crate's own patch set (`patches/`). The next upstream commit, `de5d9bd`, is the whole move to rquickjs `0.14` and the quickjs-ng `0.16` base, so the one fix is carried here until the pin moves.
+
+| ID | Commit | What | Why | Upstream status | How it is tested | Delete when |
+| --- | --- | --- | --- | --- | --- | --- |
+| S1 | `quickjs-ng/quickjs#1613` | Adds `patches/0033-promise-capability-oom.patch` to the crate's QuickJS patch set, with its digest and the new `quickjs.c` fingerprint in `build_support/patch.rs`: the promise resolving functions are cleared when one of them can't be allocated. | An async call at the script heap's ceiling freed the first resolving function twice and crashed the app (`herdrdev/herdr-app#1162`). | **Fixed** in quickjs-ng `0.16.0`; missing at the pinned rev (quickjs-ng `0.15.1`). | `cargo test -p herdr-shell an_async_call_at_the_heap_ceiling_throws_instead_of_crashing`. | The `quickjs-jit` pin moves to a quickjs-ng `0.16` base. |
+| *(pkg)* | N/A | Only the library: `autotests = false`, the three test paths out of `include`, the repo's `LICENSE`. | Keeps workspace clean and build fast. | N/A (vendoring packaging). | `cargo check`. | Delete when S1 is deleted. |
 
 ---
 
