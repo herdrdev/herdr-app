@@ -844,6 +844,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "bond-app"
+version = "1.0.2"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "base64",
+ "fancy-regex 0.19.2",
+ "ghostty-sys",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-linux",
+ "gpui-pre-macos",
+ "gpui-pre-platform",
+ "gpui-pre-wgpu",
+ "gpui-pre-windows",
+ "herdr-shell",
+ "image",
+ "libc",
+ "notify",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "png 0.17.16",
+ "raw-window-handle",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "skrifa 0.44.0",
+ "smallvec",
+ "swash",
+ "tiny-skia",
+ "tracing",
+ "tracing-subscriber",
+ "ttf-parser",
+ "uds_windows",
+ "unicode-bidi",
+ "windows-sys 0.61.2",
+ "winresource",
+]
+
+[[package]]
 name = "borsh"
 version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3561,48 +3603,6 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "bond-app"
-version = "1.0.2"
-dependencies = [
- "anyhow",
- "async-channel",
- "base64",
- "fancy-regex 0.19.2",
- "ghostty-sys",
- "gpui-base",
- "gpui-pre",
- "gpui-pre-linux",
- "gpui-pre-macos",
- "gpui-pre-platform",
- "gpui-pre-wgpu",
- "gpui-pre-windows",
- "herdr-shell",
- "image",
- "libc",
- "notify",
- "objc2 0.6.4",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "png 0.17.16",
- "raw-window-handle",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "skrifa 0.44.0",
- "smallvec",
- "swash",
- "tiny-skia",
- "tracing",
- "tracing-subscriber",
- "ttf-parser",
- "uds_windows",
- "unicode-bidi",
- "windows-sys 0.61.2",
- "winresource",
-]
 
 [[package]]
 name = "herdr-shell"
@@ -7394,10 +7394,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap",
  "itoa",
  "memchr",
