@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const HEADER: usize = 9;
+const WSL_HELLO_TIMEOUT: Duration = Duration::from_secs(45);
 pub const DATA: u8 = 0;
 pub const CREDIT: u8 = 1;
 pub const CLOSE: u8 = 2;
@@ -19,14 +20,27 @@ pub const RESIZE: u8 = 3;
 pub const FOCUS: u8 = 4;
 pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
+const SIZE_CONTROL: u8 = 7;
 
 pub enum Stream {
     Data(Vec<u8>),
+    SizeControl { cols: u16, rows: u16, leads: bool },
     /// The core ended the stream; the payload says why (e.g. the program exited).
     Closed(Value),
     /// The connection to the core dropped. The program is most likely still
     /// running (cores restart and their programs survive), so reattach later.
     Lost,
+}
+
+// Keep inferred times separate from the core's raw status_ms exposed by terminals().
+pub const AGENT_SINCE: &str = "agent_since";
+
+pub fn status_word(report: &Value) -> &Value {
+    report.get("state").unwrap_or(if report.is_string() { report } else { &Value::Null })
+}
+
+pub fn agent_since(record: &Value) -> Option<u64> {
+    record[AGENT_SINCE].as_u64().or_else(|| record["status_ms"].as_u64()).filter(|&ms| ms > 0)
 }
 
 /// Event streams are lines; DATA frame boundaries can fall anywhere in a line.
@@ -159,7 +173,17 @@ impl EventLines {
         };
         if let Some(record) = whole {
             match at {
-                Some(i) => self.terminals[i] = record.clone(),
+                Some(i) => {
+                    let prev = &self.terminals[i];
+                    let mut record = record.clone();
+                    if kind == "labels"
+                        && status_word(&prev["status"]) == status_word(&record["status"])
+                        && let Some(since) = agent_since(prev)
+                    {
+                        record[AGENT_SINCE] = since.into();
+                    }
+                    self.terminals[i] = record;
+                }
                 None => self.terminals.push(record.clone()),
             }
             return true;
@@ -180,7 +204,15 @@ impl EventLines {
                 }
                 t.as_object_mut().map(|r| r.remove("foreground"));
             }
-            "status" => set(&["status", "records", "reported"]),
+            "status" => {
+                let changed = status_word(&t["status"]) != status_word(&data["status"]);
+                if let Some(ms) = data["status_ms"].as_u64().filter(|&ms| ms > 0) {
+                    t[AGENT_SINCE] = ms.into();
+                } else if changed {
+                    t[AGENT_SINCE] = crate::model::now_ms().into();
+                }
+                for key in ["status", "records", "reported"] { t[key] = data[key].clone(); }
+            }
             "turn" => set(&["turn"]),
             "title" => set(&["title"]),
             "labels" => set(&["labels"]),
@@ -280,6 +312,7 @@ pub struct Core {
 }
 
 pub struct Attached {
+    pub size_control: bool,
     pub channel: u32,
     pub stream: async_channel::Receiver<Stream>,
     pub terminal: Value,
@@ -324,10 +357,17 @@ fn connect_error(stderr: &str) -> Option<ConnectError> {
     }))
 }
 
+fn read_hello(stdin: &mut impl Write, stdout: &mut impl BufRead) -> Result<Value> {
+    stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n")?;
+    let mut line = String::new();
+    stdout.read_line(&mut line)?;
+    serde_json::from_str(&line).context("bad hello reply from core")
+}
+
 impl Core {
     /// Connects to the user's core (starting it if needed) and switches to framed mode.
     pub fn connect() -> Result<Arc<Core>> {
-        let mut child = crate::spawn::command(crate::core_bin::path())
+        let mut child = crate::core_bin::command()
             .arg("connect")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -348,17 +388,31 @@ impl Core {
         })?;
         let mut stdin = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let hello = (|| -> Result<Value> {
-            stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n")?;
-            let mut line = String::new();
-            reader.read_line(&mut line)?;
-            serde_json::from_str(&line).context("bad hello reply from core")
-        })();
-        let hello = match hello {
-            Ok(hello) => hello,
+        let hello = if let Some(distro) = crate::wsl::active() {
+            let (send, receive) = mpsc::channel();
+            match std::thread::Builder::new().name("hc-wsl-hello".into()).spawn(move || {
+                let result = read_hello(&mut stdin, &mut reader).map(|hello| (stdin, reader, hello));
+                let _ = send.send(result);
+            }) {
+                Ok(_) => match receive.recv_timeout(WSL_HELLO_TIMEOUT) {
+                    Ok(result) => result,
+                    Err(mpsc::RecvTimeoutError::Timeout) => Err(ConnectError(format!(
+                        "herdr-core in WSL ({distro}) did not respond within {} seconds. Try again once the distribution is ready.",
+                        WSL_HELLO_TIMEOUT.as_secs(),
+                    )).into()),
+                    Err(error) => Err(error.into()),
+                },
+                Err(error) => Err(error.into()),
+            }
+        } else {
+            read_hello(&mut stdin, &mut reader).map(|hello| (stdin, reader, hello))
+        };
+        let (mut stdin, mut reader, hello) = match hello {
+            Ok(connected) => connected,
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if error.is::<ConnectError>() { return Err(error); }
                 if let Some(error) = connect_error(&errors.recv_timeout(Duration::from_secs(1)).unwrap_or_default()) { return Err(error.into()); }
                 return Err(error);
             }
@@ -403,6 +457,11 @@ impl Core {
                 }
                 let item = match kind {
                     DATA => Stream::Data(payload),
+                    SIZE_CONTROL if let [c0, c1, r0, r1, flags] = payload.as_slice() => Stream::SizeControl {
+                        cols: u16::from_le_bytes([*c0, *c1]),
+                        rows: u16::from_le_bytes([*r0, *r1]),
+                        leads: flags & 1 != 0,
+                    },
                     CLOSE => Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
                     _ => continue,
                 };
@@ -429,6 +488,7 @@ impl Core {
                 let _ = tx.send(Err(json!({"message": "lost the core"})));
             }
         })?;
+        crate::wsl::keep_awake(true);
         Ok(core)
     }
 
@@ -495,22 +555,46 @@ impl Core {
         Ok((channel, rx, result))
     }
 
-    pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value) -> Result<Attached> {
-        let result = self.call(
-            "terminal.attach",
-            json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display}),
-        )?;
-        let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("attach returned no channel"))? as u32;
+    pub fn supports_size_control(&self) -> bool {
+        self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "size_control"))
+    }
+
+    pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value, resumed: bool) -> Result<Attached> {
+        let size_control = self.supports_size_control();
+        let mut params = json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display});
+        if size_control {
+            params["size_control"] = true.into();
+            params["resumed"] = resumed.into();
+        }
+        let channel_of = |result: &Value| {
+            result["channel"].as_u64().map(|ch| ch as u32).ok_or_else(|| anyhow!("attach returned no channel"))
+        };
+        let mut result = self.call("terminal.attach", params.clone())?;
+        let mut channel = channel_of(&result)?;
+        if size_control && resumed && result["size_control"] != true {
+            // The fallback paint may use another viewer's grid. Claim before
+            // replay and keep a viewer attached while making the switch.
+            params["resumed"] = false.into();
+            params["size_control"] = false.into();
+            let active = self.call("terminal.attach", params.clone());
+            self.detach(channel);
+            result = active?;
+            channel = channel_of(&result)?;
+        }
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
+        let mut closed = r.closed;
         for item in r.early.remove(&channel).unwrap_or_default() {
+            closed |= matches!(item, Stream::Closed(_));
             let _ = tx.try_send(item);
         }
-        r.streams.insert(channel, tx);
-        if self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
+        if !closed {
+            r.streams.insert(channel, tx);
+        }
+        if !closed && self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
             r.automatic_input.insert(channel);
         }
-        Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone() })
+        Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone(), size_control: params["size_control"] == true && result["size_control"] == true })
     }
 
     pub fn input(&self, channel: u32, bytes: &[u8]) {
@@ -549,7 +633,13 @@ impl Core {
 
     pub fn detach(&self, channel: u32) {
         let mut routes = self.routes.lock().unwrap();
-        routes.streams.remove(&channel);
+        if let Some(stream) = routes.streams.get(&channel) {
+            stream.close();
+        } else if !routes.closed && !routes.early.remove(&channel).is_some_and(|items| items.iter().any(|item| matches!(item, Stream::Closed(_)))) {
+            // Discard frames already on the wire until CLOSE acknowledges the detach.
+            let (discard, _) = async_channel::bounded(1);
+            routes.streams.insert(channel, discard);
+        }
         routes.automatic_input.remove(&channel);
         drop(routes);
         self.send(channel, CLOSE, &[]);
@@ -625,6 +715,35 @@ mod tests {
         assert!(got.terminals && got.docs, "missed: everything again");
         assert_eq!(addresses(&lines), ["t9"]);
         assert!(lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes()).docs);
+    }
+
+    #[test]
+    fn agent_times_follow_state_words_and_support_older_cores() {
+        let mut lines = EventLines::new(&json!({"terminals": [
+            {"address": "t1", "state": "live", "status": {"state": "working"}, "status_ms": 123},
+            {"address": "remote/t1", "state": "live", "status": {"state": "working"}}
+        ]}));
+        assert_eq!(agent_since(&lines.terminals[0]), Some(123));
+        assert_eq!(agent_since(&lines.terminals[1]), None);
+
+        let status = |lines: &mut EventLines, address: &str, data: Value| {
+            assert!(lines.apply(&json!({"terminal": address, "type": "status", "data": data})));
+        };
+        status(&mut lines, "t1", json!({"status": {"state": "working", "app": "pi"}}));
+        assert_eq!(agent_since(&lines.terminals[0]), Some(123));
+        status(&mut lines, "t1", json!({"status": {"state": "idle"}, "status_ms": 456}));
+        assert_eq!(agent_since(&lines.terminals[0]), Some(456));
+        status(&mut lines, "remote/t1", json!({"status": {"state": "blocked"}}));
+        let observed = agent_since(&lines.terminals[1]).unwrap();
+        assert!(observed > 0);
+        assert!(lines.apply(&json!({"terminal": "remote/t1", "type": "labels", "data": {
+            "record": {"address": "remote/t1", "state": "live", "status": {"state": "blocked"}, "labels": {"herdr.seen": "1"}}
+        }})));
+        assert_eq!(agent_since(&lines.terminals[1]), Some(observed));
+        assert!(lines.apply(&json!({"terminal": "t1", "type": "labels", "data": {
+            "record": {"address": "t1", "state": "live", "status": {"state": "idle"}, "status_ms": 455, "labels": {"herdr.seen": "1"}}
+        }})));
+        assert_eq!(agent_since(&lines.terminals[0]), Some(456));
     }
 
     #[test]
@@ -739,6 +858,46 @@ mod tests {
     }
 
     #[test]
+    fn an_older_relay_path_gets_an_active_attach_before_its_paint_is_drawn() {
+        let (writer, frames) = mpsc::channel();
+        let (_lost_tx, lost) = async_channel::bounded(1);
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let routes = Arc::new(Mutex::new(Routes::default()));
+        let core = Core {
+            hello: json!({"features": ["size_control"]}), writer, routes: routes.clone(),
+            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
+        };
+        let peer = std::thread::spawn(move || {
+            let request = || {
+                let frame = frames.recv_timeout(Duration::from_secs(1)).unwrap();
+                serde_json::from_slice::<Value>(&frame[HEADER..]).unwrap()
+            };
+            let first = request();
+            assert_eq!(first["params"]["resumed"], true);
+            assert_eq!(first["params"]["size_control"], true);
+            let reply = |request: Value, channel, paint: &[u8]| {
+                let mut routes = routes.lock().unwrap();
+                routes.early.insert(channel, vec![Stream::Data(paint.to_vec())]);
+                routes.replies.remove(&request["id"].as_u64().unwrap()).unwrap()
+                    .send(Ok(json!({"channel": channel, "size_control": false}))).unwrap();
+            };
+            reply(first, 7, b"wrong grid");
+            let second = request();
+            assert_eq!(second["params"]["resumed"], false);
+            assert_eq!(second["params"]["size_control"], false);
+            assert_eq!(second["params"]["cols"], 120);
+            assert_eq!(second["params"]["rows"], 40);
+            reply(second, 8, b"fitted grid");
+            assert_eq!(frames.recv_timeout(Duration::from_secs(1)).unwrap(), encode(7, CLOSE, &[]));
+        });
+        let attached = core.attach("older/t1", 120, 40, json!({}), true).unwrap();
+        assert!(!attached.size_control);
+        assert_eq!(attached.channel, 8);
+        assert!(matches!(attached.stream.try_recv(), Ok(Stream::Data(bytes)) if bytes == b"fitted grid"));
+        peer.join().unwrap();
+    }
+
+    #[test]
     fn replies_are_tagged_only_on_capable_attach_channels() {
         let (writer, frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
@@ -777,13 +936,15 @@ mod tests {
         );
         let result = core.call("terminal.run", json!({"argv": ["sh", "-c", program]})).unwrap();
         let t = result["address"].as_str().unwrap();
-        let idle = core.attach(t, 80, 24, json!({})).unwrap();
-        let leader = core.attach(t, 100, 30, json!({})).unwrap();
+        let idle = core.attach(t, 80, 24, json!({}), false).unwrap();
+        let leader = core.attach(t, 100, 30, json!({}), false).unwrap();
         let capable = core.routes.lock().unwrap().automatic_input.contains(&idle.channel);
         let mut idle_vt = crate::vt::Vt::new(80, 24);
         let mut leader_vt = crate::vt::Vt::new(100, 30);
         idle_vt.resize(80, 24, 10, 20);
         leader_vt.resize(100, 30, 10, 20);
+        idle_vt.set_core_size_reports(idle.size_control);
+        leader_vt.set_core_size_reports(leader.size_control);
         for round in 0..3 {
             std::fs::write(root.join(format!("query{round}")), "").unwrap();
             for (name, viewer, vt, expected) in [
@@ -800,6 +961,7 @@ mod tests {
                             core.credit(viewer.channel, bytes.len());
                             replies.extend(vt.take_replies());
                         }
+                        Ok(Stream::SizeControl { cols, rows, .. }) => vt.resize(cols, rows, 10, 20),
                         Ok(_) => panic!("viewer disconnected"),
                         Err(_) => std::thread::sleep(Duration::from_millis(10)),
                     }
@@ -810,11 +972,12 @@ mod tests {
                 assert_eq!(size["cols"], expected);
             }
         }
+        core.automatic_input(leader.channel, b"done");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             let received = std::fs::read(root.join("received")).unwrap_or_default();
-            if received.windows(3).filter(|w| *w == b";OK").count() == 6 {
-                eprintln!("program received six kitty replies (two per query): {:?}", String::from_utf8_lossy(&received));
+            if received.ends_with(b"done") {
+                assert_eq!(received.windows(3).filter(|w| *w == b";OK").count(), 3, "{received:?}");
                 break;
             }
             assert!(std::time::Instant::now() < deadline);

@@ -39,7 +39,7 @@ fn output_turn(
             if ended || Instant::now() >= deadline { return None; }
             rx.try_recv().ok()?
         };
-        ended = !matches!(item, Stream::Data(_));
+        ended = matches!(item, Stream::Closed(_) | Stream::Lost);
         Some(item)
     })
 }
@@ -65,6 +65,39 @@ pub fn hsla(c: Rgb) -> Hsla {
 enum LinkTarget {
     External(links::Click),
     Terminal(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct LinkQuery {
+    cwd: Option<PathBuf>,
+    paths: Vec<String>,
+}
+
+impl LinkQuery {
+    fn resolve(&self, current: impl Fn() -> bool) -> HashMap<String, links::Resolved> {
+        self.paths.iter().take_while(|_| current()).map(|path| (path.clone(), links::resolve(path, self.cwd.as_deref(), false))).collect()
+    }
+}
+
+#[derive(Default)]
+struct LinkCache {
+    query: Option<LinkQuery>,
+    resolved: Option<HashMap<String, links::Resolved>>,
+}
+
+impl LinkCache {
+    fn request(&mut self, query: Option<LinkQuery>) -> bool {
+        if self.query == query { return false; }
+        self.query = query;
+        self.resolved = None;
+        true
+    }
+
+    fn complete(&mut self, query: &LinkQuery, resolved: HashMap<String, links::Resolved>) -> bool {
+        if self.query.as_ref() != Some(query) { return false; }
+        self.resolved = Some(resolved);
+        true
+    }
 }
 
 pub enum TerminalEvent {
@@ -107,9 +140,20 @@ fn scroll_state_changed(previous: Option<u64>, current: Option<u64>) -> bool {
     previous.map(|n| n > 0) != current.map(|n| n > 0)
 }
 
+#[derive(Default)]
+struct ProgramPadding {
+    /// The chosen cell background, or no dominant color.
+    choice: Option<Option<Rgb>>,
+    background: Option<Rgb>,
+}
+
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
+    padding: Option<ProgramPadding>,
     vt: Vt,
+    fitted: (u16, u16),
+    size_control: bool,
+    leads: Option<bool>,
     core: Arc<Core>,
     channel: Option<u32>,
     attach_ready: bool,
@@ -143,8 +187,8 @@ struct Grid {
     track: Option<Bounds<Pixels>>,
     /// Each row's drawing by position, kept while the row is the same (`Rc`).
     painted: Vec<(Rc<Vec<vt::Cell>>, Vec<RowOp>, Option<usize>)>,
-    /// Font size, cell size, cell font, bold weight, loaded fonts and ligature setting used to draw.
-    painted_with: (u32, Size<Pixels>, Font, u16, u64, bool),
+    /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
+    painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
 }
 
 pub struct TerminalView {
@@ -167,6 +211,10 @@ pub struct TerminalView {
     pub link_handlers: Rc<RefCell<links::Handlers>>,
     /// The link under the pointer while the link modifier is held.
     link: Option<LinkTarget>,
+    link_cache: LinkCache,
+    link_generation: Arc<AtomicU64>,
+    link_resolver: Option<Task<()>>,
+    link_click_resolver: Option<Task<()>>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
     /// Files on their way to this terminal's machine for over a second: what
@@ -175,6 +223,8 @@ pub struct TerminalView {
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
+    focus_seen: bool,
+    pending_focus: bool,
     /// The window frame this terminal was last put on screen in (`FRAME`).
     shown_in: Cell<u64>,
     /// When the person last typed here: output right after is shown at once.
@@ -249,33 +299,69 @@ impl Grid {
         }
     }
 
-    fn refresh_theme(&mut self, theme: &vt::Theme, cell: (u32, u32)) {
+    fn refresh_theme(&mut self, theme: &vt::Theme, cell: (u32, u32), preference: Option<(u16, u16)>) {
         self.vt.set_theme(theme.clone());
-        if let Some(chan) = self.channel
-            && let Some(facts) = display_update(&mut self.told_display, theme, cell)
-        {
-            self.core.facts(chan, &facts);
+        if let Some(chan) = self.channel {
+            let mut facts = display_update(&mut self.told_display, theme, cell);
+            if let Some((cols, rows)) = preference {
+                facts.get_or_insert_with(|| json!({}))["size"] = json!({"cols": cols, "rows": rows});
+            }
+            if let Some(facts) = facts {
+                self.core.facts(chan, &facts);
+            }
         }
     }
 
-    /// Sizes the screen to `cols` x `rows` of `cell` at `scale`; the program hears of a change.
+    /// Resolve the color from the resized frame that this canvas will paint.
+    fn frame_for_padding(&mut self) -> Option<vt::Frame> {
+        let padding = self.padding.as_mut()?;
+        if padding.background.is_none() && !self.vt.might_render_alt() {
+            return None;
+        }
+        let frame = self.vt.frame();
+        padding.choice = frame.alt_screen.then(|| padding_background(&frame, padding.choice)).flatten();
+        padding.background = match padding.choice {
+            Some(Some(color)) => Some(color),
+            Some(None) if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. => Some(frame.bg),
+            _ => None,
+        };
+        Some(frame)
+    }
+
     fn fit(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         self.cell = cell;
         self.scale = scale;
+        let changed = self.fitted != (cols, rows);
+        self.fitted = (cols, rows);
         let dev = device_cell(cell, scale);
-        // Before the size, so a program woken by it asks for the new cell.
-        self.refresh_theme(&vt::theme(), dev);
+        self.refresh_theme(&vt::theme(), dev, (self.size_control && changed).then_some(self.fitted));
         self.ready_to_attach();
-        if (cols, rows) == (self.vt.cols, self.vt.rows) && dev == self.vt_cell {
-            return;
+        if !self.size_control && self.resize_vt(cols, rows) {
+            self.request_fit();
+            if let Some(ch) = self.channel {
+                self.core.automatic_input(ch, &self.vt.take_replies());
+            }
         }
-        self.vt.resize(cols, rows, dev.0, dev.1);
+    }
+
+    fn resize_vt(&mut self, cols: u16, rows: u16) -> bool {
+        let dev = device_cell(self.cell, self.scale);
+        if (cols, rows) == (self.vt.cols, self.vt.rows) && dev == self.vt_cell {
+            return false;
+        }
         self.vt_cell = dev;
-        if let Some(chan) = self.channel {
-            self.core.resize(chan, cols, rows);
-            // Mode 2048 programs wait for this report, not SIGWINCH.
-            let replies = self.vt.take_replies();
-            self.core.automatic_input(chan, &replies);
+        self.vt.resize(cols, rows, dev.0, dev.1);
+        true
+    }
+
+    fn show_fit(&self) -> bool {
+        self.leads == Some(false) && (self.vt.cols, self.vt.rows) != self.fitted
+    }
+
+    fn request_fit(&self) {
+        if let Some(ch) = self.channel {
+            let (cols, rows) = self.fitted;
+            self.core.resize(ch, cols, rows);
         }
     }
 }
@@ -320,10 +406,18 @@ impl TerminalView {
             cwd: None,
             link_handlers: Rc::default(),
             link: None,
+            link_cache: LinkCache::default(),
+            link_generation: Arc::new(AtomicU64::new(0)),
+            link_resolver: None,
+            link_click_resolver: None,
             right_click_to_program: false,
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
+                padding: None,
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
+                fitted: (size_hint.0.max(2), size_hint.1.max(1)),
+                size_control: core.supports_size_control(),
+                leads: None,
                 core: core.clone(),
                 channel: None,
                 attach_ready: false,
@@ -342,10 +436,12 @@ impl TerminalView {
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
-                painted_with: (0, Size::default(), font(""), 0, 0, false),
+                painted_with: (0, Size::default(), font(""), 0, 0, false, false),
             })),
             focus: cx.focus_handle(),
             was_focused: false,
+            focus_seen: false,
+            pending_focus: false,
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
             scrolled: point(0.0, 0.0),
@@ -386,7 +482,9 @@ impl TerminalView {
         self._render_hold = None;
         let fit_ready = {
             let mut g = self.grid.borrow_mut();
-            let (cols, rows) = (g.vt.cols, g.vt.rows);
+            g.leads = None;
+            g.size_control = core.supports_size_control();
+            let (cols, rows) = g.fitted;
             // The core repaints the whole screen (and history) on attach.
             let cell = device_cell(g.cell, g.scale);
             g.vt = Vt::new(cols, rows);
@@ -427,9 +525,9 @@ impl TerminalView {
                 g.ready_to_attach();
                 let cell = device_cell(g.cell, g.scale);
                 let facts = display_update(&mut g.told_display, &vt::theme(), cell).unwrap();
-                (g.vt.cols, g.vt.rows, facts)
+                (g.fitted.0, g.fitted.1, facts)
             }) else { return };
-            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts) }).await;
+            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, true) }).await;
             let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx)) else {
                 return;
             };
@@ -469,7 +567,7 @@ impl TerminalView {
                 self.lost = false;
                 let mut g = self.grid.borrow_mut();
                 // Replay uses the size requested by attach, not a newer pane layout.
-                if (g.vt.cols, g.vt.rows) != attached_size {
+                if !attached.size_control && g.fitted != attached_size {
                     g.core.detach(attached.channel);
                     let core = g.core.clone();
                     drop(g);
@@ -477,9 +575,17 @@ impl TerminalView {
                     return None;
                 }
                 g.channel = Some(attached.channel);
-                // The theme or cell may have changed while the attach was in flight.
+                g.size_control = attached.size_control;
+                g.vt.set_core_size_reports(attached.size_control);
+                if !attached.size_control {
+                    g.resize_vt(attached_size.0, attached_size.1);
+                }
                 let cell = device_cell(g.cell, g.scale);
-                g.refresh_theme(&vt::theme(), cell);
+                let preference = (attached.size_control && g.fitted != attached_size).then_some(g.fitted);
+                g.refresh_theme(&vt::theme(), cell, preference);
+                if std::mem::take(&mut self.pending_focus) {
+                    g.core.focus(attached.channel, true);
+                }
                 drop(g);
                 if let Some(t) = attached.terminal.get("title").and_then(|t| t.as_str()).filter(|t| !t.is_empty()) {
                     self.set_title(t, cx);
@@ -511,7 +617,7 @@ impl TerminalView {
     pub fn refresh_theme(&self) {
         let mut g = self.grid.borrow_mut();
         let cell = device_cell(g.cell, g.scale);
-        g.refresh_theme(&vt::theme(), cell);
+        g.refresh_theme(&vt::theme(), cell, None);
     }
 
     /// Its title as shown (see `shown_title`); news only when that changed.
@@ -560,9 +666,15 @@ impl TerminalView {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn ingest_test_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        assert!(self.ingest([Stream::Data(bytes.to_vec())], cx));
+    }
+
     /// Feeds relayed bytes in; returns false once the stream is over.
     fn ingest(&mut self, batch: impl IntoIterator<Item = Stream>, cx: &mut Context<Self>) -> bool {
         let mut open = true;
+        let mut size_changed = false;
         let title = {
             let mut g = self.grid.borrow_mut();
             for item in batch {
@@ -586,6 +698,18 @@ impl TerminalView {
                             let replies = g.vt.take_replies();
                             g.core.automatic_input(ch, &replies);
                         }
+                    }
+                    Stream::SizeControl { cols, rows, leads } if g.size_control && cols > 0 && rows > 0 => {
+                        size_changed |= g.leads != Some(leads);
+                        g.leads = Some(leads);
+                        size_changed |= g.resize_vt(cols, rows);
+                    }
+                    Stream::SizeControl { .. } => {}
+                    Stream::Closed(why) if why["reason"] == "size_control_lost" => {
+                        g.channel = None;
+                        self.lost = true;
+                        cx.notify();
+                        return false;
                     }
                     Stream::Closed(why) => {
                         open = false;
@@ -617,7 +741,7 @@ impl TerminalView {
             self._render_hold = deadline.map(|deadline| (deadline, cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.shown_in.get() == FRAME.load(Ordering::Relaxed) {
+                    if this.on_screen_this_frame() {
                         cx.notify();
                     }
                 });
@@ -627,8 +751,12 @@ impl TerminalView {
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).
-        if self.shown_in.get() == FRAME.load(Ordering::Relaxed) && self.grid.borrow_mut().vt.shows_change() {
-            self.redraw_soon(cx);
+        if self.on_screen_this_frame() {
+            if size_changed {
+                cx.notify();
+            } else if self.grid.borrow_mut().vt.shows_change() {
+                self.redraw_soon(cx);
+            }
         }
         open
     }
@@ -657,6 +785,27 @@ impl TerminalView {
         }
     }
 
+    pub(crate) fn set_padding_extension(view: &Entity<Self>, extend: bool, cx: &mut App) -> Option<Rgb> {
+        let (background, redraw) = {
+            let mut grid = view.read(cx).grid.borrow_mut();
+            let changed = grid.padding.is_some() != extend;
+            if changed {
+                grid.padding = extend.then(ProgramPadding::default);
+            }
+            let redraw = changed && grid.vt.rendered_alt_screen();
+            (grid.padding.as_ref().and_then(|padding| padding.background), redraw)
+        };
+        if redraw {
+            let id = view.entity_id();
+            cx.defer(move |cx| cx.notify(id));
+        }
+        background
+    }
+
+    pub(crate) fn program_background(&self) -> Option<Rgb> {
+        self.grid.borrow().padding.as_ref().and_then(|padding| padding.background)
+    }
+
     /// The window puts this terminal on screen in the frame it's building.
     pub fn mark_shown(&self) {
         self.shown_in.set(FRAME.load(Ordering::Relaxed));
@@ -664,6 +813,8 @@ impl TerminalView {
 
     /// A hidden pane cannot render its focus loss.
     pub fn blur(&mut self) {
+        self.focus_seen = true;
+        self.pending_focus = false;
         if self.was_focused {
             self.was_focused = false;
             let g = self.grid.borrow();
@@ -672,6 +823,7 @@ impl TerminalView {
             }
         }
     }
+
 
     /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
     pub fn fit(&self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
@@ -694,7 +846,9 @@ impl TerminalView {
     }
 
     fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
-        match drag_paths::quote_paths(paths, &self.address, cfg!(windows)) {
+        // Inside WSL the shell is a Unix one, whatever the window runs on.
+        let local_windows = cfg!(windows) && crate::wsl::active().is_none();
+        match drag_paths::quote_paths(paths, &self.address, local_windows) {
             Ok(text) => {
                 let bytes = self.grid.borrow().vt.paste_bytes(&text);
                 self.send(&bytes);
@@ -723,7 +877,21 @@ impl TerminalView {
     fn dropped(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         if !self.address.contains('/') {
             let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
-            return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+            if crate::wsl::active().is_none() {
+                return self.paste_paths(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+            }
+            // Guest paths: the shell is inside the distribution, and wslpath
+            // spawns a process, so convert off the UI thread.
+            cx.spawn(async move |this, cx| {
+                let paths = cx.background_executor().spawn(async move {
+                    paths.iter().map(|p| crate::wsl::linux_path_if_active(p)).collect::<Result<Vec<_>, _>>()
+                }).await;
+                let _ = this.update(cx, |this, _| match paths {
+                    Ok(paths) => this.paste_paths(paths),
+                    Err(e) => tracing::warn!("cannot paste dropped paths: {e}"),
+                });
+            }).detach();
+            return;
         }
         self.put_there(paths, false, cx);
     }
@@ -765,7 +933,15 @@ impl TerminalView {
                             refused.push((name(), why.to_owned()));
                             continue;
                         }
-                        let out = crate::spawn::command(crate::core_bin::path()).args(["put", "--json", &addr]).arg(p).output();
+                        let path = match crate::wsl::linux_path_if_active(p) {
+                            Ok(path) => path,
+                            Err(e) => {
+                                tracing::warn!("cannot send dropped path: {e}");
+                                refused.push((name(), e));
+                                continue;
+                            }
+                        };
+                        let out = crate::core_bin::command().args(["put", "--json", &addr]).arg(path).output();
                         if copies {
                             let _ = std::fs::remove_file(p);
                         }
@@ -877,7 +1053,11 @@ impl TerminalView {
                     None => "cell",
                     Some(value) => value.as_str().ok_or("terminal.select mode is cell, word or line")?,
                 };
-                grid.vt.select_at(at, mode)?;
+                let to = args.get("to").map(|value| {
+                    serde_json::from_value::<vt::CellPosition>(value.clone())
+                        .map_err(|_| "terminal.select to is {row, col} with nonnegative whole numbers")
+                }).transpose()?;
+                grid.vt.select_at(at, to, mode)?;
             }
             "terminal.adjust_selection" => {
                 let direction = args.get("direction").and_then(serde_json::Value::as_str).ok_or("terminal.adjust_selection needs a direction")?;
@@ -1016,6 +1196,15 @@ impl TerminalView {
         }));
     }
 
+    pub fn send_key(&mut self, keys: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let event = synthetic_key(keys)?;
+        if self.grid.borrow().channel.is_none() {
+            return Err(format!("terminal {:?} has no attached input channel", self.address));
+        }
+        self.send_key_event(&event, true, cx);
+        Ok(())
+    }
+
     fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.find_field_focused(window, cx) && ev.keystroke.key == "escape" {
             self.close_search(window, cx);
@@ -1027,19 +1216,26 @@ impl TerminalView {
             // leak its keystrokes into the shell running in this terminal.
             return;
         }
+        if self.send_key_event(ev, false, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn send_key_event(&mut self, ev: &KeyDownEvent, force_alt: bool, cx: &mut Context<Self>) -> bool {
         let k = &ev.keystroke;
         // Typing clears a selection, as in Herdr.
         if !k.key.starts_with("shift") && !k.key.starts_with("control") && !k.key.starts_with("alt") {
             self.clear_selection(cx);
         }
-        let bytes = key_bytes(&mut self.grid.borrow_mut().vt, ev);
+        let bytes = key_bytes_with_alt_override(&mut self.grid.borrow_mut().vt, ev, force_alt);
         if let Some(bytes) = bytes {
             self.send(&bytes);
-            cx.stop_propagation();
+            return true;
         }
+        false
     }
 
-    fn scroll(&mut self, ev: &ScrollWheelEvent, _w: &mut Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let mut g = self.grid.borrow_mut();
         let steps = scroll_delta_steps(&mut self.scrolled, ev.delta, ev.touch_phase, g.cell, g.vt.cols, g.vt.rows, crate::settings::get().terminal_scroll_speed);
@@ -1088,6 +1284,10 @@ impl TerminalView {
         cx.notify();
     }
 
+    pub fn text_rows(&self, from: u64, count: u64) -> vt::TextRows {
+        self.grid.borrow().vt.text_rows(from, count)
+    }
+
     /// History scroll metrics for mods (`panes().scroll`). None on the alternate screen.
     pub fn scroll_metrics(&self) -> Option<ScrollMetrics> {
         let g = self.grid.borrow();
@@ -1129,7 +1329,13 @@ impl TerminalView {
             MouseButton::Middle => GHOSTTY_MOUSE_BUTTON_MIDDLE,
             _ => GHOSTTY_MOUSE_BUTTON_UNKNOWN,
         });
-        let ((x, y), size) = mouse_at(&g, pos);
+        let ((mut x, y), size) = mouse_at(&g, pos);
+        // The program reports cells as it laid them out, not as they show reordered.
+        if crate::settings::get().terminal_rtl
+            && let Some(cells) = g.vt.viewport_row((y / size.3) as u16)
+        {
+            x = bidi_shift_x(&cells, x, size.2, false);
+        }
         let any = !g.buttons_down.is_empty();
         let bytes = g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
         if let Some(ch) = g.channel {
@@ -1143,22 +1349,135 @@ impl TerminalView {
         self.grid.borrow().hover.is_some()
     }
 
-    /// The link at a window position, and where it shows.
-    fn link_at(&self, pos: Point<Pixels>) -> Option<(LinkTarget, vt::Spans)> {
+    fn link_query(&self, pos: Point<Pixels>) -> (Option<(LinkTarget, vt::Spans)>, LinkQuery) {
+        let mut paths = Vec::new();
+        let terminal = self.link_at_with(pos, |path| {
+            if !paths.iter().any(|p| p == path) { paths.push(path.to_owned()); }
+            None
+        });
+        (terminal, LinkQuery { cwd: self.cwd.clone(), paths })
+    }
+
+    /// WSL filesystem checks spawn processes; render only collects candidates and
+    /// reads a view-local result. Clicks reuse it when the query matches.
+    fn link_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(LinkTarget, vt::Spans)> {
+        let remote = self.address.contains('/');
+        if remote || crate::wsl::active().is_none() {
+            return self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote)));
+        }
+        let (terminal, query) = self.link_query(pos);
+        if query.paths.is_empty() { self.clear_link_query(); return terminal; }
+        if self.link_cache.request(Some(query.clone())) {
+            self.link_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(resolved) = &self.link_cache.resolved {
+            return self.link_at_with(pos, |path| resolved.get(path).cloned());
+        }
+        if self.link_resolver.is_none() {
+            let generation = self.link_generation.clone();
+            let ticket = generation.load(Ordering::Relaxed);
+            let requested = query.clone();
+            self.link_resolver = Some(cx.spawn(async move |this, cx| {
+                let completed = requested.clone();
+                let resolved = cx.background_executor().spawn(async move {
+                    requested.resolve(|| generation.load(Ordering::Relaxed) == ticket)
+                }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.link_resolver = None;
+                    if this.link_generation.load(Ordering::Relaxed) == ticket && this.cwd == completed.cwd {
+                        this.link_cache.complete(&completed, resolved);
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        None
+    }
+
+    fn clear_link_query(&mut self) {
+        if self.link_cache.request(None) { self.link_generation.fetch_add(1, Ordering::Relaxed); }
+    }
+
+    fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let remote = self.address.contains('/');
+        if remote || crate::wsl::active().is_none() {
+            if let Some((target, _)) = self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote))) {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
+        let (terminal, query) = self.link_query(pos);
+        self.link_click_resolver = None;
+        if query.paths.is_empty() {
+            if let Some((target, _)) = terminal {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
+        if self.link_cache.query.as_ref() == Some(&query)
+            && let Some(resolved) = &self.link_cache.resolved
+        {
+            if let Some((target, _)) = self.link_at_with(pos, |path| resolved.get(path).cloned()) {
+                Self::open_link(target, cx);
+                return true;
+            }
+            return false;
+        }
+        self.link_click_resolver = Some(cx.spawn(async move |this, cx| {
+            let requested = query.clone();
+            let resolved = cx.background_executor().spawn(async move { requested.resolve(|| true) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let (current_terminal, current) = this.link_query(pos);
+                this.link_click_resolver = None;
+                if current == query && current_terminal == terminal
+                    && let Some((target, _)) = this.link_at_with(pos, |path| resolved.get(path).cloned())
+                {
+                    Self::open_link(target, cx);
+                }
+            });
+        }));
+        true
+    }
+
+    fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
+        match target {
+            LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
+            LinkTarget::External(click) => {
+                if let Some(target) = click.native {
+                    links::open(&target);
+                }
+            }
+            LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
+        }
+    }
+
+    /// The link at a window position, and where it shows. A `None` from
+    /// `resolve` means the candidate has not been checked yet; a resolved
+    /// candidate without a native opener may still have a mod handler.
+    fn link_at_with(&self, pos: Point<Pixels>, mut resolve: impl FnMut(&str) -> Option<links::Resolved>) -> Option<(LinkTarget, vt::Spans)> {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
-        let (col, row) = (x / f32::from(g.cell.width), y / f32::from(g.cell.height));
+        let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
+        // The link is in logical columns, the pointer in visual ones.
+        if crate::settings::get().terminal_rtl
+            && let Some(cells) = g.vt.viewport_row(row)
+            && let Some(visual) = bidi_row(&cells)
+            && let Some(&logical) = visual.map.get(col as usize)
+        {
+            col = logical as u16;
+        }
         let active = self.link_handlers.borrow();
-        let cwd = self.cwd.as_deref();
-        let remote = self.address.contains('/');
         let mut target = None;
         use vt::LinkScan;
-        let hit = g.vt.link_at(col as u16, row as u16, |text, at, scan| {
+        let hit = g.vt.link_at(col, row, |text, at, scan| {
             if scan == LinkScan::Unresolved && active.is_empty() {
                 return None;
             }
-            if let Some(range) = links::find(text, at) {
-                let link = links::resolve(&text[range.clone()], cwd, remote);
+            if let Some(range) = links::find(text, at)
+                && let Some(link) = resolve(&text[range.clone()])
+            {
                 let eligible = match scan {
                     LinkScan::Plain => link.native.is_some(),
                     LinkScan::Joined => matches!(link.native, Some(links::Target::File(_))),
@@ -1178,7 +1497,7 @@ impl TerminalView {
             Some(range)
         })?;
         // OSC 8 bypasses text detection. The URI is already the full destination.
-        let target = target.or_else(|| links::resolve(&hit.target, cwd, remote).click(&active).map(LinkTarget::External))?;
+        let target = target.or_else(|| resolve(&hit.target)?.click(&active).map(LinkTarget::External))?;
         Some((target, hit.spans))
     }
 
@@ -1240,8 +1559,19 @@ impl TerminalView {
         let mut g = self.grid.borrow_mut();
         let (x, y) = local(&g, pos);
         let (cw, ch) = (f32::from(g.cell.width), f32::from(g.cell.height));
-        let (col, row) = ((x / cw) as u16, (y / ch) as u16);
+        let row = (y / ch) as u16;
         let height = ch * g.vt.rows as f32;
+        // A right-to-left row shows its cells reordered: the pointer is over a visual
+        // column, the selection wants the logical cell shown there. The row is read
+        // from the screen now, as the autoscroll tick has just moved it.
+        let x = if crate::settings::get().terminal_rtl
+            && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1)))
+        {
+            bidi_shift_x(&cells, x, cw, true)
+        } else {
+            x
+        };
+        let col = (x / cw) as u16;
         if self.extending {
             g.vt.extend_selection(col, row);
         } else {
@@ -1378,6 +1708,7 @@ pub(crate) fn shown_title(title: &str) -> std::borrow::Cow<'_, str> {
         _ => Cow::Borrowed(title),
     }
 }
+
 
 /// A live macOS screenshot thumbnail, dropped before it saved.
 ///
@@ -1642,9 +1973,42 @@ fn paste_image_fallback(vt: &mut vt::Vt, text: Option<&str>) -> Option<Vec<u8>> 
     key_bytes(vt, &KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
 }
 
+fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
+    let invalid = || format!("unknown terminal key {keys:?}; use one key in keys.json syntax");
+    let os = if cfg!(target_os = "macos") {
+        gpui::OperatingSystem::Mac
+    } else if cfg!(target_os = "windows") {
+        gpui::OperatingSystem::Windows
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    let mut keystroke = Keystroke::parse_with_os(keys, os).map_err(|_| invalid())?;
+    let (key, shifted, base) = map_key(&keystroke.key).ok_or_else(invalid)?;
+    if key == GHOSTTY_KEY_UNIDENTIFIED || keystroke.key_char.is_some() {
+        return Err(invalid());
+    }
+    let modifiers = keystroke.modifiers;
+    if !(modifiers.control || cfg!(target_os = "macos") && modifiers.platform) {
+        keystroke.key_char = base.map(|base| {
+            let text = if shifted || modifiers.shift {
+                SHIFTED_KEYS.iter().find(|(_, unshifted)| *unshifted == base)
+                    .map_or_else(|| base.to_ascii_uppercase(), |(shifted, _)| *shifted)
+            } else {
+                base
+            };
+            text.to_string()
+        });
+    }
+    Ok(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+}
+
 /// What a key press sends to the program: the key described to libghostty,
 /// which encodes it once, in the mode the program asked for (as Ghostty does).
 fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
+    key_bytes_with_alt_override(vt, ev, false)
+}
+
+fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bool) -> Option<Vec<u8>> {
     // GPUI sets this preference on replayed shortcut prefixes too; only
     // Windows' native composition previews defer to the text input handler.
     #[cfg(windows)]
@@ -1711,7 +2075,9 @@ fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
     // That text can be ASCII too (Slovenian Shift-Option-2 -> "@").
     // Other platforms keep Alt shortcuts unless they produced non-ASCII text.
     let mut consumed = mods & GHOSTTY_MODS_SHIFT as GhosttyMods;
-    let option_as_alt = {
+    // A named Alt stroke carries a modifier without native Option text.
+    let force_alt = force_alt && m.alt;
+    let option_as_alt = force_alt || {
         #[cfg(target_os = "macos")]
         { gpui_macos::option_as_alt().uses_alt(k.option_side) }
         #[cfg(not(target_os = "macos"))]
@@ -1720,7 +2086,7 @@ fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
     if m.alt && !option_as_alt && text.as_deref().is_some_and(|t| !t.is_empty() && (cfg!(target_os = "macos") || !t.is_ascii())) {
         consumed |= GHOSTTY_MODS_ALT as GhosttyMods;
     }
-    Some(vt.encode_key(key, mods, consumed, text.as_deref(), unshifted))
+    Some(vt.encode_key_with_alt_override(key, mods, consumed, text.as_deref(), unshifted, force_alt))
 }
 
 fn control_alias_bytes(vt: &mut vt::Vt, key: GhosttyKey, text: &str, shifted: bool, legacy: Vec<u8>) -> Vec<u8> {
@@ -1730,6 +2096,12 @@ fn control_alias_bytes(vt: &mut vt::Vt, key: GhosttyKey, text: &str, shifted: bo
     let encoded = vt.encode_key(key, mods, 0, Some(text), text.chars().next());
     if encoded.starts_with(b"\x1b[27;") { encoded } else { legacy }
 }
+
+const SHIFTED_KEYS: &[(char, char)] = &[
+    ('~', '`'), ('!', '1'), ('@', '2'), ('#', '3'), ('$', '4'), ('%', '5'), ('^', '6'), ('&', '7'),
+    ('*', '8'), ('(', '9'), (')', '0'), ('_', '-'), ('+', '='), ('{', '['), ('}', ']'), ('|', '\\'),
+    (':', ';'), ('"', '\''), ('<', ','), ('>', '.'), ('?', '/'),
+];
 
 fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
     let named = match key {
@@ -1761,12 +2133,7 @@ fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
     }
     let mut chars = key.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return None };
-    const SHIFTED: &[(char, char)] = &[
-        ('~', '`'), ('!', '1'), ('@', '2'), ('#', '3'), ('$', '4'), ('%', '5'), ('^', '6'), ('&', '7'),
-        ('*', '8'), ('(', '9'), (')', '0'), ('_', '-'), ('+', '='), ('{', '['), ('}', ']'), ('|', '\\'),
-        (':', ';'), ('"', '\''), ('<', ','), ('>', '.'), ('?', '/'),
-    ];
-    let (base, shifted) = match SHIFTED.iter().find(|(s, _)| *s == c) {
+    let (base, shifted) = match SHIFTED_KEYS.iter().find(|(s, _)| *s == c) {
         Some((_, b)) => (*b, true),
         None => (c, false),
     };
@@ -1971,9 +2338,208 @@ fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowText
     (line.width() > width).then(|| size * f32::from(width) / f32::from(line.width()))
 }
 
+struct BidiRow {
+    cells: Vec<vt::Cell>,
+    map: Vec<usize>,
+    rtl: Vec<bool>,
+}
+
+/// Visual order of a row with right-to-left text. The map and direction are
+/// indexed by visual column.
+/// Each paragraph between runs of box-drawing characters has a left-to-right
+/// base direction (as WezTerm's AutoLeftToRight), and those runs never move, so
+/// table frames keep their columns. A wide character moves with its tail cell.
+fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
+    if !row.iter().any(|c| c.text.chars().any(|ch| !ch.is_ascii() && starts_right_to_left(ch))) {
+        return None;
+    }
+    let mut cells = row.to_vec();
+    let mut map: Vec<usize> = (0..row.len()).collect();
+    let mut rtl = vec![false; row.len()];
+    let mut changed = false;
+    let mut start = 0;
+    while start < row.len() {
+        if is_box_drawing(&row[start]) {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < row.len() && !is_box_drawing(&row[end]) {
+            end += 1;
+        }
+        changed |= reorder_paragraph(row, &mut cells, start..end, &mut map, &mut rtl);
+        start = end;
+    }
+    if !changed && !rtl.contains(&true) {
+        return None;
+    }
+    let cells = map.iter().map(|&logical| cells[logical].clone()).collect();
+    Some(BidiRow { cells, map, rtl })
+}
+
+/// Resolves one paragraph of `row`: mirrors single brackets at right-to-left
+/// levels in `cells`, and writes its visual order and directions. Returns
+/// whether the displayed cells changed.
+fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::Range<usize>, map: &mut [usize], rtl: &mut [bool]) -> bool {
+    // Each unit is the cell range of one grapheme; a wide tail joins its head.
+    let mut units: Vec<(usize, usize)> = Vec::new();
+    let mut offsets = Vec::new();
+    let mut text = String::new();
+    for index in range.clone() {
+        if index > range.start && row[index - 1].wide && row[index].text.is_empty()
+            && let Some(unit) = units.last_mut()
+        {
+            unit.1 = index + 1;
+            continue;
+        }
+        offsets.push(text.len());
+        units.push((index, index + 1));
+        text.push_str(if row[index].text.is_empty() { " " } else { &row[index].text });
+    }
+
+    let info = unicode_bidi::ParagraphBidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
+    if !info.has_rtl() {
+        return false;
+    }
+    let levels = info.reordered_levels(0..text.len());
+    let unit_levels: Vec<unicode_bidi::Level> = offsets.iter().map(|&offset| levels[offset]).collect();
+
+    let mut mirrored = false;
+    for (&(first, end), level) in units.iter().zip(&unit_levels) {
+        if !level.is_rtl() || end - first != 1 {
+            continue;
+        }
+        let mut chars = row[first].text.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && let Some(mirror) = mirrored_bracket(c)
+        {
+            cells[first].text = mirror.to_string();
+            mirrored = true;
+        }
+    }
+
+    let mut column = range.start;
+    let mut moved = false;
+    for logical in unicode_bidi::ParagraphBidiInfo::reorder_visual(&unit_levels) {
+        let (first, end) = units[logical];
+        for cell in first..end {
+            moved |= cell != column;
+            map[column] = cell;
+            rtl[column] = unit_levels[logical].is_rtl();
+            column += 1;
+        }
+    }
+    moved || mirrored
+}
+
+fn starts_right_to_left(c: char) -> bool {
+    use unicode_bidi::BidiClass::*;
+    matches!(unicode_bidi::bidi_class(c), R | AL | AN | RLE | RLO | RLI | FSI)
+}
+
+fn is_box_drawing(cell: &vt::Cell) -> bool {
+    cell.text.chars().next().is_some_and(|c| ('\u{2500}'..='\u{259F}').contains(&c))
+}
+
+/// Rule L4 for common paired brackets (Bidi_Mirroring_Glyph).
+fn mirrored_bracket(c: char) -> Option<char> {
+    Some(match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '«' => '»',
+        '»' => '«',
+        '‹' => '›',
+        '›' => '‹',
+        _ => return None,
+    })
+}
+
+/// Moves a pointer's x (in any unit; `cell_w` is one cell) from the visual column
+/// it is over to the logical cell shown there. Selection reflects the offset
+/// in RTL cells because their leading and trailing edges swap.
+fn bidi_shift_x(row: &[vt::Cell], x: f32, cell_w: f32, mirror_fraction: bool) -> f32 {
+    if cell_w <= 0.0 || x < 0.0 {
+        return x;
+    }
+    let col = (x / cell_w) as usize;
+    let Some(visual) = bidi_row(row) else { return x };
+    let Some(&logical) = visual.map.get(col) else { return x };
+    if mirror_fraction && visual.rtl[col] {
+        let offset = x - col as f32 * cell_w;
+        let start = logical as f32 * cell_w;
+        let end = (logical + 1) as f32 * cell_w;
+        let mut shifted = (end - offset).clamp(start, end.next_down());
+        // With fractional widths, dividing a rounded edge can still land in the next cell.
+        while (shifted / cell_w) as usize > logical {
+            shifted = shifted.next_down();
+        }
+        while ((shifted / cell_w) as usize) < logical {
+            shifted = shifted.next_up();
+        }
+        return shifted;
+    }
+    x + (logical as f32 - col as f32) * cell_w
+}
+
+/// The visual column of each logical column in `from..=to`, merged into
+/// inclusive runs of neighbouring columns (a reordered span may split in two).
+fn bidi_visual_runs(map: &[usize], from: usize, to: usize) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (column, &logical) in map.iter().enumerate() {
+        if !(from..=to).contains(&logical) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(last) if last.1 + 1 == column => last.1 = column,
+            _ => runs.push((column, column)),
+        }
+    }
+    if runs.is_empty() {
+        runs.push((from, to));
+    }
+    runs
+}
+
+/// A cell holding only right-to-left letters (Hebrew, Arabic), which a shaper
+/// joins or places by their logical neighbours.
+fn is_rtl_letter(cell: &vt::Cell) -> bool {
+    !cell.wide && !cell.text.is_empty() && cell.text.chars().next().is_some_and(|c| matches!(unicode_bidi::bidi_class(c), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL))
+}
+
+/// The order in which the cells `range` of a visual row go to the shaper. A
+/// stretch of right-to-left letters, which `map` shows in reverse, goes in
+/// logical order: Arabic letters take their joined form from the letters
+/// before and after them in reading order, and the shaper applies its own bidi.
+fn bidi_shaping_order(row: &[vt::Cell], range: std::ops::Range<usize>, map: Option<&[usize]>) -> Vec<usize> {
+    let Some(map) = map else { return range.collect() };
+    let mut order = Vec::with_capacity(range.len());
+    let mut i = range.start;
+    while i < range.end {
+        let mut j = i;
+        if is_rtl_letter(&row[i]) {
+            while j + 1 < range.end && is_rtl_letter(&row[j + 1]) && map[j + 1] + 1 == map[j] {
+                j += 1;
+            }
+        }
+        if j > i {
+            order.extend((i..=j).rev());
+        } else {
+            order.push(i);
+        }
+        i = j + 1;
+    }
+    order
+}
+
 /// One piece of a row's drawing, in cells from the row's start.
 enum RowOp {
-    Bg { from: usize, to: usize, color: Hsla },
+    Bg { from: usize, to: usize, color: Hsla, selected: bool },
     Sprite { x: usize, text: String, color: Hsla },
     Icon { x: usize, offset: Point<Pixels>, font: FontId, glyph: GlyphId, size: Pixels, color: Hsla },
     Text { x: usize, line: ShapedLine },
@@ -1986,19 +2552,28 @@ enum RowOp {
 /// then its underlines and strikethroughs.
 fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: &mut Window) -> Vec<RowOp> {
     crate::bench::count(&crate::bench::ROWS);
-    let ligatures = crate::settings::get().font_ligatures;
+    // Right-to-left text is drawn in visual order; the cursor follows its cell.
+    let settings = crate::settings::get();
+    let visual = if settings.terminal_rtl { bidi_row(row) } else { None };
+    let (row, cursor) = match &visual {
+        Some(BidiRow { cells, map, .. }) => (cells.as_slice(), cursor.and_then(|c| map.iter().position(|&l| l == c))),
+        None => (row, cursor),
+    };
+    let map = visual.as_ref().map(|visual| visual.map.as_slice());
+    let ligatures = settings.font_ligatures;
     let mut ops = Vec::new();
     let mut x = 0;
     while x < row.len() {
-        let Some(bg) = row[x].bg else {
+        let Some(bg) = row[x].painted_bg() else {
             x += 1;
             continue;
         };
         let start = x;
-        while x < row.len() && row[x].bg == Some(bg) {
+        let selected = row[x].selection_bg.is_some();
+        while x < row.len() && row[x].painted_bg() == Some(bg) && row[x].selection_bg.is_some() == selected {
             x += 1;
         }
-        ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg) });
+        ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg), selected });
     }
     let mut x = 0;
     while x < row.len() {
@@ -2043,7 +2618,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             while x < row.len() {
                 let d = &row[x];
                 let same = !d.wide
-                    && (!ligatures || d.bg == c.bg)
+                    && (!ligatures || d.painted_bg() == c.painted_bg())
                     && d.fg == c.fg
                     && d.bold == c.bold
                     && d.italic == c.italic
@@ -2057,6 +2632,19 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                 positions.push((text.len(), cell.width * (x - start) as f32));
                 text.push_str(if d.text.is_empty() { " " } else { &d.text });
                 x += 1;
+            }
+        }
+        // Right-to-left letters are shaped in reading order (Arabic joining) and each
+        // glyph is placed in the cell where its letter shows.
+        if map.is_some() && x - start > 1 {
+            let order = bidi_shaping_order(row, start..x, map);
+            if order.iter().zip(start..x).any(|(a, b)| *a != b) {
+                text.clear();
+                positions.clear();
+                for index in order {
+                    positions.push((text.len(), cell.width * (index - start) as f32));
+                    text.push_str(if row[index].text.is_empty() { " " } else { &row[index].text });
+                }
             }
         }
         if text.trim_matches(' ').is_empty() && c.underline.is_none() && !c.strike {
@@ -2121,7 +2709,151 @@ fn find_input_style() -> InputEditorStyle {
     }
 }
 
-fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, window: &mut Window, cx: &mut App) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GridEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+const BAND_CELLS: usize = 4;
+
+#[cfg(test)]
+mod padding_tests;
+
+fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
+    let (top, rest) = frame.rows.split_first()?;
+    if let Some(previous) = previous {
+        let (bottom, middle) = rest.split_last().map_or((&[][..], rest), |(row, rest)| (row.as_slice(), rest));
+        let perimeter = top.iter().chain(bottom).chain(middle.iter().flat_map(|row| {
+            row.first().into_iter().chain(row.last().filter(|_| row.len() > 1))
+        }));
+        let (matches, total) = perimeter.fold((0, 0), |(matches, total), cell| {
+            (matches + usize::from(cell.bg == previous), total + 1)
+        });
+        // A popup can cover the interior without changing the surrounding surface.
+        if matches >= BAND_CELLS && matches * 5 >= total * 4 {
+            return Some(previous);
+        }
+    }
+
+    let cells = || frame.rows.iter().flat_map(|row| row.iter());
+    let (mut candidate, mut votes, mut retained, mut total) = (None, 0, 0, 0);
+    for cell in cells() {
+        total += 1;
+        retained += usize::from(Some(cell.bg) == previous);
+        if votes == 0 {
+            (candidate, votes) = (cell.bg, 1);
+        } else if cell.bg == candidate {
+            votes += 1;
+        } else {
+            votes -= 1;
+        }
+    }
+    if retained >= BAND_CELLS && retained * 10 >= total * 7 {
+        return previous;
+    }
+    let matches = cells().filter(|cell| cell.bg == candidate).count();
+    (matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
+}
+
+fn padding_edge_band(len: usize, background: impl Fn(usize) -> Option<Rgb>, base: Option<Rgb>) -> Option<Option<Rgb>> {
+    let mut band = None;
+    let mut previous_accent = false;
+    let mut from = 0;
+    while from < len {
+        let color = background(from);
+        let mut end = from + 1;
+        while end < len && background(end) == color {
+            end += 1;
+        }
+        let accent = end - from < BAND_CELLS;
+        if accent {
+            // Gaps in an edge row separate controls, even if the controls share a color.
+            if color.is_none() || color == base || previous_accent {
+                return None;
+            }
+        } else if band.is_some_and(|band| band != color) {
+            return None;
+        } else {
+            band = Some(color);
+        }
+        previous_accent = accent;
+        from = end;
+    }
+    band
+}
+
+fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla)) {
+    use GridEdge::*;
+    let Some(first) = frame.rows.first().filter(|row| !row.is_empty()) else { return };
+    let rows = frame.rows.len();
+    let cols = first.len();
+    let top = padding_edge_band(cols, |x| first[x].bg, base).unwrap_or(base);
+    let bottom = padding_edge_band(cols, |x| frame.rows[rows - 1].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
+    if let Some(color) = top {
+        paint(Top, 0..cols, hsla(color));
+    }
+    if let Some(color) = bottom {
+        paint(Bottom, 0..cols, hsla(color));
+    }
+    for (edge, x) in [(Left, 0), (Right, cols - 1)] {
+        // A full-width bar also covers the side margins beside its first or last row.
+        let start = usize::from(top != base);
+        let end = rows.saturating_sub(usize::from(bottom != base)).max(start);
+        let side = padding_edge_band(end - start, |y| frame.rows[start + y].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
+        if let Some(color) = top.filter(|_| start > 0) {
+            paint(edge, 0..start, hsla(color));
+        }
+        if let Some(color) = side.filter(|_| start < end) {
+            paint(edge, start..end, hsla(color));
+        }
+        if let Some(color) = bottom.filter(|_| end < rows) {
+            paint(edge, end..rows, hsla(color));
+        }
+    }
+}
+
+fn paint_size_hatch(pane: Bounds<Pixels>, content: Bounds<Pixels>, window: &mut Window) {
+    let border = crate::settings::color("border");
+    let hatch = |bounds: Bounds<Pixels>, window: &mut Window| {
+        let mut path = PathBuilder::stroke(px(0.75));
+        let mut x = bounds.left() - bounds.size.height;
+        // Keep the diagonal phase constant across both clipped strips.
+        x -= px(f32::from(x + bounds.bottom() - pane.left() - pane.top()).rem_euclid(10.0));
+        while x < bounds.right() {
+            path.move_to(point(x, bounds.bottom()));
+            path.line_to(point(x + bounds.size.height, bounds.top()));
+            x += px(10.0);
+        }
+        if let Ok(path) = path.build() {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.paint_path(path, border.opacity(0.42));
+            });
+        }
+    };
+    if content.right() < pane.right() {
+        let unused = Bounds::from_corners(point(content.right(), pane.top()), point(pane.right(), content.bottom()));
+        hatch(unused, window);
+        window.paint_quad(fill(Bounds::new(unused.origin, size(px(1.0), unused.size.height)), border));
+    }
+    if content.bottom() < pane.bottom() {
+        let unused = Bounds::from_corners(point(pane.left(), content.bottom()), pane.bottom_right());
+        hatch(unused, window);
+        let edge_width = (content.size.width + px(1.0)).min(unused.size.width);
+        window.paint_quad(fill(Bounds::new(unused.origin, size(edge_width, px(1.0))), border));
+    }
+}
+
+fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) {
+    #[derive(PartialEq)]
+    enum ImageLayer {
+        BelowBackground,
+        BelowText,
+        AboveText,
+    }
+
     crate::bench::count(&crate::bench::GRID);
     let mut g = grid.borrow_mut();
     let cell = g.cell;
@@ -2130,13 +2862,14 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     // Rows rarely fill the height exactly: split what's left above and below.
     let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
+    let frame = frame.unwrap_or_else(|| g.vt.frame());
+    let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
-    let frame = g.vt.frame();
     let placements = g.vt.placements();
-    let mut images: Vec<(bool, Bounds<Pixels>, Arc<RenderImage>)> = Vec::new();
+    let mut images = Vec::new();
     let mut keep = std::collections::HashSet::new();
     for p in &placements {
         let key = (p.image, p.generation, p.source);
@@ -2148,16 +2881,17 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
             g.images.insert(key, Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)])));
         }
         if let Some(img) = g.images.get(&key) {
-            let [x, y, mut width, mut height] = p.pixel_geometry(f32::from(cell.width), f32::from(cell.height));
-            if p.cell_pixels.is_none() {
-                // Direct placements are in device pixels.
-                width /= scale;
-                height /= scale;
-            }
+            let [x, y, width, height] = p.pixel_geometry(f32::from(cell.width), f32::from(cell.height), scale);
             let pos = origin + point(px(x), px(y));
-            // Placeholder runs contain no text and must cover explicit cell backgrounds.
-            let below = p.z < 0 && p.cell_pixels.is_none();
-            images.push((below, Bounds::new(pos, size(px(width), px(height))), img.clone()));
+            // Placeholder runs contain no text and keep their fixed layer.
+            let layer = if p.cell_pixels.is_some() || p.z >= 0 {
+                ImageLayer::AboveText
+            } else if p.z < i32::MIN / 2 {
+                ImageLayer::BelowBackground
+            } else {
+                ImageLayer::BelowText
+            };
+            images.push((layer, Bounds::new(pos, size(px(width), px(height))), img.clone()));
         }
     }
     g.images.retain(|k, _| keep.contains(k));
@@ -2173,22 +2907,54 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
         Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
     };
-    let paint_images = |below: bool, window: &mut Window| {
-        for (image_below, b, img) in &images {
-            if *image_below == below {
+    let paint_images = |layer: ImageLayer, window: &mut Window| {
+        for (image_layer, b, img) in &images {
+            if *image_layer == layer {
                 let _ = window.paint_image(*b, *b, Corners::default(), img.clone(), 0, false);
             }
         }
     };
-    paint_images(true, window);
+    paint_images(ImageLayer::BelowBackground, window);
+    if let Some(padding_base) = padding {
+        // Match the base quad at the pane edges and the cell quads at the grid edges.
+        let snap_outer = |v: Pixels| {
+            let device = f32::from(v) * scale;
+            px((device.abs() - 0.5).ceil().copysign(device) / scale)
+        };
+        let pane = Bounds::from_corners(
+            point(snap_outer(bounds.left()), snap_outer(bounds.top())),
+            point(snap_outer(bounds.right()), snap_outer(bounds.bottom())),
+        );
+        let cols = frame.rows.first().map_or(0, |row| row.len());
+        let grid_end = at(cols, frame.rows.len());
+        let (left, right, top, bottom) = (pane.left(), pane.right(), pane.top(), pane.bottom());
+        padding_runs(&frame, padding_base, |edge, run, color| {
+            let (start, end) = (run.start, run.end);
+            let (a, b) = match edge {
+                GridEdge::Top | GridEdge::Bottom => {
+                    let x0 = if start == 0 { left } else { at(start, 0).x };
+                    let x1 = if end == cols { right } else { at(end, 0).x };
+                    let (y0, y1) = if edge == GridEdge::Top { (top, origin.y) } else { (grid_end.y, bottom) };
+                    (point(x0, y0), point(x1, y1))
+                }
+                GridEdge::Left => (point(left, at(0, start).y), point(origin.x, at(0, end).y)),
+                GridEdge::Right => (point(grid_end.x, at(0, start).y), point(right, at(0, end).y)),
+            };
+            if a.x < b.x && a.y < b.y {
+                let b = snap_box(Bounds::from_corners(a, b)).intersect(&pane);
+                window.paint_quad(fill(b, color));
+            }
+        });
+    }
 
     // Each row's drawing is built once and painted again while the row is the
     // same (`Vt::frame` keeps a row libghostty didn't change): an agent's spinner
     // line rebuilds one row, not the whole screen.
-    let ligatures = crate::settings::get().font_ligatures;
+    let settings = crate::settings::get();
+    let ligatures = settings.font_ligatures;
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font and the bold weight, so a weight change redraws kept rows too.
-    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), crate::settings::get().font_weight_bold, crate::settings::fonts_added(), ligatures);
+    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl);
     // When every row changed (output scrolling), nothing is kept: the next
     // frame would find none of them the same.
     let mut painted = std::mem::take(&mut grid.borrow_mut().painted);
@@ -2208,20 +2974,31 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         }
     }
 
-    // Paint all program backgrounds first, then search overlays, then text.
-    // This lets a match highlight sit below glyphs without contaminating
-    // cached RowOps or the terminal's own selection/copy state.
+    let mut selection = Vec::new();
     for (y, (_, ops, _)) in painted.iter().enumerate() {
         for op in ops {
-            match op {
-                RowOp::Bg { from, to, color } => {
-                    let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                    window.paint_quad(fill(snap_box(b), *color));
+            if let RowOp::Bg { from, to, color, selected } = op {
+                let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+                let quad = fill(snap_box(b), *color);
+                if *selected {
+                    selection.push(quad);
+                } else {
+                    window.paint_quad(quad);
                 }
-                _ => {}
             }
         }
     }
+    paint_images(ImageLayer::BelowText, window);
+
+    // Keep selection and search highlights visible over negative-z images.
+    for quad in selection {
+        window.paint_quad(quad);
+    }
+    // Cells and columns in the frame are logical; a right-to-left row shows them reordered.
+    let visual_row = |y: usize| {
+        if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
+    };
+    let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|visual| visual.map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
     for selected in [false, true] {
         for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
             let y = span.row as usize;
@@ -2233,8 +3010,11 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
             }
             let opacity = if selected { 0.55 } else { 0.28 };
             let highlight = crate::settings::color("accent").opacity(opacity);
-            let b = Bounds::new(at(start, y), size(cell.width * (end - start) as f32, cell.height));
-            window.paint_quad(fill(snap_box(b), highlight));
+            let runs = visual_row(y).map(|visual| bidi_visual_runs(&visual.map, start, end - 1));
+            for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
+                let b = Bounds::new(at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
+                window.paint_quad(fill(snap_box(b), highlight));
+            }
         }
     }
     for (y, (_, ops, _)) in painted.iter().enumerate() {
@@ -2306,22 +3086,34 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         let Some(row) = frame.rows.get(y as usize) else { continue };
         let color = row.get(x0 as usize).map_or(hsla(vt::theme().fg), |c| hsla(c.fg));
         let (x0, x1) = (x0 as usize, (x1 as usize + 1).min(row.len()));
-        let line = Bounds::new(at(x0, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (x1 - x0) as f32, metrics.underline_thickness));
-        window.paint_quad(fill(snap_box(line), color));
+        if x0 >= x1 {
+            continue;
+        }
+        let runs = visual_row(y as usize).map(|visual| bidi_visual_runs(&visual.map, x0, x1 - 1));
+        for &(from, to) in runs.as_deref().unwrap_or(&[(x0, x1 - 1)]) {
+            let line = Bounds::new(at(from, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (to + 1 - from) as f32, metrics.underline_thickness));
+            window.paint_quad(fill(snap_box(line), color));
+        }
     }
 
-    paint_images(false, window);
+    paint_images(ImageLayer::AboveText, window);
 
     if let Some(cur) = frame.cursor {
         let (x, y) = (cur.x as usize, cur.y as usize);
-        let wide = frame.rows.get(y).and_then(|r| r.get(x)).is_some_and(|c| c.wide);
+        // The cursor stays on its logical cell, wherever that shows.
+        let shown = visual_row(y);
+        let (x, row) = match &shown {
+            Some(BidiRow { cells, map, .. }) => (map.iter().position(|&l| l == x).unwrap_or(x), Some(cells.as_slice())),
+            None => (x, frame.rows.get(y).map(|r| r.as_slice())),
+        };
+        let wide = row.and_then(|r| r.get(x)).is_some_and(|c| c.wide);
         let w = cell.width * if wide { 2.0 } else { 1.0 };
         let color = hsla(cur.color);
         let p = at(x, y);
         match (focused, cur.shape) {
             (true, CursorShape::Block) => {
                 window.paint_quad(fill(snap_box(Bounds::new(p, size(w, cell.height))), color));
-                if let Some(c) = frame.rows.get(y).and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
+                if let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
                     let run = TextRun {
                         len: c.text.len(),
                         font: cell_font(c.bold, c.italic),
@@ -2346,7 +3138,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     // underlined, on the terminal's background so the cells under it don't
     // show through.
     if let (Some((cx_, cy_)), Some(text)) = (frame.cursor_cell, marked.filter(|t| !t.is_empty())) {
-        let p = at(cx_ as usize, cy_ as usize);
+        let p = at(visual_column(cx_, cy_), cy_ as usize);
         let fg = hsla(vt::theme().fg);
         let run = TextRun {
             len: text.len(),
@@ -2364,7 +3156,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     }
     {
         let mut g = grid.borrow_mut();
-        g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(at(x as usize, y as usize), cell));
+        g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(at(visual_column(x, y), y as usize), cell));
         // As in Herdr, hide on the alternate screen and below five columns.
         g.thumb = None;
         g.track = None;
@@ -2468,22 +3260,33 @@ impl Render for TerminalView {
         // only installing the terminal's IME handler when its own focus handle
         // owns keyboard input.
         let focused = terminal_focused || search_focused;
+        let focus_seen = std::mem::replace(&mut self.focus_seen, true);
         if focused != self.was_focused {
             self.was_focused = focused;
             let g = self.grid.borrow();
-            if let Some(ch) = g.channel {
-                g.core.focus(ch, focused);
+            // Restoring the window's focus handle is passive.
+            if focus_seen || !g.size_control {
+                if let Some(ch) = g.channel {
+                    g.core.focus(ch, focused);
+                } else {
+                    self.pending_focus = focused;
+                }
             }
         }
+        let show_fit = self.grid.borrow().show_fit();
         let cell = cell_size(window);
         let hover = self.grid.borrow().hover;
-        let found = hover.filter(|_| link_mods(&window.modifiers())).and_then(|pos| self.link_at(pos));
+        let found = match hover.filter(|_| link_mods(&window.modifiers())) {
+            Some(pos) => self.link_at(pos, cx),
+            None => { self.clear_link_query(); None }
+        };
         let (link, spans) = found.unzip();
         self.link = link;
         self.grid.borrow_mut().link_spans = spans.unwrap_or_default();
         let grid = self.grid.clone();
         let grid_paint = self.grid.clone();
-        let selection_view = cx.entity().downgrade();
+        let fit_view = cx.entity().downgrade();
+        let selection_view = fit_view.clone();
         let (input_focus, input_view) = (self.focus.clone(), cx.entity());
         let ended = self.ended.clone().or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
         let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
@@ -2532,11 +3335,12 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths.paths().to_vec(), cx)))
             .on_drop(cx.listener(Self::dropped_from_mod))
-            .on_scroll_wheel(cx.listener(Self::scroll))
+            .on_scroll(cx.listener(Self::scroll))
             .when(self.link.is_some(), |d| d.cursor_pointer())
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
                     this.grid.borrow_mut().hover = None;
+                    this.clear_link_query();
                     if this.link.is_some() {
                         cx.notify();
                     }
@@ -2544,25 +3348,9 @@ impl Render for TerminalView {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 this.focus.focus(window, cx);
-                let g = this.grid.borrow();
-                if let Some(ch) = g.channel {
-                    g.core.resize(ch, g.vt.cols, g.vt.rows);
-                }
-                drop(g);
-                if link_mods(&ev.modifiers)
-                    && let Some((target, _)) = this.link_at(ev.position)
-                {
-                    match target {
-                        LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
-                        LinkTarget::External(click) => {
-                            if let Some(target) = click.native {
-                                links::open(&target);
-                            }
-                        }
-                        LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
-                    }
-                    return;
-                }
+                this.grid.borrow().request_fit();
+                cx.notify();
+                if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
                 let mut g = this.grid.borrow_mut();
                 if let (Some(track), Some(thumb)) = (g.track, g.thumb)
                     && track.contains(&ev.position)
@@ -2625,10 +3413,34 @@ impl Render for TerminalView {
                 canvas(
                     move |bounds, window, _cx| {
                         let (cols, rows) = grid_size(bounds.size, cell);
-                        grid.borrow_mut().fit(cols, rows, cell, window.scale_factor());
+                        let mut grid = grid.borrow_mut();
+                        grid.fit(cols, rows, cell, window.scale_factor());
+                        let foreign = grid.show_fit();
+                        if show_fit != foreign {
+                            let view = fit_view.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                        let mut content = bounds;
+                        if foreign {
+                            let (pad_x, pad_y) = pad();
+                            if grid.vt.cols < cols {
+                                content.size.width = (cell.width * f32::from(grid.vt.cols) + px(2.0 * pad_x)).min(bounds.size.width);
+                            }
+                            if grid.vt.rows < rows {
+                                content.size.height = (cell.height * f32::from(grid.vt.rows) + px(2.0 * pad_y)).min(bounds.size.height);
+                            }
+                        }
+                        (grid.frame_for_padding(), content, foreign)
                     },
-                    move |bounds, _, window, cx| {
-                        paint_grid(bounds, &grid_paint, focused, window, cx);
+                    move |bounds, (frame, content, foreign), window, cx| {
+                        window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
+                            paint_grid(content, &grid_paint, focused, frame, window, cx);
+                        });
+                        if foreign {
+                            paint_size_hatch(bounds, content, window);
+                        }
                         let view = selection_view.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
@@ -2693,6 +3505,53 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .when(show_fit, |d| {
+                use crate::settings::color;
+                d.child(
+                    div()
+                        .absolute()
+                        .top(if search_input.is_some() { px(52.0) } else { px(8.0) })
+                        .left_2()
+                        .right_2()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            div()
+                                .flex()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2()
+                                .rounded_full()
+                                .py_1()
+                                .pl_2()
+                                .pr_1()
+                                .border_1()
+                                .border_color(color("border"))
+                                .bg(color("popover"))
+                                .shadow_md()
+                                .text_xs()
+                                .text_color(color("foreground"))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(div().flex_none().size(px(6.0)).rounded_full().bg(color("accent")))
+                                .child(div().min_w_0().truncate().child("Another client is controlling this pane"))
+                                .child(
+                                    div()
+                                        .id("fit-terminal")
+                                        .flex_none()
+                                        .rounded_full()
+                                        .px_2()
+                                        .bg(color("raised"))
+                                        .hover(|d| d.bg(color("hover")))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.focus.focus(window, cx);
+                                            this.grid.borrow().request_fit();
+                                        }))
+                                        .child("Click to fit"),
+                                ),
+                        ),
+                )
+            })
             .when_some(search_input, |d, input| {
                 d.child(
                     div()
@@ -2701,12 +3560,15 @@ impl Render for TerminalView {
                         .debug_selector(|| "find-bar".to_owned())
                         .absolute()
                         .top_2()
-                        .right_2()
-                        .w_full()
+                        .left_0()
+                        .right_0()
+                        .ml_auto()
+                        .mr_2()
                         .max_w(px(460.0))
-                        .h(px(38.0))
-                        .gap_1()
+                        .min_h(px(38.0))
                         .items_center()
+                        .justify_end()
+                        .overflow_hidden()
                         .px_1()
                         .rounded_md()
                         .border_1()
@@ -2714,12 +3576,34 @@ impl Render for TerminalView {
                         .bg(crate::settings::color("popover"))
                         .shadow_md()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(div().flex_1().min_w(px(48.0)).h_full().child(Input::new(&input)))
-                        .child(div().w(px(58.0)).text_xs().text_color(crate::settings::color("muted")).child(search_label))
+                        .child(div().flex_1().min_w(px(48.0)).self_stretch().child(Input::new(&input)))
+                        .when(!search_label.is_empty(), |bar| {
+                            bar.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_initial()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    // Keep the preferred slot and its gap shrinkable together.
+                                    .child(div().ml_1().w(px(58.0)).h_0())
+                                    .child(
+                                        div()
+                                            .pl_1()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_xs()
+                                            .text_color(crate::settings::color("muted"))
+                                            .child(search_label),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .id(SharedString::from(format!("find-next-{address}")))
                                 .debug_selector(|| "find-up".to_owned())
+                                .flex_none()
+                                .ml_1()
                                 .w(px(26.0))
                                 .h(px(26.0))
                                 .flex()
@@ -2738,6 +3622,8 @@ impl Render for TerminalView {
                             div()
                                 .id(SharedString::from(format!("find-prev-{address}")))
                                 .debug_selector(|| "find-down".to_owned())
+                                .flex_none()
+                                .ml_1()
                                 .w(px(26.0))
                                 .h(px(26.0))
                                 .flex()
@@ -2755,6 +3641,8 @@ impl Render for TerminalView {
                         .child(
                             div()
                                 .id(SharedString::from(format!("find-close-{address}")))
+                                .flex_none()
+                                .ml_1()
                                 .w(px(26.0))
                                 .h(px(26.0))
                                 .flex()
@@ -2838,7 +3726,10 @@ mod tests {
 
         let (tx, rx) = async_channel::unbounded();
         let payload: Vec<u8> = (0..50_000).map(|n| n as u8).collect();
-        for chunk in payload.chunks(997) {
+        for (i, chunk) in payload.chunks(997).enumerate() {
+            if i == 1 {
+                tx.try_send(Stream::SizeControl { cols: 90, rows: 24, leads: true }).unwrap();
+            }
             tx.try_send(Stream::Data(chunk.to_vec())).unwrap();
         }
         tx.try_send(Stream::Closed(json!({"reason": "exited"}))).unwrap();
@@ -2861,6 +3752,8 @@ mod tests {
                         assert_eq!(received, payload);
                         ended = true;
                     }
+                    Stream::SizeControl { cols: 90, rows: 24, leads: true } => assert_eq!(received.len(), 997),
+                    Stream::SizeControl { .. } => panic!("unexpected geometry"),
                     Stream::Lost => panic!("unexpected lost connection"),
                 }
             }
@@ -2884,13 +3777,20 @@ mod tests {
             view.cwd = Some(cwd.clone());
             view.grid.borrow_mut().vt.write(b"./gone.png\r\npeer.test/t7\r\n  see ./abc/de\r\n  fg/x.png ok");
             let hit = |view: &TerminalView, col: f32, row: f32| {
-                view.link_at(point(px(9.0 * col + 1.0), px(18.0 * row + 1.0))).map(|(target, _)| target)
+                view.link_at_with(point(px(9.0 * col + 1.0), px(18.0 * row + 1.0)), |path| Some(links::resolve(path, view.cwd.as_deref(), view.address.contains('/'))))
+                    .map(|(target, _)| target)
             };
             assert!(hit(view, 6.0, 0.0).is_none());
 
             let rules: Vec<links::Rule> = serde_json::from_value(json!([{"kind":"file","pattern":"."}])).unwrap();
             view.link_handlers.borrow_mut().push(("viewer".into(), rules.into()));
-            let Some(LinkTarget::External(missing)) = hit(view, 6.0, 0.0) else { panic!("missing link handler") };
+            let pos = point(px(9.0 * 6.0 + 1.0), px(1.0));
+            let (pending, query) = view.link_query(pos);
+            assert!(pending.is_none(), "unverified candidates are not yet actionable");
+            let resolved = query.resolve(|| true);
+            let Some((LinkTarget::External(missing), _)) = view.link_at_with(pos, |path| resolved.get(path).cloned()) else {
+                panic!("missing link handler after resolution");
+            };
             assert_eq!(missing.handlers[0].1, json!({"kind":"file", "raw":"./gone.png", "path":null}));
             assert!(missing.native.is_none());
 
@@ -2967,6 +3867,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn fit_and_claim_keep_the_stream_grid_until_the_core_confirms(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        use super::TerminalView;
+
+        let terminal = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
+        let (_tx, stream) = async_channel::unbounded();
+        terminal.update(cx, |terminal, cx| {
+            terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
+            let attached = crate::hc::Attached { channel: 7, stream, terminal: Value::Null, size_control: true };
+            assert!(terminal.attached(Ok(attached), (120, 40), cx).is_some());
+
+            terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: false }], cx);
+            assert!(terminal.grid.borrow().show_fit());
+            terminal.fit(110, 30, size(px(8.), px(18.)), 1.);
+            terminal.grid.borrow().request_fit();
+            assert_eq!(terminal.dimensions(), (88, 24));
+            assert!(terminal.grid.borrow().show_fit());
+
+            terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: true }], cx);
+            assert_eq!(terminal.dimensions(), (88, 24));
+            assert!(!terminal.grid.borrow().show_fit());
+            terminal.ingest([super::Stream::SizeControl { cols: 110, rows: 30, leads: true }], cx);
+            assert_eq!(terminal.dimensions(), (110, 30));
+        });
+    }
+
+    #[gpui::test]
     fn terminal_discards_replay_for_an_outdated_pane_size(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
@@ -2974,7 +3901,7 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         terminal.update(cx, |terminal, cx| {
             terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
-            let attached = crate::hc::Attached { channel: 7, stream: rx, terminal: json!({"title": "outdated replay"}) };
+            let attached = crate::hc::Attached { channel: 7, stream: rx, terminal: json!({"title": "outdated replay"}), size_control: false };
             assert!(terminal.attached(Ok(attached), (120, 40), cx).is_none());
             assert!(terminal.grid.borrow().channel.is_none());
             assert_ne!(terminal.title, "outdated replay");
@@ -3255,6 +4182,21 @@ mod tests {
             let selection = terminal.selection().unwrap();
             assert_eq!(selection.start, crate::vt::CellPosition { row: 1, col: 11 });
             assert_eq!(selection.end, selection.start);
+
+            let at = serde_json::json!({"row": 0, "col": 6});
+            let to = serde_json::json!({"row": 1, "col": 5});
+            terminal.selection_command("terminal.select", &serde_json::json!({"at": at, "to": to}), cx).unwrap();
+            let expected = crate::vt::SelectionPositions {
+                start: crate::vt::CellPosition { row: 0, col: 6 },
+                end: crate::vt::CellPosition { row: 1, col: 5 },
+            };
+            assert_eq!(terminal.selection(), Some(expected));
+            for to in [serde_json::json!({"row": -1, "col": 0}), serde_json::json!({"row": 0.5, "col": 0}), serde_json::json!("cursor")] {
+                assert!(terminal.selection_command("terminal.select", &serde_json::json!({"to": to}), cx).is_err());
+                assert_eq!(terminal.selection(), Some(expected));
+            }
+            assert!(terminal.copy(cx));
+            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("world\nsecond"));
         });
     }
 
@@ -3441,7 +4383,7 @@ mod tests {
         }
 
         cx.update(gpui_base::init);
-        let bindings = crate::keys::parse(crate::keys::DEFAULTS).expect("shipped keys parse");
+        let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
             Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)))
@@ -3711,7 +4653,7 @@ mod tests {
         }
 
         cx.update(gpui_base::init);
-        let bindings = crate::keys::parse(crate::keys::DEFAULTS).expect("shipped keys parse");
+        let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
             Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)))
@@ -3734,6 +4676,24 @@ mod tests {
         cx.run_until_parked();
         root.read_with(cx, |root, cx| assert!(root.0.read(cx).search_open));
         assert!(cx.debug_bounds("find-bar").is_some());
+    }
+
+    #[test]
+    fn link_cache_never_applies_another_hover_or_folder_result() {
+        use super::*;
+        let first = LinkQuery { cwd: Some("/first".into()), paths: vec!["src/main.rs".into()] };
+        let second = LinkQuery { cwd: Some("/second".into()), paths: first.paths.clone() };
+        let mut cache = LinkCache::default();
+        assert!(first.resolve(|| false).is_empty(), "a stale hover must not start filesystem checks");
+        assert!(cache.request(Some(first.clone())));
+        assert!(cache.resolved.is_none());
+        assert!(cache.request(Some(second.clone())));
+        assert!(!cache.complete(&first, HashMap::new()));
+        assert!(cache.resolved.is_none());
+        assert!(cache.complete(&second, HashMap::new()));
+        assert!(!cache.request(Some(second)));
+        assert!(cache.request(None));
+        assert!(cache.resolved.is_none());
     }
 
     #[test]
@@ -3932,6 +4892,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kitty_images_stack_with_cell_backgrounds_and_glyphs_by_z() {
+        use super::*;
+        use base64::Engine as _;
+
+        struct KittyGrid(Rc<RefCell<Grid>>);
+        impl Render for KittyGrid {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let grid = self.0.clone();
+                canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                    paint_grid(bounds, &grid, false, None, window, cx);
+                }).size_full()
+            }
+        }
+
+        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+        TextSystem::new(platform.clone()).add_fonts(vec![
+            std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
+        ]).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
+        let window = cx.open_window(size(px(160.), px(100.)), |window, cx| {
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (6, 3), cx));
+            let grid = view.read(cx).grid.clone();
+            {
+                let mut grid = grid.borrow_mut();
+                grid.fit(6, 3, size(px(9.), px(18.)), window.scale_factor());
+                let solid = |rgb: [u8; 3]| base64::engine::general_purpose::STANDARD.encode(rgb.repeat(16));
+                let blue = solid([0, 0, 255]);
+                let green = solid([0, 255, 0]);
+                for (id, col, rows, z, payload) in [
+                    (1, 1, 3, -1073741825, &blue),
+                    (2, 2, 2, i32::MIN / 2, &blue),
+                    (3, 3, 3, -1, &blue),
+                    (4, 3, 2, -2, &green),
+                    (5, 4, 2, 0, &blue),
+                ] {
+                    grid.vt.write(format!("\x1b[1;{col}H\x1b_Ga=T,f=24,i={id},s=4,v=4,c=1,r={rows},C=1,z={z},q=2;{payload}\x1b\\").as_bytes());
+                }
+                grid.vt.write("\x1b[?25l\x1b[H\x1b[48;2;255;0;0m    \x1b[2;1H\x1b[38;2;255;255;255m████\x1b[0m\x1b[3;3H\x1b[38;2;255;255;255m▀".as_bytes());
+                let mut theme = vt::theme();
+                theme.selection_bg = vt::Rgb(255, 255, 0);
+                grid.vt.set_theme(theme);
+                grid.vt.select_at(Some(vt::CellPosition { row: 2, col: 2 }), None, "cell").unwrap();
+            }
+            cx.new(|_| KittyGrid(grid))
+        }).unwrap();
+        cx.update_window(window.into(), |view, window, cx| {
+            let _ = window.draw(cx);
+            let image = window.render_to_image().unwrap();
+            let view = view.downcast::<KittyGrid>().unwrap();
+            let grid = view.read(cx).0.borrow();
+            let scale = window.scale_factor();
+            let pixel = |col: f32, row: f32| {
+                let x = f32::from(grid.origin.x + grid.cell.width * (col + 0.5)) * scale;
+                let y = f32::from(grid.origin.y + grid.cell.height * (row + 0.5)) * scale;
+                image.get_pixel(x as u32, y as u32).0
+            };
+            let blue = [0, 0, 255, 255];
+            let white = [255, 255, 255, 255];
+            assert_eq!(pixel(0., 0.), [255, 0, 0, 255], "deep negative image stays below the cell background");
+            assert_eq!(pixel(0., 2.), blue, "deep negative image remains visible on the default background");
+            assert_eq!(pixel(2., 2.25), [255, 255, 0, 255], "selection stays visible above the image at z=-1");
+            assert_eq!(pixel(2., 1.75), white, "selected glyph stays above the selection background");
+            assert_eq!(pixel(1., 0.), blue, "the cutoff itself is above the cell background");
+            assert_eq!(pixel(2., 0.), blue, "the higher negative z wins over the overlapping image");
+            assert_eq!(pixel(1., 1.), white, "glyph stays above the image at the cutoff");
+            assert_eq!(pixel(2., 1.), white, "glyph stays above the image at z=-1");
+            assert_eq!(pixel(3., 0.), blue, "image at z=0 covers the cell background");
+            assert_eq!(pixel(3., 1.), blue, "image at z=0 covers the glyph");
+        }).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -4570,6 +5603,159 @@ mod tests {
     }
 
     #[test]
+    fn alternate_screen_padding_ignores_short_highlights_and_preserves_bands() {
+        use super::*;
+        use GridEdge::*;
+        let mut vt = Vt::new(12, 10);
+        let base = Rgb(24, 87, 149);
+        let band = Rgb(65, 43, 21);
+        let full = [(Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(base)), (Left, 0..10, hsla(base)), (Right, 0..10, hsla(base))];
+        let runs = |vt: &mut Vt| {
+            let frame = vt.frame();
+            let mut runs = Vec::new();
+            if frame.alt_screen {
+                padding_runs(&frame, padding_background(&frame, None).flatten(), |edge, cells, color| runs.push((edge, cells, color)));
+            }
+            runs
+        };
+        assert!(runs(&mut vt).is_empty());
+
+        vt.write(b"\x1b[?1049h");
+        let fill = |vt: &mut Vt| {
+            for row in 1..=10 {
+                vt.write(format!("\x1b[{row};1H\x1b[48;2;24;87;149m\x1b[2K").as_bytes());
+            }
+            vt.write(b"\x1b[0m");
+        };
+        for (row, col) in [(1, 1), (4, 1), (7, 1), (5, 12), (1, 8), (10, 8)] {
+            fill(&mut vt);
+            vt.write(format!("\x1b[{row};{col}H\x1b[38;2;65;43;21;7m \x1b[0m").as_bytes());
+            assert_eq!(runs(&mut vt), full);
+        }
+        vt.write(b"\x1b[1;5H\x1b[48;2;65;43;21m   \x1b[0m");
+        assert_eq!(runs(&mut vt), full);
+        vt.select_at(Some(vt::CellPosition { row: 0, col: 0 }), None, "cell").unwrap();
+        assert!(vt.frame().rows[0][0].selection_bg.is_some());
+        assert_eq!(runs(&mut vt), full);
+
+        fill(&mut vt);
+        vt.write(b"\x1b[10;1H\x1b[48;2;65;43;21m\x1b[2K\x1b[0m");
+        assert_eq!(runs(&mut vt), [
+            (Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(band)),
+            (Left, 0..9, hsla(base)), (Left, 9..10, hsla(band)),
+            (Right, 0..9, hsla(base)), (Right, 9..10, hsla(band)),
+        ]);
+        vt.write(b"\x1b[?1049l");
+        assert!(runs(&mut vt).is_empty());
+    }
+
+    #[test]
+    fn the_base_color_stays_through_small_changes_in_coverage() {
+        use super::*;
+        let mut vt = Vt::new(10, 10);
+        let blue = Some(Rgb(24, 87, 149));
+        vt.write(b"\x1b[?1049h");
+        for row in 1..=7 {
+            vt.write(format!("\x1b[{row};1H\x1b[48;2;24;87;149m\x1b[2K").as_bytes());
+        }
+        let mut base = padding_background(&vt.frame(), None);
+        assert_eq!(base, None);
+        vt.write(b"\x1b[8;1H\x1b[48;2;24;87;149m\x1b[2K");
+        base = padding_background(&vt.frame(), base);
+        assert_eq!(base, Some(blue));
+        for _ in 0..3 {
+            vt.write(b"\x1b[8;1H\x1b[49m\x1b[2K");
+            base = padding_background(&vt.frame(), base);
+            assert_eq!(base, Some(blue));
+            vt.write(b"\x1b[8;1H\x1b[48;2;24;87;149m\x1b[2K");
+            base = padding_background(&vt.frame(), base);
+            assert_eq!(base, Some(blue));
+        }
+        vt.write(b"\x1b[7;1H\x1b[49m\x1b[2K\x1b[8;1H\x1b[2K");
+        base = padding_background(&vt.frame(), base);
+        assert_eq!(base, None);
+        vt.write(b"\x1b[7;1H\x1b[48;2;24;87;149m\x1b[2K");
+        assert_eq!(padding_background(&vt.frame(), base), None);
+    }
+
+    #[test]
+    fn periodic_scrolling_rows_keep_the_majority_background() {
+        use super::*;
+        let mut vt = Vt::new(100, 80);
+        vt.write(b"\x1b[?1049h");
+        let draw_row = |vt: &mut Vt, row, logical_row| {
+            let sgr = if logical_row % 5 == 3 { "173;55;79" } else { "24;87;149" };
+            vt.write(format!("\x1b[{row};1H\x1b[48;2;{sgr}m\x1b[2K").as_bytes());
+        };
+        for row in 1..=80 {
+            draw_row(&mut vt, row, row);
+        }
+        let blue = Some(Some(Rgb(24, 87, 149)));
+        assert_eq!(padding_background(&vt.frame(), None), blue);
+        for offset in 1..=5 {
+            vt.write(b"\x1b[1S");
+            draw_row(&mut vt, 80, 80 + offset);
+            assert_eq!(padding_background(&vt.frame(), blue), blue);
+            assert_eq!(padding_background(&vt.frame(), None), blue);
+        }
+    }
+
+    #[test]
+    fn a_centered_popup_keeps_the_color_around_it() {
+        use super::*;
+        let mut vt = Vt::new(100, 40);
+        vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J");
+        let blue = Some(Some(Rgb(24, 87, 149)));
+        let base = padding_background(&vt.frame(), None);
+        assert_eq!(base, blue);
+        let popup = " ".repeat(90);
+        for row in 4..=37 {
+            vt.write(format!("\x1b[{row};6H\x1b[48;2;173;55;79m{popup}").as_bytes());
+        }
+        let frame = vt.frame();
+        assert_eq!(padding_background(&frame, None), None);
+        assert_eq!(padding_background(&frame, base), blue);
+    }
+
+    #[test]
+    fn a_tab_line_continues_around_short_accents_and_into_the_corner() {
+        use super::*;
+        use GridEdge::*;
+        let mut vt = Vt::new(14, 8);
+        vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J\x1b[1;1H\x1b[48;2;173;55;79m\x1b[2K");
+        vt.write(b"\x1b[1;7H\x1b[48;2;232;174;59m \x1b[1;14H\x1b[48;2;232;174;59mX");
+        let frame = vt.frame();
+        let blue = Rgb(24, 87, 149);
+        let pink = hsla(Rgb(173, 55, 79));
+        let mut runs = Vec::new();
+        padding_runs(&frame, Some(blue), |edge, cells, color| runs.push((edge, cells, color)));
+        assert_eq!(runs, [
+            (Top, 0..14, pink), (Bottom, 0..14, hsla(blue)),
+            (Left, 0..1, pink), (Left, 1..8, hsla(blue)),
+            (Right, 0..1, pink), (Right, 1..8, hsla(blue)),
+        ]);
+    }
+
+    #[test]
+    fn a_mixed_screen_keeps_the_default_background() {
+        use super::*;
+        let mut vt = Vt::new(8, 6);
+        vt.write(b"\x1b[?1049h\x1b[1;1H\x1b[42m\x1b[2K\x1b[6;1H\x1b[41m\x1b[2K\x1b[0m");
+        let frame = vt.frame();
+        assert_eq!(padding_background(&frame, None), None);
+        let mut runs = Vec::new();
+        padding_runs(&frame, None, |edge, cells, color| runs.push((edge, cells, color)));
+        assert_eq!(runs, [
+            (GridEdge::Top, 0..8, hsla(vt::theme().palette16[2])),
+            (GridEdge::Bottom, 0..8, hsla(vt::theme().palette16[1])),
+            (GridEdge::Left, 0..1, hsla(vt::theme().palette16[2])),
+            (GridEdge::Left, 5..6, hsla(vt::theme().palette16[1])),
+            (GridEdge::Right, 0..1, hsla(vt::theme().palette16[2])),
+            (GridEdge::Right, 5..6, hsla(vt::theme().palette16[1])),
+        ]);
+    }
+
+    #[test]
     fn the_scroll_thumb_maps_the_viewport_into_its_track() {
         use super::scrollbar_thumb as thumb;
         // No scrollback: no thumb.
@@ -4711,6 +5897,55 @@ mod tests {
             is_held: false,
             prefer_character_input: false,
         }
+    }
+
+    #[test]
+    fn synthetic_keys_follow_the_terminal_keyboard_mode() {
+        for (setup, ctrl_b, shift_1, left) in [
+            (b"".as_slice(), b"\x02".as_slice(), b"!".as_slice(), b"\x1b[D".as_slice()),
+            (b"\x1b[>1u", b"\x1b[98;5u", b"!", b"\x1b[D"),
+            (b"\x1b[>9u", b"\x1b[98;5u", b"\x1b[49;2u", b"\x1b[D"),
+            (b"\x1b[?1h", b"\x02", b"!", b"\x1bOD"),
+        ] {
+            let mut vt = Vt::new(20, 3);
+            vt.write(setup);
+            for (spec, expected) in [("ctrl-b", ctrl_b), ("shift-1", shift_1), ("left", left)] {
+                let event = super::synthetic_key(spec).unwrap();
+                assert_eq!(super::key_bytes_with_alt_override(&mut vt, &event, true).as_deref(), Some(expected), "{spec}, setup={setup:?}");
+            }
+        }
+        for spec in ["ctrl-frobnicate", "ctrl-b ctrl-b", "b->text", ""] {
+            assert!(super::synthetic_key(spec).unwrap_err().contains("unknown terminal key"));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn synthetic_alt_keys_stay_alt_regardless_of_option_setting() {
+        use gpui_macos::OptionAsAlt;
+        use super::key_bytes_with_alt_override;
+        let _guard = OPTION_AS_ALT_TEST_LOCK.lock().unwrap();
+        let event = super::synthetic_key("alt-b").unwrap();
+        for option in [OptionAsAlt::Left, OptionAsAlt::Right, OptionAsAlt::Both, OptionAsAlt::None] {
+            gpui_macos::set_option_as_alt(Some(option));
+            let mut vt = Vt::new(20, 3);
+            assert_eq!(key_bytes_with_alt_override(&mut vt, &event, true).unwrap(), b"\x1bb", "{option:?}");
+            vt.write(b"\x1b[>1u");
+            assert_eq!(key_bytes_with_alt_override(&mut vt, &event, true).unwrap(), b"\x1b[98;3u", "{option:?}");
+            if option == OptionAsAlt::None {
+                assert_eq!(key_bytes(&mut vt, &press("alt-b", Some("∫"))).unwrap(), "∫".as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn synthetic_keys_follow_win32_input_mode() {
+        let mut vt = Vt::new(20, 3);
+        vt.write(b"\x1b[?9001h");
+        let enter = super::synthetic_key("shift-enter").unwrap();
+        assert_eq!(super::key_bytes_with_alt_override(&mut vt, &enter, true).unwrap(), b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_");
+        vt.write(b"\x1b[>1u");
+        assert_eq!(super::key_bytes_with_alt_override(&mut vt, &enter, true).unwrap(), b"\x1b[13;2u");
     }
 
     #[test]
@@ -5126,5 +6361,256 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(33));
         cx.run_until_parked();
         assert_eq!(notifies.get(), 1, "subsequent 33ms tick must not emit a duplicate notification");
+    }
+
+    fn bidi_cell(text: &str) -> crate::vt::Cell {
+        crate::vt::Cell { text: text.into(), ..Default::default() }
+    }
+
+    fn bidi_texts(cells: &[crate::vt::Cell]) -> Vec<String> {
+        cells.iter().map(|c| c.text.clone()).collect()
+    }
+
+    #[test]
+    fn bidi_row_reverses_pure_hebrew() {
+        let row: Vec<_> = "שלום".chars().map(|c| bidi_cell(&c.to_string())).collect();
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("a Hebrew row moves");
+        assert_eq!(map, vec![3, 2, 1, 0]);
+        assert_eq!(bidi_texts(&out), vec!["ם", "ו", "ל", "ש"]);
+    }
+
+    #[test]
+    fn bidi_row_keeps_latin_and_digits_left_to_right_around_hebrew() {
+        let row: Vec<_> = "abc שלום 12".chars().map(|c| bidi_cell(&c.to_string())).collect();
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("mixed row moves its Hebrew run");
+        // The space and the digits after Hebrew resolve to the right-to-left run (UAX#9 N1),
+        // so "שלום 12" displays as "12 םולש".
+        assert_eq!(map, vec![0, 1, 2, 3, 9, 10, 8, 7, 6, 5, 4]);
+        assert_eq!(bidi_texts(&out), vec!["a", "b", "c", " ", "1", "2", " ", "ם", "ו", "ל", "ש"]);
+    }
+
+    #[test]
+    fn bidi_row_never_moves_box_drawing_cells() {
+        let row: Vec<_> = "שלום│ab".chars().map(|c| bidi_cell(&c.to_string())).collect();
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("the Hebrew paragraph moves");
+        assert_eq!(map, vec![3, 2, 1, 0, 4, 5, 6], "the box cell keeps its column and the Latin paragraph stays");
+        assert_eq!(bidi_texts(&out), vec!["ם", "ו", "ל", "ש", "│", "a", "b"]);
+    }
+
+    #[test]
+    fn bidi_row_mirrors_brackets_between_right_to_left_letters() {
+        let row: Vec<_> = "א(ב)ג".chars().map(|c| bidi_cell(&c.to_string())).collect();
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("a Hebrew row moves");
+        assert_eq!(map, vec![4, 3, 2, 1, 0]);
+        assert_eq!(bidi_texts(&out), vec!["ג", "(", "ב", ")", "א"], "brackets in a right-to-left run are mirrored");
+    }
+
+    #[test]
+    fn bidi_row_moves_a_wide_cell_with_its_tail() {
+        let mut wide = bidi_cell("（");
+        wide.wide = true;
+        let row = vec![bidi_cell("א"), wide, bidi_cell(""), bidi_cell("ב")];
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("the right-to-left run moves");
+        assert_eq!(map, vec![3, 1, 2, 0], "the wide head and its empty tail move together");
+        assert_eq!(bidi_texts(&out), vec!["ב", "（", "", "א"]);
+        assert!(out[1].wide, "the head keeps its wide flag");
+    }
+
+    #[test]
+    fn bidi_row_returns_none_for_ascii_rows() {
+        let row: Vec<_> = "abc 123".chars().map(|c| bidi_cell(&c.to_string())).collect();
+        assert!(super::bidi_row(&row).is_none());
+    }
+
+    fn bidi_cells(text: &str) -> Vec<crate::vt::Cell> {
+        text.chars().map(|c| bidi_cell(&c.to_string())).collect()
+    }
+
+    #[test]
+    fn bidi_shift_x_maps_the_pointer_to_the_logical_cell() {
+        // "אבגד" shows as "דגבא": visual column 0 holds logical column 3.
+        let row = bidi_cells("אבגד");
+        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0);
+        assert_eq!(super::bidi_shift_x(&row, 35.0, 10.0, false), 5.0);
+        // The place inside the cell is kept, up to its last pixel (no clamping needed).
+        assert_eq!(super::bidi_shift_x(&row, 9.75, 10.0, false), 39.75);
+        assert_eq!(super::bidi_shift_x(&row, 39.75, 10.0, false), 9.75);
+    }
+
+    #[test]
+    fn bidi_drag_includes_both_rtl_endpoints() {
+        let mut vt = crate::vt::Vt::new(30, 1);
+        vt.write("SEL: אבגדה וזחטי כלמנס".as_bytes());
+        let row = vt.viewport_row(0).unwrap();
+        for (step, x) in [(super::Select::Press, 208.0), (super::Select::Drag, 182.0)] {
+            let x = super::bidi_shift_x(&row, x, 10.0, true);
+            vt.select(step, (x / 10.0) as u16, 0, x, 5.0, 10.0, 10.0);
+        }
+        assert_eq!(vt.selection_text().as_deref(), Some("בגד"));
+
+        // An RTL cell can keep its column and still have reversed edges.
+        let row = bidi_cells("a א b");
+        assert_eq!(super::bidi_shift_x(&row, 22.0, 10.0, true), 28.0);
+        assert_eq!(super::bidi_shift_x(&row, 30.0, 10.0, true), 30.0);
+        assert!(super::bidi_shift_x(&row, 20.0, 10.0, true) < 30.0);
+    }
+
+    #[test]
+    fn bidi_shift_x_keeps_fractional_width_rtl_edges_in_the_logical_cell() {
+        let row = bidi_cells("אבגדהוזחטי");
+        let cell_w = 8.4_f32;
+        // Visual column 5 holds logical column 4 at this exact pixel boundary.
+        let x = super::bidi_shift_x(&row, 42.0, cell_w, true);
+        assert_eq!((x / cell_w) as usize, 4);
+    }
+
+    #[test]
+    fn bidi_shift_x_leaves_other_pointers_alone() {
+        assert_eq!(super::bidi_shift_x(&bidi_cells("abcd"), 5.0, 10.0, false), 5.0);
+        // Past the last cell of a Hebrew row (padding) nothing maps.
+        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), 45.0, 10.0, false), 45.0);
+        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), -1.0, 10.0, false), -1.0);
+    }
+
+    /// Lays out `input` (one cell per char) and returns the visual text, after
+    /// checking the map is a permutation of the columns.
+    fn bidi_visual(input: &str) -> String {
+        let row = bidi_cells(input);
+        match super::bidi_row(&row) {
+            Some(super::BidiRow { cells: out, map, .. }) => {
+                let mut sorted = map.clone();
+                sorted.sort_unstable();
+                assert!(sorted.iter().enumerate().all(|(i, &v)| i == v), "{input}: map is a permutation");
+                bidi_texts(&out).concat()
+            }
+            None => input.to_string(),
+        }
+    }
+
+    #[test]
+    fn bidi_row_numbers_and_mixed_runs_follow_uax9() {
+        assert_eq!(bidi_visual("abc אבג 123"), "abc 123 גבא");
+        assert_eq!(bidi_visual("abc שלום 123 עולם xyz"), "abc םלוע 123 םולש xyz");
+        assert_eq!(bidi_visual("קובץ config.toml לא נמצא"), "ץבוק config.toml אצמנ אל");
+        assert_eq!(bidi_visual("אב 12"), "12 בא");
+        assert_eq!(bidi_visual("שלום     "), "םולש     ");
+        assert_eq!(bidi_visual("א 12 ב"), "ב 12 א");
+        assert_eq!(bidi_visual("س ١٢"), "١٢ س");
+    }
+
+    #[test]
+    fn bidi_row_keeps_combining_marks_on_their_base_cell() {
+        let row: Vec<_> = ["a", " ", "שָׁ", "לוֹ", "ם"].iter().map(|t| bidi_cell(t)).collect();
+        let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("hebrew moves");
+        assert_eq!(bidi_texts(&out), vec!["a", " ", "ם", "לוֹ", "שָׁ"]);
+        let row: Vec<_> = ["x", " ", "بِ", "سْ", "م"].iter().map(|t| bidi_cell(t)).collect();
+        let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("arabic moves");
+        assert_eq!(bidi_texts(&out), vec!["x", " ", "م", "سْ", "بِ"]);
+    }
+
+    #[test]
+    fn bidi_row_wide_graphemes_keep_head_then_tail() {
+        let mut emoji = bidi_cell("😀");
+        emoji.wide = true;
+        let row = vec![bidi_cell("א"), emoji, bidi_cell(""), bidi_cell("ב")];
+        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("reordered");
+        assert_eq!(bidi_texts(&out), vec!["ב", "😀", "", "א"]);
+        assert_eq!(map, vec![3, 1, 2, 0]);
+
+        let mut cjk = bidi_cell("中");
+        cjk.wide = true;
+        let row = vec![cjk, bidi_cell(""), bidi_cell(" "), bidi_cell("א"), bidi_cell("ב")];
+        let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("reordered");
+        assert_eq!(bidi_texts(&out), vec!["中", "", " ", "ב", "א"]);
+    }
+
+    #[test]
+    fn bidi_row_mirrors_more_brackets_and_splits_at_box_frames() {
+        assert_eq!(bidi_visual("(שלום)"), "(םולש)");
+        assert_eq!(bidi_visual("א (ב) ג"), "ג (ב) א");
+        assert_eq!(bidi_visual("א «ב» ג"), "ג «ב» א");
+        assert_eq!(bidi_visual("│ שלום │ עולם │"), "│ םולש │ םלוע │");
+        assert_eq!(bidi_visual("─אב─גד─"), "─בא─דג─");
+    }
+
+    #[test]
+    fn bidi_row_leaves_rows_without_rtl_text_untouched() {
+        for input in ["abc 123 xyz", "中文 テスト", "┌──┐ │ab│ └──┘", "café ñ"] {
+            assert!(super::bidi_row(&bidi_cells(input)).is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    fn bidi_row_explicit_formatting_characters_follow_uax9() {
+        assert_eq!(bidi_visual("x\u{202E}ab\u{202C}y"), "x\u{202E}\u{202C}bay");
+        assert_eq!(bidi_visual("a \u{2067}אב\u{2069} c"), "a \u{2067}בא\u{2069} c");
+        assert_eq!(bidi_visual("ab\u{200F}cd"), "ab\u{200F}cd");
+    }
+
+    #[test]
+    fn bidi_row_keeps_a_leading_orphan_tail_cell() {
+        let row = vec![bidi_cell(""), bidi_cell("א"), bidi_cell("ב")];
+        let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("reordered");
+        assert_eq!(bidi_texts(&out), vec!["", "ב", "א"]);
+    }
+
+    #[test]
+    fn bidi_shift_x_keeps_a_wide_cell_whole() {
+        let mut wide = bidi_cell("（");
+        wide.wide = true;
+        let row = vec![bidi_cell("א"), wide, bidi_cell(""), bidi_cell("ב")];
+        // Visual order is ב, wide head, wide tail, א: the tail stays right of its head.
+        assert_eq!(super::bidi_shift_x(&row, 15.0, 10.0, false), 15.0, "the wide head");
+        assert_eq!(super::bidi_shift_x(&row, 25.0, 10.0, false), 25.0, "the wide tail");
+        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0);
+        assert_eq!(super::bidi_shift_x(&row, 35.0, 10.0, false), 5.0);
+    }
+
+    #[test]
+    fn bidi_visual_runs_follow_a_logical_range() {
+        let row = bidi_cells("abc שלום 12");
+        let super::BidiRow { map, .. } = super::bidi_row(&row).unwrap();
+        // Logical 4..=7 ("שלום") shows reversed in one run; logical 3..=5 splits around it.
+        assert_eq!(super::bidi_visual_runs(&map, 4, 7), vec![(7, 10)]);
+        assert_eq!(super::bidi_visual_runs(&map, 3, 5), vec![(3, 3), (9, 10)]);
+    }
+
+    #[test]
+    fn bidi_shaping_order_puts_arabic_letters_in_reading_order() {
+        let row = bidi_cells("سلام");
+        let super::BidiRow { cells: visual, map, .. } = super::bidi_row(&row).unwrap();
+        // The cells show reversed; the shaper still gets the word as typed, so letters join.
+        let order = super::bidi_shaping_order(&visual, 0..4, Some(&map));
+        assert_eq!(order, vec![3, 2, 1, 0]);
+        let shaped: String = order.iter().map(|&i| visual[i].text.as_str()).collect();
+        assert_eq!(shaped, "سلام");
+    }
+
+    #[test]
+    fn bidi_shaping_order_stops_at_neutral_and_left_to_right_cells() {
+        let row = bidi_cells("سلام (دنیا) ab");
+        let super::BidiRow { cells: visual, map, .. } = super::bidi_row(&row).unwrap();
+        let order = super::bidi_shaping_order(&visual, 0..visual.len(), Some(&map));
+        let shaped: String = order.iter().map(|&i| visual[i].text.as_str()).collect();
+        // The brackets keep the visual order (and their mirrored form); only letter stretches turn.
+        assert!(shaped.contains("سلام"), "{shaped}");
+        assert!(shaped.contains("دنیا"), "{shaped}");
+        assert_eq!(order.len(), visual.len());
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..visual.len()).collect::<Vec<_>>(), "every cell goes to the shaper once");
+        assert_eq!(super::bidi_shaping_order(&visual, 2..4, None), vec![2, 3]);
+    }
+
+    #[test]
+    fn bidi_viewport_row_reads_cells_for_the_pointer_map() {
+        let mut vt = crate::vt::Vt::new(10, 2);
+        vt.write("\r\nאבגד".as_bytes());
+        let row = vt.viewport_row(1).expect("row 1 exists");
+        assert_eq!(row.len(), 10);
+        assert_eq!(bidi_texts(&row[..4]), vec!["א", "ב", "ג", "ד"]);
+        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0, "column 0 of the bottom row is logical column 3");
+        assert_eq!(super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false), 5.0, "a blank row is unchanged");
+        assert!(vt.viewport_row(2).is_none());
     }
 }
