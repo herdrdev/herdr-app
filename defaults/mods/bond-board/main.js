@@ -329,6 +329,11 @@ export default class BondBoard extends View {
   // wizard never finished, open the bond-settings wizard once per session. Everything
   // the person does is stored in the orchestrator, so closing it with Esc loses nothing.
   checkSetup(cx) {
+    // Bond's welcome (frame.welcomed unset) goes first: it builds the image; ask again later.
+    if (!shared("frame.welcomed")) {
+      cx.timer.after(2000, (cx2) => this.checkSetup(cx2 ?? cx));
+      return;
+    }
     cx.spawn(async () => {
       if (wizardOffered) return;
       try {

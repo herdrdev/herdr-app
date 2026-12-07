@@ -1556,9 +1556,23 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             Some(&format!("this.page = {page};")),
         )
         .unwrap();
-        let expected = ["Bond runs your terminals in the background", "Add your other machines", "Choose your panels", "Make it yours"][page - 1];
+        let expected = ["Your tickets, worked by coding agents", "Get your environment ready", "Your agents keep working", "Make it yours"][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
+    // The image page in each state the orchestrator can be in.
+    let ok = "this.page = 2; this.orch = 'ok';";
+    for (state, expected) in [
+        ("this.rebuild = { running: true, step: 3, total: 9, detail: 'apt' }; this.setup = { image: { present: false } };", "Step 3 of 9"),
+        ("this.rebuild = { running: false, ok: false, error: 'docker down' }; this.setup = { image: { present: false } };", "The last build failed"),
+        ("this.rebuild = { running: false, ok: true }; this.setup = { agents_selected: ['claude'], image: { present: true, agents: ['pi', 'claude'] } };", "The image is ready"),
+        ("this.rebuild = {}; this.setup = { agents_selected: ['claude', 'agy'], image: { present: true, agents: ['pi'] } };", "lacks some of these agents"),
+        ("this.rebuild = {}; this.setup = { image: { present: false } };", "No image yet"),
+    ] {
+        let tree = describe(cx, &staged, "frame/welcome", true, props(), updates("current", "current"), Some(&format!("{ok} {state}"))).unwrap();
+        assert!(tree.contains(expected) && tree.contains("w-agent-claude"), "image state {expected}: {tree}");
+    }
+    let tree = describe(cx, &staged, "frame/welcome", true, props(), updates("current", "current"), Some("this.page = 2; this.orch = 'down';")).unwrap();
+    assert!(tree.contains("bond-orchestrator@latest setup") && !tree.contains("w-build"), "{tree}");
     for setup in ["", "this.sent = true;", "this.error = 'Fixture error';"] {
         let tree = describe(
             cx,

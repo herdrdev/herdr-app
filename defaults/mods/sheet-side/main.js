@@ -6,6 +6,14 @@ import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
+/** Bond's isotype that suits theme `t`: the dark version on dark bars (as bond-titlebar picks it). */
+function bondLogo(t) {
+  const c = String(t.chrome ?? t.background ?? "#ffffff").replace("#", "");
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) / 255 || 0);
+  return `frame/welcome/bond-${0.2126 * r + 0.7152 * g + 0.0722 * b < 0.4 ? "dark" : "light"}.svg`;
+}
+const LOGO_RATIO = 415 / 312; // the isotype's width per height
+
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
@@ -31,7 +39,7 @@ export default class SheetSide extends View {
     return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
       .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
-      .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
+      .child(image(bondLogo(t)).w(14 * LOGO_RATIO).h(14).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
       .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
   }
