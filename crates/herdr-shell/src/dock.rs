@@ -682,6 +682,19 @@ pub(crate) fn take_dock_content() -> Option<AnyElement> {
     DOCK_CONTENT.with(|slot| slot.borrow_mut().take())
 }
 
+/// HERDR: the script view in every panel of `area`.
+pub(crate) fn script_views<'a>(
+    area: &'a gpui_base::dock::DockArea,
+    cx: &'a App,
+) -> impl Iterator<Item = &'a Entity<ScriptView>> {
+    [DockPlacement::Center, DockPlacement::Left, DockPlacement::Bottom, DockPlacement::Right]
+        .into_iter()
+        .filter_map(|placement| area.layout(placement))
+        .flat_map(|tree| tree.panels())
+        .filter_map(|panel| area.panel(panel)?.as_any().downcast_ref::<Entity<ScriptPanel>>())
+        .map(|panel| panel.read(cx).view())
+}
+
 /// Removes the panel `id` names, wherever it sits.
 ///
 /// Base removes a panel by *entity*, which a script has no way to name — it
