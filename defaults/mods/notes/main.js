@@ -83,7 +83,8 @@ export default class Notes extends View {
 
   // Saves the latest text; keystrokes during a write are picked up by the loop, so writes never overlap.
   save(cx) {
-    if (!this.name || this.writing || this.renaming) { cx.notify(); return; }
+    // Nothing to write: the async body below would clear `writing` before it is assigned, leaving it stuck.
+    if (!this.name || this.writing || this.renaming || this.text === this.saved) { cx.notify(); return; }
     this.writing = (async () => {
       try {
         while (this.text !== this.saved) {
@@ -114,10 +115,16 @@ export default class Notes extends View {
     this.renaming = true; // hold new saves: they'd write to the old path
     try {
       await this.writing;
-      const r = await exec("mv", [`${this.dir}/${from}`, `${this.dir}/${to}`]);
-      if (r.code !== 0) {
+      const src = `${this.dir}/${from}`, dst = `${this.dir}/${to}`;
+      // -n: never overwrite a page made since the check above. A case-only rename is the same
+      // file on macOS, which -n would skip, and no other page can have that name.
+      const caseOnly = from.toLowerCase() === to.toLowerCase();
+      const r = await exec("mv", caseOnly ? [src, dst] : ["-n", src, dst]);
+      // Some mv -n exit 0 when they skip: the old file still there means it did.
+      const skipped = r.code === 0 && !caseOnly && (await exec("test", ["-e", src])).code === 0;
+      if (r.code !== 0 || skipped) {
         this.title.set_value(stem(from));
-        this.error = `Not renamed: ${r.stderr.trim() || `mv exited ${r.code}`}`;
+        this.error = skipped ? `A page named "${stem(to)}" already exists.` : `Not renamed: ${r.stderr.trim() || `mv exited ${r.code}`}`;
         return;
       }
       this.name = to;
