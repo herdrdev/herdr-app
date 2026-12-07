@@ -670,6 +670,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         "key-down:a",
         "key-up:a",
         "modifiers:shift=true",
+        "win-modifiers:shift=true",
         "action-ping",
         "input-focus",
         "input-change:seedxyz",

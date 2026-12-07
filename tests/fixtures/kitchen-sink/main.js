@@ -718,6 +718,13 @@ export default class KitchenSink extends View {
             this.events.push(`modifiers:shift=${ev.modifiers.shift}`);
             cx.notify();
           })
+          .on_window_modifiers_changed((ev, cx) => {
+            const token = `win-modifiers:shift=${ev.modifiers.shift}`;
+            if (!this.events.includes(token)) {
+              this.events.push(token);
+            }
+            cx.notify();
+          })
           .on_action("kitchen_sink::Ping", (_ev, cx) => {
             this.events.push("action-ping");
             cx.notify();
