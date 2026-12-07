@@ -1505,3 +1505,10 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
 
     return ycbcr_to_RGB * y_cb_cr;
 }
+
+// HERDR: sample a persistent BGRA8/RGBA8 external surface texture bound at group(2).
+@fragment
+fn fs_surface_rgba(input: SurfaceVarying) -> @location(0) vec4<f32> {
+    let color = textureSampleLevel(t_sprite, s_sprite, input.texture_position, 0.0);
+    return blend_color(color, 1.0);
+}

@@ -2244,7 +2244,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             // HERDR: Commit through IME so the marked accent is replaced and cleared.
                             focused_window.handle_ime(ImeInput::InsertText(text));
                         } else {
-                            focused_window.handle_input(input);
+                            gpui::with_evdev_keycode(key, || focused_window.handle_input(input));
                         }
                     }
                     wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
@@ -2257,7 +2257,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         }
 
                         drop(state);
-                        focused_window.handle_input(input);
+                        gpui::with_evdev_keycode(key, || focused_window.handle_input(input));
                     }
                     _ => {}
                 }

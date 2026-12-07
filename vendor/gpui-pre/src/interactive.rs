@@ -3,7 +3,31 @@ use crate::{
     Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
 };
 use smallvec::SmallVec;
-use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf};
+use std::{any::Any, cell::Cell, fmt::Debug, ops::Deref, path::PathBuf};
+
+thread_local! {
+    static CURRENT_EVDEV_KEYCODE: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+struct EvdevKeycodeReset(Option<u32>);
+
+impl Drop for EvdevKeycodeReset {
+    fn drop(&mut self) {
+        CURRENT_EVDEV_KEYCODE.with(|slot| slot.set(self.0));
+    }
+}
+
+/// Temporarily records the raw Linux evdev hardware keycode for the current key event dispatch.
+pub fn with_evdev_keycode<R>(code: u32, f: impl FnOnce() -> R) -> R {
+    let prev = CURRENT_EVDEV_KEYCODE.with(|slot| slot.replace(Some(code)));
+    let _reset = EvdevKeycodeReset(prev);
+    f()
+}
+
+/// Returns the raw Linux evdev keycode of the active key event dispatch, if provided by the platform.
+pub fn current_evdev_keycode() -> Option<u32> {
+    CURRENT_EVDEV_KEYCODE.with(|slot| slot.get())
+}
 
 /// An event from a platform input source.
 pub trait InputEvent: Sealed + 'static {

@@ -1164,6 +1164,35 @@ impl From<PolychromeSprite> for Primitive {
     }
 }
 
+/// HERDR: CPU-backed BGRA8 frame handed to [`PaintSurface`] for WGPU rendering.
+#[derive(Clone, Debug)]
+pub struct ExternalFrame {
+    /// Stable per-surface identifier for GPU texture caching.
+    pub surface_id: u64,
+    /// Frame width in pixels.
+    pub width: u32,
+    /// Frame height in pixels.
+    pub height: u32,
+    /// Byte stride between rows (`>= width * 4`).
+    pub stride: u32,
+    /// Monotonic generation incremented on each uploaded frame.
+    pub generation: u64,
+    /// Raw BGRA8 pixel buffer.
+    pub data: std::sync::Arc<[u8]>,
+}
+
+impl PartialEq for ExternalFrame {
+    fn eq(&self, other: &Self) -> bool {
+        self.surface_id == other.surface_id
+            && self.width == other.width
+            && self.height == other.height
+            && self.stride == other.stride
+            && self.generation == other.generation
+    }
+}
+
+impl Eq for ExternalFrame {}
+
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
@@ -1171,7 +1200,9 @@ pub struct PaintSurface {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    pub image_buffer: Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>>,
+    /// HERDR: cross-platform BGRA8 frame payload when not backed by a CVPixelBuffer.
+    pub frame: Option<ExternalFrame>,
 }
 
 impl From<PaintSurface> for Primitive {
