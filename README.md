@@ -2,6 +2,38 @@
 
 Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
 
+## This fork
+
+A personal build of [herdrdev/herdr-app](https://github.com/herdrdev/herdr-app), kept in sync with upstream. Everything extra is a mod: the core stays upstream's.
+
+![Pulse: PRs, reviews and code volume across gh accounts](docs/screenshots/pulse.png)
+
+![Jira: your tickets as a board, linked to their PRs and spaces](docs/screenshots/jira.png)
+
+<sub>Screens shown with sample data (design mockups from `docs/design/`).</sub>
+
+**Screens rail.** A strip on the far left switches the window between screens; terminals keep running behind them.
+
+- **Pulse**: your GitHub PRs, reviews, blockers, lines changed and daily activity across every `gh` account, for 7, 30 or 90 days. My PRs merges, turns on auto-merge or updates a branch, each after a second click.
+- **Jira**: your Jira Cloud tickets as a board (To Do to Done, Backlog on demand), each with the PRs that mention its key. Move, assign and comment only when clicked. Token from the Keychain item `herdr-jira`.
+- **Slack** (macOS): channels, DMs and threads through Slack's MCP server, search, and replies sent only on Enter. Per-chat alerts with sounds, mute for an hour or until morning.
+- **Usage**: AI token usage and cost by agent, model and project, from the `codeburn` CLI.
+- **Notes**: markdown pages, pinned and searchable; the title renames the file.
+
+**Workspace extras**
+
+- **Agent buckets**: name your own groups in the agents list, drag agents into them, keep a note per agent.
+- **Space folders**: group spaces in the sidebar.
+- **Quiet mode and work hours**: finished and blocked agents (and Slack) wait in the status bar while you work or after hours; errors and alarms still alert.
+- **System stats**: CPU, memory and disk in the status bar, with a popup of the busiest processes.
+- **Files panel**: edit and save files (`cmd-s`), VS Code-style git colors, dimmed ignored files, expand to full width. The Changes panel expands too.
+- **OpenSpec panel**: the repo's OpenSpec changes with task progress; start or apply a change with `claude`.
+- **Themes**: `dwizard` and `datasheet`, light and dark.
+
+Upstream's newer default layout ships as **Sheet**, next to this fork's `main`.
+
+Build and install on macOS with `just deploy` (needs Zig 0.16 in `~/.local/zig-0.16.0`).
+
 ## Install
 
 ### Linux and macOS
