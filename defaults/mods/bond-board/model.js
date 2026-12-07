@@ -277,6 +277,8 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       hostBrowser: Boolean(t.host_browser),
       docker: Boolean(t.docker),
       compressContext: Boolean(t.compress_context),
+      // Ticket 4ba169ec: the ticket's fixed memory in GiB, or null = the orchestrator's.
+      memoryGib: Number.isInteger(t.memory_gib) ? Number(t.memory_gib) : null,
       imageOutdated: Boolean(run?.image_outdated),
       canUpgrade: Boolean(run && (run.state === "waiting" || run.state === "blocked") && run.container_name),
       prUrl: run?.pr_url ?? null,
@@ -506,6 +508,10 @@ export const TEAM_ENGINES = [
 /** At most this many repos in a list (the orchestrator's MAX_TICKET_REPOS). */
 export const MAX_REPOS = 8;
 
+/** Ticket 4ba169ec: a ticket's fixed container memory, in whole GiB (mínimo 2, tope 64). */
+export const MEMORY_GIB_MIN = 2;
+export const MEMORY_GIB_MAX = 64;
+
 const GITHUB_URL = /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\.git)?$/;
 /** Plan bond-app-azure-jira P1: Azure Repos (dev.azure.com or the older visualstudio.com). */
 const AZURE_URL = /^https:\/\/(?:[A-Za-z0-9][A-Za-z0-9_.-]*@)?(?:dev\.azure\.com\/[A-Za-z0-9][A-Za-z0-9_.-]*|[A-Za-z0-9][A-Za-z0-9_.-]*\.visualstudio\.com(?:\/DefaultCollection)?)\/[A-Za-z0-9_.~%'()+-]+\/_git\/[A-Za-z0-9_.~%'()+-]+\/?$/;
@@ -608,6 +614,17 @@ export function validateNewTicket(form) {
   const budget = Number(String(f.budget ?? "").replace(",", "."));
   if (!Number.isFinite(budget) || budget <= 0 || budget > 1000) errors.budget = tr("create.error.budget");
   else body.budget_usd = budget;
+  // Ticket 4ba169ec: «Memoria GiB» — vacío = la memoria del orquestador; si no, un entero de 2 a 64.
+  const memText = String(f.memory_gib ?? "").trim();
+  if (memText !== "") {
+    const gib = Number(memText.replace(",", "."));
+    if (!Number.isInteger(gib) || gib < MEMORY_GIB_MIN || gib > MEMORY_GIB_MAX) {
+      errors.memory_gib = tr("create.error.memory", { min: MEMORY_GIB_MIN, max: MEMORY_GIB_MAX });
+    } else {
+      body.memory_gib = gib;
+    }
+  }
+
   // Empty or 0: no timeout (the default, decision 2026-11-24); otherwise whole minutes.
   const timeoutText = String(f.timeout ?? "").trim();
   const timeout = timeoutText === "" ? 0 : Number(timeoutText);
