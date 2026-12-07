@@ -2092,19 +2092,17 @@ export default class BondSettings extends View {
 
   renderDialog(title, body, actions, fit = false) {
     const t = theme();
-    // W-P5: con `fit` el diálogo ocupa la altura acotada del overlay (height: 0.92)
-    // y el cuerpo rota dentro de ella; sin `fit`, tope de 520 px y botones fijos.
-    const bodyWrap = fit
-      ? v_flex().flex_1().min_h(0).overflow_y_scrollbar()
-      : v_flex().max_h(520).overflow_y_scrollbar();
+    // W-P5: con `fit` el diálogo ocupa la altura del overlay (height: 0.92); sin él, la de su
+    // contenido hasta casi toda la ventana. En los dos el cuerpo rota y título, error y
+    // botones quedan fijos (size_full + min_h(0): la raíz se encoge al alto del overlay).
     return v_flex().id("bond-settings-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .size_full().min_h(0).p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .when(fit, (el) => el.h_full())
-      .child(h_flex().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(title))
+      .child(h_flex().flex_none().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(title))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
-      .child(bodyWrap.gap(10).children(body))
-      .when(Boolean(this.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
-      .child(h_flex().pt(8).gap(8).justify_end().children(actions));
+      .child(v_flex().id("bond-settings-dialog-body").flex_1().min_h(0).gap(10).pr(4).overflow_y_scrollbar().children(body))
+      .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
+      .child(h_flex().flex_none().pt(8).gap(8).justify_end().children(actions));
   }
 
   // W-P3: the pi credential dialog, built from the four fields (pi-models.js makes the

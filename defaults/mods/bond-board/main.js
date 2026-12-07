@@ -1417,15 +1417,17 @@ export default class BondBoard extends View {
         .children(columns.map((col) => this.column(col, only))));
   }
 
+  // A dialog fits its content up to most of the window; past that its body scrolls and the
+  // title, the error and the buttons stay in view (size_full + min_h(0): see herdr-shell's root).
   renderDialog(title, body, actions) {
     const t = theme();
     return v_flex().id("bond-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
-      .child(h_flex().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(title))
+      .size_full().min_h(0).p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .child(h_flex().flex_none().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(title))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
-      .children(body)
-      .when(Boolean(this.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
-      .child(h_flex().pt(8).gap(8).justify_end().children(actions));
+      .child(v_flex().id("bond-dialog-body").flex_1().min_h(0).gap(10).pr(4).overflow_y_scrollbar().children(body))
+      .when(Boolean(this.error), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
+      .child(h_flex().flex_none().pt(8).gap(8).justify_end().children(actions));
   }
 
   // One labelled field of the new-ticket form, with its error under it.

@@ -525,7 +525,7 @@ export default class BondAgents extends View {
     const head = (text) => div().pt(4).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
     const item = (text, color) => div().text_size(12).text_color(color).child(String(text));
     return v_flex().id("bond-analysis").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(18).gap(8).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .size_full().min_h(0).p(18).gap(8).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .max_h(640)
       .child(h_flex().flex_none().items_center()
         .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child("Análisis del hub"))
@@ -534,7 +534,7 @@ export default class BondAgents extends View {
       .child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child(w.blocking
         ? "Bloquean el run: arréglalos («Aprobar arreglos» o «Desbloquear…» en la tarjeta) o sigue sin ellos («Seguir sin ellos»)."
         : "No bloquean: el run sigue. Quedan aquí por si alguno importa."))
-      .child(v_flex().id("an-body").w_full().max_h(380).gap(8).pr(4).overflow_y_scrollbar()
+      .child(v_flex().id("an-body").w_full().flex_1().min_h(0).gap(8).pr(4).overflow_y_scrollbar()
         .when((w.gaps ?? []).length > 0, (el) => el
           .child(head(w.blocking ? "Huecos" : "Huecos (seguido sin ellos)"))
           .children(w.gaps.map((g) => item(`· ${g.message}${g.fixable ? " (se arregla solo)" : ""}`, w.blocking ? t.blocked : t.foreground))))
@@ -731,10 +731,11 @@ export default class BondAgents extends View {
       .child(text);
 
     return v_flex().id("bond-relaunch").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
-      .child(h_flex().items_center()
+      .size_full().min_h(0).p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .child(h_flex().flex_none().items_center()
         .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(`Relanzar ${rl.name} con resumen`))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
+      .child(v_flex().id("rl-body").flex_1().min_h(0).gap(10).pr(4).overflow_y_scrollbar()
       .child(div().text_size(UI.text.small).text_color(t.dim).child(opts
         ? `Ahora: ${opts.from} en ${opts.cwd}. Se cierra desde fuera y el nuevo arranca con el mismo nombre leyendo este traspaso (sin secretos).`
         : "Leyendo la sesión, git y las decisiones del agente…"))
@@ -759,9 +760,9 @@ export default class BondAgents extends View {
           .child(div().flex_1().child(label(edited ? "Traspaso (editado: no se regenera)" : "Traspaso")))
           .when(edited, (el) => el.child(mono(div().id("rl-regenerate").text_size(UI.text.tiny).text_color(t.accent).cursor_pointer()
             .on_click((_e, cx) => this.loadHandoff(cx))).child("Regenerar"))))
-        .child(Textarea.new(this.handoff).h(300).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(11.5)))
-      .when(Boolean(rl.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(rl.error)))
-      .child(h_flex().pt(6).gap(8).justify_end()
+        .child(Textarea.new(this.handoff).h(300).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(11.5))))
+      .when(Boolean(rl.error), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.blocked).child(rl.error)))
+      .child(h_flex().flex_none().pt(6).gap(8).justify_end()
         .child(button("rl-cancel", "Cancelar", false, !rl.busy, () => closeOverlay(props().overlay)))
         .child(button("rl-go", rl.busy ? "Relanzando…" : "Relanzar", true, !rl.busy && !rl.loading && Boolean(rl.agent), (cx) => this.submitRelaunch(cx))));
   }
@@ -842,11 +843,13 @@ export default class BondAgents extends View {
     const title = props()?.title;
 
     return v_flex().id("bond-loop-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
-      .child(h_flex().items_center()
+      .size_full().min_h(0).p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .child(h_flex().flex_none().items_center()
         .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(ld.start ? "Iniciar loop" : "Mensaje a gru"))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
-      .when(Boolean(title), (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).truncate().child(String(title))))
+      .when(Boolean(title), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).truncate().child(String(title))))
+      // With many plans the dialog outgrows the window: its body scrolls, the buttons stay.
+      .child(v_flex().id("ld-body").flex_1().min_h(0).gap(10).pr(4).overflow_y_scrollbar()
       .child(div().text_size(UI.text.small).text_color(t.dim).child(ld.start
         ? "gru dirige al equipo solo con la skill loop-lead. Lo que elijas aquí queda al principio del registro del loop (docs/loops/) y gru lo relee en cada vuelta."
         : "La instrucción se añade al registro del loop y le llega a gru ahora; la tiene en cuenta en esta vuelta y en las siguientes."))
@@ -869,9 +872,9 @@ export default class BondAgents extends View {
         .child(h_flex().items_center()
           .child(div().flex_1().child(label(ld.start ? "Instrucciones para gru" : "Instrucción")))
           .child(mono(div().text_size(UI.text.tiny).text_color(length > LOOP_TEXT_MAX ? t.blocked : t.dim)).child(`${length}/${LOOP_TEXT_MAX}`)))
-        .child(Textarea.new(this.ldText).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-      .when(Boolean(ld.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(String(ld.error))))
-      .child(h_flex().pt(6).gap(8).justify_end()
+        .child(Textarea.new(this.ldText).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12))))
+      .when(Boolean(ld.error), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.blocked).child(String(ld.error))))
+      .child(h_flex().flex_none().pt(6).gap(8).justify_end()
         .child(button("ld-cancel", "Cancelar", false, !ld.busy, () => closeOverlay(props().overlay)))
         .child(button("ld-go", ld.busy ? (ld.start ? "Iniciando…" : "Enviando…") : (ld.start ? "Iniciar loop" : "Enviar"), true, ready, (cx) => this.submitLoopDialog(cx))));
   }

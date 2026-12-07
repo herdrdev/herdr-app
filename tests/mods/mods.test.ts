@@ -1229,7 +1229,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // W-P5: la carga se dispara al perder el foco la URL, y el diálogo tiene cuerpo con
     // scroll para que los botones (Guardar/Cancelar) queden siempre visibles.
     assert.match(src, /this\.piUrl\.on\("blur"/, 'carga automática al perder el foco la URL');
-    assert.ok(src.includes('max_h(520).overflow_y_scrollbar()'), 'cuerpo del diálogo con scroll');
+    assert.ok(src.includes('.id("bond-settings-dialog-body").flex_1().min_h(0).gap(10).pr(4).overflow_y_scrollbar()'), 'cuerpo del diálogo con scroll');
+    assert.ok(src.includes('.size_full().min_h(0).p(18)'), 'la raíz se encoge al alto del overlay: los botones no se cortan');
 
     // 5. El paso 2 del wizard dice que pi ofrece el formulario (plan: «la entrada de pi
     //    ofrece modelo local / OpenAI-compatible»).
@@ -1387,7 +1388,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // W-P5: overlays altos acotados a la ventana (height: 0.92) con cuerpo que rota
     // dentro; así los botones nunca se cortan por debajo del borde.
     assert.ok(mainSrc.includes('width: 480, height: 0.92'), 'overlay de credencial con altura acotada');
-    assert.match(mainSrc, /v_flex\(\)\.flex_1\(\)\.min_h\(0\)\.overflow_y_scrollbar\(\)/, 'cuerpo con scroll cuando el overlay va acotado');
+    assert.match(mainSrc, /v_flex\(\)\.id\("bond-settings-dialog-body"\)\.flex_1\(\)\.min_h\(0\)[^\n]*\.overflow_y_scrollbar\(\)/, 'cuerpo con scroll cuando el overlay va acotado');
 
     // 3. Contrato con el orquestador: la lista va al proxy con la clave solo en el body
     //    de esa petición, y la elección viaja en PUT /setup { suggestions_model }.
@@ -2097,4 +2098,27 @@ describe('cabecera de sesión en una línea (2026-11-23)', () => {
     assert.match(src, /\.when\(Boolean\(card\.canNudge\) && shown !== "nudge"/);
     assert.match(src, /\.when\(Boolean\(card\.canOpen\) && !inSession/);
   });
+});
+
+// Fitted dialogs (no `height`) stop at most of the window: each bond-* dialog's root can
+// shrink (size_full + min_h 0) and its body scrolls, so long content (many loop plans) never
+// pushes the buttons out of the window.
+it('every bond-* dialog scrolls its body and keeps its buttons in view', () => {
+  const read = (mod: string) => fs.readFileSync(path.join(modsDir, mod, 'main.js'), 'utf8');
+  const board = read('bond-board');
+  const agents = read('bond-agents');
+  const settings = read('bond-settings');
+  for (const [src, root, body] of [
+    [board, 'v_flex().id("bond-dialog")', '.id("bond-dialog-body").flex_1().min_h(0)'],
+    [agents, 'v_flex().id("bond-loop-dialog")', '.id("ld-body").flex_1().min_h(0)'],
+    [agents, 'v_flex().id("bond-relaunch")', '.id("rl-body").flex_1().min_h(0)'],
+    [agents, 'v_flex().id("bond-analysis")', '.id("an-body").w_full().flex_1().min_h(0)'],
+    [settings, 'v_flex().id("bond-settings-dialog")', '.id("bond-settings-dialog-body").flex_1().min_h(0)'],
+  ] as const) {
+    const i = src.indexOf(root);
+    assert.ok(i >= 0, root);
+    const block = src.slice(i, i + 4000);
+    assert.match(block.slice(0, 400), /\.size_full\(\)\.min_h\(0\)/, `${root}: root shrinks to the overlay`);
+    assert.ok(block.includes(body) && block.includes('overflow_y_scrollbar()'), `${root}: body scrolls`);
+  }
 });
