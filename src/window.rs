@@ -4487,6 +4487,12 @@ impl AppWindow {
                     Some(_) => Some("layout".to_owned()),
                     None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
                 }).collect::<Vec<_>>(),
+                "http_listeners": self.runtime.as_ref().map(|r| r.http_listeners()).unwrap_or_default().into_iter().map(|l| json!({
+                    "mod": l.application,
+                    "host": l.host,
+                    "port": l.port,
+                    "active_connections": l.active_connections,
+                })).collect::<Vec<_>>(),
                 "errors": errors,
             });
         }

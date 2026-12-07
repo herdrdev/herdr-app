@@ -22,6 +22,9 @@ mod os;
 mod process;
 mod websocket;
 
+pub use http_server::HttpListenerStatus;
+pub(crate) use http_server::active_listeners_for_runtime;
+
 #[cfg(test)]
 pub(super) fn direct_test_http_client()
 -> std::result::Result<reqwest::blocking::Client, reqwest::Error> {

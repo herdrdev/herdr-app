@@ -1100,6 +1100,7 @@ pub(super) struct InputCallbackOwner {
 }
 mod lifecycle;
 mod standard;
+pub use standard::HttpListenerStatus;
 mod template;
 mod theme_api;
 mod window_api;
@@ -2231,6 +2232,11 @@ impl ShellRuntime {
     /// interval.
     pub fn read_metrics(&self) -> crate::metrics::RuntimeMetrics {
         self.metrics.read()
+    }
+
+    /// Active HTTP listeners owned by views in this runtime.
+    pub fn http_listeners(&self) -> Vec<standard::HttpListenerStatus> {
+        standard::active_listeners_for_runtime(self as *const Self as usize)
     }
 
     /// This runtime's retained state.

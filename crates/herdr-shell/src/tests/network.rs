@@ -1213,15 +1213,19 @@ fn listener_port(rendered: &str) -> u16 {
         .expect("bound port")
 }
 
-fn http_request(port: u16, request: &str) -> String {
+fn http_request_bytes(port: u16, request: &str) -> Vec<u8> {
     let mut peer =
         std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect to mod listener");
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     peer.write_all(request.as_bytes()).unwrap();
-    let mut response = String::new();
-    peer.read_to_string(&mut response)
+    let mut response = Vec::new();
+    peer.read_to_end(&mut response)
         .expect("complete HTTP response");
     response
+}
+
+fn http_request(port: u16, request: &str) -> String {
+    String::from_utf8(http_request_bytes(port, request)).expect("utf8 HTTP response")
 }
 
 #[gpui::test]
@@ -1233,19 +1237,28 @@ fn http_listener_round_trip_and_explicit_close(cx: &mut TestAppContext) {
           [[], "expects an object"],
           [[{{ hostname: "127.0.0.1", port: 0 }}], "unknown option `hostname`"],
           [[{{ host: 123, port: 0 }}], "host must be a string"],
-          [[{{ host: "0.0.0.0", port: 0 }}], "private IPv4"],
-          [[{{ host: "8.8.8.8", port: 0 }}], "private IPv4"],
-          [[{{ host: "::", port: 0 }}], "private IPv4"],
-          [[{{ host: "localhost", port: 0 }}], "private IPv4"],
+          [[{{ host: "0.0.0.0", port: 0 }}], "loopback or private IP"],
+          [[{{ host: "8.8.8.8", port: 0 }}], "loopback or private IP"],
+          [[{{ host: "::", port: 0 }}], "loopback or private IP"],
+          [[{{ host: "localhost", port: 0 }}], "loopback or private IP"],
           [[{{ port: NaN }}], "integer from 0 to 65535"],
           [[{{ port: -0.5 }}], "integer from 0 to 65535"],
           [[{{ port: 8080.9 }}], "integer from 0 to 65535"],
           [[{{ port: 70000 }}], "integer from 0 to 65535"],
+          [[{{ port: 0, allowCrossOrigin: "yes" }}], "must be a boolean"],
         ]) {{
           try {{ await listen(...args); throw new Error("invalid listen succeeded"); }}
           catch (error) {{ if (!error.message.includes(expect)) throw error; }}
         }}
         const server = await listen({{ port: 0 }});
+        for (const [arg, expect] of [
+          [{{ bad: 1 }}, "unknown option `bad`"],
+          [{{ drainMs: -1 }}, "integer from 0 to 10000"],
+          [{{ drainMs: 20000 }}, "integer from 0 to 10000"],
+        ]) {{
+          try {{ await server.close(arg); throw new Error("invalid close succeeded"); }}
+          catch (error) {{ if (!error.message.includes(expect)) throw error; }}
+        }}
         this.state = `ready:${{server.port}}`;
         cx.notify();
         const card = await server.nextRequest();
@@ -1254,25 +1267,36 @@ fn http_listener_round_trip_and_explicit_close(cx: &mut TestAppContext) {
           [[{{ status: 200, header: {{}} }}], "unknown option `header`"],
           [[{{ status: 200.5 }}], "status 200-599"],
           [[{{ status: NaN }}], "status 200-599"],
-          [[{{ status: 200, body: 42 }}], "body must be a string"],
+          [[{{ status: 200, body: 42 }}], "string or Uint8Array"],
           [[{{ status: 200, headers: {{ "X-Bad": 1 }} }}], "object of string values"],
         ]) {{
           try {{ await card.respond(...args); throw new Error("invalid respond succeeded"); }}
           catch (error) {{ if (!error.message.includes(expect)) throw error; }}
         }}
-        await card.respond({{ status: 200, headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ method: card.method, path: card.path }}) }});
+        await card.respond({{ status: 200, headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ method: card.method, path: card.path, remoteIp: card.remoteIp }}) }});
+        const cardDisconnected = await card.waitDisconnect();
         const request = await server.nextRequest();
         await request.respond({{ status: 200, headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ method: request.method, path: request.path, token: request.headers.authorization, multi: request.headers["x-multi"], cookie: request.headers.cookie, nullProto: Object.getPrototypeOf(request.headers) === null, body: request.body }}) }});
         let twice = false;
         try {{ await request.respond({{ status: 200 }}); }}
         catch (error) {{ twice = error.message.includes("already answered"); }}
-        await server.close();
+        const binReq = await server.nextRequest();
+        await binReq.respond({{ status: 200, headers: {{ "Content-Type": "application/octet-stream" }}, body: new Uint8Array([99, 0, 1, 2, 255, 88]).subarray(1, 5) }});
+        const sseReq = await server.nextRequest();
+        const stream = await sseReq.stream({{ status: 200, headers: {{ "Content-Type": "text/event-stream" }} }});
+        try {{ await sseReq.respond({{ status: 200 }}); throw new Error("respond after stream succeeded"); }}
+        catch (error) {{ if (!error.message.includes("already answered")) throw error; }}
+        await stream.write("data: one\n\n");
+        await stream.write(new Uint8Array([100, 97, 116, 97, 58, 32, 116, 119, 111, 10, 10]));
+        await stream.close();
+        const sseDisconnected = await sseReq.waitDisconnect();
+        await server.close({{ drainMs: 200 }});
         const closed = await server.nextRequest() === null;
         if ({rebind}) {{
           const replacement = await listen({{ port: server.port }});
           await replacement.close();
         }}
-        this.state = `closed:${{twice}}:${{closed}}`;
+        this.state = `closed:${{twice}}:${{closed}}:${{!cardDisconnected}}:${{!sseDisconnected}}`;
         "#,
         rebind = if cfg!(unix) { "true" } else { "false" },
     ));
@@ -1302,19 +1326,27 @@ fn http_listener_round_trip_and_explicit_close(cx: &mut TestAppContext) {
             port,
             "POST /?probe=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture\r\nX-Multi: one\r\nX-Multi: two\r\nCookie: a=1\r\nCookie: b=2\r\nContent-Type: application/json\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{\"x\":1}",
         );
-        (card, response)
+        let binary = http_request_bytes(
+            port,
+            "GET /bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let sse = http_request(
+            port,
+            "GET /events HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        (card, response, binary, sse)
     });
     let rendered = wait_for_socket_snapshot(
         &mut context,
         &view,
-        "closed:true:true",
+        "closed:true:true:true:true",
         Instant::now() + Duration::from_secs(5),
     );
-    assert!(rendered.contains("closed:true:true"), "{rendered}");
-    let (card, response) = client.join().unwrap();
+    assert!(rendered.contains("closed:true:true:true:true"), "{rendered}");
+    let (card, response, binary, sse) = client.join().unwrap();
     assert!(card.starts_with("HTTP/1.1 200"), "{card}");
     assert!(
-        card.contains(r#"{"method":"GET","path":"/.well-known/agent-card.json"}"#),
+        card.contains(r#"{"method":"GET","path":"/.well-known/agent-card.json","remoteIp":"127.0.0.1"}"#),
         "{card}"
     );
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
@@ -1323,6 +1355,14 @@ fn http_listener_round_trip_and_explicit_close(cx: &mut TestAppContext) {
             r#"{"method":"POST","path":"/?probe=1","token":"Bearer fixture","multi":"one, two","cookie":"a=1; b=2","nullProto":true,"body":"{\"x\":1}"}"#
         ),
         "{response}"
+    );
+    assert!(binary.starts_with(b"HTTP/1.1 200") && binary.ends_with(&[0, 1, 2, 255]), "{binary:?}");
+    assert!(
+        sse.starts_with("HTTP/1.1 200")
+            && sse.to_ascii_lowercase().contains("transfer-encoding: chunked")
+            && sse.contains("data: one\n\n")
+            && sse.contains("data: two\n\n"),
+        "{sse}"
     );
 }
 

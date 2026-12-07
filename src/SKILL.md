@@ -200,11 +200,13 @@ those files or the generated guide. The app rewrites them on start.
   `palette` list in `mod.json` adds named actions to the command palette.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
-- A mod can serve buffered HTTP/1 requests on loopback or a private IPv4 address
-  with `listen` from `"http"`. Call `server.nextRequest()` to read requests and
-  `request.respond(...)` to reply. If `checking()` is true, do not call `listen`.
-  Authenticate each request before you act on it. Unloading or reloading the view
-  closes the listener. Read the installed guide for limits and timeouts.
+- A mod can serve HTTP/1 (buffered or chunked/SSE) on loopback, private IPv4,
+  overlay IPv4 (`100.64.0.0/10`), or IPv6 ULA (`fc00::/7`) with `listen` from
+  `"http"`. Call `server.nextRequest()` to read requests and `request.respond`
+  or `request.stream` to reply. If `checking()` is true, do not call `listen`.
+  Authenticate each request before you act on it. Active listeners appear in
+  `herdr-app status`, and unloading or reloading the view closes them. Read the
+  installed guide for limits and timeouts.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.
 - Shipped mods belong to Herdr: duplicate with `mod.clone` before editing.

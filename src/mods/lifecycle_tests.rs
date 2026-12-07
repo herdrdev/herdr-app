@@ -915,7 +915,7 @@ export default class extends View {{
     let fixture = Fixture::new(&mod_source("v1", 0));
     let events = Rc::new(RefCell::new(Vec::<(String, u16)>::new()));
     let recorded = events.clone();
-    herdr_shell::policy::set_default(Policy::new().with_capabilities(capabilities())
+    herdr_shell::policy::set_default(Policy::new().with_application("http-probe").with_capabilities(capabilities())
         .with_host_module(HostModule::new("fixture").function("note", move |a| {
             recorded.borrow_mut().push((a.string(0)?.to_owned(), a.number(1)? as u16));
             Ok(HostValue::Null)
@@ -933,9 +933,17 @@ export default class extends View {{
         }
     };
     let port = wait_for(cx, "v1");
+    let listed = runtime.http_listeners();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].application, "http-probe");
+    assert_eq!(listed[0].host, "127.0.0.1");
+    assert_eq!(listed[0].port, port);
+
     std::fs::write(fixture.0.join("main.js"), mod_source("v2", port)).unwrap();
     window.update(cx, |_, window, cx| runtime.reload_now(&root, window, cx).unwrap()).unwrap();
     assert_eq!(wait_for(cx, "v2"), port);
+    assert_eq!(runtime.http_listeners().len(), 1);
+    assert_eq!(runtime.http_listeners()[0].port, port);
 
     let client = std::thread::spawn(move || {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -953,7 +961,14 @@ export default class extends View {{
     }
     let response = client.join().unwrap();
     assert!(response.starts_with("HTTP/1.1 200") && response.contains("v2:/ping"), "{response}");
+    drop(root);
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !runtime.http_listeners().is_empty() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "listener remained registered after window removal");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[gpui::test]
