@@ -5,18 +5,13 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { run, theme, props, closeOverlay, setShared, home, appHome, readTextFile, writeTextFile, settings, keys, window } from "herdr";
+import { run, theme, themes, props, closeOverlay, setShared, home, appHome, readTextFile, writeTextFile, settings, keys, window } from "herdr";
+import { THEME_PICKS, themeDownloadUrl, themeFromAlacritty, isLightTheme, activeTheme, appearanceFor } from "./themes.js";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
-const PAGES = 4;
-const ASK = "Read ~/.config/bond-app/AGENTS.md, then tell me what you can change in Bond.";
+const PAGES = 3;
 const SETUP = "npx -y @bond-labs-hq/bond-orchestrator@latest setup";
-const APPEARANCES = [
-  [null, "System"],
-  ["light", "Light"],
-  ["dark", "Dark"],
-];
 // The agents a runner image can carry (bond-orchestrator's SETUP_AGENTS), in its order.
 const AGENTS = [
   ["pi", "pi"],
@@ -120,6 +115,8 @@ export default class Welcome extends View {
     this.agents = null; // the agents picked here (null: not touched, follow the setup)
     this.starting = false;
     this.startedAt = 0;
+    // «Your Bond»: the themes to download show their colors once that page opens.
+    this.th = { previews: {}, failed: {}, loading: false, busy: false, error: null };
     this.error = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -212,28 +209,137 @@ export default class Welcome extends View {
     });
   }
 
-  setAppearance(value, cx) {
+  /** Write `appearance` into settings.json (null: follow the system). Awaitable inside a task. */
+  async saveAppearance(value) {
     this.appearance = value;
-    cx.spawn(async (cx) => {
-      const file = `${appHome()}/settings.json`;
-      for (let i = 0; i < 3; i++) {
-        const raw = await readTextFile(file);
-        let p = {};
-        try {
-          p = raw ? JSON.parse(raw) : {};
-        } catch {
-          return;
-        }
-        if (value === null) delete p.appearance;
-        else p.appearance = value;
-        try {
-          await writeTextFile(file, JSON.stringify(p, null, 2) + "\n", raw);
-          break;
-        } catch {}
+    const file = `${appHome()}/settings.json`;
+    for (let i = 0; i < 3; i++) {
+      const raw = await readTextFile(file);
+      let p = {};
+      try {
+        p = raw ? JSON.parse(raw) : {};
+      } catch {
+        return;
       }
+      if (value === null) delete p.appearance;
+      else p.appearance = value;
+      try {
+        await writeTextFile(file, JSON.stringify(p, null, 2) + "\n", raw);
+        return;
+      } catch {}
+    }
+  }
+
+  // «Your Bond»: the themes ----------------------------------------------
+
+  /** The downloadable themes' colors (~2 KB each), fetched when the page first shows. */
+  loadThemes(cx) {
+    if (this.th.loading) return;
+    this.th.loading = true;
+    for (const [slug] of THEME_PICKS) {
+      if ((themes() ?? []).some((x) => x.name === slug)) continue;
+      cx.spawn(async (cx) => {
+        try {
+          this.th.previews[slug] = await this.fetchTheme(slug);
+        } catch {
+          this.th.failed[slug] = true;
+        }
+        cx.notify();
+      });
+    }
+  }
+
+  async fetchTheme(slug) {
+    if (!/^[a-z0-9-]{1,80}$/.test(slug)) throw new Error("not a theme");
+    const res = await fetch(themeDownloadUrl(slug));
+    if (!res.ok) throw new Error(`terminalcolors.com answered ${res.status}`);
+    const theme = themeFromAlacritty(await res.text());
+    if (!theme) throw new Error("that theme lacks some colors");
+    return theme;
+  }
+
+  /** Show a theme and set the appearance it calls for (a pair follows the system). A theme to
+   *  download is saved in themes/ first, as the title bar's «Tema» does. */
+  pickTheme(card, cx) {
+    if (this.th.busy) return;
+    this.th.busy = true;
+    this.th.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        if (card.download) {
+          const theme = this.th.previews[card.id] ?? (await this.fetchTheme(card.id));
+          const path = `${appHome()}/themes/${card.id}.json`;
+          const before = await readTextFile(path).catch(() => null);
+          await writeTextFile(path, JSON.stringify(theme, null, 2) + "\n", before ?? null);
+        }
+        if (card.id === "bond") {
+          run("app.theme", { name: "bond-light" });
+          run("app.theme", { name: "bond-dark" });
+        } else {
+          run("app.theme", { name: card.id });
+        }
+        const mode = appearanceFor(card);
+        await this.saveAppearance(mode === "system" ? null : mode);
+        this.th.picked = card.id;
+      } catch (e) {
+        this.th.error = `Couldn't use ${card.label}: ${String(e?.message ?? e)}`;
+      }
+      this.th.busy = false;
       cx.notify();
     });
-    cx.notify();
+  }
+
+  /** Bond's pair, the installed themes and the known ones still to download. */
+  themeCards(t) {
+    const installed = (themes() ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
+    const active = activeTheme(installed, t);
+    const pretty = new Map(THEME_PICKS.map(([slug, family, variant]) => [slug, variant ? `${family} ${variant}` : family]));
+    const fromColors = (c) => ({ background: c?.background, foreground: c?.foreground, ansi: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => c?.[`ansi${i}`]).filter(Boolean) });
+    const bondDark = installed.find((x) => x.name === "bond-dark");
+    const picked = this.th.picked;
+    return [
+      { id: "bond", label: "Bond", both: true, preview: bondDark ? fromColors(bondDark.colors) : null,
+        on: picked ? picked === "bond" : !active || active === "bond-light" || active === "bond-dark" },
+      ...installed.filter((x) => x.name !== "bond-light" && x.name !== "bond-dark").map((x) => ({
+        id: x.name, label: pretty.get(x.name) ?? x.name, light: Boolean(x.light), preview: fromColors(x.colors),
+        on: picked ? picked === x.name : active === x.name })),
+      ...THEME_PICKS.filter(([slug]) => !installed.some((x) => x.name === slug)).map(([slug]) => ({
+        id: slug, label: pretty.get(slug), download: true, light: this.th.previews[slug] ? isLightTheme(this.th.previews[slug]) : false,
+        preview: this.th.previews[slug] ?? null, offline: Boolean(this.th.failed[slug]), on: picked === slug })),
+    ];
+  }
+
+  themeCard(t, c) {
+    const unavailable = c.download && !c.preview;
+    return v_flex()
+      .id(`w-theme-${c.id}`)
+      .w(142)
+      .gap(5)
+      .p(5)
+      .rounded(9)
+      .border_1()
+      .border_color(c.on ? t.accent : t.border)
+      .bg(t.background)
+      .when(!unavailable, (el) => el.cursor_pointer().hover((s) => s.border_color(t.accent)).on_click((_e, cx) => this.pickTheme(c, cx)))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(
+        v_flex()
+          .h(42)
+          .p(7)
+          .gap(5)
+          .rounded(6)
+          .bg(c.preview?.background ?? t.raised)
+          .child(div().text_size(11).font_family("JetBrains Mono").text_color(c.preview?.foreground ?? t.dim).child(c.preview ? "$ bond" : c.offline ? "offline" : "loading…"))
+          .child(h_flex().gap(2).children((c.preview?.ansi ?? []).slice(1, 7).map((col, i) => div().id(`w-sw-${c.id}-${i}`).w(12).h(6).rounded(2).bg(col)))),
+      )
+      .child(
+        h_flex()
+          .gap(4)
+          .items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(c.label))
+          .child(div().flex_none().text_size(10.5).text_color(c.on ? t.accent : t.dim).child(c.on ? "\u2713" : c.both ? "light + dark" : c.light ? "light" : "dark")),
+      );
   }
 
   // Pieces -------------------------------------------------------------
@@ -266,32 +372,6 @@ export default class Welcome extends View {
       .on_click(onClick)
       .child(label)
       .when(Boolean(icon), (el) => el.child(svg(I(icon)).size(14)));
-  }
-
-  segment(t, items, now, onPick) {
-    return h_flex()
-      .p(2)
-      .gap(2)
-      .rounded(8)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.chrome)
-      .children(
-        items.map(([value, label]) =>
-          div()
-            .id(`w-seg-${label}`)
-            .px(11)
-            .py(4)
-            .rounded(6)
-            .text_size(12.5)
-            .cursor_pointer()
-            .when(now === value, (el) => el.bg(t.popover).text_color(t.foreground).border_1().border_color(t.border).shadow_sm())
-            .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .on_click((_e, cx) => onPick(value, cx))
-            .child(label),
-        ),
-      );
   }
 
   sizeControl(t) {
@@ -469,20 +549,17 @@ export default class Welcome extends View {
   }
 
   pageThree(t) {
-    return v_flex()
-      .gap(18)
-      .child(this.title(t, "Your agents keep working", "A run's terminals don't live in this window. They run in herdr-core, a small background program on your computer. Close Bond, update it, or let it crash, and your agents keep working. Open it again and everything is where you left it, as long as the computer is on."))
-      .child(this.feature(t, "bot", "Agents tell you when they need you", "A ring while one works, “Needs you” when it asks something, a sound when it finishes."))
-      .child(this.feature(t, "messages", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
-      .child(div().h(1).bg(t.border))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)));
-  }
-
-  pageFour(t) {
     const pal = bound("app.palette");
     return v_flex()
       .gap(16)
+      .child(this.title(t, "Your Bond", "Pick its look. Both stay in the title bar's \u22ef menu, under Tema."))
+      .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Theme"))
+      .child(this.para(t, "A dark theme keeps Bond dark and a light one keeps it light. Bond's own has both and follows your system."))
+      .child(h_flex().flex_wrap().gap(8).children(this.themeCards(t).map((c) => this.themeCard(t, c))))
+      .when(Boolean(this.th.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(this.th.error)))
+      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).font_semibold().text_color(t.foreground).child("Size")).child(this.sizeControl(t)))
+      .child(div().h(1).bg(t.border))
+      .child(this.feature(t, "bot", "Your agents keep working", "A run's terminals live in herdr-core, a small background program, not in this window. Close Bond or update it and your agents go on."))
       .when(Boolean(pal), (el) =>
         el.child(
           h_flex()
@@ -500,29 +577,17 @@ export default class Welcome extends View {
                 .min_w(0)
                 .gap(2)
                 .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("One key opens everything"))
-                .child(this.para(t, "It opens the command palette, with every action by name and its key. It works the same in every layout.")),
+                .child(this.para(t, "It opens the command palette, with every action by name and its key.")),
             ),
         ),
-      )
-      .child(this.title(t, "Make it yours", "Every part of this window is a layout or a mod: plain files your agent can change or add to. Give it this line to start:"))
-      .child(this.copyLine(t, ASK))
-      .child(this.para(t, "Then ask for anything: \u201cmove the sidebar to the right\u201d, \u201ca panel with my pull requests\u201d."))
-      .child(
-        v_flex()
-          .gap(6)
-          .p(12)
-          .rounded(10)
-          .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Your terminals, outside this window too"))
-          .child(this.para(t, "hc is herdr-core's command line. In any terminal, hc ls lists everything running and hc attach t3 jumps into one. Your agents can use it to start and watch other agents for you. Tell them to read hc's help, or make it a skill.")),
-      )
-      .child(this.para(t, "Something off or missing? Settings \u203a Send feedback opens an issue on GitHub."));
+      );
   }
 
   render() {
     const t = theme();
     const go = (page, cx) => {
       this.page = Math.max(1, Math.min(PAGES, page));
+      if (this.page === 3) this.loadThemes(cx);
       cx.notify();
     };
     const dots = h_flex()
@@ -592,7 +657,7 @@ export default class Welcome extends View {
               .overflow_y_scroll()
               // Padding inside, not on the scroll area: there it counts as
               // content and a page that fits still shows a bar.
-              .child(div().px(22).pt(22).pb(20).child([this.pageOne, this.pageTwo, this.pageThree, this.pageFour][this.page - 1].call(this, t))),
+              .child(div().px(22).pt(22).pb(20).child([this.pageOne, this.pageTwo, this.pageThree][this.page - 1].call(this, t))),
           )
           .child(Scrollbar.vertical("w-body").mode("always").absolute().inset_0()),
       )

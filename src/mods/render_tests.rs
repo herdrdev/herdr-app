@@ -1545,7 +1545,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for page in 1..=4 {
+    for page in 1..=3 {
         let tree = describe(
             cx,
             &staged,
@@ -1556,9 +1556,25 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             Some(&format!("this.page = {page};")),
         )
         .unwrap();
-        let expected = ["Your tickets, worked by coding agents", "Get your environment ready", "Your agents keep working", "Make it yours"][page - 1];
+        let expected = ["Your tickets, worked by coding agents", "Get your environment ready", "Your Bond"][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
+    // «Your Bond»: Bond's pair, the installed themes and the ones to download (colors injected:
+    // no network in tests), the size, and nothing about AGENTS.md.
+    let tree = describe(
+        cx,
+        &staged,
+        "frame/welcome",
+        true,
+        props(),
+        updates("current", "current"),
+        Some("this.page = 3; this.th.loading = true; this.th.previews = { 'catppuccin-latte': { background: '#eff1f5', foreground: '#4c4f69', ansi: Array(16).fill('#d20f39') } }; this.th.failed = { 'nord-default': true };"),
+    )
+    .unwrap();
+    for expected in ["w-theme-bond", "w-theme-catppuccin-latte", "Catppuccin Latte", "w-theme-nord-default", "offline", "w-zoom-in"] {
+        assert!(tree.contains(expected), "your bond {expected}: {tree}");
+    }
+    assert!(!tree.contains("AGENTS.md") && !tree.contains("Make it yours"), "{tree}");
     // The image page in each state the orchestrator can be in.
     let ok = "this.page = 2; this.orch = 'ok';";
     for (state, expected) in [

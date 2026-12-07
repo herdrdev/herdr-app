@@ -1,5 +1,14 @@
 # Bond changelog
 
+## [1.0.3] - 2026-12-07
+
+### New
+- **The theme sets the look.** Picking a dark theme keeps Bond dark and a light one keeps it light, whatever your system shows; Bond's own theme has both and follows the system. In the welcome and in the title bar's Tema.
+- **The welcome's last page is Your Bond:** pick a theme (the installed ones and more to download) and the size. The page about changing Bond through AGENTS.md is gone.
+
+### Changed
+- The Agentes button in the title bar shows a robot.
+
 ## [1.0.2] - 2026-12-07
 
 ### New

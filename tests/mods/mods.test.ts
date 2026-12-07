@@ -2122,3 +2122,28 @@ it('every bond-* dialog scrolls its body and keeps its buttons in view', () => {
     assert.ok(block.includes(body) && block.includes('overflow_y_scrollbar()'), `${root}: body scrolls`);
   }
 });
+
+// The welcome's «Your Bond» and the title bar's «Tema» pick themes the same way: the welcome
+// has copies of «Tema»'s pieces (a frame mod can't import from a mod), kept identical here.
+it('a picked theme sets the appearance, the same in the welcome and in «Tema»', async () => {
+  const barSrc = fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8');
+  const welcomeThemes = path.join(repoRoot, 'defaults', 'frame', 'welcome', 'themes.js');
+  const copySrc = fs.readFileSync(welcomeThemes, 'utf8');
+  const piece = (src: string, name: string) =>
+    (new RegExp(`export function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`).exec(src) ?? new RegExp(`export const ${name} = [\\s\\S]*?;\\n`).exec(src))?.[0];
+  for (const name of ['TERMINALCOLORS', 'THEME_PICKS', 'themeDownloadUrl', 'themeFromAlacritty', 'isLightTheme', 'activeTheme', 'appearanceFor']) {
+    assert.ok(piece(barSrc, name), `${name} in bond-titlebar`);
+    assert.strictEqual(piece(copySrc, name), piece(barSrc, name), `${name}: frame/welcome/themes.js is a copy of bond-titlebar's`);
+  }
+  const { appearanceFor } = await import(welcomeThemes);
+  assert.strictEqual(appearanceFor({ both: true }), 'system', "Bond's pair follows the system");
+  assert.strictEqual(appearanceFor({ light: true }), 'light', 'a light theme keeps Bond light');
+  assert.strictEqual(appearanceFor({ light: false }), 'dark', 'a dark theme keeps Bond dark');
+  // «Tema» writes the appearance with the theme, and «Cancelar» puts both back.
+  assert.match(barSrc, /useTheme\(slug\);\n\s*await writeAppearance\(mode\);/, 'a downloaded theme sets its appearance');
+  assert.match(barSrc, /useTheme\(p\.before \?\? "bond", cx, p\.beforeMode \?\? "system"\)/, '«Cancelar» restores theme and mode');
+  assert.match(barSrc, /beforeMode: currentMode\(settings\(\)\)/);
+  // The Agentes button shows the robot.
+  const robot = fs.readFileSync(path.join(repoRoot, 'defaults', 'frame', 'welcome', 'bot.svg'), 'utf8');
+  assert.strictEqual(fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'agents.svg'), 'utf8'), robot);
+});

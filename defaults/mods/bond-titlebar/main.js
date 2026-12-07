@@ -64,25 +64,38 @@ export function activeTheme(list, colors) {
   return hit ? hit.name : null;
 }
 
-function setAppearance(cx, mode) {
+/** Write the mode into settings.json (awaitable from inside a task). */
+async function writeAppearance(mode) {
   const path = `${appHome()}/settings.json`;
-  cx.spawn(async () => {
-    try {
-      const text = await readTextFile(path);
-      const next = withAppearance(text, mode);
-      if (next === null) throw new Error("settings.json no es JSON válido");
-      await writeTextFile(path, next, text);
-    } catch (e) {
-      notify({ title: "No se pudo cambiar el modo", body: String(e?.message ?? e), level: "error" });
-    }
-  });
+  try {
+    const text = await readTextFile(path);
+    const next = withAppearance(text, mode);
+    if (next === null) throw new Error("settings.json no es JSON válido");
+    await writeTextFile(path, next, text);
+  } catch (e) {
+    notify({ title: "No se pudo cambiar el modo", body: String(e?.message ?? e), level: "error" });
+  }
+}
+
+function setAppearance(cx, mode) {
+  cx.spawn(async () => writeAppearance(mode));
+}
+
+/**
+ * The appearance a theme sets when picked: a pair (Bond's light and dark) follows the system,
+ * a light theme keeps Bond light and a dark one keeps it dark, whatever the system shows.
+ */
+export function appearanceFor(card) {
+  if (card?.both) return "system";
+  return card?.light ? "light" : "dark";
 }
 
 /**
  * A theme for this layout: app.theme sets the half of its lightness (a dark theme, the dark
- * half). «bond» puts bond's pair back. bond-app keeps the choice on the layout.
+ * half). «bond» puts bond's pair back. bond-app keeps the choice on the layout. With `mode`
+ * (appearanceFor), the appearance follows it, so the theme picked is the one that shows.
  */
-function useTheme(name) {
+function useTheme(name, cx, mode) {
   try {
     if (name === "bond") {
       run("app.theme", { name: "bond-light" });
@@ -90,6 +103,7 @@ function useTheme(name) {
     } else {
       run("app.theme", { name });
     }
+    if (cx && mode) setAppearance(cx, mode);
   } catch (e) {
     notify({ title: "No se pudo cambiar el tema", body: String(e?.message ?? e), level: "error" });
   }
@@ -274,7 +288,7 @@ export default class BondTitlebar extends View {
       .child(item("menu-catalogs", "catalogs", "Nuevo catálogo…", true, () => { close(); openOverlay(catalogNewOverlay()); }))
       .child(item("menu-theme", "palette", "Tema…", true, () => {
         close();
-        openOverlay({ mod: "bond-titlebar", kind: "dialog", modal: true, width: 780, height: 0.88, props: { view: "themes", before: active ?? "bond" } });
+        openOverlay({ mod: "bond-titlebar", kind: "dialog", modal: true, width: 780, height: 0.88, props: { view: "themes", before: active ?? "bond", beforeMode: currentMode(settings()) } });
       }));
   }
 
@@ -320,8 +334,11 @@ export default class BondTitlebar extends View {
         const path = `${appHome()}/themes/${slug}.json`;
         const before = await readTextFile(path).catch(() => null);
         await writeTextFile(path, JSON.stringify(theme, null, 2) + "\n", before ?? null);
+        const mode = appearanceFor({ light: isLightTheme(theme) });
         useTheme(slug);
+        await writeAppearance(mode);
         th.picked = slug;
+        th.mode = mode;
       } catch (e) {
         th.error = `No se pudo usar ${slug}: ${String(e?.message ?? e)}`;
       }
@@ -330,10 +347,10 @@ export default class BondTitlebar extends View {
     });
   }
 
-  /** «Cancelar»: the theme from before the dialog; «Usar» keeps the picked one. */
-  closeThemes(keep) {
+  /** «Cancelar»: the theme and the mode from before the dialog; «Usar» keeps the picked one. */
+  closeThemes(keep, cx) {
     const p = props() ?? {};
-    if (!keep && this.th?.picked) useTheme(p.before ?? "bond");
+    if (!keep && this.th?.picked) useTheme(p.before ?? "bond", cx, p.beforeMode ?? "system");
     closeOverlay(p.overlay);
   }
 
@@ -349,10 +366,10 @@ export default class BondTitlebar extends View {
     // One grid: bond's pair, the installed themes, and the known ones still to download.
     const cards = [
       { id: "bond", label: "bond", light: false, both: true, preview: bondDark ? fromColors(bondDark.colors) : null,
-        on: !activeName || activeName === "bond-light" || activeName === "bond-dark", pick: (cx) => { useTheme("bond"); th.picked = "bond"; cx.notify(); } },
+        on: !activeName || activeName === "bond-light" || activeName === "bond-dark", pick: (cx) => { th.mode = appearanceFor({ both: true }); useTheme("bond", cx, th.mode); th.picked = "bond"; cx.notify(); } },
       ...installed.filter((x) => x.name !== "bond-light" && x.name !== "bond-dark").map((x) => ({
         id: x.name, label: pretty.get(x.name) ?? x.name, light: Boolean(x.light), preview: fromColors(x.colors),
-        on: activeName === x.name, pick: (cx) => { useTheme(x.name); th.picked = x.name; cx.notify(); },
+        on: activeName === x.name, pick: (cx) => { th.mode = appearanceFor({ light: Boolean(x.light) }); useTheme(x.name, cx, th.mode); th.picked = x.name; cx.notify(); },
       })),
       ...THEME_PICKS.filter(([slug]) => !installed.some((x) => x.name === slug)).map(([slug]) => ({
         id: slug, label: pretty.get(slug), light: th.previews[slug] ? isLightTheme(th.previews[slug]) : false, preview: th.previews[slug] ?? null,
@@ -388,7 +405,7 @@ export default class BondTitlebar extends View {
       .cursor_pointer().hover((st) => st.opacity(0.85)).on_click((_e, cx) => action(cx)).child(text);
     const heading = (text) => div().text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
     return v_flex().id("bond-themes").track_focus(this.handle)
-      .on_key_down((e, cx) => { if (e.key === "escape") { this.closeThemes(false); cx.stop_propagation(); } })
+      .on_key_down((e, cx) => { if (e.key === "escape") { this.closeThemes(false, cx); cx.stop_propagation(); } })
       .size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans)
       .child(h_flex().w_full().items_center()
         .child(div().flex_1().text_size(16).font_semibold().child("Tema"))
@@ -405,13 +422,13 @@ export default class BondTitlebar extends View {
           .child(chip("themes-dark", "Oscuros", "dark"))
           .child(chip("themes-light", "Claros", "light"))))
       .child(div().text_size(UI.text.tiny).text_color(t.dim)
-        .child("Un tema claro se usa en modo claro y uno oscuro en modo oscuro. Al pulsar uno lo ves en la ventana; «Usar» lo deja puesto y «Cancelar» vuelve al de antes."))
+        .child("Un tema oscuro deja Bond siempre en oscuro, uno claro siempre en claro, y «bond» (claro y oscuro) sigue al sistema. Al pulsar uno lo ves en la ventana; «Usar» lo deja puesto y «Cancelar» vuelve al de antes."))
       .child(div().id("themes-scroll").flex_1().min_h(0).overflow_y_scrollbar()
         .child(h_flex().flex_wrap().gap(8).children(cards.map(card))))
       .when(Boolean(th.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(th.error)))
       .child(h_flex().w_full().gap(8).justify_end()
-        .child(button("themes-cancel", "Cancelar", false, () => this.closeThemes(false)))
-        .child(button("themes-use", "Usar", true, () => this.closeThemes(true))));
+        .child(button("themes-cancel", "Cancelar", false, (cx) => this.closeThemes(false, cx)))
+        .child(button("themes-use", "Usar", true, (cx) => this.closeThemes(true, cx))));
   }
 
   render() {
