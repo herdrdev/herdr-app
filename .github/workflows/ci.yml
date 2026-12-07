@@ -59,9 +59,13 @@ jobs:
         include:
           # Match release's glibc floor and native platform runners.
           - { platform: linux-x86_64, runner: ubuntu-22.04 }
-          - { platform: macos-aarch64, runner: macos-15 }
+          - { platform: macos-aarch64, runner: macos-15, self_hosted: true }
           - { platform: windows-x86_64, runner: windows-2022 }
-    runs-on: ${{ matrix.runner }}
+    # macOS builds on the maintainers' self-hosted Mac (labels self-hosted, macOS,
+    # ARM64): GitHub's macOS arm64 runners went hours without capacity. Only code
+    # from this repository gets there (pushes, tags, dispatches and PRs from its
+    # own branches); PRs from forks keep GitHub's runner and never reach the Mac.
+    runs-on: ${{ matrix.self_hosted && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64"]') || matrix.runner }}
     timeout-minutes: 45
     defaults:
       run:
@@ -71,6 +75,8 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+          # The self-hosted Mac keeps target/ between runs instead of the cache.
+          clean: ${{ runner.environment != 'self-hosted' }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -82,6 +88,7 @@ jobs:
       # restores an exact hit and saves nothing (no cache per commit).
       - name: Restore build cache
         id: cache
+        if: runner.environment != 'self-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: &cache-paths |
@@ -126,10 +133,10 @@ jobs:
             bash scripts/test-base --no-opt --no-run
           fi
       - name: Note the sources the cache was built from
-        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        if: env.SAVE_CACHES == 'true' && runner.environment != 'self-hosted' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record
       - name: Save build cache
-        if: env.SAVE_CACHES == 'true' && steps.cache.outputs.cache-hit != 'true'
+        if: env.SAVE_CACHES == 'true' && runner.environment != 'self-hosted' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *cache-paths
