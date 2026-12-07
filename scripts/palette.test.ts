@@ -19,6 +19,10 @@ class Element {
   }
 }
 const source = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
+// Bond's English texts, as `t` from "herdr" gives them (imported as `tr`).
+const english = JSON.parse(await readFile(new URL("../defaults/i18n/en/frame-palette.json", import.meta.url), "utf8"));
+const tr = (key: string, vars: Record<string, unknown> = {}) =>
+  (english[key.replace(/^frame-palette\./, "")] ?? key).replace(/\{(\w+)\}/g, (m: string, n: string) => (n in vars ? String(vars[n]) : m));
 const element = () => new Element();
 let platform = "linux";
 const icons: string[] = [];
@@ -27,7 +31,7 @@ const home = "/home/app";
 let disk: Record<string, string> = {};
 const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
 const values = {
-  View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
+  View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }), tr,
   commands: () => [
     { name: "app.theme", args: [{ name: "name", required: true }], about: "Use a theme." },
     { name: "mod.open", args: [{ name: "name", required: true }], about: "Open a mod." },

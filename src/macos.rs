@@ -1,4 +1,5 @@
 use gpui::*;
+use crate::i18n::t;
 use herdr_shell::action::ShellAction;
 
 actions!(herdr, [Quit, Hide, HideOthers, ShowAll, Settings]);
@@ -25,7 +26,7 @@ pub fn action(name: &str) -> Option<Box<dyn Action>> {
 
 /// Builds the menu bar again. macOS takes each item's key from the keymap
 /// when the bar is built, so this runs after keys.json loads, and when the
-/// layouts or the shown layout change.
+/// layouts, the shown layout or the language change.
 pub fn refresh_menus(cx: &mut App) {
     let shown = crate::mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned));
     cx.set_menus(menus(&crate::window::layout_names(), shown.as_deref()));
@@ -62,75 +63,76 @@ pub fn dispatch_edit(action: &ShellAction, terminal_focused: bool, window: &mut 
 }
 
 /// GPUI registers the menu named "Window" as the app's windows menu, so
-/// macOS adds its own window items there (tiling, the window list).
+/// macOS adds its own window items there (tiling, the window list). That
+/// name is how gpui-pre-macos finds it, so it stays "Window" in every language.
 pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
     let layout_items = layouts
         .iter()
         .map(|name| command(name, &format!("layout.switch:{name}")).checked(Some(name.as_str()) == shown))
-        .chain([MenuItem::separator(), command("Next Layout", "layout.switch")]);
+        .chain([MenuItem::separator(), command(&t("app.menu.next_layout"), "layout.switch")]);
     vec![
         Menu::new("Bond").items([
-            command("What's New", "app.whats_new"),
-            command("Check for Updates…", "app.settings:updates"),
+            command(&t("app.menu.whats_new"), "app.whats_new"),
+            command(&t("app.menu.check_updates"), "app.settings:updates"),
             MenuItem::separator(),
-            command("Settings…", "app.settings"),
+            command(&t("app.menu.settings"), "app.settings"),
             MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::os_submenu(t("app.menu.services"), SystemMenuType::Services),
             MenuItem::separator(),
-            command("Hide Bond", "app.hide"),
-            command("Hide Others", "app.hide_others"),
-            command("Show All", "app.show_all"),
+            command(&t("app.menu.hide_bond"), "app.hide"),
+            command(&t("app.menu.hide_others"), "app.hide_others"),
+            command(&t("app.menu.show_all"), "app.show_all"),
             MenuItem::separator(),
-            command("Quit Bond", "app.quit"),
+            command(&t("app.menu.quit"), "app.quit"),
         ]),
-        Menu::new("File").items([
-            command("New Tab", "tab.new"),
-            command("New Space", "space.new"),
+        Menu::new(t("app.menu.file")).items([
+            command(&t("app.menu.new_tab"), "tab.new"),
+            command(&t("app.menu.new_space"), "space.new"),
             MenuItem::separator(),
-            command("Split Right", "pane.split:right"),
-            command("Split Down", "pane.split:down"),
+            command(&t("app.menu.split_right"), "pane.split:right"),
+            command(&t("app.menu.split_down"), "pane.split:down"),
             MenuItem::separator(),
-            command("Rename Tab…", "tab.rename"),
-            command("Rename Space…", "space.rename"),
+            command(&t("app.menu.rename_tab"), "tab.rename"),
+            command(&t("app.menu.rename_space"), "space.rename"),
             MenuItem::separator(),
-            command("Close Pane", "pane.close"),
-            command("Close Tab", "tab.close"),
-            command("Close Space", "space.close"),
+            command(&t("app.menu.close_pane"), "pane.close"),
+            command(&t("app.menu.close_tab"), "tab.close"),
+            command(&t("app.menu.close_space"), "space.close"),
         ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Copy", ShellAction::new("terminal.copy"), OsAction::Copy),
-            MenuItem::os_action("Paste", ShellAction::new("terminal.paste"), OsAction::Paste),
+        Menu::new(t("app.menu.edit")).items([
+            MenuItem::os_action(t("app.menu.copy"), ShellAction::new("terminal.copy"), OsAction::Copy),
+            MenuItem::os_action(t("app.menu.paste"), ShellAction::new("terminal.paste"), OsAction::Paste),
             MenuItem::separator(),
-            command("Find…", "terminal.search"),
+            command(&t("app.menu.find"), "terminal.search"),
         ]),
-        Menu::new("View").items([
-            MenuItem::submenu(Menu::new("Layout").items(layout_items)),
-            command("Toggle Sidebar", "layout.toggle:sidebar"),
-            command("Zoom Pane", "pane.zoom"),
+        Menu::new(t("app.menu.view")).items([
+            MenuItem::submenu(Menu::new(t("app.menu.layout")).items(layout_items)),
+            command(&t("app.menu.toggle_sidebar"), "layout.toggle:sidebar"),
+            command(&t("app.menu.zoom_pane"), "pane.zoom"),
             MenuItem::separator(),
-            command("Actual Size", "app.zoom_reset"),
-            command("Zoom In", "app.zoom_in"),
-            command("Zoom Out", "app.zoom_out"),
+            command(&t("app.menu.actual_size"), "app.zoom_reset"),
+            command(&t("app.menu.zoom_in"), "app.zoom_in"),
+            command(&t("app.menu.zoom_out"), "app.zoom_out"),
             MenuItem::separator(),
-            command("Command Palette…", "app.palette"),
+            command(&t("app.menu.palette"), "app.palette"),
         ]),
         Menu::new("Window").items([
-            command("Minimize", "window.minimize"),
-            command("Zoom", "window.maximize"),
+            command(&t("app.menu.minimize"), "window.minimize"),
+            command(&t("app.menu.zoom"), "window.maximize"),
             MenuItem::separator(),
-            command("Go to Tab…", "mod.open:picker"),
-            command("Next Tab", "tab.next"),
-            command("Previous Tab", "tab.prev"),
-            command("Next Space", "space.next"),
-            command("Previous Space", "space.prev"),
-            command("Next Agent", "agent.next"),
-            command("Previous Agent", "agent.prev"),
+            command(&t("app.menu.go_to_tab"), "mod.open:picker"),
+            command(&t("app.menu.next_tab"), "tab.next"),
+            command(&t("app.menu.prev_tab"), "tab.prev"),
+            command(&t("app.menu.next_space"), "space.next"),
+            command(&t("app.menu.prev_space"), "space.prev"),
+            command(&t("app.menu.next_agent"), "agent.next"),
+            command(&t("app.menu.prev_agent"), "agent.prev"),
         ]),
-        Menu::new("Help").items([
-            command("Keyboard Shortcuts", "app.help"),
-            command("Welcome to Bond", "app.welcome"),
+        Menu::new(t("app.menu.help")).items([
+            command(&t("app.menu.shortcuts"), "app.help"),
+            command(&t("app.menu.welcome"), "app.welcome"),
             MenuItem::separator(),
-            command("Send Feedback…", "app.feedback"),
+            command(&t("app.menu.feedback"), "app.feedback"),
         ]),
     ]
 }

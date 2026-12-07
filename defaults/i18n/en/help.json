@@ -1,0 +1,11 @@
+{
+  "title": "Keybinds",
+  "filter.placeholder": "Type to filter…",
+  "group.spaces": "spaces",
+  "group.tabs": "tabs",
+  "group.panes": "panes",
+  "group.agents": "agents",
+  "group.terminal": "terminal",
+  "group.window": "window",
+  "action.type": "type {text}"
+}

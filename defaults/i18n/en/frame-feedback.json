@@ -1,0 +1,17 @@
+{
+  "title": "Send feedback",
+  "message.placeholder": "What happened? What did you expect?",
+  "message.label": "Your message (up to 4000 characters). Paste or drop screenshots, up to {count}.",
+  "email.placeholder": "Email (optional)",
+  "email.label": "Email: only if you want a reply",
+  "what_we_send": "What we send: exactly this JSON, plus the screenshots above. No logs or install ID.",
+  "add_screenshot": "Add screenshot",
+  "error.too_many": "Up to {count} screenshots.",
+  "unavailable": "This build was made from source and doesn't send feedback. Use a release build.",
+  "from_agent": "Drafted by an agent: read it before sending",
+  "sent": "Sent. Thanks for helping us improve Bond.",
+  "done": "Done",
+  "cancel": "Cancel",
+  "sending": "Sending…",
+  "send": "Send"
+}

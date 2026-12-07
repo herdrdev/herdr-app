@@ -1,0 +1,21 @@
+{
+  "pane.rename": "Renombrar",
+  "pane.split_right": "Dividir a la derecha",
+  "pane.split_down": "Dividir hacia abajo",
+  "pane.zoom": "Ampliar",
+  "pane.right_click_menu": "Usar el menú de clic derecho de Bond",
+  "pane.right_click_program": "Enviar los clics derechos al panel",
+  "pane.send_back": "Devolver a {name}",
+  "pane.close": "Cerrar panel",
+  "tab.rename": "Renombrar",
+  "tab.new": "Nueva pestaña",
+  "tab.close": "Cerrar",
+  "space.rename": "Renombrar",
+  "space.worktree_new": "Nuevo worktree",
+  "space.worktree_open": "Abrir worktree",
+  "space.worktree_remove": "Quitar worktree",
+  "space.close": "Cerrar",
+  "global.space_new": "Nuevo espacio",
+  "global.keybinds": "Atajos de teclado",
+  "global.theme": "Tema: {name}"
+}

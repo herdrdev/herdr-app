@@ -1,0 +1,13 @@
+{
+  "title": "Archivos",
+  "loading": "Cargando archivos…",
+  "loading_file": "Cargando archivo…",
+  "empty": "No hay archivos",
+  "no_folder": "Ninguna carpeta",
+  "limited": "Lista limitada a 500 elementos por carpeta y 5000 en total",
+  "error.list": "No se puede listar esta carpeta",
+  "preview.gone": "Este archivo ya no está disponible",
+  "preview.binary": "Archivo binario · sin vista previa de texto",
+  "preview.failed": "No se puede previsualizar este archivo (binario, demasiado grande o ilegible)",
+  "preview.truncated": "… (archivo recortado)"
+}

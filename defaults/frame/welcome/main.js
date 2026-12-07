@@ -5,12 +5,17 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { run, theme, themes, props, closeOverlay, setShared, home, appHome, readTextFile, writeTextFile, settings, keys, window, language } from "herdr";
+import { run, theme, themes, props, closeOverlay, setShared, home, appHome, readTextFile, writeTextFile, settings, keys, window, language, t as tr } from "herdr";
 import { THEME_PICKS, themeDownloadUrl, themeFromAlacritty, isLightTheme, activeTheme, appearanceFor } from "./themes.js";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
 const PAGES = 3;
+// The languages Bond speaks, each by its own name (not translated).
+const LANGUAGES = [
+  ["en", "English"],
+  ["es", "Español"],
+];
 const SETUP = "npx -y @bond-labs-hq/bond-orchestrator@latest setup";
 // The agents a runner image can carry (bond-orchestrator's SETUP_AGENTS), in its order.
 const AGENTS = [
@@ -27,7 +32,7 @@ const API = "http://127.0.0.1:6969/api/v1";
 
 async function api(path, opts = {}) {
   const token = ((await readTextFile(`${home()}/.bond-app/token`)) ?? "").trim();
-  if (!token) throw new Error("no token");
+  if (!token) throw new Error(tr("frame-welcome.error.no_token"));
   const headers = { Authorization: `Bearer ${token}`, "Accept-Language": language() };
   const init = { method: opts.method || "GET", headers };
   if (opts.body !== undefined) {
@@ -185,7 +190,7 @@ export default class Welcome extends View {
   buildImage(cx) {
     const agents = this.picked();
     if (!agents.length) {
-      this.error = "Pick at least one agent.";
+      this.error = tr("frame-welcome.error.pick_agent");
       cx.notify();
       return;
     }
@@ -212,6 +217,21 @@ export default class Welcome extends View {
   /** Write `appearance` into settings.json (null: follow the system). Awaitable inside a task. */
   async saveAppearance(value) {
     this.appearance = value;
+    await this.saveSetting("appearance", value);
+  }
+
+  /** Pick Bond's language: settings.json's `language`. Bond repaints every view in it. */
+  pickLanguage(lang, cx) {
+    this.lang = lang;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await this.saveSetting("language", lang);
+      cx.notify();
+    });
+  }
+
+  /** Write one field into settings.json (null: remove it), keeping the rest. */
+  async saveSetting(key, value) {
     const file = `${appHome()}/settings.json`;
     for (let i = 0; i < 3; i++) {
       const raw = await readTextFile(file);
@@ -221,8 +241,8 @@ export default class Welcome extends View {
       } catch {
         return;
       }
-      if (value === null) delete p.appearance;
-      else p.appearance = value;
+      if (value === null) delete p[key];
+      else p[key] = value;
       try {
         await writeTextFile(file, JSON.stringify(p, null, 2) + "\n", raw);
         return;
@@ -250,11 +270,11 @@ export default class Welcome extends View {
   }
 
   async fetchTheme(slug) {
-    if (!/^[a-z0-9-]{1,80}$/.test(slug)) throw new Error("not a theme");
+    if (!/^[a-z0-9-]{1,80}$/.test(slug)) throw new Error(tr("frame-welcome.theme.not_a_theme"));
     const res = await fetch(themeDownloadUrl(slug));
-    if (!res.ok) throw new Error(`terminalcolors.com answered ${res.status}`);
+    if (!res.ok) throw new Error(tr("frame-welcome.theme.http", { status: res.status }));
     const theme = themeFromAlacritty(await res.text());
-    if (!theme) throw new Error("that theme lacks some colors");
+    if (!theme) throw new Error(tr("frame-welcome.theme.lacks_colors"));
     return theme;
   }
 
@@ -283,7 +303,7 @@ export default class Welcome extends View {
         await this.saveAppearance(mode === "system" ? null : mode);
         this.th.picked = card.id;
       } catch (e) {
-        this.th.error = `Couldn't use ${card.label}: ${String(e?.message ?? e)}`;
+        this.th.error = tr("frame-welcome.theme.error", { name: card.label, error: String(e?.message ?? e) });
       }
       this.th.busy = false;
       cx.notify();
@@ -330,7 +350,7 @@ export default class Welcome extends View {
           .gap(5)
           .rounded(6)
           .bg(c.preview?.background ?? t.raised)
-          .child(div().text_size(11).font_family("JetBrains Mono").text_color(c.preview?.foreground ?? t.dim).child(c.preview ? "$ bond" : c.offline ? "offline" : "loading…"))
+          .child(div().text_size(11).font_family("JetBrains Mono").text_color(c.preview?.foreground ?? t.dim).child(c.preview ? "$ bond" : c.offline ? tr("frame-welcome.theme.offline") : tr("frame-welcome.theme.loading")))
           .child(h_flex().gap(2).children((c.preview?.ansi ?? []).slice(1, 7).map((col, i) => div().id(`w-sw-${c.id}-${i}`).w(12).h(6).rounded(2).bg(col)))),
       )
       .child(
@@ -338,7 +358,7 @@ export default class Welcome extends View {
           .gap(4)
           .items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().text_color(t.foreground).child(c.label))
-          .child(div().flex_none().text_size(10.5).text_color(c.on ? t.accent : t.dim).child(c.on ? "\u2713" : c.both ? "light + dark" : c.light ? "light" : "dark")),
+          .child(div().flex_none().text_size(10.5).text_color(c.on ? t.accent : t.dim).child(c.on ? "\u2713" : tr(c.both ? "frame-welcome.theme.both" : c.light ? "frame-welcome.theme.light" : "frame-welcome.theme.dark"))),
       );
   }
 
@@ -443,7 +463,7 @@ export default class Welcome extends View {
               this.copied = id;
               cx.notify();
             })
-            .child(copied ? "Copied" : "Copy"),
+            .child(copied ? tr("frame-welcome.copy.copied") : tr("frame-welcome.copy.copy")),
         ),
       );
   }
@@ -458,8 +478,8 @@ export default class Welcome extends View {
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
-      .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Bond can't reach bond-orchestrator"))
-      .child(this.para(t, `It should answer at ${API.replace("/api/v1", "")}. Its setup installs it as a service that starts with your session; run it in a terminal:`))
+      .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(tr("frame-welcome.orch.down.title")))
+      .child(this.para(t, tr("frame-welcome.orch.down.body", { url: API.replace("/api/v1", "") })))
       .child(this.copyLine(t, SETUP, "w-setup-copy"));
   }
 
@@ -501,28 +521,61 @@ export default class Welcome extends View {
         .child(div().text_size(13).font_semibold().text_color(t.foreground).child(title))
         .when(Boolean(body), (el) => el.child(this.para(t, body)));
     if (rb.running || this.starting) {
-      const step = rb.total ? `Step ${rb.step} of ${rb.total}` : "Starting";
-      return box(t.accent, `Building the image… ${step}`, `${rb.detail ?? ""} You can go on: it keeps building, and Bond's setup shows how it ends.`.trim());
+      const step = rb.total ? tr("frame-welcome.image.step", { step: rb.step, total: rb.total }) : tr("frame-welcome.image.starting");
+      return box(t.accent, tr("frame-welcome.image.building.title", { step }), tr("frame-welcome.image.building.body", { detail: rb.detail ?? "" }).trim());
     }
-    if (rb.ok === false) return box(t.blocked, "The last build failed", `${String(rb.error ?? "").slice(0, 200)} Check that Docker is running, then build again.`.trim());
+    if (rb.ok === false) return box(t.blocked, tr("frame-welcome.image.failed.title"), tr("frame-welcome.image.failed.body", { error: String(rb.error ?? "").slice(0, 200) }).trim());
     const want = this.picked();
     const has = Array.isArray(img.agents) ? img.agents : [];
     if (img.present && want.every((a) => has.includes(a))) {
-      return box(t.ansi2, "The image is ready", `It carries ${has.join(", ")}. Picking another agent later means building it again, from Bond's setup or Settings › Image.`);
+      return box(t.ansi2, tr("frame-welcome.image.ready.title"), tr("frame-welcome.image.ready.body", { agents: has.join(", ") }));
     }
-    if (img.present) return box(t.border, "The image lacks some of these agents", `It carries ${has.join(", ") || "none"}. Build it again to add the rest.`);
-    return box(t.border, "No image yet", "Runs can't start until it exists. Building takes a few minutes the first time.");
+    if (img.present) return box(t.border, tr("frame-welcome.image.lacks.title"), tr("frame-welcome.image.lacks.body", { agents: has.join(", ") || tr("frame-welcome.image.none") }));
+    return box(t.border, tr("frame-welcome.image.missing.title"), tr("frame-welcome.image.missing.body"));
   }
 
   // Pages ---------------------------------------------------------------
 
+  /** English or Español: the one Bond shows is ticked. */
+  languagePicker(t) {
+    const current = this.lang ?? language();
+    const option = (id, label) => {
+      const on = current === id;
+      return h_flex()
+        .id(`w-lang-${id}`)
+        .h(28)
+        .px(12)
+        .gap(6)
+        .items_center()
+        .rounded(7)
+        .border_1()
+        .border_color(on ? t.accent : t.input)
+        .when(on, (el) => el.bg(t.accent + "10"))
+        .cursor_pointer()
+        .text_size(12.5)
+        .text_color(on ? t.foreground : t.muted)
+        .hover((s) => s.border_color(on ? t.accent : t.ring))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => this.pickLanguage(id, cx))
+        .when(on, (el) => el.child(svg(I("check")).size(12).text_color(t.accent)))
+        .child(label);
+    };
+    return h_flex()
+      .id("w-lang")
+      .gap(10)
+      .items_center()
+      .child(div().text_size(13).font_semibold().text_color(t.foreground).child(tr("frame-welcome.language")))
+      .child(h_flex().gap(6).children(LANGUAGES.map(([id, label]) => option(id, label))));
+  }
+
   pageOne(t) {
     return v_flex()
       .gap(18)
-      .child(this.title(t, "Your tickets, worked by coding agents", "Each ticket on the board becomes a run: a Docker container with its repository and the agents you pick, working on a branch of its own. bond-orchestrator, a small service on this computer, starts the runs and follows them."))
-      .child(this.feature(t, "layers", "The board", "Tickets move through Ready, Running, Waiting, Finished and Error. Launch one and it moves on its own as its agents work."))
-      .child(this.feature(t, "terminal", "The console", "Click a card and its run's terminals open below the board: the agents at work, a shell, everything they print."))
-      .child(this.feature(t, "bot", "The agents", "The panel on the right lists each run's agents and tells you when one needs you."))
+      .child(this.languagePicker(t))
+      .child(this.title(t, tr("frame-welcome.page1.title"), tr("frame-welcome.page1.sub")))
+      .child(this.feature(t, "layers", tr("frame-welcome.page1.board.title"), tr("frame-welcome.page1.board.body")))
+      .child(this.feature(t, "terminal", tr("frame-welcome.page1.console.title"), tr("frame-welcome.page1.console.body")))
+      .child(this.feature(t, "bot", tr("frame-welcome.page1.agents.title"), tr("frame-welcome.page1.agents.body")))
       .when(this.orch === "down", (el) => el.child(this.orchestratorDown(t)));
   }
 
@@ -531,20 +584,20 @@ export default class Welcome extends View {
     const busy = this.starting || Boolean(this.rebuild?.running);
     return v_flex()
       .gap(16)
-      .child(this.title(t, "Get your environment ready", "Runs start from a Docker image that carries the agents you use. It takes a few minutes to build, so start it now: it keeps building while you go on, and you connect each agent's account afterwards in Bond's setup."))
+      .child(this.title(t, tr("frame-welcome.page2.title"), tr("frame-welcome.page2.sub")))
       .when(down, (el) => el.child(this.orchestratorDown(t)))
       .when(!down, (el) =>
         el
-          .child(div().text_size(13).text_color(t.muted).child("Agents in the image"))
+          .child(div().text_size(13).text_color(t.muted).child(tr("frame-welcome.page2.agents")))
           .child(h_flex().flex_wrap().gap(8).children(AGENTS.map(([id, label]) => this.agentChip(t, id, label))))
-          .child(this.orch === null ? this.para(t, "Asking bond-orchestrator…") : this.imageState(t))
+          .child(this.orch === null ? this.para(t, tr("frame-welcome.page2.asking")) : this.imageState(t))
           .when(Boolean(this.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(this.error)))
           .child(
             h_flex().when(!busy && this.orch === "ok", (el) =>
-              el.child(this.button(t, "w-build", this.setup?.image?.present ? "Build again" : "Build the image", true, (_e, cx) => this.buildImage(cx))),
+              el.child(this.button(t, "w-build", tr(this.setup?.image?.present ? "frame-welcome.page2.build_again" : "frame-welcome.page2.build"), true, (_e, cx) => this.buildImage(cx))),
             ),
           )
-          .child(this.para(t, "Docker must be running. Tools and extra packages for the image are in Settings › Image.")),
+          .child(this.para(t, tr("frame-welcome.page2.docker"))),
       );
   }
 
@@ -552,14 +605,14 @@ export default class Welcome extends View {
     const pal = bound("app.palette");
     return v_flex()
       .gap(16)
-      .child(this.title(t, "Your Bond", "Pick its look. Both stay in the title bar's \u22ef menu, under Tema."))
-      .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Theme"))
-      .child(this.para(t, "A dark theme keeps Bond dark and a light one keeps it light. Bond's own has both and follows your system."))
+      .child(this.title(t, tr("frame-welcome.page3.title"), tr("frame-welcome.page3.sub")))
+      .child(div().text_size(13).font_semibold().text_color(t.foreground).child(tr("frame-welcome.page3.theme")))
+      .child(this.para(t, tr("frame-welcome.page3.theme_help")))
       .child(h_flex().flex_wrap().gap(8).children(this.themeCards(t).map((c) => this.themeCard(t, c))))
       .when(Boolean(this.th.error), (el) => el.child(div().text_size(12.5).text_color(t.blocked).child(this.th.error)))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).font_semibold().text_color(t.foreground).child("Size")).child(this.sizeControl(t)))
+      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).font_semibold().text_color(t.foreground).child(tr("frame-welcome.page3.size"))).child(this.sizeControl(t)))
       .child(div().h(1).bg(t.border))
-      .child(this.feature(t, "bot", "Your agents keep working", "A run's terminals live in herdr-core, a small background program, not in this window. Close Bond or update it and your agents go on."))
+      .child(this.feature(t, "bot", tr("frame-welcome.page3.keep.title"), tr("frame-welcome.page3.keep.body")))
       .when(Boolean(pal), (el) =>
         el.child(
           h_flex()
@@ -576,8 +629,8 @@ export default class Welcome extends View {
                 .flex_1()
                 .min_w(0)
                 .gap(2)
-                .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("One key opens everything"))
-                .child(this.para(t, "It opens the command palette, with every action by name and its key.")),
+                .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(tr("frame-welcome.page3.key.title")))
+                .child(this.para(t, tr("frame-welcome.page3.key.body"))),
             ),
         ),
       );
@@ -623,9 +676,9 @@ export default class Welcome extends View {
           .border_b(1)
           .border_color(t.border)
           .child(image(logo(t).path).w(22 * logo(t).ratio).h(22).flex_none())
-          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Welcome to Bond"))
+          .child(div().text_size(14).font_semibold().text_color(t.foreground).child(tr("frame-welcome.header.title")))
           .child(div().flex_1())
-          .child(div().text_size(11.5).text_color(t.dim).child("Drag to move"))
+          .child(div().text_size(11.5).text_color(t.dim).child(tr("frame-welcome.header.drag")))
           .child(
             div()
               .id("w-close")
@@ -673,11 +726,11 @@ export default class Welcome extends View {
           .border_color(t.border)
           .child(div().pl(6).child(dots))
           .child(div().flex_1())
-          .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => go(this.page - 1, cx))))
+          .when(this.page > 1, (el) => el.child(this.button(t, "w-back", tr("frame-welcome.nav.back"), false, (_e, cx) => go(this.page - 1, cx))))
           .child(
             this.page < PAGES
-              ? this.button(t, "w-next", "Next", true, (_e, cx) => go(this.page + 1, cx), "arrow-right")
-              : this.button(t, "w-start", "Start", true, () => this.start(), "arrow-right"),
+              ? this.button(t, "w-next", tr("frame-welcome.nav.next"), true, (_e, cx) => go(this.page + 1, cx), "arrow-right")
+              : this.button(t, "w-start", tr("frame-welcome.nav.start"), true, () => this.start(), "arrow-right"),
           ),
       );
   }

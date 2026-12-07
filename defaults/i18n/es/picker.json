@@ -1,0 +1,12 @@
+{
+  "title": "Ir a…",
+  "filter.placeholder": "Ir a una pestaña, un espacio o un agente…",
+  "earlier_one": "anteriores: {count} espacio tranquilo {arrow}",
+  "earlier_other": "anteriores: {count} espacios tranquilos {arrow}",
+  "new.tab": "nueva pestaña",
+  "new.space": "nuevo espacio",
+  "new.space_on": "nuevo espacio en {machine}",
+  "agent.fallback": "agente",
+  "status.blocked": "te necesita",
+  "status.done": "terminado"
+}

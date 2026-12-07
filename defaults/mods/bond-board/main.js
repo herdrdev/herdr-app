@@ -19,7 +19,7 @@
 // | "create" | "pick", ... } when this mod is opened as a dialog or popup by the board.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
-import { run, spaces, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec } from "herdr";
+import { run, spaces, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, t as tr } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
 import { CONFIG } from "./config.js";
 import {
@@ -28,9 +28,13 @@ import {
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
   searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults, compressApplies, cooldownNotice,
+  setTranslator,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 import { hubNewMethods } from "./hub-new.js";
+
+// The model's texts (column names, errors, the hub plan…) in Bond's language.
+setTranslator(tr);
 
 /** The Shell button's program: zsh when the run's container has it, else bash (login shells). */
 const SHELL_ARGV = ["sh", "-c", "if command -v zsh >/dev/null 2>&1; then exec zsh -l; else exec bash -l; fi"];
@@ -47,11 +51,11 @@ const slug = (s) => String(s).replace(/[^A-Za-z0-9_.-]/g, "_");
 
 function spanishStateLabel(col, status) {
   const s = String(status || col || "").toLowerCase();
-  if (s === "waiting" || s === "blocked") return "● EN ESPERA";
-  if (s === "running" || s === "verifying" || s === "analyzing") return "● EN CURSO";
-  if (s === "ready" || s === "queued") return "● LISTO";
-  if (s === "finished" || s === "pr_ready") return "● TERMINADO";
-  if (s === "error" || s === "failed") return "● ERROR";
+  if (s === "waiting" || s === "blocked") return `● ${tr("bond-board.state.waiting")}`;
+  if (s === "running" || s === "verifying" || s === "analyzing") return `● ${tr("bond-board.state.running")}`;
+  if (s === "ready" || s === "queued") return `● ${tr("bond-board.state.ready")}`;
+  if (s === "finished" || s === "pr_ready") return `● ${tr("bond-board.state.finished")}`;
+  if (s === "error" || s === "failed") return `● ${tr("bond-board.state.error")}`;
   return `● ${s.toUpperCase()}`;
 }
 
@@ -59,7 +63,7 @@ function spanishStateLabel(col, status) {
 const EMPTY_COLUMN_H = 132;
 
 /** The line an empty column shows under its header. */
-const EMPTY_LINE = { ready: "Nada pendiente", running: "Nada en curso", waiting: "Nada en espera", finished: "Nada terminado", error: "Sin errores" };
+const EMPTY_LINE = { ready: "bond-board.column.empty.ready", running: "bond-board.column.empty.running", waiting: "bond-board.column.empty.waiting", finished: "bond-board.column.empty.finished", error: "bond-board.column.empty.error" };
 
 export default class BondBoard extends View {
   init(_props, cx) {
@@ -108,7 +112,7 @@ export default class BondBoard extends View {
     }
     if (this.view === "tunnels") {
       this.tunnelPort = InputState.new({ value: "5173", placeholder: "5173" });
-      this.tunnelLocalPort = InputState.new({ value: "", placeholder: "auto (o igual)" });
+      this.tunnelLocalPort = InputState.new({ value: "", placeholder: tr("bond-board.tunnels.local_port.placeholder") });
       this.tunnels = null;
       this.loadTunnels(cx);
       return;
@@ -128,7 +132,7 @@ export default class BondBoard extends View {
     }
     if (this.view === "cancel" || this.view === "deliver" || this.view === "approve" || this.view === "finish") return;
     if (this.view === "nudge") {
-      this.message = TextareaState.new({ placeholder: "qué le dices al agente (llega a su terminal)" });
+      this.message = TextareaState.new({ placeholder: tr("bond-board.nudge.placeholder") });
       return;
     }
     if (this.view === "pick") return;
@@ -156,16 +160,16 @@ export default class BondBoard extends View {
         cx.notify();
       });
       this.fields = {
-        title: InputState.new({ placeholder: "título del ticket" }),
-        model: InputState.new({ placeholder: "por defecto" }),
-        issue: InputState.new({ placeholder: "https://github.com/org/repo/issues/123 (o pulsa Buscar)" }),
-        repo: InputState.new({ placeholder: "https://github.com/org/repo o https://dev.azure.com/org/proyecto/_git/repo" }),
-        repos: TextareaState.new({ placeholder: "un repo por línea: https://github.com/org/repo [agente]" }),
-        hub: InputState.new({ placeholder: "https://github.com/org/hub o https://dev.azure.com/org/proyecto/_git/hub" }),
-        base: InputState.new({ placeholder: "rama base (opcional: main)" }),
+        title: InputState.new({ placeholder: tr("bond-board.create.title.placeholder") }),
+        model: InputState.new({ placeholder: tr("bond-board.create.model.placeholder") }),
+        issue: InputState.new({ placeholder: tr("bond-board.create.issue.placeholder") }),
+        repo: InputState.new({ placeholder: tr("bond-board.create.repo.placeholder") }),
+        repos: TextareaState.new({ placeholder: tr("bond-board.create.repos.placeholder") }),
+        hub: InputState.new({ placeholder: tr("bond-board.create.hub.placeholder") }),
+        base: InputState.new({ placeholder: tr("bond-board.create.base.placeholder") }),
         budget: InputState.new({ value: "2" }),
-        timeout: InputState.new({ value: "0", placeholder: "0 = sin timeout" }),
-        loopMax: InputState.new({ value: "10", placeholder: "iteraciones" }),
+        timeout: InputState.new({ value: "0", placeholder: tr("bond-board.create.timeout.placeholder") }),
+        loopMax: InputState.new({ value: "10", placeholder: tr("bond-board.create.loop_max.placeholder") }),
       };
       // LOOP P1: «Modo loop» (hub only): off; iterations from Ajustes, or «sin límite».
       this.loop = false;
@@ -227,9 +231,9 @@ export default class BondBoard extends View {
       this.issues = null;
       this.issuesLoading = false;
       this.issuesError = null;
-      this.issueQuery = InputState.new({ placeholder: "filtra tus issues, escribe owner/repo para ver las de un repo, o pega la URL de una issue" });
+      this.issueQuery = InputState.new({ placeholder: tr("bond-board.create.issue_query.placeholder") });
       this.issueQuery.on("change", (_e, cx) => cx.notify());
-      this.jiraQuery = InputState.new({ placeholder: "buscar por texto o clave en Jira (KEY-123)…" });
+      this.jiraQuery = InputState.new({ placeholder: tr("bond-board.create.jira_query.placeholder") });
       this.jiraQuery.on("change", (_e, cx) => cx.notify());
       this.jiraResults = null;
       this.jiraSearching = false;
@@ -237,7 +241,7 @@ export default class BondBoard extends View {
       // off, it searches the whole site (and with no text lists its open issues).
       this.jiraMine = true;
       this.issueRepo = null;
-      this.repoQuery = InputState.new({ placeholder: "buscar repo en favoritos, recientes, GitHub y Azure Repos (o pega su URL)" });
+      this.repoQuery = InputState.new({ placeholder: tr("bond-board.create.repo_query.placeholder") });
       this.repoQuery.on("change", (_e, cx) => cx.notify());
       // P4: con un repo de GitHub completo (escrito o elegido con su issue) se mira si trae
       // devcontainer; checkDevcontainer no repite la misma consulta.
@@ -254,7 +258,7 @@ export default class BondBoard extends View {
       // se edita; el repo se elige aparte de la issue, con favoritos, recientes, GitHub y Azure.
       this.source = "github"; // github | jira | manual
       this.createKind = "scratch"; // scratch | pr
-      this.prQuery = InputState.new({ placeholder: "buscar PR abierta (texto o owner/repo) o pegar URL de PR o rama" });
+      this.prQuery = InputState.new({ placeholder: tr("bond-board.create.pr_query.placeholder") });
       this.prQuery.on("change", (_e, cx) => this.searchPrsSoon(cx));
       this.prResults = null;
       this.prSearching = false;
@@ -270,7 +274,7 @@ export default class BondBoard extends View {
       this.pickedPr = null;
       this.prChoosing = true;
       this.choosing = true; // la lista de issues abierta (al elegir una se pliega)
-      this.story = TextareaState.new({ placeholder: "qué tiene que hacer el agente: lo lee como primer mensaje" });
+      this.story = TextareaState.new({ placeholder: tr("bond-board.create.story.placeholder") });
       this.story.set_rows(4);
       this.repoSel = null; // { url, label, host, base? } del bloque Dónde
       this.repoChoosing = true;
@@ -291,7 +295,7 @@ export default class BondBoard extends View {
     // The text filter is typed here; repo and agent come from the picker (FILTER_KEY).
     const filter = shared(FILTER_KEY) ?? {};
     const initialText = String(filter.text ?? shared("bond.search") ?? "");
-    this.search = InputState.new({ value: initialText, placeholder: "Buscar ticket o rama..." });
+    this.search = InputState.new({ value: initialText, placeholder: tr("bond-board.search.placeholder") });
     this.search.on("change", (_e, cx) => {
       const val = this.search.value();
       setShared("bond.search", val);
@@ -379,13 +383,13 @@ export default class BondBoard extends View {
     cx.spawn(async (cx) => {
       try {
         await launchTicket(api, p.ticket.id, p.runs ?? [], "");
-        notify({ title: "Run lanzado", body: p.ticket.title, level: "success" });
+        notify({ title: tr("bond-board.toast.launched"), body: p.ticket.title, level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
         this.error = String(e?.message ?? e);
         // Also as a toast: the dialog may be gone by the time the start fails.
-        notify({ title: "No se pudo lanzar el run", body: this.error, level: "error" });
+        notify({ title: tr("bond-board.toast.launch_failed"), body: this.error, level: "error" });
         setShared(REFRESH_KEY, Date.now());
         this.busy = false;
         cx.notify();
@@ -409,7 +413,7 @@ export default class BondBoard extends View {
           } catch {}
         }
         await cancelRun(api, p.runId);
-        notify({ title: "Run cancelado", body: p.title, level: "info" });
+        notify({ title: tr("bond-board.toast.cancelled"), body: p.title, level: "info" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -429,7 +433,7 @@ export default class BondBoard extends View {
     cx.spawn(async (cx) => {
       try {
         await finishRun(api, p.runId);
-        notify({ title: "Terminado", body: p.title, level: "success" });
+        notify({ title: tr("bond-board.toast.finished"), body: p.title, level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -449,7 +453,7 @@ export default class BondBoard extends View {
     cx.spawn(async (cx) => {
       try {
         await deliverRun(api, p.runId);
-        notify({ title: "Entregando", body: `${p.title}: verificación, push y PR`, level: "info" });
+        notify({ title: tr("bond-board.toast.delivering"), body: tr("bond-board.toast.delivering.body", { title: p.title }), level: "info" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -470,8 +474,10 @@ export default class BondBoard extends View {
       try {
         const res = await approveHubFixes(api, p.runId);
         // Say which fixes did not apply and why (issue #9: only a count, and it looked like nothing happened).
-        const failed = res?.failed?.length ? `\nSin aplicar: ${res.failed.join("; ")}` : "";
-        notify({ title: res?.failed?.length ? "Arreglos aplicados en parte" : "Arreglos aplicados", body: `${p.title}: se vuelve a analizar el hub${failed}`, level: res?.failed?.length ? "warning" : "success" });
+        const body = res?.failed?.length
+          ? tr("bond-board.toast.fixes_partial.body", { title: p.title, failed: res.failed.join("; ") })
+          : tr("bond-board.toast.fixes_applied.body", { title: p.title });
+        notify({ title: res?.failed?.length ? tr("bond-board.toast.fixes_partial") : tr("bond-board.toast.fixes_applied"), body, level: res?.failed?.length ? "warning" : "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -491,7 +497,7 @@ export default class BondBoard extends View {
     cx.spawn(async (cx) => {
       try {
         await proceedHub(api, p.runId);
-        notify({ title: "Equipo en marcha", body: `${p.title}: sigue sin los repos que pedía el análisis`, level: "success" });
+        notify({ title: tr("bond-board.toast.proceeding"), body: tr("bond-board.toast.proceeding.body", { title: p.title }), level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -511,7 +517,7 @@ export default class BondBoard extends View {
     cx.spawn(async (cx) => {
       try {
         await nudgeRun(api, p.runId, this.message.value());
-        notify({ title: "Mensaje enviado al agente", body: p.title, level: "success" });
+        notify({ title: tr("bond-board.toast.nudged"), body: p.title, level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -581,7 +587,7 @@ export default class BondBoard extends View {
     cx.spawn(async (cx) => {
       try {
         const ticket = await createTicket(api, check.body);
-        notify({ title: "Ticket creado", body: `${ticket?.title ?? check.body.title} · en Ready`, level: "success" });
+        notify({ title: tr("bond-board.toast.created"), body: tr("bond-board.toast.created.body", { title: ticket?.title ?? check.body.title }), level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -668,7 +674,7 @@ export default class BondBoard extends View {
       try {
         await finishRun(api, card.run.id);
         setShared(REFRESH_KEY, Date.now());
-        notify({ title: "Terminado", body: card.title, level: "success" });
+        notify({ title: tr("bond-board.toast.finished"), body: card.title, level: "success" });
         if (c && typeof this.refresh === "function") await this.refresh(c);
       } catch (e) {
         this.error = String(e?.message ?? e);
@@ -724,7 +730,7 @@ export default class BondBoard extends View {
           compress_context: Boolean(opts.compress_context && compressOk),
           docker: Boolean(opts.docker),
         });
-        notify({ title: "Contenedor actualizado", body: `${p.title}: sigue en la imagen actual`, level: "success" });
+        notify({ title: tr("bond-board.toast.upgraded"), body: tr("bond-board.toast.upgraded.body", { title: p.title }), level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -778,7 +784,7 @@ export default class BondBoard extends View {
     const p = props() ?? {};
     const port = Number(String(this.tunnelPort?.value?.() ?? "").trim());
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      this.error = "Introduce un puerto de contenedor válido (1–65535)";
+      this.error = tr("bond-board.tunnels.error.port");
       cx.notify();
       return;
     }
@@ -787,7 +793,7 @@ export default class BondBoard extends View {
     if (localRaw !== "") {
       localPort = Number(localRaw);
       if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
-        this.error = "Introduce un puerto local válido (1–65535) o déjalo vacío";
+        this.error = tr("bond-board.tunnels.error.local_port");
         cx.notify();
         return;
       }
@@ -806,7 +812,7 @@ export default class BondBoard extends View {
         this.tunnels = list?.tunnels ?? [];
         if (res?.url) {
           exec("xdg-open", [res.url]).catch(() => {
-            notify({ title: `Puerto ${port}`, body: res.url, level: "info" });
+            notify({ title: tr("bond-board.tunnels.port", { port }), body: res.url, level: "info" });
           });
         }
       } catch (e) {
@@ -845,13 +851,13 @@ export default class BondBoard extends View {
         if (overlay) closeOverlay(overlay);
         if (res?.url) {
           return exec("xdg-open", [res.url]).catch(() => {
-            notify({ title: "Artefactos", body: res.url, level: "info" });
+            notify({ title: tr("bond-board.artifacts.title"), body: res.url, level: "info" });
           });
         }
       })
       .catch((e) => {
         if (overlay) closeOverlay(overlay);
-        notify({ title: "Artefactos", body: String(e?.message ?? e), level: "error" });
+        notify({ title: tr("bond-board.artifacts.title"), body: String(e?.message ?? e), level: "error" });
       });
   }
 
@@ -865,7 +871,7 @@ export default class BondBoard extends View {
           return exec("code", ["--folder-uri", res.uri]).catch(() => {
             notify({
               title: "VS Code",
-              body: `No se pudo abrir 'code' (instala VS Code y la extensión Dev Containers). URI: ${res.uri}`,
+              body: tr("bond-board.vscode.open_failed", { uri: res.uri }),
               level: "warning",
             });
           });
@@ -900,7 +906,7 @@ export default class BondBoard extends View {
           } catch {}
         }
         await deleteTicket(api, p.ticketId, force);
-        notify({ title: "Ticket borrado", body: p.title, level: "info" });
+        notify({ title: tr("bond-board.toast.deleted"), body: p.title, level: "info" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -909,7 +915,7 @@ export default class BondBoard extends View {
         if (this.preview) {
           this.preview.requires_force = true;
           if (!this.preview.remote_branches || this.preview.remote_branches.length === 0) {
-            this.preview.remote_branches = [{ branch: p.branch || "remota", exists: true, merged: false }];
+            this.preview.remote_branches = [{ branch: p.branch || tr("bond-board.delete.remote_branch"), exists: true, merged: false }];
           }
         }
         cx.notify();
@@ -1020,7 +1026,7 @@ export default class BondBoard extends View {
     try {
       if (cx && typeof cx.write_to_clipboard === "function") {
         cx.write_to_clipboard(text);
-        notify({ title: "Copiado al portapapeles", body: text, level: "info" });
+        notify({ title: tr("bond-board.toast.copied"), body: text, level: "info" });
         return;
       }
     } catch {}
@@ -1029,7 +1035,7 @@ export default class BondBoard extends View {
         exec("xclip", ["-selection", "clipboard"], { on: null }).catch(() => {});
       });
     } catch {}
-    notify({ title: "Copiado al portapapeles", body: text, level: "info" });
+    notify({ title: tr("bond-board.toast.copied"), body: text, level: "info" });
   }
 
   openContainerShell(card, cx) {
@@ -1118,7 +1124,7 @@ export default class BondBoard extends View {
           .text_size(UI.text.tiny).font_semibold().text_color(color)).child(spanishStateLabel(card.column, card.status)))
         .when(Boolean(chip), (el) => el.child(mono(div().id(`card-issue-${card.id}`).flex_none().px(5).py(1).rounded(UI.radius)
           .bg(t.raised).border_1().border_color(t.border).text_size(UI.text.tiny).text_color(markColor(t, chip.host)).cursor_pointer()
-          .hover((s) => s.bg(t.hover)).tooltip(`Abrir ${chip.url}`)
+          .hover((s) => s.bg(t.hover)).tooltip(tr("bond-board.card.open_issue", { url: chip.url }))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); exec("xdg-open", [chip.url]).catch(() => {}); }))
           .child(chip.label)))
@@ -1139,7 +1145,7 @@ export default class BondBoard extends View {
         .when(Boolean(card.hub), (el) => el
           .child(div().flex_none().text_color(t.accent).child("⬡"))
           .child(div().flex_none().max_w(140).truncate().text_color(t.muted).child(hubLabel))
-          .when(hubRepos.length > 0, (sub) => sub.child(div().flex_none().text_color(t.dim).child(`${hubRepos.length} repos`))))
+          .when(hubRepos.length > 0, (sub) => sub.child(div().flex_none().text_color(t.dim).child(tr("bond-board.card.repos", { count: hubRepos.length })))))
         .when(!card.hub && Boolean(card.repo), (el) => el
           .child(div().flex_none().text_size(UI.text.tiny).text_color(markColor(t, azure ? "azure" : "github")).child(azure ? "AZ" : "GH"))
           .child(div().flex_none().max_w(160).truncate().text_color(t.muted).child(String(card.repo))))
@@ -1148,35 +1154,35 @@ export default class BondBoard extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(String(card.branch)))))
       // 4. Who and how long.
       .child(mono(h_flex().gap(6).items_center().text_size(UI.text.small).text_color(t.dim))
-        .child(div().flex_1().min_w(0).truncate().child(`${card.agent || "agente"} · ${card.agentState || "listo"}`))
+        .child(div().flex_1().min_w(0).truncate().child(`${card.agent || tr("bond-board.card.agent")} · ${card.agentState || tr("bond-board.card.agent_ready")}`))
         .when(CONFIG.costs, (el) => el.child(div().flex_none().text_color(t.working).child(money)))
         .when(Boolean(card.elapsed), (el) => el.child(div().flex_none().text_color(t.muted).child(`⏱ ${card.elapsed}`))))
       // Why it stopped, and a hub's check.
       .when(Boolean(card.failureReason) || Boolean(card.hub && card.analysis), (el) =>
         el.child(mono(v_flex().p(6).rounded(UI.radius).bg(t.popover).border_1().border_color(t.border).gap(3).text_size(UI.text.tiny))
           .when(Boolean(card.failureReason), (sub) => sub.child(h_flex().items_center().gap(4)
-            .child(div().font_semibold().text_color(color).flex_none().child("motivo:"))
+            .child(div().font_semibold().text_color(color).flex_none().child(tr("bond-board.card.reason")))
             .child(div().text_color(t.foreground).truncate().child(String(card.failureReason)))))
           .when(Boolean(card.hub), (sub) => {
             const ready = !card.analysis || card.analysis.status === "ready" || card.analysis.status === "ok" || (card.analysis.fixable === 0 && !card.hubBlocked);
             return sub.child(h_flex().items_center().justify_between().gap(4)
               .child(div().text_color(t.dim).child("bond hub check:"))
               .child(div().font_medium().text_color(ready ? t.working : stateColor(t, "waiting"))
-                .child(ready ? "análisis: listo" : (card.analysis?.fixable ? `${card.analysis.fixable} arreglos pendientes` : "análisis: revisión"))));
+                .child(ready ? tr("bond-board.card.analysis_ready") : (card.analysis?.fixable ? tr("bond-board.card.fixes_pending", { count: card.analysis.fixable }) : tr("bond-board.card.analysis_review")))));
           })))
       .children((card.deliveries || []).filter((d) => d.prUrl).map((d) => mono(div().text_size(UI.text.small).truncate()
         .text_color(d.status === "failed" ? t.blocked : t.accent)).child(String(`${d.name}: PR #${d.prNumber}`))))
       .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) => el.child(mono(div().text_size(UI.text.small).text_color(t.accent).truncate()).child(`PR #${card.prNumber}`)))
       .when(card.verifyFailures > 0 && card.status !== "pr_ready" && card.status !== "finished",
-        (el) => el.child(mono(div().text_size(UI.text.small).text_color(t.dim)).child(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
+        (el) => el.child(mono(div().text_size(UI.text.small).text_color(t.dim)).child(tr("bond-board.card.verify_failures", { count: card.verifyFailures }))))
       .when(Boolean(card.imageOutdated),
-        (el) => el.child(mono(div().text_size(UI.text.tiny).text_color(stateColor(t, "waiting"))).child("Imagen desactualizada")));
+        (el) => el.child(mono(div().text_size(UI.text.tiny).text_color(stateColor(t, "waiting"))).child(tr("bond-board.card.image_outdated"))));
 
     return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radiusLg).overflow_hidden()
       .bg(isSelected ? t.selected : t.surface)
       .border_1().border_color(cardBorder)
       .cursor_pointer().hover((s) => s.bg(t.hover))
-      .tooltip(card.run ? "Abrir la sesión" : "Lanzar el ticket")
+      .tooltip(card.run ? tr("bond-board.card.open_session") : tr("bond-board.card.launch_ticket"))
       .on_hover((h, cx) => {
         const next = h ? card.id : (this.hoveredCard === card.id ? null : this.hoveredCard);
         if (next !== this.hoveredCard) { this.hoveredCard = next; cx.notify(); }
@@ -1193,13 +1199,13 @@ export default class BondBoard extends View {
   emptyColumnPlaceholder(colId) {
     const t = theme();
     const conf = {
-      ready: { icon: "📋", title: "Sin tareas pendientes", subtitle: "Crea uno con «+ Nuevo ticket»" },
-      running: { icon: "⚡", title: "Ningún run en proceso", subtitle: null },
-      waiting: { icon: "⏳", title: "Sin tareas en espera", subtitle: null },
-      finished: { icon: "✓", title: "Ninguna tarea finalizada hoy", subtitle: null },
-      error: { icon: "⚠️", title: "Sin errores reportados", subtitle: null },
+      ready: { icon: "📋", title: tr("bond-board.column.placeholder.ready"), subtitle: tr("bond-board.column.placeholder.ready.hint") },
+      running: { icon: "⚡", title: tr("bond-board.column.placeholder.running"), subtitle: null },
+      waiting: { icon: "⏳", title: tr("bond-board.column.placeholder.waiting"), subtitle: null },
+      finished: { icon: "✓", title: tr("bond-board.column.placeholder.finished"), subtitle: null },
+      error: { icon: "⚠️", title: tr("bond-board.column.placeholder.error"), subtitle: null },
     };
-    const c = conf[colId] ?? { icon: "▫", title: "Columna vacía", subtitle: null };
+    const c = conf[colId] ?? { icon: "▫", title: tr("bond-board.column.placeholder.other"), subtitle: null };
     // Same height in every column, with or without a subtitle (content centered).
     return v_flex()
       .w_full()
@@ -1240,11 +1246,11 @@ export default class BondBoard extends View {
         .when(alone, (el) => el.child(div().id("col-show-all").px(6).py(1).rounded(UI.radius).cursor_pointer()
           .text_size(UI.text.tiny).text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => { setShared(FILTER_KEY, { ...(shared(FILTER_KEY) ?? {}), column: null }); cx.notify(); })
-          .child("Ver todas las columnas")))
+          .child(tr("bond-board.column.show_all"))))
         .child(div().px(7).py(1).rounded(12).bg(t.raised).border_1().border_color(count > 0 ? color : t.border)
           .text_size(UI.text.tiny).font_family("JetBrains Mono").font_semibold().text_color(count > 0 ? color : t.dim).child(String(count))));
     const empty = count === 0 && (col.id !== "ready" || this.boardHasCards)
-      ? div().w_full().py(14).text_center().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.dim).child(EMPTY_LINE[col.id] ?? "Vacía")
+      ? div().w_full().py(14).text_center().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.dim).child(tr(EMPTY_LINE[col.id] ?? "bond-board.column.empty.other"))
       : this.emptyColumnPlaceholder(col.id);
     return v_flex().id(`col-${col.id}`).flex_1().min_w(0).h_full().gap(6).p(8).bg(t.chrome).rounded(UI.radiusLg)
       .border_1().border_color(colBorder)
@@ -1259,10 +1265,10 @@ export default class BondBoard extends View {
   /** The main action of a card's state, shown as the one primary button of the session
    *  header (the rest goes to its «⋯» menu): [id, label, action] or null. */
   primaryAction(card) {
-    if (card.canNudge) return ["nudge", "Desbloquear…", () => this.openNudge(card)];
-    if (card.canApprove) return ["approve", "Aprobar…", () => this.openApprove(card)];
-    if (card.canProceed) return ["proceed", "Seguir…", () => this.openProceed(card)];
-    if (card.canLaunch) return ["launch", "Lanzar…", () => this.openLaunch(card)];
+    if (card.canNudge) return ["nudge", tr("bond-board.action.nudge"), () => this.openNudge(card)];
+    if (card.canApprove) return ["approve", tr("bond-board.action.approve"), () => this.openApprove(card)];
+    if (card.canProceed) return ["proceed", tr("bond-board.action.proceed"), () => this.openProceed(card)];
+    if (card.canLaunch) return ["launch", tr("bond-board.action.launch"), () => this.openLaunch(card)];
     return null;
   }
 
@@ -1276,7 +1282,7 @@ export default class BondBoard extends View {
     const repo = card.hub
       ? String(card.hub.label || card.hub.url || "hub").replace(/^hub\s+/i, "")
       : String(card.repo || "");
-    const tip = [String(card.title || card.id), repo && `repo: ${repo}`, card.branch && `rama: ${card.branch}`].filter(Boolean).join("\n");
+    const tip = [String(card.title || card.id), repo && tr("bond-board.session.tip.repo", { repo }), card.branch && tr("bond-board.session.tip.branch", { branch: card.branch })].filter(Boolean).join("\n");
     const iconBtn = (id, label, tooltip, action) => div().id(id).flex_none().size(26).rounded(UI.radius)
       .flex().items_center().justify_center().text_size(UI.text.body).text_color(t.muted).cursor_pointer()
       .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(tooltip)
@@ -1294,7 +1300,7 @@ export default class BondBoard extends View {
       .border_b(1)
       .border_color(t.border)
       .text_color(t.foreground)
-      .child(iconBtn("btn-back-to-kanban", "←", "Volver al kanban", (cx) => this.backToKanban(cx)))
+      .child(iconBtn("btn-back-to-kanban", "←", tr("bond-board.session.back"), (cx) => this.backToKanban(cx)))
       .child(div().w(1).h(16).flex_none().bg(t.border))
       // State, title and short branch: the only part that shrinks
       .child(h_flex().flex_1().min_w(0).items_center().gap(8)
@@ -1312,7 +1318,7 @@ export default class BondBoard extends View {
         .when(Boolean(card.canShell), (el) => el.child(this.button(`session-shell-${card.id}`, "Shell", "plain", (cx) => this.openContainerShell(card, cx), true)))
         .when(Boolean(card.canShell), (el) => el.child(this.button(`session-vscode-${card.id}`, "VS Code", "plain", () => this.openVsCode(card), true)))
         .when(Boolean(primary), (el) => el.child(this.button(`session-${primary[0]}-${card.id}`, primary[1], "primary", () => primary[2](), true)))
-        .child(iconBtn(`session-more-${card.id}`, "⋯", "Más acciones", () => openOverlay({
+        .child(iconBtn(`session-more-${card.id}`, "⋯", tr("bond-board.session.more"), () => openOverlay({
           mod: "bond-board", kind: "popup", width: 220,
           props: { view: "card-menu", cardId: card.id, card, session: true },
         }))));
@@ -1343,11 +1349,11 @@ export default class BondBoard extends View {
           .border_1()
           .border_color(t.border)
           .child(div().text_size(26).child("🔌"))
-          .child(div().text_size(UI.text.title + 2).font_semibold().child("Sin conexión con el orquestador"))
+          .child(div().text_size(UI.text.title + 2).font_semibold().child(tr("bond-board.api_down.title")))
           .child(div().text_size(UI.text.small).text_center().text_color(t.muted)
-            .child(`El tablero necesita la API local en ${apiUrl()}. Arranca «bond-orchestrator start» en una terminal.`))
-          .child(div().text_size(UI.text.tiny).text_color(t.dim).child("Se reintenta cada 3 segundos; al responder, el tablero solo se refresca."))
-          .child(this.button("btn-api-retry", "Reintentar", "primary", (cx) => this.refresh(cx)))
+            .child(tr("bond-board.api_down.body", { url: apiUrl() })))
+          .child(div().text_size(UI.text.tiny).text_color(t.dim).child(tr("bond-board.api_down.retrying")))
+          .child(this.button("btn-api-retry", tr("bond-board.api_down.retry"), "primary", (cx) => this.refresh(cx)))
           .child(div().pt(6).text_size(UI.text.tiny).text_center().text_color(t.dim).child(String(this.apiError ?? "")))
       );
   }
@@ -1356,7 +1362,7 @@ export default class BondBoard extends View {
   renderLoading() {
     const t = theme();
     return v_flex().id("bond-loading").size_full().items_center().justify_center().bg(t.canvas)
-      .child(div().font_family("JetBrains Mono").text_size(UI.text.small).text_color(t.dim).child("Cargando el tablero…"));
+      .child(div().font_family("JetBrains Mono").text_size(UI.text.small).text_color(t.dim).child(tr("bond-board.loading")));
   }
 
   renderBoard() {
@@ -1417,7 +1423,7 @@ export default class BondBoard extends View {
       // La API cae tras haber cargado: se conserva el último kanban; el aviso no lleva el crudo.
       .when(Boolean(this.apiError), (el) => el.child(div().px(10).py(6).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked)
         .text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.blocked)
-        .child(`Sin respuesta del orquestador (${apiUrl()}); se reintenta cada 3 s`)))
+        .child(tr("bond-board.api_stale", { url: apiUrl() }))))
       .child(h_flex().id("bond-columns").w_full().min_w(0).flex_1().min_h(0).gap(8).items_stretch()
         .children(columns.map((col) => this.column(col, only))));
   }
@@ -1461,17 +1467,17 @@ export default class BondBoard extends View {
     const msg = String(e?.message ?? e);
     if (this.issueProvider === "jira") {
       return msg === "jira_not_configured"
-        ? "No hay credencial de Jira: conéctala en Ajustes (sección Jira) y reintenta."
+        ? tr("bond-board.error.jira_not_configured")
         : msg === "jira_authentication_failed"
-          ? "Credencial de Jira inválida: revísala en Ajustes (sección Jira)."
+          ? tr("bond-board.error.jira_authentication_failed")
           : msg === "jira_api_error" || msg.startsWith("HTTP")
-            ? "Jira Cloud no responde ahora mismo; reintenta."
+            ? tr("bond-board.error.jira_api_error")
             : msg;
     }
     return msg === "github_not_configured"
-      ? "No hay sesión de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y reintenta."
+      ? tr("bond-board.error.github_no_session")
       : msg === "github_api_error" || msg.startsWith("HTTP")
-        ? "GitHub no responde ahora mismo; reintenta."
+        ? tr("bond-board.error.github_not_answering")
         : msg;
   }
 
@@ -1604,7 +1610,7 @@ export default class BondBoard extends View {
           .bg(this.carryBody ? t.accent : t.input)
           .child(div().text_size(10).text_center().text_color(t.chrome).child(this.carryBody ? "✓" : ""))
       )
-      .child(`Llevar el cuerpo de la issue a la historia (${bodyText.length} caracteres). Sin marcar, el agente arranca sin la US.`);
+      .child(tr("bond-board.create.carry_body", { count: bodyText.length }));
   }
 
   // P4 (D-U): bondificar automáticamente el repo si no tiene .bond/bond.toml
@@ -1631,7 +1637,7 @@ export default class BondBoard extends View {
           .bg(this.bondify ? t.accent : t.input)
           .child(div().text_size(10).text_center().text_color(t.chrome).child(this.bondify ? "✓" : ""))
       )
-      .child("Bondificar el repo si no lo está (bond init + commit propio)");
+      .child(tr("bond-board.create.bondify"));
   }
 
   // P4: «Docker en el run». Avisa del riesgo (contenedor privilegiado) en la propia casilla.
@@ -1651,10 +1657,10 @@ export default class BondBoard extends View {
           .border_color(this.docker ? t.accent : t.border)
           .bg(this.docker ? t.accent : t.input)
           .child(div().text_size(10).text_center().text_color(t.chrome).child(this.docker ? "✓" : "")))
-        .child("Docker en el run (devcontainers, compose…)")
-        .when(Boolean(this.devcontainerRepo), (el) => el.child(div().id("ticket-docker-devcontainer").text_size(UI.text.tiny).text_color(t.accent).child("el repo trae devcontainer"))))
+        .child(tr("bond-board.create.docker"))
+        .when(Boolean(this.devcontainerRepo), (el) => el.child(div().id("ticket-docker-devcontainer").text_size(UI.text.tiny).text_color(t.accent).child(tr("bond-board.create.docker.devcontainer")))))
       .when(this.docker, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
-        .child("El contenedor del run va privilegiado: un agente podría tomar este equipo (en Windows y Mac, la VM de Docker Desktop). La imagen necesita el grupo «Docker en el run».")));
+        .child(tr("bond-board.create.docker.warning"))));
   }
 
   /**
@@ -1670,7 +1676,7 @@ export default class BondBoard extends View {
         .child(h_flex().id("ticket-compress-off").gap(7).items_center().px(2).py(3)
           .text_color(t.muted).font_family(UI.fontSans).text_size(UI.text.small)
           .child(div().w(13).h(13).rounded(3).border_1().border_color(t.border).bg(t.input))
-          .child("Comprimir contexto (headroom)"))
+          .child(tr("bond-board.create.compress")))
         .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).child(why));
     }
     return v_flex().gap(2)
@@ -1687,9 +1693,9 @@ export default class BondBoard extends View {
           .border_color(this.compressContext ? t.accent : t.border)
           .bg(this.compressContext ? t.accent : t.input)
           .child(div().text_size(10).text_center().text_color(t.chrome).child(this.compressContext ? "✓" : "")))
-        .child("Comprimir contexto (headroom)"))
+        .child(tr("bond-board.create.compress")))
       .when(this.compressContext, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
-        .child("Solo pi con un modelo propio (un servidor compatible con OpenAI y su clave de API): su tráfico pasa por headroom en el run. Claude, Codex y Copilot con login de suscripción nunca (riesgo para la cuenta); tienen el MCP de headroom. Necesita el grupo «Ahorro de contexto» en la imagen.")));
+        .child(tr("bond-board.create.compress.note"))));
   }
 
   /** «Navegador del host»: the run's agents drive a Chrome of this machine (its bond-app profile). */
@@ -1709,9 +1715,9 @@ export default class BondBoard extends View {
           .border_color(this.hostBrowser ? t.accent : t.border)
           .bg(this.hostBrowser ? t.accent : t.input)
           .child(div().text_size(10).text_center().text_color(t.chrome).child(this.hostBrowser ? "✓" : "")))
-        .child("Navegador del host (Chrome de este equipo, con sus sesiones)"))
+        .child(tr("bond-board.create.host_browser")))
       .when(this.hostBrowser, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
-        .child("Los agentes navegan como tú en el perfil de bond-app (Ajustes → Navegador del host): inicia sesión ahí solo en lo que puedan usar.")));
+        .child(tr("bond-board.create.host_browser.note"))));
   }
 
   /**
@@ -1724,9 +1730,9 @@ export default class BondBoard extends View {
     const usable = Boolean(az?.configured) && !az?.expired;
     const on = usable && this.azureLoginOn;
     const pick = azureChoices(az, this.azureTenantSel ?? null, this.azureSub ?? null);
-    const why = !az ? "comprobando la sesión de Azure…"
-      : !az.configured ? "sin sesión de Azure: inicia sesión en Ajustes → Azure"
-      : az.expired ? "la sesión de Azure ha caducado: vuelve a iniciarla en Ajustes → Azure" : null;
+    const why = !az ? tr("bond-board.create.azure.checking")
+      : !az.configured ? tr("bond-board.create.azure.no_session")
+      : az.expired ? tr("bond-board.create.azure.expired") : null;
     return v_flex().gap(2)
       .child(h_flex()
         .id("ticket-azure")
@@ -1737,20 +1743,20 @@ export default class BondBoard extends View {
           .border_color(on ? t.accent : t.border)
           .bg(on ? t.accent : t.input)
           .child(div().text_size(10).text_center().text_color(t.chrome).child(on ? "✓" : "")))
-        .child(`Login de Azure${usable && az.user ? ` (${az.user})` : ""}`))
+        .child(usable && az.user ? tr("bond-board.create.azure.login_user", { user: az.user }) : tr("bond-board.create.azure.login")))
       .when(Boolean(why), (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).child(why)))
       .when(on, (el) => el
         .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
-          .child("Los agentes del run usan az con tu cuenta: tienen en Azure tus mismos permisos, producción incluida. La sesión va al run por stdin y se va con el contenedor."))
+          .child(tr("bond-board.create.azure.warning")))
         // Tenant and subscription, among those the session sees (one session; decision 2026-11-27).
         .child(h_flex().id("azure-tenants").pl(22).gap(6).flex_wrap().items_center()
-          .child(div().text_size(UI.text.tiny).text_color(t.muted).child("Tenant:"))
+          .child(div().text_size(UI.text.tiny).text_color(t.muted).child(tr("bond-board.create.azure.tenant")))
           .children(pick.tenants.length > 1
             ? pick.tenants.map((tn) => this.choice(`azure-tenant-${tn.id}`, tn.label, pick.tenant === tn.id,
               () => { this.azureTenantSel = tn.id; this.azureSub = null; }))
             : [div().text_size(UI.text.tiny).text_color(t.foreground).child(pick.tenants[0]?.label ?? "—")]))
         .child(h_flex().id("azure-subs").pl(22).gap(6).flex_wrap().items_center()
-          .child(div().text_size(UI.text.tiny).text_color(t.muted).child("Suscripción:"))
+          .child(div().text_size(UI.text.tiny).text_color(t.muted).child(tr("bond-board.create.azure.subscription")))
           .children(pick.subs.length > 1
             ? pick.subs.map((sub) => this.choice(`azure-sub-${sub.id}`, sub.name, pick.subscription === sub.id, () => { this.azureSub = sub.id; }))
             : [div().text_size(UI.text.tiny).text_color(t.foreground).child(pick.subs[0]?.name ?? "—")])));
@@ -1768,11 +1774,11 @@ export default class BondBoard extends View {
       .child(h_flex().id("ticket-loop-off").gap(7).items_center().px(2).py(3)
         .text_color(t.muted).font_family(UI.fontSans).text_size(UI.text.small)
         .child(div().w(13).h(13).rounded(3).border_1().border_color(t.border).bg(t.input))
-        .child("Modo loop: gru supervisa al equipo y ejecuta el plan solo"))
+        .child(tr("bond-board.create.loop")))
       .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
         .child(this.createKind === "pr"
-          ? "Solo en tickets de hub: elige la PR de un hub (o de un repo que esté en un hub)."
-          : "Solo en tickets de hub: en «Dónde», elige «Hub existente» o un repo con hub.toml."));
+          ? tr("bond-board.create.loop.hub_only_pr")
+          : tr("bond-board.create.loop.hub_only")));
   }
 
   /** LOOP P1 (issue #2): «Modo loop» with its iterations, or «sin límite». */
@@ -1785,17 +1791,17 @@ export default class BondBoard extends View {
         .child(div().text_size(10).text_center().text_color(t.chrome).child(on ? "✓" : "")))
       .child(label);
     return v_flex().gap(2)
-      .child(box("ticket-loop", this.loop, "Modo loop: gru supervisa al equipo y ejecuta el plan solo", () => { this.loop = !this.loop; this.loopTouched = true; }))
+      .child(box("ticket-loop", this.loop, tr("bond-board.create.loop"), () => { this.loop = !this.loop; this.loopTouched = true; }))
       .when(this.loop, (el) => el
         .child(h_flex().pl(22).gap(10).items_center()
-          .child(div().text_size(UI.text.tiny).text_color(t.dim).font_family(UI.fontSans).child("Iteraciones"))
+          .child(div().text_size(UI.text.tiny).text_color(t.dim).font_family(UI.fontSans).child(tr("bond-board.create.loop.iterations")))
           .when(!this.loopUnlimited, (row) => row.child(div().w(70).child(Input.new(this.fields.loopMax).h(26).px(8).rounded(UI.radius).border_1()
             .border_color(error ? t.blocked : t.input).bg(t.background).text_size(12))))
-          .child(box("ticket-loop-unlimited", this.loopUnlimited, "sin límite", () => { this.loopUnlimited = !this.loopUnlimited; })))
+          .child(box("ticket-loop-unlimited", this.loopUnlimited, tr("bond-board.create.loop.unlimited"), () => { this.loopUnlimited = !this.loopUnlimited; })))
         .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(error ? t.blocked : t.dim)
           .child(error || (this.loopUnlimited
-            ? "Sin límite de iteraciones: lo paran el plan terminado, el timeout del ticket o un atasco."
-            : "Cada iteración es una vuelta de revisión de gru. El bucle arranca con «Iniciar loop» en el run, con el plan listo."))));
+            ? tr("bond-board.create.loop.unlimited.note")
+            : tr("bond-board.create.loop.note")))));
   }
 
   /** P4: asks the orchestrator whether the repo carries a devcontainer; pre-ticks Docker. */
@@ -1905,7 +1911,7 @@ export default class BondBoard extends View {
   selectRepo(r) {
     if (this.mode === "list") {
       if (r.host !== "github") {
-        this.errors = { ...this.errors, repos: "Un hub solo admite repos de GitHub" };
+        this.errors = { ...this.errors, repos: tr("bond-board.create.error.hub_github_only") };
         return;
       }
       if (!this.listRepos.some((x) => x.url === r.url)) this.listRepos = [...this.listRepos, { url: r.url, label: r.label }];
@@ -1942,7 +1948,7 @@ export default class BondBoard extends View {
   useIssueUrl() {
     const url = String(this.fields.issue.value() ?? "").trim();
     if (!url) {
-      this.errors = { ...this.errors, issue: "Pega antes la URL de la issue" };
+      this.errors = { ...this.errors, issue: tr("bond-board.create.error.issue_url_first") };
       return;
     }
     this.pickedIssue = { url, title: "", manual: true };
@@ -1986,8 +1992,8 @@ export default class BondBoard extends View {
       .on_click((_e, cx) => this.pickRepo(g.key, cx))
       .child(div().flex_1().truncate().child(g.key))
       .when(Boolean(g.remote), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child("GitHub")))
-      .when(!g.remote && g.ready > 0, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child(`ready ${g.ready}`)))
-      .when(!g.remote, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child(`${g.n} ${g.n === 1 ? "issue" : "issues"}`)));
+      .when(!g.remote && g.ready > 0, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child(tr("bond-board.create.issues.ready_count", { count: g.ready }))))
+      .when(!g.remote, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child(tr("bond-board.create.issues.count", { count: g.n }))));
   }
 
   issueRow(it) {
@@ -2006,8 +2012,8 @@ export default class BondBoard extends View {
 
   renderModelSelector(models) {
     const defaultLabel = this.setup?.default_model
-      ? `(por defecto — ${this.setup.default_model})`
-      : "(por defecto)";
+      ? tr("bond-board.create.model.default_named", { model: this.setup.default_model })
+      : tr("bond-board.create.model.default");
     const isDefault = !this.selectedModel;
     return h_flex().id("model-selector").gap(6).flex_wrap()
       .child(this.choice("model-choice-default", defaultLabel, isDefault, () => {
@@ -2090,8 +2096,8 @@ export default class BondBoard extends View {
         const info = await resolvePullRequest(api, target);
         if (info?.is_fork || (info?.state && info.state !== "open")) {
           const reason = info.is_fork
-            ? "fork, solo lectura"
-            : info.state === "merged" ? "mergeada" : "cerrada";
+            ? tr("bond-board.pr.fork")
+            : info.state === "merged" ? tr("bond-board.pr.merged") : tr("bond-board.pr.closed");
           this.prDisabled = { ...this.prDisabled, [target]: reason, ...(info.url ? { [info.url]: reason } : {}) };
           this.prResolveError = formatSourceError(info.is_fork ? "source_fork" : "source_closed");
         } else {
@@ -2140,10 +2146,10 @@ export default class BondBoard extends View {
   createPrRow(pr, picked = false) {
     const t = theme();
     const disabledReason = this.prDisabled?.[pr.url]
-      || (pr.is_fork ? "fork, solo lectura" : pr.state && pr.state !== "open" ? (pr.state === "merged" ? "mergeada" : "cerrada") : null);
+      || (pr.is_fork ? tr("bond-board.pr.fork") : pr.state && pr.state !== "open" ? (pr.state === "merged" ? tr("bond-board.pr.merged") : tr("bond-board.pr.closed")) : null);
     const disabled = Boolean(disabledReason);
     const resolvingThis = this.prResolving && this.prResolvingUrl === pr.url;
-    const label = pr.number ? `#${pr.number}` : (pr.head ? "rama" : "PR");
+    const label = pr.number ? `#${pr.number}` : (pr.head ? tr("bond-board.pr.branch") : "PR");
     let row = h_flex().id(`pr-row-${slug(pr.url || `${pr.repo_label}-${pr.number}`)}`)
       .h(30).px(8).gap(8).items_center().rounded(UI.radius).min_w(0)
       .bg(picked ? t.selected : t.background).border_1().border_color(picked ? t.accent : t.background);
@@ -2159,8 +2165,8 @@ export default class BondBoard extends View {
       .when(Boolean(pr.is_hub), (el) => el.child(div().flex_none().px(6).h(18).rounded(4).flex().items_center().border_1().border_color(t.accent)
         .text_size(10).text_color(t.accent).child("hub")))
       .when(Boolean(pr.draft) && !disabled, (el) => el.child(div().flex_none().px(6).h(18).rounded(4).flex().items_center().border_1().border_color(t.border)
-        .text_size(10).text_color(t.muted).child("borrador")))
-      .when(resolvingThis, (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child("resolviendo…")))
+        .text_size(10).text_color(t.muted).child(tr("bond-board.pr.draft"))))
+      .when(resolvingThis, (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child(tr("bond-board.pr.resolving"))))
       .when(disabled, (el) => el.child(div().flex_none().px(6).h(18).rounded(4).flex().items_center().border_1().border_color(t.blocked)
         .text_size(10).text_color(t.blocked).child(disabledReason)));
   }
@@ -2197,7 +2203,7 @@ export default class BondBoard extends View {
       .bg(picked ? t.selected : t.background).border_1().border_color(picked ? t.accent : t.background)
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.selectRepo(r); this.checkDevcontainer(cx); cx.notify(); })
       .child(div().id(`repo-fav-${slug(r.url)}`).w(16).flex_none().text_size(13).cursor_pointer()
-        .text_color(r.favorite ? markColor(t, "star") : t.dim).tooltip(r.favorite ? "Quitar de favoritos" : "Añadir a favoritos")
+        .text_color(r.favorite ? markColor(t, "star") : t.dim).tooltip(r.favorite ? tr("bond-board.repo.unfavorite") : tr("bond-board.repo.favorite"))
         .on_click((_e, cx) => { cx.stop_propagation(); this.toggleFavorite(cx, r); })
         .child(r.favorite ? "★" : r.recent ? "↺" : "☆"))
       .child(this.hostBadge(r.host))
@@ -2213,7 +2219,7 @@ export default class BondBoard extends View {
       if (this.pickedPr && !this.prChoosing) {
         rows.push(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).child(this.createPrRow(this.pickedPr, true)))
-          .child(this.button("pr-change", "Cambiar", "plain", () => { this.prChoosing = true; })));
+          .child(this.button("pr-change", tr("bond-board.create.change"), "plain", () => { this.prChoosing = true; })));
       } else {
         const q = String(this.prQuery.value() ?? "").trim();
         const looksUrl = /^https?:\/\//.test(q);
@@ -2226,7 +2232,7 @@ export default class BondBoard extends View {
         }));
         rows.push(h_flex().gap(6).items_center()
           .child(div().flex_1().child(Input.new(this.prQuery).h(28).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-          .when(looksUrl, (el) => el.child(this.button("pr-use-url", this.prResolving ? "Resolviendo…" : "Usar URL", "plain", (cx) => this.resolvePr(q, cx)))));
+          .when(looksUrl, (el) => el.child(this.button("pr-use-url", this.prResolving ? tr("bond-board.create.resolving") : tr("bond-board.create.use_url"), "plain", (cx) => this.resolvePr(q, cx)))));
         // Filtros: dónde (GitHub / Azure) y de quién (asignadas a mí / mías). Cambiarlos repite la búsqueda.
         const refilter = (cx) => {
           if (looksUrl) return;
@@ -2236,33 +2242,33 @@ export default class BondBoard extends View {
         const hostChip = (id, label) => this.choice(`prh-${id}`, label, this.prHost === id, (cx) => { if (this.prHost === id) return; this.prHost = id; refilter(cx); });
         const mineChip = (id, label) => this.choice(`prm-${id}`, label, this.prMine === id, (cx) => { if (this.prMine === id) return; this.prMine = id; refilter(cx); });
         rows.push(h_flex().gap(12).items_center().flex_wrap()
-          .child(h_flex().gap(4).child(hostChip("todas", "Todas")).child(hostChip("github", "GitHub")).child(hostChip("azure", "Azure")))
+          .child(h_flex().gap(4).child(hostChip("todas", tr("bond-board.create.pr.all"))).child(hostChip("github", "GitHub")).child(hostChip("azure", "Azure")))
           .child(div().w(1).h(16).bg(t.border))
-          .child(h_flex().gap(4).child(mineChip("todas", "Todas")).child(mineChip("assigned", "Asignadas a mí")).child(mineChip("author", "Mías"))));
+          .child(h_flex().gap(4).child(mineChip("todas", tr("bond-board.create.pr.all"))).child(mineChip("assigned", tr("bond-board.create.assigned_to_me"))).child(mineChip("author", tr("bond-board.create.pr.mine")))));
         rows.push(v_flex().id("pr-list").max_h(150).overflow_y_scrollbar().gap(1)
-          .when(loading, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(this.prResolving ? "Resolviendo URL…" : "Buscando PRs…")))
+          .when(loading, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(this.prResolving ? tr("bond-board.create.pr.resolving_url") : tr("bond-board.create.pr.searching"))))
           .when(Boolean(this.prResolveError), (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.blocked).child(this.prResolveError)))
           .children(errList.map((err) => h_flex().gap(8).items_center().px(6).py(2)
             .child(div().flex_1().text_size(UI.text.small).text_color(t.blocked).child(err.text))
             .when(err.notConfigured && (err.host === "github" || err.host === "azure"), (el) =>
-              el.child(this.button(`pr-open-settings-${err.host}`, "Abrir Ajustes", "plain", () => openOverlay(settingsOverlay({ section: err.host })))))))
+              el.child(this.button(`pr-open-settings-${err.host}`, tr("bond-board.create.open_settings"), "plain", () => openOverlay(settingsOverlay({ section: err.host })))))))
           .when(!loading && !this.prResolveError && errList.length === 0 && list.length === 0, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim)
-            .child("No hay PRs abiertas que coincidan: busca por texto, owner/repo o pega la URL de una PR o rama")))
+            .child(tr("bond-board.create.pr.none"))))
           .children(list.slice(0, 40).map((pr) => this.createPrRow(pr))));
       }
       rows.push(h_flex().gap(10).items_start()
-        .child(v_flex().flex_1().gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Título"))
+        .child(v_flex().flex_1().gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(tr("bond-board.create.title")))
           .child(Input.new(this.fields.title).h(30).px(9).rounded(UI.radius).border_1().border_color(e.title ? t.blocked : t.input).bg(t.background).text_size(12.5))
           .when(Boolean(e.title), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(e.title)))));
       const storyHint = this.pickedPr
-        ? (this.pickedPr.kind === "pr" && this.pickedPr.number ? `desde PR #${this.pickedPr.number}` : `desde rama ${this.pickedPr.head}`)
-        : "elige una PR o rama";
+        ? (this.pickedPr.kind === "pr" && this.pickedPr.number ? tr("bond-board.create.story.from_pr", { number: this.pickedPr.number }) : tr("bond-board.create.story.from_branch", { branch: this.pickedPr.head }))
+        : tr("bond-board.create.story.pick_pr");
       rows.push(v_flex().gap(3)
         .child(h_flex().items_center()
-          .child(div().flex_1().text_size(UI.text.small).font_medium().text_color(t.muted).child("Historia (lo que lee el agente; editable)"))
+          .child(div().flex_1().text_size(UI.text.small).font_medium().text_color(t.muted).child(tr("bond-board.create.story")))
           .child(div().text_size(UI.text.small).text_color(t.dim).child(storyHint)))
         .child(Textarea.new(this.story).h(80).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)));
-      return this.createBlock(1, "Qué", "de qué PR o rama parte el ticket", rows, e.source_pr_url);
+      return this.createBlock(1, tr("bond-board.create.what"), tr("bond-board.create.what.hint_pr"), rows, e.source_pr_url);
     }
 
     const lq = (s) => String(s ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -2276,12 +2282,12 @@ export default class BondBoard extends View {
       this.pickedIssue = null;
       this.fields.issue.set_value("");
     });
-    const rows = [h_flex().gap(6).child(src("github", "GitHub")).child(src("jira", "Jira")).child(src("manual", "Escribirla yo"))];
+    const rows = [h_flex().gap(6).child(src("github", "GitHub")).child(src("jira", "Jira")).child(src("manual", tr("bond-board.create.source.manual")))];
     if (this.source !== "manual") {
       if (this.pickedIssue && !this.choosing) {
         rows.push(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).child(this.createIssueRow(this.pickedIssue, true)))
-          .child(this.button("iss-change", "Cambiar", "plain", () => { this.choosing = true; })));
+          .child(this.button("iss-change", tr("bond-board.create.change"), "plain", () => { this.choosing = true; })));
       } else {
         const jira = this.source === "jira";
         const q = String((jira ? this.jiraQuery : this.issueQuery).value() ?? "").trim();
@@ -2294,30 +2300,30 @@ export default class BondBoard extends View {
         rows.push(h_flex().gap(6).items_center()
           .child(div().flex_1().child(Input.new(jira ? this.jiraQuery : this.issueQuery).h(28).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
           .when(jira, (el) => el
-            .child(this.choice("iss-jira-mine", this.jiraMine ? "✓ Asignadas a mí" : "Asignadas a mí", this.jiraMine, (cx) => this.toggleJiraMine(cx)))
-            .child(this.button("iss-jira-go", this.jiraSearching ? "Buscando…" : "Buscar", "plain", (cx) => this.searchJiraOn(cx))))
-          .when(Boolean(repoKey), (el) => el.child(this.button("iss-repo-go", `Issues de ${repoKey}`, "plain", (cx) => this.pickRepo(repoKey, cx))))
-          .when(looksUrl, (el) => el.child(this.button("iss-use-url", "Usar URL", "plain", () => { this.fields.issue.set_value(q); this.useIssueUrl(); this.choosing = false; }))));
+            .child(this.choice("iss-jira-mine", this.jiraMine ? `✓ ${tr("bond-board.create.assigned_to_me")}` : tr("bond-board.create.assigned_to_me"), this.jiraMine, (cx) => this.toggleJiraMine(cx)))
+            .child(this.button("iss-jira-go", this.jiraSearching ? tr("bond-board.create.searching") : tr("bond-board.create.search"), "plain", (cx) => this.searchJiraOn(cx))))
+          .when(Boolean(repoKey), (el) => el.child(this.button("iss-repo-go", tr("bond-board.create.repo_issues", { repo: repoKey }), "plain", (cx) => this.pickRepo(repoKey, cx))))
+          .when(looksUrl, (el) => el.child(this.button("iss-use-url", tr("bond-board.create.use_url"), "plain", () => { this.fields.issue.set_value(q); this.useIssueUrl(); this.choosing = false; }))));
         rows.push(v_flex().id("iss-list").max_h(150).overflow_y_scrollbar().gap(1)
-          .when(loading, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(jira ? "Buscando en Jira…" : "Buscando en GitHub…")))
+          .when(loading, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(jira ? tr("bond-board.create.searching_jira") : tr("bond-board.create.searching_github"))))
           .when(Boolean(this.reposError || this.issuesError), (el) => el.child(h_flex().gap(8).items_center()
             .child(div().flex_1().text_size(UI.text.small).text_color(t.blocked).child(String(this.reposError || this.issuesError)))
-            .child(this.button("iss-open-settings", "Abrir Ajustes", "plain", () => openOverlay(settingsOverlay({ section: jira ? "jira" : "github" }))))))
+            .child(this.button("iss-open-settings", tr("bond-board.create.open_settings"), "plain", () => openOverlay(settingsOverlay({ section: jira ? "jira" : "github" }))))))
           .when(!loading && !this.reposError && list.length === 0, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim)
-            .child(jira ? (this.jiraMine ? "Sin issues asignadas a ti: busca por texto o clave (VEL-123), o quita «Asignadas a mí»" : "Sin issues: busca por texto o clave (VEL-123)") : "Sin issues asignadas: escribe owner/repo o pega la URL de una issue")))
+            .child(jira ? (this.jiraMine ? tr("bond-board.create.issues.none_jira_mine") : tr("bond-board.create.issues.none_jira")) : tr("bond-board.create.issues.none_github"))))
           .children(list.slice(0, 40).map((it) => this.createIssueRow(it))));
       }
     }
     rows.push(h_flex().gap(10).items_start()
-      .child(v_flex().flex_1().gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Título"))
+      .child(v_flex().flex_1().gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(tr("bond-board.create.title")))
         .child(Input.new(this.fields.title).h(30).px(9).rounded(UI.radius).border_1().border_color(e.title ? t.blocked : t.input).bg(t.background).text_size(12.5))
         .when(Boolean(e.title), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(e.title)))));
     rows.push(v_flex().gap(3)
       .child(h_flex().items_center()
-        .child(div().flex_1().text_size(UI.text.small).font_medium().text_color(t.muted).child("Historia (lo que lee el agente; editable)"))
-        .child(div().text_size(UI.text.small).text_color(t.dim).child(this.pickedIssue ? `desde ${this.pickedIssue.key ?? (this.pickedIssue.number ? `#${this.pickedIssue.number}` : "la issue")}` : "escrita a mano")))
+        .child(div().flex_1().text_size(UI.text.small).font_medium().text_color(t.muted).child(tr("bond-board.create.story")))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child(this.pickedIssue ? (this.pickedIssue.key || this.pickedIssue.number ? tr("bond-board.create.story.from", { issue: this.pickedIssue.key ?? `#${this.pickedIssue.number}` }) : tr("bond-board.create.story.from_issue")) : tr("bond-board.create.story.by_hand"))))
       .child(Textarea.new(this.story).h(80).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)));
-    return this.createBlock(1, "Qué", "de dónde sale la historia", rows, e.issue);
+    return this.createBlock(1, tr("bond-board.create.what"), tr("bond-board.create.what.hint"), rows, e.issue);
   }
 
   createWhere() {
@@ -2326,8 +2332,8 @@ export default class BondBoard extends View {
     if (this.createKind === "pr") {
       const pr = this.pickedPr;
       if (!pr) {
-        return this.createBlock(2, "Dónde", "repo, rama y base fijados por la PR", [
-          div().text_size(UI.text.small).text_color(t.dim).child("Elige primero una PR o pega su URL arriba: el repo, la rama y la base salen de ella."),
+        return this.createBlock(2, tr("bond-board.create.where"), tr("bond-board.create.where.hint_pr"), [
+          div().text_size(UI.text.small).text_color(t.dim).child(tr("bond-board.create.where.pick_pr_first")),
         ], null);
       }
       const hubs = Array.isArray(pr.hubs) ? pr.hubs : [];
@@ -2340,7 +2346,7 @@ export default class BondBoard extends View {
           .when(Boolean(pr.is_hub), (el) => el.child(div().id("pr-where-hub").flex_none().px(6).h(18).rounded(4).flex().items_center()
             .border_1().border_color(t.accent).text_size(10).font_semibold().text_color(t.accent).child("hub"))),
         h_flex().id("pr-where-branch").gap(8).items_center().px(2)
-          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Rama fija:"))
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(tr("bond-board.create.pr.fixed_branch")))
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`${pr.head} → ${pr.base}`)),
       ];
       if (!pr.is_hub && hubs.length > 0) {
@@ -2348,27 +2354,27 @@ export default class BondBoard extends View {
           .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Hub"))
           .child(h_flex().gap(6).flex_wrap()
             .children(hubs.map((h) => this.choice(`pr-hub-${slug(h.url)}`, h.name || h.url, this.pickedPrHub === h.url, (cx) => this.selectPrHub(h.url, cx))))
-            .child(this.choice("pr-hub-none", "Ninguno (solo este repo)", !this.pickedPrHub, (cx) => this.selectPrHub("", cx)))));
+            .child(this.choice("pr-hub-none", tr("bond-board.create.pr.hub_none"), !this.pickedPrHub, (cx) => this.selectPrHub("", cx)))));
       }
       if (this.prHubLoading) {
-        rows.push(div().px(2).text_size(UI.text.small).text_color(t.dim).child("Consultando repos del hub…"));
+        rows.push(div().px(2).text_size(UI.text.small).text_color(t.dim).child(tr("bond-board.create.pr.hub_loading")));
       } else if (hubInfo && Array.isArray(hubInfo.repos) && hubInfo.repos.length > 0) {
         rows.push(v_flex().id("pr-hub-repos").gap(3).px(8).py(6).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(`Repos del hub (${hubInfo.repos.length})`))
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(tr("bond-board.create.pr.hub_repos", { count: hubInfo.repos.length })))
           .children(hubInfo.repos.map((r) => {
             const prNum = r.pr_url ? /\/(?:pull|pullrequest)\/([0-9]+)/.exec(r.pr_url)?.[1] : null;
             const statusText = r.pr_url
-              ? `${prNum ? `PR #${prNum}` : "PR abierta"} · rama ${pr.head}`
+              ? (prNum ? tr("bond-board.create.pr.hub_repo.pr", { number: prNum, branch: pr.head }) : tr("bond-board.create.pr.hub_repo.pr_open", { branch: pr.head }))
               : r.branch_exists
-                ? `rama ${pr.head}`
-                : `sin rama: base ${r.base}`;
+                ? tr("bond-board.create.pr.hub_repo.branch", { branch: pr.head })
+                : tr("bond-board.create.pr.hub_repo.no_branch", { base: r.base });
             const statusColor = r.pr_url ? t.accent : r.branch_exists ? t.foreground : t.dim;
             return h_flex().id(`pr-hub-repo-${slug(r.name)}`).gap(8).items_center().min_w(0)
               .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(r.name))
               .child(div().flex_none().text_size(UI.text.small).text_color(statusColor).child(statusText));
           })));
       }
-      return this.createBlock(2, "Dónde", "repo, rama y base fijados por la PR", rows, null);
+      return this.createBlock(2, tr("bond-board.create.where"), tr("bond-board.create.where.hint_pr"), rows, null);
     }
     // Un repo o un hub: se elige igual; si trae hub.toml, el alta lo detecta y pasa a modo hub.
     const rows = [];
@@ -2383,17 +2389,17 @@ export default class BondBoard extends View {
         const fav = (this.repoSuggest ?? []).find((x) => x.url === this.repoSel.url);
         rows.push(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).child(this.createRepoRow({ ...this.repoSel, favorite: Boolean(fav?.favorite), recent: Boolean(fav?.recent) }, true)))
-          .child(this.button("repo-change", "Cambiar", "plain", () => { this.repoChoosing = true; })));
+          .child(this.button("repo-change", tr("bond-board.create.change"), "plain", () => { this.repoChoosing = true; })));
         if (this.hubDetected && this.hubDetected === this.repoSel.url) {
           const asHub = this.mode === "hub";
           rows.push(h_flex().id("repo-hub-detected").gap(10).items_center().px(10).py(7).rounded(UI.radius)
             .bg(asHub ? t.selected : t.raised).border_1().border_color(asHub ? t.accent : t.border)
             .child(v_flex().flex_1().min_w(0).gap(2)
-              .child(div().text_size(12).font_semibold().text_color(asHub ? t.accent : t.foreground).child(asHub ? "⬡ Tipo hub detectado" : "⬡ Hub detectado, tratado como repo normal"))
+              .child(div().text_size(12).font_semibold().text_color(asHub ? t.accent : t.foreground).child(asHub ? `⬡ ${tr("bond-board.create.hub_detected")}` : `⬡ ${tr("bond-board.create.hub_detected_as_repo")}`))
               .child(div().text_size(UI.text.small).text_color(t.dim).child(asHub
-                ? "Trae hub.toml: el ticket trabaja en los repos del hub, un agente por repo (motor en «Opciones»)."
-                : "Trae hub.toml, pero el ticket trabaja solo en este repo.")))
-            .child(this.choice("repo-hub-toggle", asHub ? "Tratarlo como repo normal" : "Usarlo como hub", false, () => {
+                ? tr("bond-board.create.hub_detected.note")
+                : tr("bond-board.create.hub_detected_as_repo.note"))))
+            .child(this.choice("repo-hub-toggle", asHub ? tr("bond-board.create.hub_as_repo") : tr("bond-board.create.hub_as_hub"), false, () => {
               this.hubAsRepo = asHub;
               this.applyHubMode();
             })));
@@ -2401,7 +2407,7 @@ export default class BondBoard extends View {
       } else {
         const q = String(this.repoQuery.value() ?? "").trim();
         const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-        const filters = [["todos", "Todos"], ["recientes", "★ Recientes"], ["github", "GitHub"], ["azure", "Azure"]];
+        const filters = [["todos", tr("bond-board.create.repo_filter.all")], ["recientes", `★ ${tr("bond-board.create.repo_filter.recent")}`], ["github", "GitHub"], ["azure", "Azure"]];
         let list = (this.repoSuggest ?? []).filter((r) => this.repoFilter === "todos"
           || (this.repoFilter === "recientes" ? r.favorite || r.recent : r.host === this.repoFilter));
         if (!/^https:\/\//.test(q)) list = list.filter((r) => words.every((w) => `${r.label} ${r.url}`.toLowerCase().includes(w)));
@@ -2413,20 +2419,20 @@ export default class BondBoard extends View {
         const errs = Object.entries(this.repoSuggestErrors ?? {}).map(([k, v]) => `${k === "azure" ? "Azure" : k === "github" ? "GitHub" : "API"}: ${v}`);
         rows.push(v_flex().id("repo-list").max_h(160).overflow_y_scrollbar().gap(1)
           .when(pasted, (el) => el.child(this.createRepoRow({ url: q, label: q, host: /github\.com/.test(q) ? "github" : "azure" })))
-          .when(this.repoSuggestLoading && !(this.repoSuggest ?? []).length, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child("Buscando repos…")))
+          .when(this.repoSuggestLoading && !(this.repoSuggest ?? []).length, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(tr("bond-board.create.repos.searching"))))
           .when(errs.length > 0, (el) => el.child(div().px(6).py(2).text_size(UI.text.small).text_color(t.blocked).child(errs.join(" · "))))
           .when(!this.repoSuggestLoading && list.length === 0 && !pasted, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim)
-            .child(q ? "Ningún repo coincide: prueba otro nombre o pega su URL" : "Sin favoritos ni recientes todavía: busca un repo o pega su URL")))
+            .child(q ? tr("bond-board.create.repos.no_match") : tr("bond-board.create.repos.none_yet"))))
           .children(list.slice(0, 40).map((r) => this.createRepoRow(r))));
-        if (this.mode === "list") rows.push(div().text_size(UI.text.small).text_color(t.dim).child("Un hub solo admite repos de GitHub; elige dos o más."));
+        if (this.mode === "list") rows.push(div().text_size(UI.text.small).text_color(t.dim).child(tr("bond-board.create.repos.list_note")));
       }
     }
     rows.push(h_flex().gap(10).items_center()
-      .child(v_flex().w(220).gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(this.mode === "hub" ? "Rama base del hub" : "Rama base"))
+      .child(v_flex().w(220).gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(this.mode === "hub" ? tr("bond-board.create.base.hub") : tr("bond-board.create.base")))
         .child(Input.new(this.fields.base).h(30).px(9).rounded(UI.radius).border_1().border_color(e.base ? t.blocked : t.input).bg(t.background).text_size(12.5)))
       .when(Boolean(this.devcontainerRepo), (el) => el.child(div().flex_1().pt(16).text_size(UI.text.small).font_family(UI.fontSans).text_color(t.accent)
-        .child("Este repo trae devcontainer: «Docker en el run» queda marcado."))));
-    return this.createBlock(2, "Dónde", "el repo no tiene por qué ser el de la issue", rows, e.repo || e.repos || e.hub || e.base);
+        .child(tr("bond-board.create.devcontainer_note")))));
+    return this.createBlock(2, tr("bond-board.create.where"), tr("bond-board.create.where.hint"), rows, e.repo || e.repos || e.hub || e.base);
   }
 
   createWho() {
@@ -2451,26 +2457,26 @@ export default class BondBoard extends View {
     }
     if (this.agent === "pi") {
       const models = Array.isArray(this.setup?.models) ? this.setup.models : [];
-      rows.push(this.field("Modelo", models.length > 0 ? this.renderModelSelector(models)
+      rows.push(this.field(tr("bond-board.create.model"), models.length > 0 ? this.renderModelSelector(models)
         : Input.new(this.fields.model).h(30).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12.5), e.model));
     }
-    const summary = [`bondificar ${this.bondify ? "sí" : "no"}`, `Docker ${this.docker ? "sí" : "no"}`, ...(this.hostBrowser ? ["navegador del host"] : []), timeoutLabel(String(this.fields.timeout.value() ?? "").trim() || 0)];
-    if (this.azureLoginOn && this.azureSession?.configured) summary.push("Azure sí");
-    if (this.loop && this.loopAvailable()) summary.push(`loop ${this.loopUnlimited ? "sin límite" : `${String(this.fields.loopMax.value() ?? "").trim()} it.`}`);
+    const summary = [this.bondify ? tr("bond-board.create.summary.bondify_yes") : tr("bond-board.create.summary.bondify_no"), this.docker ? tr("bond-board.create.summary.docker_yes") : tr("bond-board.create.summary.docker_no"), ...(this.hostBrowser ? [tr("bond-board.create.summary.host_browser")] : []), timeoutLabel(String(this.fields.timeout.value() ?? "").trim() || 0)];
+    if (this.azureLoginOn && this.azureSession?.configured) summary.push(tr("bond-board.create.summary.azure"));
+    if (this.loop && this.loopAvailable()) summary.push(this.loopUnlimited ? tr("bond-board.create.summary.loop_unlimited") : tr("bond-board.create.summary.loop", { count: String(this.fields.loopMax.value() ?? "").trim() }));
     rows.push(h_flex().id("opts-toggle").gap(6).items_center().cursor_pointer().on_click((_e, cx) => { this.optionsOpen = !this.optionsOpen; cx.notify(); })
-      .child(div().text_size(12).text_color(t.muted).child(this.optionsOpen ? "▾ Opciones" : "▸ Opciones"))
+      .child(div().text_size(12).text_color(t.muted).child(`${this.optionsOpen ? "▾" : "▸"} ${tr("bond-board.create.options")}`))
       .when(!this.optionsOpen, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(summary.join(" · ")))));
     if (this.optionsOpen) {
       const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow()).child(this.hostBrowserRow()).child(this.compressRow()).child(this.azureLoginRow())
         .child(this.loopAvailable() ? this.loopRow(e.loop) : this.loopRowDisabled())
         .child(h_flex().gap(10)
-          .child(div().w(110).child(this.field("Timeout min (0 = sin)", Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))
-          .when(CONFIG.costs, (el) => el.child(div().w(110).child(this.field("Tope USD", Input.new(this.fields.budget).h(30).px(9).rounded(UI.radius).border_1().border_color(e.budget ? t.blocked : t.input).bg(t.background).text_size(12.5), e.budget)))))
-        .when(this.mode !== "repo" || Boolean(this.createKind === "pr" && (this.pickedPr?.is_hub || this.pickedPrHub)), (el) => el.child(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
-          .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, en.label, this.team_engine === en.id, () => { this.team_engine = en.id; }))), null)));
+          .child(div().w(110).child(this.field(tr("bond-board.create.timeout"), Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))
+          .when(CONFIG.costs, (el) => el.child(div().w(110).child(this.field(tr("bond-board.create.budget"), Input.new(this.fields.budget).h(30).px(9).rounded(UI.radius).border_1().border_color(e.budget ? t.blocked : t.input).bg(t.background).text_size(12.5), e.budget)))))
+        .when(this.mode !== "repo" || Boolean(this.createKind === "pr" && (this.pickedPr?.is_hub || this.pickedPrHub)), (el) => el.child(this.field(tr("bond-board.create.team_engine"), h_flex().gap(6).flex_wrap()
+          .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, tr(`bond-board.create.team_engine.${en.id}`), this.team_engine === en.id, () => { this.team_engine = en.id; }))), null)));
       rows.push(box);
     }
-    return this.createBlock(3, "Quién", null, rows, e.agent || (!this.optionsOpen ? e.timeout || e.budget || e.loop : null));
+    return this.createBlock(3, tr("bond-board.create.who"), null, rows, e.agent || (!this.optionsOpen ? e.timeout || e.budget || e.loop : null));
   }
 
   createSummary() {
@@ -2479,11 +2485,11 @@ export default class BondBoard extends View {
       const pr = this.pickedPr;
       if (!pr) {
         return h_flex().id("create-summary").gap(8).items_center().px(14).py(9).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).text_size(12).min_w(0)
-          .child(div().flex_none().text_color(t.dim).child("elige una PR o rama"))
+          .child(div().flex_none().text_color(t.dim).child(tr("bond-board.create.story.pick_pr")))
           .child(div().flex_none().text_color(t.dim).child("·"))
           .child(div().flex_none().child(this.agent));
       }
-      const prLabel = pr.kind === "pr" && pr.number ? `PR #${pr.number} · rama ${pr.head} → ${pr.base}` : `rama ${pr.head} → ${pr.base}`;
+      const prLabel = pr.kind === "pr" && pr.number ? tr("bond-board.create.summary.pr", { number: pr.number, head: pr.head, base: pr.base }) : tr("bond-board.create.summary.branch", { head: pr.head, base: pr.base });
       const isHub = Boolean(pr.is_hub || this.pickedPrHub);
       const hubName = pr.is_hub
         ? (pr.hub?.name || pr.repo_label || pr.repo_url)
@@ -2503,10 +2509,10 @@ export default class BondBoard extends View {
         .child(div().flex_none().child(this.agent));
     }
     const it = this.pickedIssue;
-    const what = it ? (it.key ?? (it.number ? `#${it.number}` : "issue")) : this.source === "manual" ? "historia a mano" : "sin issue";
-    const where = this.mode === "hub" ? (this.repoSel?.label ? `${this.repoSel.label} (hub)` : String(this.fields.hub.value() ?? "") || "hub sin elegir")
-      : this.mode === "list" ? (this.listRepos.length ? `${this.listRepos.length} repos (hub)` : "repos sin elegir")
-        : this.repoSel?.label ?? (String(this.fields.repo.value() ?? "") || "repo sin elegir");
+    const what = it ? (it.key ?? (it.number ? `#${it.number}` : "issue")) : this.source === "manual" ? tr("bond-board.create.summary.manual") : tr("bond-board.create.summary.no_issue");
+    const where = this.mode === "hub" ? (this.repoSel?.label ? `${this.repoSel.label} (hub)` : String(this.fields.hub.value() ?? "") || tr("bond-board.create.summary.no_hub"))
+      : this.mode === "list" ? (this.listRepos.length ? tr("bond-board.create.summary.list", { count: this.listRepos.length }) : tr("bond-board.create.summary.no_repos"))
+        : this.repoSel?.label ?? (String(this.fields.repo.value() ?? "") || tr("bond-board.create.summary.no_repo"));
     const id = it ? issueTicketId(it) : null;
     return h_flex().id("create-summary").gap(8).items_center().px(14).py(9).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).text_size(12).min_w(0)
       .child(div().flex_none().text_color(t.accent).font_semibold().child(what))
@@ -2515,7 +2521,7 @@ export default class BondBoard extends View {
       .child(div().flex_none().child(where))
       .child(div().flex_none().text_color(t.dim).child("·"))
       .child(div().flex_none().child(this.agent))
-      .when(Boolean(id), (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`rama feat/${id}`)));
+      .when(Boolean(id), (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(tr("bond-board.create.summary.ticket_branch", { branch: `feat/${id}` }))));
   }
 
   renderCreate(p) {
@@ -2524,16 +2530,16 @@ export default class BondBoard extends View {
     return v_flex().id("bond-dialog").track_focus(this.handle).on_key_down((ev, cx) => this.key(ev, cx))
       .size_full().bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .child(h_flex().h(46).flex_none().px(16).items_center().border_b_1().border_color(t.border)
-        .child(div().flex_1().text_size(UI.text.title + 2).font_family(UI.fontSans).font_semibold().child("Nuevo ticket"))
+        .child(div().flex_1().text_size(UI.text.title + 2).font_family(UI.fontSans).font_semibold().child(tr("bond-board.create.dialog_title")))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .child(v_flex().id("create-body").flex_1().min_h(0).px(16).py(12).gap(10).overflow_y_scrollbar()
         .child(h_flex().id("create-kind").gap(6).items_center()
-          .child(this.choice("kind-scratch", "De cero", this.createKind === "scratch", () => {
+          .child(this.choice("kind-scratch", tr("bond-board.create.kind.scratch"), this.createKind === "scratch", () => {
             this.createKind = "scratch";
             this.errors = {};
             this.error = null;
           }))
-          .child(this.choice("kind-pr", "Desde una PR", this.createKind === "pr", (cx) => {
+          .child(this.choice("kind-pr", tr("bond-board.create.kind.pr"), this.createKind === "pr", (cx) => {
             this.createKind = "pr";
             this.errors = {};
             this.error = null;
@@ -2546,14 +2552,14 @@ export default class BondBoard extends View {
         .child(this.createSummary())
         .when(Boolean(this.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
         .child(h_flex().gap(8).items_center()
-          .child(div().flex_1().text_size(UI.text.small).text_color(t.dim).child("El ticket queda en Ready: no arranca hasta que lo lances."))
-          .child(this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)))
-          .child(this.button("dlg-create", this.busy ? "Creando…" : "Crear ticket", "primary", (cx) => this.create(cx)))));
+          .child(div().flex_1().text_size(UI.text.small).text_color(t.dim).child(tr("bond-board.create.footer")))
+          .child(this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)))
+          .child(this.button("dlg-create", this.busy ? tr("bond-board.create.creating") : tr("bond-board.create.submit"), "primary", (cx) => this.create(cx)))));
   }
 
   renderPick(p) {
     const t = theme();
-    const row = (value, label) => h_flex().id(`pick-${label}`).h(26).px(10).items_center().rounded(UI.radius)
+    const row = (value, label, id = label) => h_flex().id(`pick-${id}`).h(26).px(10).items_center().rounded(UI.radius)
       .text_size(12.5).cursor_pointer()
       .bg(p.current === value ? t.selected : t.popover)
       .text_color(p.current === value ? t.foreground : t.muted)
@@ -2563,9 +2569,9 @@ export default class BondBoard extends View {
     const options = p.options ?? [];
     return v_flex().id("bond-pick").track_focus(this.handle).on_key_down((ev, cx) => this.key(ev, cx))
       .w_full().p(6).gap(1).bg(t.popover).overflow_y_scrollbar()
-      .child(row(null, "Todos"))
+      .child(row(null, tr("bond-board.pick.all"), "Todos"))
       .children(options.map((o) => row(o, o)))
-      .when(options.length === 0, (el) => el.child(div().px(10).py(4).text_size(UI.text.small).text_color(t.dim).child("Sin opciones todavía")));
+      .when(options.length === 0, (el) => el.child(div().px(10).py(4).text_size(UI.text.small).text_color(t.dim).child(tr("bond-board.pick.empty"))));
   }
 
   renderCardMenu(p) {
@@ -2608,37 +2614,37 @@ export default class BondBoard extends View {
       .border_color(t.border)
       .text_color(t.foreground)
       .when(Boolean(card.canOpen) && !inSession, (el) =>
-        el.child(item(`menu-open-${card.id}`, "Abrir sesión", "→", false, (cx) => this.selectCard(card, cx)))
+        el.child(item(`menu-open-${card.id}`, tr("bond-board.menu.open"), "→", false, (cx) => this.selectCard(card, cx)))
       )
       .when(Boolean(card.canShell) && !inSession, (el) =>
-        el.child(item(`menu-shell-${card.id}`, "Shell del contenedor", "", false, (cx) => this.openContainerShell(card, cx)))
+        el.child(item(`menu-shell-${card.id}`, tr("bond-board.menu.shell"), "", false, (cx) => this.openContainerShell(card, cx)))
       )
       .when(Boolean(card.canShell), (el) =>
-        el.child(item(`menu-vscode-${card.id}`, "Abrir en VS Code", "</>", false, () => this.openVsCode(card, p.overlay), true))
+        el.child(item(`menu-vscode-${card.id}`, tr("bond-board.menu.vscode"), "</>", false, () => this.openVsCode(card, p.overlay), true))
       )
       .when(Boolean(card.canShell), (el) =>
-        el.child(item(`menu-artifacts-${card.id}`, "Artefactos…", "📄", false, () => this.openArtifacts(card, p.overlay), true))
+        el.child(item(`menu-artifacts-${card.id}`, tr("bond-board.menu.artifacts"), "📄", false, () => this.openArtifacts(card, p.overlay), true))
       )
       .when(Boolean(card.canShell), (el) =>
-        el.child(item(`menu-tunnels-${card.id}`, "Abrir puerto web…", "🌐", false, () => this.openTunnels(card), true))
+        el.child(item(`menu-tunnels-${card.id}`, tr("bond-board.menu.tunnels"), "🌐", false, () => this.openTunnels(card), true))
       )
       .when(Boolean(card.canLaunch) && shown !== "launch", (el) =>
-        el.child(item(`menu-launch-${card.id}`, "Lanzar run", "▶", false, () => this.openLaunch(card), true))
+        el.child(item(`menu-launch-${card.id}`, tr("bond-board.menu.launch"), "▶", false, () => this.openLaunch(card), true))
       )
       .when(Boolean(card.canNudge) && shown !== "nudge", (el) =>
-        el.child(item(`menu-nudge-${card.id}`, "Desbloquear…", "💬", false, () => this.openNudge(card), true))
+        el.child(item(`menu-nudge-${card.id}`, tr("bond-board.action.nudge"), "💬", false, () => this.openNudge(card), true))
       )
       .when(Boolean(card.canFinish), (el) =>
-        el.child(item(`menu-finish-${card.id}`, "Terminado…", "✓", false, () => this.openFinish(card), true))
+        el.child(item(`menu-finish-${card.id}`, tr("bond-board.menu.finish"), "✓", false, () => this.openFinish(card), true))
       )
       .when(Boolean(card.canProceed) && shown !== "proceed", (el) =>
-        el.child(item(`menu-proceed-${card.id}`, "Seguir sin ellos…", "→", false, () => this.openProceed(card), true))
+        el.child(item(`menu-proceed-${card.id}`, tr("bond-board.menu.proceed"), "→", false, () => this.openProceed(card), true))
       )
       .when(Boolean(card.canApprove) && shown !== "approve", (el) =>
-        el.child(item(`menu-approve-${card.id}`, "Aprobar arreglos…", "✓", false, () => this.openApprove(card), true))
+        el.child(item(`menu-approve-${card.id}`, tr("bond-board.menu.approve"), "✓", false, () => this.openApprove(card), true))
       )
       .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) =>
-        el.child(item(`menu-pr-${card.id}`, "Abrir PR", "↗", false, () => this.openPr(card)))
+        el.child(item(`menu-pr-${card.id}`, tr("bond-board.menu.pr"), "↗", false, () => this.openPr(card)))
       )
       .children(
         (card.deliveries || []).filter((d) => d.prUrl).map((d) =>
@@ -2646,16 +2652,16 @@ export default class BondBoard extends View {
         )
       )
       .when(Boolean(card.containerCommand), (el) =>
-        el.child(item(`menu-copy-docker-${card.id}`, "Copiar docker exec", "📋", false, (cx) => this.copyToClipboard(card.containerCommand, cx)))
+        el.child(item(`menu-copy-docker-${card.id}`, tr("bond-board.menu.copy_docker"), "📋", false, (cx) => this.copyToClipboard(card.containerCommand, cx)))
       )
       .when(Boolean(card.canUpgrade), (el) =>
-        el.child(item(`menu-upgrade-${card.id}`, "Actualizar contenedor…", "↻", false, () => this.openUpgrade(card), true))
+        el.child(item(`menu-upgrade-${card.id}`, tr("bond-board.menu.upgrade"), "↻", false, () => this.openUpgrade(card), true))
       )
       .when(Boolean(card.canCancel), (el) =>
-        el.child(item(`menu-cancel-${card.id}`, "Cancelar run…", "✕", true, () => this.openCancel(card), true))
+        el.child(item(`menu-cancel-${card.id}`, tr("bond-board.menu.cancel"), "✕", true, () => this.openCancel(card), true))
       )
       .child(div().h(1).my(2).bg(t.border))
-      .child(item(`menu-delete-${card.id}`, "Borrar ticket…", "🗑", true, () => this.openDelete(card), true));
+      .child(item(`menu-delete-${card.id}`, tr("bond-board.menu.delete"), "🗑", true, () => this.openDelete(card), true));
   }
 
   render() {
@@ -2667,29 +2673,29 @@ export default class BondBoard extends View {
     if (this.view === "pick") return this.renderPick(p);
     if (this.view === "tunnels") {
       const list = this.tunnels;
-      return this.renderDialog(`Puertos web · «${p.title ?? ""}»`, [
-        div().text_size(12).text_color(t.muted).child("Abre un túnel loopback (127.0.0.1) hacia un servidor dentro del contenedor. Deja «Local» vacío para puerto automático o indica el mismo puerto (1:1)."),
+      return this.renderDialog(tr("bond-board.tunnels.title", { title: p.title ?? "" }), [
+        div().text_size(12).text_color(t.muted).child(tr("bond-board.tunnels.intro")),
         h_flex().gap(8).items_center()
-          .child(div().text_size(11.5).text_color(t.muted).child("Contenedor:"))
+          .child(div().text_size(11.5).text_color(t.muted).child(tr("bond-board.tunnels.container")))
           .child(div().w(85).child(Input.new(this.tunnelPort).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-          .child(div().text_size(11.5).text_color(t.muted).child("Local:"))
+          .child(div().text_size(11.5).text_color(t.muted).child(tr("bond-board.tunnels.local")))
           .child(div().w(110).child(Input.new(this.tunnelLocalPort).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-          .child(this.button("dlg-tunnel-open", this.busy ? "Abriendo…" : "Abrir", "primary", (cx) => this.addTunnel(cx, false)))
+          .child(this.button("dlg-tunnel-open", this.busy ? tr("bond-board.tunnels.opening") : tr("bond-board.tunnels.open"), "primary", (cx) => this.addTunnel(cx, false)))
           .child(this.button("dlg-tunnel-same", "1:1", "plain", (cx) => this.addTunnel(cx, true))),
         list === null
-          ? div().text_size(11.5).text_color(t.dim).child("Comprobando túneles activos…")
+          ? div().text_size(11.5).text_color(t.dim).child(tr("bond-board.tunnels.checking"))
           : list.length === 0
-            ? div().text_size(11.5).text_color(t.dim).child("Ningún túnel abierto todavía.")
+            ? div().text_size(11.5).text_color(t.dim).child(tr("bond-board.tunnels.none"))
             : v_flex().gap(6).children(list.map((tun) =>
                 h_flex().gap(8).items_center().p(8).rounded(UI.radius).border_1().border_color(t.border).bg(t.background)
                   .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(`:${tun.container_port} → ${tun.url}`))
-                  .child(this.button(`tun-open-${tun.container_port}`, "Abrir", "plain", () => {
-                    exec("xdg-open", [tun.url]).catch(() => notify({ title: `Puerto ${tun.container_port}`, body: tun.url, level: "info" }));
+                  .child(this.button(`tun-open-${tun.container_port}`, tr("bond-board.tunnels.open"), "plain", () => {
+                    exec("xdg-open", [tun.url]).catch(() => notify({ title: tr("bond-board.tunnels.port", { port: tun.container_port }), body: tun.url, level: "info" }));
                   }))
-                  .child(this.button(`tun-close-${tun.container_port}`, "Cerrar", "plain", (cx) => this.removeTunnel(cx, tun.container_port)))
+                  .child(this.button(`tun-close-${tun.container_port}`, tr("bond-board.dialog.close"), "plain", (cx) => this.removeTunnel(cx, tun.container_port)))
               )),
       ], [
-        this.button("dlg-cancel", "Cerrar", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-cancel", tr("bond-board.dialog.close"), "plain", () => closeOverlay(p.overlay)),
       ]);
     }
     if (this.view === "launch") {
@@ -2705,32 +2711,32 @@ export default class BondBoard extends View {
       const azOk = !needsAzure || Boolean(az?.configured);
       const ready = !loading && ghOk && azOk;
       const credNote = () => {
-        if (needsGithub && needsAzure) return "El clon usa las credenciales de GitHub y Azure DevOps guardadas en Ajustes; llegan al contenedor por stdin.";
-        if (needsAzure) return `El clon usa la credencial de Azure DevOps${az?.org_url ? ` (${az.org_url})` : ""} guardada en Ajustes; llega al contenedor por stdin.`;
-        return `El clon usa la sesión de GitHub${gh?.login ? ` de ${gh.login}` : ""} guardada en Ajustes; llega al contenedor por stdin.`;
+        if (needsGithub && needsAzure) return tr("bond-board.launch.cred.both");
+        if (needsAzure) return az?.org_url ? tr("bond-board.launch.cred.azure_org", { org: az.org_url }) : tr("bond-board.launch.cred.azure");
+        return gh?.login ? tr("bond-board.launch.cred.github_login", { login: gh.login }) : tr("bond-board.launch.cred.github");
       };
       const ghLine = loading
-        ? div().text_size(11.5).text_color(t.dim).child("Comprobando credenciales…")
+        ? div().text_size(11.5).text_color(t.dim).child(tr("bond-board.launch.checking"))
         : !ghOk
-          ? div().text_size(12).text_color(t.blocked).child("No hay credencial de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y vuelve a lanzar.")
+          ? div().text_size(12).text_color(t.blocked).child(tr("bond-board.launch.no_github"))
           : !azOk
-            ? div().text_size(12).text_color(t.blocked).child("No hay credencial de Azure DevOps: añádela en Ajustes → Azure DevOps y vuelve a lanzar.")
+            ? div().text_size(12).text_color(t.blocked).child(tr("bond-board.launch.no_azure"))
             : div().text_size(11.5).text_color(t.dim).child(credNote());
       const destLines = (p.destinations?.length || 0) > 0 ? [
-        div().text_size(11.5).text_color(t.dim).child("Destinos de push (hub.toml):"),
+        div().text_size(11.5).text_color(t.dim).child(tr("bond-board.dialog.push_destinations")),
         ...p.destinations.map((d) =>
-          div().text_size(11.5).text_color(t.muted).child(`• ${d.name}: ${d.url || "(sin remoto)"} (base ${d.base})`)
+          div().text_size(11.5).text_color(t.muted).child(tr("bond-board.dialog.push_destination", { name: d.name, url: d.url || tr("bond-board.dialog.no_remote"), base: d.base }))
         ),
       ] : [];
       const launchCooldown = cooldownNotice(ticket.agent, this.agentCooldown);
-      return this.renderDialog(`Lanzar «${ticket.title ?? ""}»`, [
+      return this.renderDialog(tr("bond-board.launch.title", { title: ticket.title ?? "" }), [
         div().text_size(12.5).text_color(t.muted).child(launchSummary(ticket)),
         ...(launchCooldown ? [div().text_size(11.5).text_color(t.waiting ?? t.blocked).child(`⚠ ${launchCooldown.message}`)] : []),
         ...destLines,
         ghLine,
       ], [
-        this.button("dlg-cancel", "Volver", "plain", () => closeOverlay(p.overlay)),
-        ...(ready ? [this.button("dlg-launch", this.busy ? "Lanzando…" : "Lanzar run", "primary", (cx) => this.launch(cx))] : []),
+        this.button("dlg-cancel", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+        ...(ready ? [this.button("dlg-launch", this.busy ? tr("bond-board.launch.launching") : tr("bond-board.menu.launch"), "primary", (cx) => this.launch(cx))] : []),
       ]);
     }
     if (this.view === "delete") {
@@ -2741,98 +2747,98 @@ export default class BondBoard extends View {
       const isChecking = prev === null && !this.error;
 
       const details = [];
-      details.push(div().text_size(12.5).text_color(t.muted).child("Se eliminará el ticket y todos sus recursos locales asociados."));
+      details.push(div().text_size(12.5).text_color(t.muted).child(tr("bond-board.delete.intro")));
       const ctrName = prev?.container_name || prev?.container;
       if (ctrName) {
-        details.push(div().text_size(11.5).text_color(t.dim).child(`Contenedor: ${ctrName}`));
+        details.push(div().text_size(11.5).text_color(t.dim).child(tr("bond-board.delete.container", { name: ctrName })));
       }
       if (prev?.hc_machine) {
-        details.push(div().text_size(11.5).text_color(t.dim).child(`Máquina Herdr: ${prev.hc_machine}`));
+        details.push(div().text_size(11.5).text_color(t.dim).child(tr("bond-board.delete.machine", { name: prev.hc_machine })));
       }
       if (prev?.worktrees?.length) {
-        details.push(div().text_size(11.5).text_color(t.dim).child(`Worktrees: ${prev.worktrees.join(", ")}`));
+        details.push(div().text_size(11.5).text_color(t.dim).child(tr("bond-board.delete.worktrees", { list: prev.worktrees.join(", ") })));
       }
       const localBranches = prev?.local_branches || (prev?.local_branch ? [prev.local_branch] : []);
       if (localBranches.length) {
-        details.push(div().text_size(11.5).text_color(t.dim).child(`Ramas locales: ${localBranches.join(", ")}`));
+        details.push(div().text_size(11.5).text_color(t.dim).child(tr("bond-board.delete.local_branches", { list: localBranches.join(", ") })));
       }
 
       if (isFinished) {
         if (hasUnmerged) {
           details.push(v_flex().p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked).gap(4)
-            .child(div().text_size(12).font_semibold().text_color(t.blocked).child("Aviso: la rama remota no está integrada"))
+            .child(div().text_size(12).font_semibold().text_color(t.blocked).child(tr("bond-board.delete.unmerged.title")))
             .child(div().text_size(11.5).text_color(t.foreground).child(
-              `Las siguientes ramas no están integradas en base: ${unmergedBranches.map((b) => b.branch).join(", ")}. Si las borras, se perderán en GitHub.`
+              tr("bond-board.delete.unmerged.body", { list: unmergedBranches.map((b) => b.branch).join(", ") })
             )));
         } else if (prev?.remote_branches?.length) {
-          details.push(div().text_size(11.5).text_color(t.accent).child("La rama remota está integrada en main y se borrará también en GitHub."));
+          details.push(div().text_size(11.5).text_color(t.accent).child(tr("bond-board.delete.merged")));
         }
       }
 
       const actions = [
-        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
         ...(isChecking
-          ? [this.button("dlg-checking", "Comprobando…", "plain", () => {})]
+          ? [this.button("dlg-checking", tr("bond-board.delete.checking"), "plain", () => {})]
           : hasUnmerged
-            ? [this.button("dlg-delete-force", this.busy ? "Borrando…" : "Borrar igualmente", "danger", (cx) => this.deleteTicketConfirmed(cx, true))]
-            : [this.button("dlg-delete", this.busy ? "Borrando…" : "Borrar", "danger", (cx) => this.deleteTicketConfirmed(cx, false))]),
+            ? [this.button("dlg-delete-force", this.busy ? tr("bond-board.delete.deleting") : tr("bond-board.delete.force"), "danger", (cx) => this.deleteTicketConfirmed(cx, true))]
+            : [this.button("dlg-delete", this.busy ? tr("bond-board.delete.deleting") : tr("bond-board.delete.confirm"), "danger", (cx) => this.deleteTicketConfirmed(cx, false))]),
       ];
 
-      return this.renderDialog(`¿Borrar «${p.title ?? ""}»?`, details, actions);
+      return this.renderDialog(tr("bond-board.delete.title", { title: p.title ?? "" }), details, actions);
     }
     if (this.view === "cancel") {
-      return this.renderDialog(`¿Cancelar el run de «${p.title ?? ""}»?`, [
-        div().text_size(12.5).text_color(t.muted).child("Se para el agente y se borran su contenedor, su red y su máquina de hc."),
+      return this.renderDialog(tr("bond-board.cancel.title", { title: p.title ?? "" }), [
+        div().text_size(12.5).text_color(t.muted).child(tr("bond-board.cancel.body")),
       ], [
-        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
-        this.button("dlg-confirm", this.busy ? "Cancelando…" : "Cancelar run", "danger", (cx) => this.cancel(cx)),
+        this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-confirm", this.busy ? tr("bond-board.cancel.cancelling") : tr("bond-board.cancel.confirm"), "danger", (cx) => this.cancel(cx)),
       ]);
     }
     if (this.view === "finish") {
-      return this.renderDialog(`¿Marcar «${p.title ?? ""}» como terminado?`, [
-        div().text_size(12.5).text_color(t.muted).child("El run pasa a la columna Finished. El contenedor y la sesión siguen vivos para consultar terminales o abrir shells."),
+      return this.renderDialog(tr("bond-board.finish.title", { title: p.title ?? "" }), [
+        div().text_size(12.5).text_color(t.muted).child(tr("bond-board.finish.body")),
       ], [
-        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
-        this.button("dlg-finish", this.busy ? "Terminando…" : "Marcar como terminado", "primary", (cx) => this.finish(cx)),
+        this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-finish", this.busy ? tr("bond-board.finish.finishing") : tr("bond-board.finish.confirm"), "primary", (cx) => this.finish(cx)),
       ]);
     }
     if (this.view === "deliver") {
       const destLines = (p.destinations?.length || 0) > 0 ? [
-        div().text_size(11.5).text_color(t.dim).child("Destinos de push (hub.toml):"),
+        div().text_size(11.5).text_color(t.dim).child(tr("bond-board.dialog.push_destinations")),
         ...p.destinations.map((d) =>
-          div().text_size(11.5).text_color(t.muted).child(`• ${d.name}: ${d.url || "(sin remoto)"} (base ${d.base})`)
+          div().text_size(11.5).text_color(t.muted).child(tr("bond-board.dialog.push_destination", { name: d.name, url: d.url || tr("bond-board.dialog.no_remote"), base: d.base }))
         ),
       ] : [
-        div().text_size(11.5).text_color(t.dim).child(`Rama ${p.branch ?? "?"} → ${p.repo ?? "?"} (solo esa rama y ese repo).`),
+        div().text_size(11.5).text_color(t.dim).child(tr("bond-board.deliver.branch", { branch: p.branch ?? "?", repo: p.repo ?? "?" })),
       ];
-      return this.renderDialog(`Entregar «${p.title ?? ""}»`, [
-        div().text_size(12.5).text_color(t.muted).child("Se ejecutan los comandos de verificación del ticket; si pasan, se hace commit de lo que dejó el agente, se empuja la rama y se abre el PR (en un run con hub, en cada repo con cambios y en el hub si cambió)."),
+      return this.renderDialog(tr("bond-board.deliver.title", { title: p.title ?? "" }), [
+        div().text_size(12.5).text_color(t.muted).child(tr("bond-board.deliver.body")),
         ...destLines,
       ], [
-        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
-        this.button("dlg-deliver", this.busy ? "Entregando…" : "Entregar", "primary", (cx) => this.deliver(cx)),
+        this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-deliver", this.busy ? tr("bond-board.deliver.delivering") : tr("bond-board.deliver.confirm"), "primary", (cx) => this.deliver(cx)),
       ]);
     }
     if (this.view === "approve") {
       const gaps = p.gaps ?? [];
-      return this.renderDialog(`Aprobar arreglos de «${p.title ?? ""}»`, [
-        div().text_size(12.5).text_color(t.muted).child("Se aplican en la rama del run del hub (se commitean allí) y el hub se vuelve a analizar; si queda completo, arranca el equipo."),
+      return this.renderDialog(tr("bond-board.approve.title", { title: p.title ?? "" }), [
+        div().text_size(12.5).text_color(t.muted).child(tr("bond-board.approve.body")),
         ...gaps.map((g) => div().text_size(11.5).text_color(g.fixable ? t.foreground : t.dim)
-          .child(`${g.fixable ? "◆ se arregla:" : "◇ a mano:"} ${g.message}`)),
+          .child(g.fixable ? tr("bond-board.approve.gap_fixable", { message: g.message }) : tr("bond-board.approve.gap_manual", { message: g.message }))),
       ], [
-        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
-        this.button("dlg-approve", this.busy ? "Aplicando…" : "Aprobar arreglos", "primary", (cx) => this.approve(cx)),
+        this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-approve", this.busy ? tr("bond-board.approve.applying") : tr("bond-board.approve.confirm"), "primary", (cx) => this.approve(cx)),
       ]);
     }
     if (this.view === "proceed") {
       const gaps = p.gaps ?? [];
-      return this.renderDialog(`Seguir sin ellos «${p.title ?? ""}»`, [
-        div().text_size(12.5).text_color(t.muted).child("El agente de hub cree que falta esto, pero es su opinión: si no hace falta (por ejemplo, un repo que solo es contexto), el equipo arranca con los repos que ya tiene el hub."),
-        ...(p.summary ? [div().text_size(11.5).text_color(t.foreground).child(`Resumen del agente: ${p.summary}`)] : []),
+      return this.renderDialog(tr("bond-board.proceed.title", { title: p.title ?? "" }), [
+        div().text_size(12.5).text_color(t.muted).child(tr("bond-board.proceed.body")),
+        ...(p.summary ? [div().text_size(11.5).text_color(t.foreground).child(tr("bond-board.dialog.agent_summary", { summary: p.summary }))] : []),
         ...gaps.map((g) => div().text_size(11.5).text_color(t.dim).child(`◇ ${g.message}`)),
       ], [
-        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
-        this.button("dlg-proceed", this.busy ? "Arrancando…" : "Seguir sin ellos", "primary", (cx) => this.proceed(cx)),
+        this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-proceed", this.busy ? tr("bond-board.proceed.starting") : tr("bond-board.proceed.confirm"), "primary", (cx) => this.proceed(cx)),
       ]);
     }
     if (this.view === "upgrade") {
@@ -2859,36 +2865,36 @@ export default class BondBoard extends View {
             .child(div().text_size(10).text_center().text_color(t.chrome).child(on ? "✓" : "")))
           .child(label);
       };
-      return this.renderDialog(`Actualizar contenedor «${p.title ?? ""}»`, [
-        div().text_size(12.5).text_color(t.muted).child("Reemplaza el contenedor del run por uno nuevo con la imagen actual del runner."),
-        div().text_size(11.5).text_color(t.dim).child("Se conservan /workspace (cambios sin commitear y worktrees) y las sesiones de los agentes. Si algo falla antes de completar el cambio, el contenedor anterior sigue intacto."),
+      return this.renderDialog(tr("bond-board.upgrade.title", { title: p.title ?? "" }), [
+        div().text_size(12.5).text_color(t.muted).child(tr("bond-board.upgrade.body")),
+        div().text_size(11.5).text_color(t.dim).child(tr("bond-board.upgrade.keeps")),
         v_flex().gap(4).pt(4)
-          .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child("Capacidades en el nuevo contenedor (pre-marcadas según la versión actual)"))
-          .child(toggleRow("up-browser", "Navegador del host (Playwright MCP)", "host_browser"))
-          .child(toggleRow("up-compress", "Comprimir contexto (headroom)", "compress_context", comp.applies ? null : comp.why))
-          .child(toggleRow("up-docker", "Docker en el run", "docker")),
+          .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child(tr("bond-board.upgrade.capabilities")))
+          .child(toggleRow("up-browser", tr("bond-board.upgrade.host_browser"), "host_browser"))
+          .child(toggleRow("up-compress", tr("bond-board.create.compress"), "compress_context", comp.applies ? null : comp.why))
+          .child(toggleRow("up-docker", tr("bond-board.upgrade.docker"), "docker")),
       ], [
-        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
-        this.button("dlg-upgrade", this.busy ? "Actualizando…" : "Actualizar contenedor", "primary", (cx) => this.upgrade(cx)),
+        this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-upgrade", this.busy ? tr("bond-board.upgrade.updating") : tr("bond-board.upgrade.confirm"), "primary", (cx) => this.upgrade(cx)),
       ]);
     }
     if (this.view === "nudge") {
       const gaps = Array.isArray(p.gaps) ? p.gaps : [];
-      return this.renderDialog(`Desbloquear «${p.title ?? ""}»`, [
-        div().text_size(12.5).text_color(t.muted).child(p.reason ? `Bloqueado: ${p.reason}` : "El run está bloqueado."),
-        ...(p.hubBlocked && p.summary ? [div().text_size(11.5).text_color(t.foreground).child(`Resumen del agente: ${p.summary}`)] : []),
+      return this.renderDialog(tr("bond-board.nudge.title", { title: p.title ?? "" }), [
+        div().text_size(12.5).text_color(t.muted).child(p.reason ? tr("bond-board.nudge.blocked_reason", { reason: p.reason }) : tr("bond-board.nudge.blocked")),
+        ...(p.hubBlocked && p.summary ? [div().text_size(11.5).text_color(t.foreground).child(tr("bond-board.dialog.agent_summary", { summary: p.summary }))] : []),
         ...(p.hubBlocked ? gaps.map((g) => div().text_size(11.5).text_color(t.dim).child(`◇ ${g.message}`)) : []),
         div().text_size(11.5).text_color(t.dim).child(p.hubBlocked
-          ? "El mensaje llega al agente de hub como instrucciones; se reintenta montar lo que falte y el hub se vuelve a analizar."
+          ? tr("bond-board.nudge.note_hub_blocked")
           : p.hub
-            ? "El mensaje llega a todos los agentes del equipo (bond team prompt) y el run vuelve a Running."
-            : "El mensaje llega a la terminal del agente y el run vuelve a Running."),
+            ? tr("bond-board.nudge.note_team")
+            : tr("bond-board.nudge.note")),
         Textarea.new(this.message).h(110).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
       ], [
-        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
-        ...(p.canApprove ? [this.button("dlg-nudge-approve", this.busy ? "Aplicando…" : "Aprobar arreglos", "plain", (cx) => this.approve(cx))] : []),
-        ...(p.canProceed ? [this.button("dlg-nudge-proceed", this.busy ? "Arrancando…" : "Seguir sin ellos", "plain", (cx) => this.proceed(cx))] : []),
-        this.button("dlg-nudge", this.busy ? "Enviando…" : "Enviar y reanudar", "primary", (cx) => this.nudge(cx)),
+        this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+        ...(p.canApprove ? [this.button("dlg-nudge-approve", this.busy ? tr("bond-board.approve.applying") : tr("bond-board.approve.confirm"), "plain", (cx) => this.approve(cx))] : []),
+        ...(p.canProceed ? [this.button("dlg-nudge-proceed", this.busy ? tr("bond-board.proceed.starting") : tr("bond-board.proceed.confirm"), "plain", (cx) => this.proceed(cx))] : []),
+        this.button("dlg-nudge", this.busy ? tr("bond-board.nudge.sending") : tr("bond-board.nudge.confirm"), "primary", (cx) => this.nudge(cx)),
       ]);
     }
     return this.renderBoard();

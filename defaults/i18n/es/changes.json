@@ -1,0 +1,22 @@
+{
+  "title": "Cambios",
+  "files_one": "{count} archivo",
+  "files_other": "{count} archivos",
+  "loading": "Cargando cambios…",
+  "empty": "No hay cambios sin commit",
+  "no_folder": "Ninguna carpeta",
+  "limited": "Se muestran los primeros 1000 archivos cambiados",
+  "select_file": "Elige un archivo para ver sus cambios",
+  "error.not_repo": "No es un repositorio git",
+  "preview.diff_failed": "No se puede previsualizar este diff (demasiado grande o ilegible)",
+  "preview.diff_failed_error": "No se puede previsualizar este diff (demasiado grande o ilegible): {error}",
+  "preview.file_failed": "No se puede previsualizar este archivo (binario, demasiado grande o ilegible)",
+  "preview.binary_new": "Archivo binario · sin diff de texto",
+  "preview.binary_changed": "Archivo binario cambiado",
+  "preview.no_text": "No hay diff de texto",
+  "preview.truncated": "{line}… (línea recortada)",
+  "commit.placeholder": "Mensaje del commit",
+  "commit.button": "Commit",
+  "commit.busy": "Haciendo commit…",
+  "commit.failed": "Error al hacer commit: {error}"
+}

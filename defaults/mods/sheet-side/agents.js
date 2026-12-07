@@ -1,10 +1,11 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions, t as tr } from "herdr";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
-const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
+// Section headings by status: catalog keys, translated when drawn.
+const sections = { blocked: "sheet-side.agents.section.blocked", done: "sheet-side.agents.section.done", working: "sheet-side.agents.section.working", idle: "sheet-side.agents.section.idle" };
 export const groupedBySpace = () => shared("agents.sort") === "grouped";
 
 // Keep the same title rules as the shipped Agents list.
@@ -44,10 +45,10 @@ function labelsFor(list) {
 
 function age(ms) {
   const minutes = Math.floor(ms / 60000);
-  if (minutes < 1) return "<1m";
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1) return tr("sheet-side.age.under_minute");
+  if (minutes < 60) return tr("sheet-side.age.minutes", { m: minutes });
   const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+  return hours < 24 ? tr("sheet-side.age.hours", { h: hours }) : tr("sheet-side.age.days", { d: Math.floor(hours / 24) });
 }
 
 function appIcon(program, size, t) {
@@ -59,7 +60,7 @@ function appIcon(program, size, t) {
 
 function mark(t, status, compact = false) {
   if (status === "blocked") return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(5)
-    .bg(t.blocked + "26").text_color(t.blocked).text_size(10.5).font_semibold().child(compact ? "!" : "Needs you");
+    .bg(t.blocked + "26").text_color(t.blocked).text_size(10.5).font_semibold().child(compact ? "!" : tr("sheet-side.agents.status.blocked"));
   const slot = h_flex().w(14).flex_none().items_center().justify_center();
   if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
   const dot = div().size(7).rounded_full();
@@ -216,13 +217,13 @@ export class AgentList {
         .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
         .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
+          .on_click(toggle).tooltip(tr(folded ? "sheet-side.agents.helpers.show" : "sheet-side.agents.helpers.hide")))
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
         .when(folded, btn => btn.child(String(members.length)))))
       .when(this.hovered === a.address, el => el.child(
         div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(a.pinned ? "Unpin" : "Pin to the top")
+          .tooltip(tr(a.pinned ? "sheet-side.agents.pin.remove" : "sheet-side.agents.pin.add"))
           .on_click((_e, cx) => {
             cx.stop_propagation();
             this.togglePin(a, cx);
@@ -297,13 +298,13 @@ export class AgentList {
 
     const titles = labelsFor(ordered.map(({ agent }) => agent));
     const shown = focused()?.agent;
-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
+    const groups = pinned.length ? [{ id: "pinned", label: tr("sheet-side.agents.section.pinned"), members: pinned }] : [];
     for (const item of rest) {
       const { agent, state } = item;
       const section = state ?? "idle";
       const id = byPriority ? `status-${section}` : `space-${agent.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
-      else groups.push({ id, label: byPriority ? sections[section] : agent.space_name, members: [item], state: byPriority ? section : null });
+      else groups.push({ id, label: byPriority ? (sections[section] && tr(sections[section])) : agent.space_name, members: [item], state: byPriority ? section : null });
     }
     return groups.flatMap(({ id, label, members, state }) => {
       const idle = state === "idle";

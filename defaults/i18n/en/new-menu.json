@@ -1,0 +1,10 @@
+{
+  "terminal": "Terminal",
+  "agents.heading": "Start an agent",
+  "agents.not_installed": "not installed",
+  "agents.failed": "Could not check installed agents",
+  "agents.checking": "Checking installed agents…",
+  "space.new": "New space",
+  "worktree.new": "New worktree…",
+  "worktree.open": "Open worktree…"
+}

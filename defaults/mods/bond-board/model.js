@@ -1,13 +1,22 @@
 // bond-board: the board's data model. Pure JavaScript with no herdr or gpui imports, so
 // Node tests can import it (tests/ui). The view (main.js) only draws what this returns.
 
+// The texts are keys of defaults/i18n/<language>/bond-board.json. main.js hands herdr's `t`
+// in (setTranslator); without it (Node tests that set none) a text is its key.
+let translate = (key) => key;
+/** Use `fn(key, vars)` (herdr's `t`) for this model's texts. */
+export function setTranslator(fn) {
+  if (typeof fn === "function") translate = fn;
+}
+const tr = (key, vars) => translate(`bond-board.${key}`, vars);
+
 /** Board columns, in order: label and the ticket statuses each one shows (P7: 5 fixed columns). */
 export const COLUMNS = [
-  { id: "ready", label: "Listos", states: ["ready", "queued", "analyzing"] },
-  { id: "running", label: "En curso", states: ["running", "verifying"] },
-  { id: "waiting", label: "En espera", states: ["waiting", "blocked"] },
-  { id: "finished", label: "Terminados", states: ["finished", "pr_ready"] },
-  { id: "error", label: "Con error", states: ["failed", "error"] },
+  { id: "ready", get label() { return tr("column.ready"); }, states: ["ready", "queued", "analyzing"] },
+  { id: "running", get label() { return tr("column.running"); }, states: ["running", "verifying"] },
+  { id: "waiting", get label() { return tr("column.waiting"); }, states: ["waiting", "blocked"] },
+  { id: "finished", get label() { return tr("column.finished"); }, states: ["finished", "pr_ready"] },
+  { id: "error", get label() { return tr("column.error"); }, states: ["failed", "error"] },
 ];
 
 /** Run states that hold a container (and an hc session once running). */
@@ -84,7 +93,7 @@ export function hubInfo(ticket, run) {
         })
         .filter(Boolean);
   return {
-    label: ticket?.hub_url ? `hub ${shortRepo(ticket.hub_url)}` : "hub nuevo",
+    label: ticket?.hub_url ? `hub ${shortRepo(ticket.hub_url)}` : tr("card.new_hub"),
     repos,
   };
 }
@@ -143,12 +152,12 @@ export function analysisInfo(run) {
  */
 export function repoDeliveries(run) {
   const states = run?.repo_states ?? null;
-  const label = { pending: "pendiente", pushed: "rama subida, sin PR", pr_opened: "PR abierto", no_changes: "sin cambios", failed: "falló" };
+  const known = ["pending", "pushed", "pr_opened", "no_changes", "failed"];
   if (states && typeof states === "object") {
     return Object.entries(states).map(([key, st]) => ({
       name: st.hub ? "hub" : key,
       status: st.status,
-      statusText: label[st.status] ?? st.status,
+      statusText: known.includes(st.status) ? tr(`delivery.${st.status}`) : st.status,
       prUrl: st.pr_url ?? null,
       prNumber: st.pr_number ?? null,
       error: st.error ?? null,
@@ -298,14 +307,14 @@ export function statusText(status) {
 
 /** What each hc agent status means on the card (P4 criterion 7). */
 const AGENT_STATUS = {
-  working: "trabajando",
-  blocked: "bloqueado (espera respuesta)",
-  idle: "en espera",
-  done: "en espera (terminó su turno)",
-  error: "error",
-  waiting: "en espera",
-  "idle-waiting": "en espera",
-  "en espera": "en espera",
+  working: "agent_status.working",
+  blocked: "agent_status.blocked",
+  idle: "agent_status.idle",
+  done: "agent_status.done",
+  error: "agent_status.error",
+  waiting: "agent_status.idle",
+  "idle-waiting": "agent_status.idle",
+  "en espera": "agent_status.idle",
 };
 
 /**
@@ -314,13 +323,13 @@ const AGENT_STATUS = {
  * the API (the plan's fallback when the status does not reach the app).
  */
 export function agentStateLabel(run, hcInfo) {
-  if (!run) return "sin run";
+  if (!run) return tr("agent_state.no_run");
   const status = statusText(hcInfo?.status);
-  if (status) return `agente: ${AGENT_STATUS[status] ?? status}`;
-  if (hcInfo?.state === "finished") return "agente: terminó";
-  if (run.state === "queued") return "arrancando…";
-  if (run.state === "analyzing") return "analizando el hub…";
-  if (run.state === "waiting") return run.failure_reason ? String(run.failure_reason) : "esperando respuesta…";
+  if (status) return tr("agent_state.agent", { status: AGENT_STATUS[status] ? tr(AGENT_STATUS[status]) : status });
+  if (hcInfo?.state === "finished") return tr("agent_state.finished");
+  if (run.state === "queued") return tr("agent_state.queued");
+  if (run.state === "analyzing") return tr("agent_state.analyzing");
+  if (run.state === "waiting") return run.failure_reason ? String(run.failure_reason) : tr("agent_state.waiting");
   return `run: ${run.state}`;
 }
 
@@ -379,7 +388,7 @@ export async function deliverRun(api, runId) {
 /** P4 criterion 4: a person's message to a blocked run's agent; the run goes back to running. */
 export async function nudgeRun(api, runId, message) {
   const text = String(message ?? "").trim();
-  if (!text) throw new Error("Escribe qué le dices al agente");
+  if (!text) throw new Error(tr("nudge.error.empty"));
   return api(`/runs/${encodeURIComponent(runId)}/nudge`, { method: "POST", body: { message: text } });
 }
 
@@ -416,10 +425,10 @@ export function upgradeDefaults(card) {
 /** "Estimated cost" shown before launching: the run's budget cap and timeout. */
 export function launchSummary(ticket) {
   const budget = Number(ticket?.budget_usd || 0).toFixed(2);
-  const base = `Coste estimado: hasta $${budget} USD (tope del run) · ${timeoutLabel(ticket?.timeout_minutes)} · agente ${ticket?.agent ?? "pi"}`;
+  const base = tr("launch.summary", { budget, timeout: timeoutLabel(ticket?.timeout_minutes), agent: ticket?.agent ?? "pi" });
   if (ticket?.source_pr_url && ticket?.target_branch) {
     const branch = ticket.base_branch ? `${ticket.target_branch} → ${ticket.base_branch}` : ticket.target_branch;
-    return `${base} · rama ${branch}`;
+    return tr("launch.summary_branch", { summary: base, branch });
   }
   return base;
 }
@@ -427,7 +436,7 @@ export function launchSummary(ticket) {
 /** «sin timeout» for 0 or nothing (the default), «timeout N min» otherwise. */
 export function timeoutLabel(minutes) {
   const n = Number(minutes);
-  return Number.isFinite(n) && n > 0 ? `timeout ${n} min` : "sin timeout";
+  return Number.isFinite(n) && n > 0 ? tr("timeout.minutes", { count: n }) : tr("timeout.none");
 }
 
 // ---- P6: header counters, filters and the new-ticket form ----
@@ -484,14 +493,14 @@ export const AGENTS = ["pi", "claude", "codex", "copilot", "agy"];
 
 /** Where a new ticket works: one repo or an existing hub. */
 export const TICKET_MODES = [
-  { id: "repo", label: "Un repo" },
-  { id: "hub", label: "Hub existente" },
+  { id: "repo", get label() { return tr("create.mode.repo"); } },
+  { id: "hub", get label() { return tr("create.mode.hub"); } },
 ];
 
 /** Team terminal engine for hub tickets (P9). */
 export const TEAM_ENGINES = [
-  { id: "hc", label: "Paneles nativos (hc)" },
-  { id: "herdr", label: "TUI clásica (herdr)" },
+  { id: "hc", get label() { return tr("create.team_engine.hc"); } },
+  { id: "herdr", get label() { return tr("create.team_engine.herdr"); } },
 ];
 
 /** At most this many repos in a list (the orchestrator's MAX_TICKET_REPOS). */
@@ -512,8 +521,8 @@ export function validateNewTicket(form) {
   const f = form ?? {};
   const errors = {};
   const title = String(f.title ?? "").trim();
-  if (!title) errors.title = "Pon un título";
-  else if (title.length > 200) errors.title = "Máximo 200 caracteres";
+  if (!title) errors.title = tr("create.error.title_empty");
+  else if (title.length > 200) errors.title = tr("create.error.title_long");
 
   const sourcePrUrl = String(f.source_pr_url ?? "").trim();
   const fromPr = f.kind === "pr" || Boolean(sourcePrUrl);
@@ -522,10 +531,10 @@ export function validateNewTicket(form) {
   // sigue siendo válido: la funcionalidad de equipo por lista de repos se conserva.
   const mode = ["repo", "list", "hub"].includes(f.mode) ? f.mode : "repo";
   const agent = String(f.agent || "pi");
-  if (!AGENTS.includes(agent)) errors.agent = `Agente desconocido: ${agent}`;
+  if (!AGENTS.includes(agent)) errors.agent = tr("create.error.agent", { agent });
 
   const base = String(f.base ?? "").trim();
-  if (!fromPr && base && !BRANCH.test(base)) errors.base = "Rama no válida";
+  if (!fromPr && base && !BRANCH.test(base)) errors.base = tr("create.error.branch");
 
   const model = agent === "pi" && f.model ? String(f.model).trim() : null;
 
@@ -548,9 +557,9 @@ export function validateNewTicket(form) {
   }
   if (fromPr) {
     if (!sourcePrUrl) {
-      errors.source_pr_url = "Elige una PR o pega su URL";
+      errors.source_pr_url = tr("create.error.pr_missing");
     } else if (!/^https:\/\/.+/.test(sourcePrUrl)) {
-      errors.source_pr_url = "URL no válida: pega la URL de una PR o rama de GitHub o Azure Repos";
+      errors.source_pr_url = tr("error.source_invalid");
     } else {
       body.source_pr_url = sourcePrUrl;
       const hubUrl = String(f.hub_url ?? "").trim();
@@ -559,7 +568,7 @@ export function validateNewTicket(form) {
   } else if (mode === "repo") {
     const url = String(f.repo ?? "").trim();
     if (!GITHUB_URL.test(url) && !AZURE_URL.test(url)) {
-      errors.repo = "URL de GitHub (https://github.com/org/repo) o de Azure Repos (https://dev.azure.com/org/proyecto/_git/repo)";
+      errors.repo = tr("create.error.repo");
     }
     body.repo_url = url;
     if (base) body.base_branch = base;
@@ -570,39 +579,39 @@ export function validateNewTicket(form) {
     for (const line of lines) {
       const [url, repoAgent, ...rest] = line.split(/\s+/);
       if (!GITHUB_URL.test(url) || rest.length) {
-        errors.repos = `Línea no válida: «${line}» (URL de GitHub y, si quieres, un agente)`;
+        errors.repos = tr("create.error.repos_line", { line });
         break;
       }
       if (repoAgent && !AGENTS.includes(repoAgent)) {
-        errors.repos = `Agente desconocido en «${line}»`;
+        errors.repos = tr("create.error.repos_agent", { line });
         break;
       }
       // Same key as the server: the repo's name (it names the repo's folder in the hub).
       const key = url.replace(/\.git$/, "").split("/").pop().toLowerCase();
       if (seen.has(key)) {
-        errors.repos = `Repo repetido: dos repos se llaman «${key}» (${url})`;
+        errors.repos = tr("create.error.repos_repeated", { name: key, url });
         break;
       }
       seen.add(key);
       repos.push({ url, ...(base ? { base_branch: base } : {}), ...(repoAgent ? { agent: repoAgent } : {}) });
     }
-    if (!errors.repos && repos.length < 2) errors.repos = "Una lista lleva al menos dos repos (uno por línea)";
-    if (!errors.repos && repos.length > MAX_REPOS) errors.repos = `Como mucho ${MAX_REPOS} repos`;
+    if (!errors.repos && repos.length < 2) errors.repos = tr("create.error.repos_few");
+    if (!errors.repos && repos.length > MAX_REPOS) errors.repos = tr("create.error.repos_many", { count: MAX_REPOS });
     body.repos = repos;
   } else {
     const url = String(f.hub ?? "").trim();
-    if (!GITHUB_URL.test(url) && !AZURE_URL.test(url)) errors.hub = "URL del hub: https://github.com/org/hub o https://dev.azure.com/org/proyecto/_git/hub";
+    if (!GITHUB_URL.test(url) && !AZURE_URL.test(url)) errors.hub = tr("create.error.hub");
     body.hub_url = url;
     if (base) body.hub_base = base;
   }
 
   const budget = Number(String(f.budget ?? "").replace(",", "."));
-  if (!Number.isFinite(budget) || budget <= 0 || budget > 1000) errors.budget = "Tope en USD: un número mayor que 0 y hasta 1000";
+  if (!Number.isFinite(budget) || budget <= 0 || budget > 1000) errors.budget = tr("create.error.budget");
   else body.budget_usd = budget;
   // Empty or 0: no timeout (the default, decision 2026-11-24); otherwise whole minutes.
   const timeoutText = String(f.timeout ?? "").trim();
   const timeout = timeoutText === "" ? 0 : Number(timeoutText);
-  if (!Number.isInteger(timeout) || timeout < 0 || timeout > 1440) errors.timeout = "Minutos: un entero entre 0 (sin timeout) y 1440";
+  if (!Number.isInteger(timeout) || timeout < 0 || timeout > 1440) errors.timeout = tr("create.error.timeout");
   else body.timeout_minutes = timeout;
 
   const description = String(f.description ?? "").trim();
@@ -610,8 +619,8 @@ export function validateNewTicket(form) {
   const prompt = String(f.prompt ?? "").trim();
   if (prompt) body.prompt = prompt;
   const verify = String(f.verify ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-  if (verify.length > 20) errors.verify = "Como mucho 20 comandos";
-  else if (verify.some((c) => c.length > 2000)) errors.verify = "Un comando es demasiado largo";
+  if (verify.length > 20) errors.verify = tr("create.error.verify_many");
+  else if (verify.some((c) => c.length > 2000)) errors.verify = tr("create.error.verify_long");
   else body.verify_commands = verify;
 
   // La US: el cuerpo de la issue elegida (check mediante). Un "" explícito (check
@@ -625,7 +634,7 @@ export function validateNewTicket(form) {
     const isGh = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*(?:[#?].*)?$/.test(issueUrl);
     const isJira = /^https:\/\/[A-Za-z0-9_-]+\.atlassian\.net\/browse\/[A-Za-z0-9_-]+(?:[#?].*)?$/.test(issueUrl);
     if (!isGh && !isJira) {
-      errors.issue = "URL de issue no válida (GitHub o Jira Cloud: https://site.atlassian.net/browse/KEY-123)";
+      errors.issue = tr("create.error.issue");
     } else {
       body.issue_url = issueUrl;
     }
@@ -636,12 +645,12 @@ export function validateNewTicket(form) {
   if (f.loop) {
     const isHub = mode === "hub" || mode === "list" || Boolean(f.is_hub) || Boolean(f.hub_url);
     if (!isHub) {
-      errors.loop = "El modo loop solo está disponible en tickets de hub";
+      errors.loop = tr("create.error.loop_hub");
     } else if (f.loop_unlimited) {
       body.loop = { enabled: true, max_iterations: null };
     } else {
       const n = Number(String(f.loop_max ?? "").trim());
-      if (!Number.isInteger(n) || n < 1 || n > 1000) errors.loop = "Iteraciones: un entero de 1 a 1000, o «sin límite»";
+      if (!Number.isInteger(n) || n < 1 || n > 1000) errors.loop = tr("create.error.loop_iterations");
       else body.loop = { enabled: true, max_iterations: n };
     }
   }
@@ -736,26 +745,19 @@ export function needsWizard(state) {
   return Boolean(state) && state.complete === false && state.setup_done === false;
 }
 
-const SOURCE_ERROR_MESSAGES = {
-  source_invalid: "URL no válida: pega la URL de una PR o rama de GitHub o Azure Repos",
-  source_not_found: "No se encontró esa PR o rama (o la credencial no tiene acceso)",
-  source_fork: "La PR viene de un fork: bond-app no puede hacer push a su rama",
-  source_closed: "La PR está cerrada o mergeada: solo se pueden usar PRs abiertas",
-  source_azure_hub: "Los hubs de Azure DevOps todavía no se pueden lanzar desde una PR",
-  github_not_configured: "GitHub no está configurado: conéctalo en Ajustes",
-  azure_not_configured: "Azure DevOps no está configurado: conéctalo en Ajustes",
-  github_api_error: "Error al consultar GitHub",
-  azure_api_error: "Error al consultar Azure DevOps",
-  ticket_invalid: "No se pudo crear el ticket con esa PR (¿ya existe un ticket para ella?)",
-};
+/** API error codes with a text of their own: bond-board.error.<code>. */
+const SOURCE_ERROR_CODES = new Set([
+  "source_invalid", "source_not_found", "source_fork", "source_closed", "source_azure_hub",
+  "github_not_configured", "azure_not_configured", "github_api_error", "azure_api_error", "ticket_invalid",
+]);
 
-/** Map API error codes from PR search/resolve/create (`source_*`, `github_*`, `azure_*`) to Spanish. */
+/** Map API error codes from PR search/resolve/create (`source_*`, `github_*`, `azure_*`) to a text. */
 export function formatSourceError(err) {
   const code = String(err?.message ?? err ?? "").trim();
-  if (!code) return "Error desconocido";
-  if (SOURCE_ERROR_MESSAGES[code]) return SOURCE_ERROR_MESSAGES[code];
-  if (code.startsWith("github_api_error")) return "Error al consultar GitHub";
-  if (code.startsWith("azure_api_error")) return "Error al consultar Azure DevOps";
+  if (!code) return tr("error.unknown");
+  if (SOURCE_ERROR_CODES.has(code)) return tr(`error.${code}`);
+  if (code.startsWith("github_api_error")) return tr("error.github_api_error");
+  if (code.startsWith("azure_api_error")) return tr("error.azure_api_error");
   return code;
 }
 
@@ -859,23 +861,23 @@ export function isHubRepoUrl(url) {
 export function hubCreateBody(f) {
   const errors = {};
   const name = String(f?.name ?? "").trim();
-  if (!HUB_NAME_RE.test(name)) errors.name = "Letras, números, «-», «_» o «.» (sin espacios)";
+  if (!HUB_NAME_RE.test(name)) errors.name = tr("hub.error.name");
   const base = String(f?.base ?? "").trim() || "main";
-  if (!/^[A-Za-z0-9_./-]+$/.test(base) || base.includes("..") || base.startsWith("-")) errors.base = "Rama no válida";
+  if (!/^[A-Za-z0-9_./-]+$/.test(base) || base.includes("..") || base.startsWith("-")) errors.base = tr("create.error.branch");
   let target;
   if (f?.source === "existing") {
     const url = String(f?.url ?? "").trim();
-    if (!isHubRepoUrl(url)) errors.target = "Pega la URL de un repo vacío de GitHub o Azure Repos";
+    if (!isHubRepoUrl(url)) errors.target = tr("hub.error.target_url");
     target = { kind: "existing", url };
   } else {
     const explicit = String(f?.repoName ?? "").trim();
     const repo = explicit || name;
-    if (explicit && !/^[A-Za-z0-9_.-]{1,100}$/.test(explicit)) errors.repoName = "Letras, números, «-», «_» o «.»";
+    if (explicit && !/^[A-Za-z0-9_.-]{1,100}$/.test(explicit)) errors.repoName = tr("hub.error.repo_name");
     if (f?.host === "azure") {
-      if (!f?.project) errors.target = "Elige el proyecto de Azure DevOps";
+      if (!f?.project) errors.target = tr("hub.error.project");
       target = { kind: "azure", project: String(f?.project ?? ""), repo };
     } else {
-      if (!f?.owner) errors.target = "Elige dónde crearlo en GitHub";
+      if (!f?.owner) errors.target = tr("hub.error.owner");
       target = { kind: "github", owner: String(f?.owner ?? ""), repo, private: f?.private !== false };
     }
   }
@@ -883,8 +885,8 @@ export function hubCreateBody(f) {
     const description = String(r?.description ?? "").trim().replace(/\s+/g, " ");
     return { url: r.url, base: r.base || "main", ...(description ? { description } : {}) };
   });
-  if (repos.some((r) => (r.description ?? "").length > 200)) errors.repos = "Una descripción pasa de 200 caracteres";
-  if (repos.some((r) => !/^[A-Za-z0-9_./-]+$/.test(r.base) || r.base.includes(".."))) errors.repos = "Una rama base no es válida";
+  if (repos.some((r) => (r.description ?? "").length > 200)) errors.repos = tr("hub.error.description");
+  if (repos.some((r) => !/^[A-Za-z0-9_./-]+$/.test(r.base) || r.base.includes(".."))) errors.repos = tr("hub.error.base");
   return Object.keys(errors).length > 0 ? { errors } : { body: { name, base, target, repos, align: f?.align !== false } };
 }
 
@@ -910,9 +912,11 @@ export function hubJobView(job) {
     running: job.state === "running",
     done,
     failed,
-    title: done ? `${job.kind === "catalog" ? "Catálogo" : "Hub"} ${job.name} creado` : failed ? `No se ha podido crear el ${job.kind === "catalog" ? "catálogo" : "hub"}` : `${job.step ?? "Creando"}…`,
+    title: done ? tr(job.kind === "catalog" ? "hub.job.done.catalog" : "hub.job.done.hub", { name: job.name })
+      : failed ? tr(job.kind === "catalog" ? "hub.job.failed.catalog" : "hub.job.failed.hub")
+      : `${job.step ?? tr("hub.job.creating")}…`,
     detail: done
-      ? (job.kind === "catalog" ? `${job.hub_url} · úsalo en un repo con: bond catalog add ${job.hub_url}` : `${job.hub_url} · está en tus favoritos: elígelo en «Nuevo ticket»`)
+      ? tr(job.kind === "catalog" ? "hub.job.detail.catalog" : "hub.job.detail.hub", { url: job.hub_url })
       : failed ? String(job.error ?? "") : null,
     log: Array.isArray(job.log) ? job.log.slice(-8) : [],
     prs: Array.isArray(job.prs) ? job.prs : [],
@@ -973,65 +977,70 @@ export function hubNameFromRepo(labelOrUrl) {
  *   name, hubBase, align, repos: [{ label, base, branches (null = loading), noDevelop, otherHubs, branchError }] }.
  */
 export function hubPlan(s) {
+  const { lines, warnings, blockers } = planOf(s, "hub");
+  return { lines, warnings, blockers };
+}
+
+/** hubPlan for a hub or a catalog (`kind`), with the lines about its repo apart (`repoLines`). */
+function planOf(s, kind) {
   const lines = [];
+  const repoLines = [];
   const warnings = [];
   const blockers = [];
   const name = String(s?.name ?? "").trim();
   const pick = s?.pick ?? null;
   const short = (label) => String(label ?? "").split("/").pop();
   if (!pick) {
-    blockers.push("Elige el repo del hub, o crea uno nuevo.");
+    blockers.push(tr(`plan.${kind}.pick`));
   } else if (pick.kind === "create") {
-    if (!HUB_NAME_RE.test(name)) blockers.push("El nombre del hub: letras, números, «-», «_» o «.», sin espacios.");
+    if (!HUB_NAME_RE.test(name)) blockers.push(tr(`plan.${kind}.name`));
     const o = pick.owner;
-    if (!o) blockers.push("Elige dónde crear el repo del hub.");
+    if (!o) blockers.push(tr(`plan.${kind}.owner`));
     else if (o.kind === "typed" && pick.ownerCheck?.state !== "ok") {
-      blockers.push(pick.ownerCheck?.state === "bad" ? pick.ownerCheck.error : `Comprobando la organización «${o.owner}»…`);
+      blockers.push(pick.ownerCheck?.state === "bad" ? pick.ownerCheck.error : tr("plan.checking_org", { name: o.owner }));
     } else if (o.host === "azure") {
-      lines.push(`Se crea el repo ${name || "…"} en el proyecto ${o.project} de Azure DevOps.`);
+      repoLines.push(tr("plan.create_azure", { name: name || "…", project: o.project }));
     } else {
-      lines.push(`Se crea el repo ${o.owner}/${name || "…"} en GitHub (${pick.private === false ? "público" : "privado"}).`);
+      repoLines.push(tr(pick.private === false ? "plan.create_github_public" : "plan.create_github_private", { repo: `${o.owner}/${name || "…"}` }));
     }
     if (o?.kind === "typed" && pick.ownerCheck?.state === "ok" && pick.ownerCheck.note) warnings.push(pick.ownerCheck.note);
   } else {
-    if (!HUB_NAME_RE.test(name)) blockers.push("El nombre del hub: letras, números, «-», «_» o «.», sin espacios.");
-    if (pick.empty === false) blockers.push(`${pick.label} tiene commits: elige un repo vacío o crea uno nuevo.`);
-    else if (pick.empty === undefined) blockers.push(`Comprobando si ${pick.label} está vacío…`);
+    if (!HUB_NAME_RE.test(name)) blockers.push(tr(`plan.${kind}.name`));
+    if (pick.empty === false) blockers.push(tr("plan.has_commits", { repo: pick.label }));
+    else if (pick.empty === undefined) blockers.push(tr("plan.checking_empty", { repo: pick.label }));
     else {
-      if (pick.empty === null) warnings.push(`No sé si ${pick.label} está vacío${pick.error ? ` (${pick.error})` : ""}: si tiene commits, la creación se parará.`);
-      lines.push(`Se usa el repo ${pick.label}${pick.empty ? " (vacío)" : ""}.`);
+      if (pick.empty === null) warnings.push(pick.error ? tr("plan.empty_unknown_error", { repo: pick.label, error: pick.error }) : tr("plan.empty_unknown", { repo: pick.label }));
+      repoLines.push(tr(pick.empty ? "plan.use_repo_empty" : "plan.use_repo", { repo: pick.label }));
     }
   }
-  lines.push(s?.hubBase === "develop"
-    ? "El hub trabaja en develop: su primer commit va a main y se suben main y develop."
-    : "El hub trabaja en main.");
+  lines.push(...repoLines);
+  lines.push(s?.hubBase === "develop" ? tr("plan.base_develop") : tr("plan.base_main"));
   const repos = Array.isArray(s?.repos) ? s.repos : [];
   if (repos.length === 0) {
-    lines.push("Sin repos por ahora: se añaden después desde un run o con bond hub add.");
+    lines.push(tr("plan.no_repos"));
   } else {
     const loading = repos.filter((r) => r.branches === null);
-    if (loading.length) blockers.push(`Leyendo las ramas de ${loading.map((r) => short(r.label)).join(", ")}…`);
-    lines.push(`Repos y su rama base: ${repos.map((r) => `${short(r.label)} → ${r.base}`).join(", ")}.`);
+    if (loading.length) blockers.push(tr("plan.reading_branches", { repos: loading.map((r) => short(r.label)).join(", ") }));
+    lines.push(tr("plan.repos", { repos: repos.map((r) => `${short(r.label)} → ${r.base}`).join(", ") }));
     for (const r of repos) {
-      if (r.branchError) warnings.push(`${short(r.label)}: no pude leer sus ramas (${r.branchError}); entra en ${r.base}.`);
-      else if (r.noDevelop && r.base !== "develop") warnings.push(`${short(r.label)}: no tiene develop; entra en ${r.base}.`);
+      if (r.branchError) warnings.push(tr("plan.warn.branch_error", { repo: short(r.label), error: r.branchError, base: r.base }));
+      else if (r.noDevelop && r.base !== "develop") warnings.push(tr("plan.warn.no_develop", { repo: short(r.label), base: r.base }));
       for (const o of r.otherHubs ?? []) {
-        if (r.branches !== null && o.base !== r.base) warnings.push(`${short(r.label)}: en el hub ${o.hub} usa ${o.base}; las PR de cada hub irán a su base.`);
+        if (r.branches !== null && o.base !== r.base) warnings.push(tr("plan.warn.other_hub", { repo: short(r.label), hub: o.hub, base: o.base }));
       }
     }
-    lines.push(s?.align === false
-      ? "Sin PR de config de bond: cada run la prepara él mismo, con un aviso."
-      : "A los repos que aún no tienen bond se les abre una PR con su config hacia su base (si otro hub ya la abrió, se reutiliza).");
+    lines.push(s?.align === false ? tr("plan.no_align") : tr("plan.align"));
   }
-  return { lines, warnings, blockers };
+  return { lines, repoLines, warnings, blockers };
 }
 
+// The orchestrator's job step, in Spanish or English (it answers in Bond's language).
 const HUB_JOB_STEPS = [
-  { key: "repo", label: "Crear el repo", re: /^Creando el repo/ },
-  { key: "box", label: "Preparar", re: /^Preparando/ },
-  { key: "hub", label: "Montar el hub", re: /^Creando el (hub|catálogo)/ },
-  { key: "push", label: "Subir", re: /^Subiendo/ },
-  { key: "prs", label: "PR de config", re: /^Abriendo la PR/ },
+  { key: "repo", re: /^(Creando el repo|Creating the repo)/ },
+  { key: "box", re: /^(Preparando|Preparing)/ },
+  { key: "hub", re: /^(Creando el (hub|catálogo)|Creating the (hub|catalog))/ },
+  { key: "push", re: /^(Subiendo|Pushing)/ },
+  { key: "prs", re: /^(Abriendo la PR|Opening bond's config PR)/ },
 ];
 
 /** The job as a list of steps (done, doing, todo, failed); «Crear el repo» only when it creates one. */
@@ -1045,7 +1054,7 @@ export function hubJobSteps(job) {
   steps.forEach((st, i) => { if (seen(st)) current = i; });
   return steps.map((st, i) => ({
     key: st.key,
-    label: st.key === "hub" && job.kind === "catalog" ? "Montar el catálogo" : st.label,
+    label: tr(st.key === "hub" && job.kind === "catalog" ? "hub.step.catalog" : `hub.step.${st.key}`),
     state: job.state === "done" ? "done"
       : i < current ? "done"
       : i === current ? (job.state === "failed" ? "failed" : "doing")
@@ -1059,10 +1068,10 @@ export function hubJobSteps(job) {
  * Returns whether it applies and, if not, why (for the disabled row).
  */
 export function compressApplies(agent, status) {
-  if (agent !== "pi") return { applies: false, why: `Solo para pi con un modelo propio. ${agent} va con login de suscripción: tiene el MCP de headroom y rtk, nunca el proxy (riesgo para la cuenta).` };
-  if (!status) return { applies: false, why: "Comprobando los proveedores de pi…" };
-  if (!status.configured) return { applies: false, why: "pi no está configurado (Ajustes → Agentes)." };
-  if (!status.providers?.length) return { applies: false, why: "pi no tiene proveedores propios con clave de API (un servidor compatible con OpenAI): no hay nada que comprimir con el proxy." };
+  if (agent !== "pi") return { applies: false, why: tr("compress.not_pi", { agent }) };
+  if (!status) return { applies: false, why: tr("compress.checking") };
+  if (!status.configured) return { applies: false, why: tr("compress.pi_not_configured") };
+  if (!status.providers?.length) return { applies: false, why: tr("compress.no_providers") };
   return { applies: true, why: null };
 }
 
@@ -1071,17 +1080,16 @@ export function compressApplies(agent, status) {
  * and what it does: bond catalog create, a commit on main, the push; then how to use it.
  */
 export function catalogPlan(s) {
-  const hub = hubPlan({ ...s, hubBase: "main", repos: [] });
-  const repoLines = hub.lines.filter((l) => l.startsWith("Se crea el repo") || l.startsWith("Se usa el repo"));
+  const plan = planOf({ ...s, hubBase: "main", repos: [] }, "catalog");
   return {
     lines: [
-      ...repoLines,
-      "Se prepara como catálogo de bond: catalog.toml y las carpetas skills/, commands/ y mcps/, cada una con un README que explica cómo añadir lo suyo.",
-      "Se sube la rama main.",
-      "Para usarlo en un repo: bond catalog add <url del catálogo> (o desde el agente del repo).",
+      ...plan.repoLines,
+      tr("plan.catalog.prepare"),
+      tr("plan.catalog.push"),
+      tr("plan.catalog.use"),
     ],
-    warnings: hub.warnings,
-    blockers: hub.blockers.map((b) => b.replace("el repo del hub", "el repo del catálogo").replace("El nombre del hub", "El nombre del catálogo")),
+    warnings: plan.warnings,
+    blockers: plan.blockers,
   };
 }
 
@@ -1099,12 +1107,15 @@ export function cooldownNotice(agent, cooldown, now = Date.now()) {
   const ms = Date.parse(cooldown.until);
   if (!Number.isFinite(ms) || ms <= now) return null;
   const d = new Date(ms);
-  const hhmm = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  const asked = tr("locale");
+  const locale = /^[a-z]{2}(-[A-Z]{2})?$/.test(asked) ? asked : "en-GB";
+  const hhmm = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
   const sameDay = d.toDateString() === new Date(now).toDateString();
-  const when = sameDay ? hhmm : `${d.toLocaleDateString("es-ES", { day: "numeric", month: "short" })} a las ${hhmm}`;
+  const when = sameDay ? hhmm : tr("cooldown.date", { date: d.toLocaleDateString(locale, { day: "numeric", month: "short" }), time: hhmm });
+  const who = agent || tr("cooldown.this_agent");
   return {
-    chip: `congelado · ${hhmm}`,
+    chip: tr("cooldown.chip", { time: hhmm }),
     when,
-    message: `${agent || "Este agente"} tiene el presupuesto congelado hasta ${sameDay ? `las ${hhmm}` : `el ${when}`} (si lo lanzas ahora quedará en espera hasta entonces, o elige otro agente).`,
+    message: sameDay ? tr("cooldown.message_today", { agent: who, time: hhmm }) : tr("cooldown.message", { agent: who, when }),
   };
 }

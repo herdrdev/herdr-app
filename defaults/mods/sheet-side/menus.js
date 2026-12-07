@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window, t as tr } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -96,15 +96,15 @@ export class SidebarMenu {
     }
     return [
       ...[...next].map(([name, space]) => ({
-        label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
+        label: name ?? tr("sheet-side.machine.local"), icon: name ? "server" : "monitor", checked: name === active,
         action: () => {
           close();
           if (space) run("space.select", { id: space.id });
           else run("space.new", { machine: name ?? "" });
         },
       })),
-      { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
-      { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
+      { label: tr("sheet-side.machine.add"), icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
+      { label: tr("sheet-side.machine.manage"), icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
     ];
   }
 
@@ -122,11 +122,11 @@ export class SidebarMenu {
         props: { space: id, action } });
     } });
     return [
-      command("Rename", "square-pen", "space.rename"),
-      ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
-      ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
-      { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
-      { ...command("Close", "x", "space.close"), separated: true },
+      command(tr("sheet-side.space.rename"), "square-pen", "space.rename"),
+      ...(this.git ? [worktree(tr("sheet-side.space.worktree.new"), "new"), worktree(tr("sheet-side.space.worktree.open"), "open")] : []),
+      ...(this.git === "linked" ? [worktree(tr("sheet-side.space.worktree.remove"), "remove")] : []),
+      { label: tr("sheet-side.space.color"), color: true, icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      { ...command(tr("sheet-side.space.close"), "x", "space.close"), separated: true },
     ];
   }
 
@@ -161,7 +161,7 @@ export class SidebarMenu {
         cx.notify();
       })
       .children(menu.flatMap((item, i) => {
-        const color = item.label === "Color";
+        const color = Boolean(item.color);
         const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => {
@@ -178,7 +178,7 @@ export class SidebarMenu {
         if (!color || !this.colors) return [row];
         return [row, h_flex().h(33).px(6).gap(3).items_center().children(PALETTE.map(([token, name], j) =>
           h_flex().id(`swatch-${token}`).size(28).items_center().justify_center().rounded(5)
-            .tooltip(name).cursor_pointer().hover(s => s.bg(t.hover))
+            .tooltip(tr(`sheet-side.color.${name.toLowerCase()}`)).cursor_pointer().hover(s => s.bg(t.hover))
             .when(j === this.colorAt, el => el.bg(t.selected))
             .on_click(() => this.chooseColor(token))
             .child(h_flex().size(16).items_center().justify_center().rounded(4).bg(markFill(t, token))

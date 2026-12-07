@@ -1,14 +1,14 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { settings } from "herdr";
+import { settings, t as tr } from "herdr";
 
 export function versionHeader(t, note) {
   const [year, month, day] = note.date.split("-");
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const date = year && months[Number(month) - 1] && Number(day)
-    ? `${months[Number(month) - 1]} ${Number(day)}` : note.date;
+  const m = Number(month);
+  const date = year && m >= 1 && m <= 12 && Number(day)
+    ? tr(`frame-whatsnew.notes.date`, { month: tr(`frame-whatsnew.notes.month.${m}`), day: Number(day) }) : note.date;
   return h_flex().gap(10).items_center()
-    .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Bond ${note.version}`))
+    .child(div().text_size(15).font_semibold().text_color(t.foreground).child(tr("frame-whatsnew.notes.version", { version: note.version })))
     .child(div().text_size(12).text_color(t.dim).child(date));
 }
 
@@ -30,7 +30,7 @@ export function releaseItems(t, note, { collapsed = false, width = 0, onSizeChan
   const fixes = note.items.filter(item => item.fixed);
   if (fixes.length && !collapsed) {
     const list = v_flex().gap(5)
-      .child(div().mb(3).text_size(11).font_medium().text_color(t.dim).child("Also fixed"));
+      .child(div().mb(3).text_size(11).font_medium().text_color(t.dim).child(tr("frame-whatsnew.notes.also_fixed")));
     for (const item of fixes) {
       list.child(div().text_size(12).line_height("17px").text_color(t.muted).child(`• ${[item.headline, item.detail].filter(Boolean).join(" ")}`));
       for (const media of item.media) list.child(image(media.path).w_full().h(Math.max(1, mediaWidth) * media.height / media.width));

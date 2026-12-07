@@ -5,13 +5,16 @@
 // PUT /settings/credentials/pi (runner/setup.sh la hornea en ~/.pi/agent/models.json).
 //
 // Puro JavaScript, sin imports de herdr ni gpui, para que Node pueda importarlo en
-// tests (tests/unit/pi-models-builder.test.ts).
+// tests (tests/unit/pi-models-builder.test.ts). Los mensajes salen de `tr(key, vars)`, claves
+// del espacio bond-settings (main.js le pasa su `tr`); sin él, las claves tal cual.
 //
 // El esquema es el mínimo estable documentado por pi (docs de models.json): un provider
 // nuevo necesita `baseUrl` y `api`; cada modelo, el mínimo con lo que pi exige o fija
 // mal por defecto: `cost` a 0 (los cuatro campos), `input` texto+imagen, ventana de
 // contexto y salida máxima. Todo lo demás (headers, compat, sampling…) se cubre
 // pegando el JSON completo en el modo avanzado del diálogo.
+
+const keyOnly = (key) => key;
 
 /** Ventana de contexto con la que se emite cada modelo (plan W-P3). */
 export const PI_CONTEXT_WINDOW = 131072;
@@ -51,14 +54,14 @@ export function normalizeBaseUrl(raw) {
  * Devuelve { error } si algo no valida, o { name, configJson } con el documento ya
  * serializado (lo que se envía como config_json a PUT /settings/credentials/pi).
  */
-export function buildPiModelsDoc({ name, baseUrl, apiKey, modelsText } = {}) {
+export function buildPiModelsDoc({ name, baseUrl, apiKey, modelsText } = {}, tr = keyOnly) {
   const pname = String(name ?? "").trim();
-  if (!pname) return { error: "El provider necesita un nombre." };
-  if (/\s/.test(pname)) return { error: "El nombre del provider no puede llevar espacios." };
+  if (!pname) return { error: tr("pi.error.name_required") };
+  if (/\s/.test(pname)) return { error: tr("pi.error.name_spaces") };
   const url = normalizeBaseUrl(baseUrl);
-  if (!url) return { error: "La base URL tiene que empezar por http:// o https://." };
+  if (!url) return { error: tr("pi.error.base_url") };
   const models = parseModelIds(modelsText);
-  if (models.length === 0) return { error: "Escribe al menos un modelo, uno por línea." };
+  if (models.length === 0) return { error: tr("pi.error.no_models") };
   const entry = { baseUrl: url, api: "openai-completions" };
   const key = String(apiKey ?? "").trim();
   if (key) entry.apiKey = key; // vacía → campo ausente, no vacío (criterio 2)
@@ -77,12 +80,12 @@ export function buildPiModelsDoc({ name, baseUrl, apiKey, modelsText } = {}) {
 }
 
 /** null si `text` es JSON válido; si no, el mensaje de error para el diálogo. */
-export function validateConfigJson(text) {
+export function validateConfigJson(text, tr = keyOnly) {
   try {
     JSON.parse(String(text ?? ""));
     return null;
   } catch (e) {
-    return `JSON no válido: ${String(e?.message ?? e)}`;
+    return tr("pi.error.json_invalid", { error: String(e?.message ?? e) });
   }
 }
 

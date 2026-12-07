@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, t as tr } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -38,44 +38,44 @@ function items(p, git) {
       return [
         ...(inTab
           ? [
-              ["Rename", "pane.rename", { pane: tg.pane }],
-              ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
-              ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
-              ["Zoom", "pane.zoom", { pane: tg.pane }],
+              [tr("menu.pane.rename"), "pane.rename", { pane: tg.pane }],
+              [tr("menu.pane.split_right"), "pane.split", { direction: "right", pane: tg.pane }],
+              [tr("menu.pane.split_down"), "pane.split", { direction: "down", pane: tg.pane }],
+              [tr("menu.pane.zoom"), "pane.zoom", { pane: tg.pane }],
             ]
           : []),
         ...(term
           ? [
               toProgram
-                ? ["Use Bond right-click menu", "terminal.right_click", { terminal: term.address, to: "menu" }]
-                : ["Send right-clicks to pane", "terminal.right_click", { terminal: term.address, to: "program" }],
+                ? [tr("menu.pane.right_click_menu"), "terminal.right_click", { terminal: term.address, to: "menu" }]
+                : [tr("menu.pane.right_click_program"), "terminal.right_click", { terminal: term.address, to: "program" }],
             ]
           : []),
-        ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
-        ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
+        ...(parent ? [[tr("menu.pane.send_back", { name: parent.name || parent.address }), "terminal.park", { terminal: term.address }]] : []),
+        ...(inTab ? [[tr("menu.pane.close"), "pane.close", { pane: tg.pane }]] : []),
       ];
     }
     case "tab":
       return [
-        ["Rename", "tab.rename", { id: tg.id }],
-        ["New tab", "tab.new", { space: tg.space }],
-        ["Close", "tab.close", { id: tg.id }],
+        [tr("menu.tab.rename"), "tab.rename", { id: tg.id }],
+        [tr("menu.tab.new"), "tab.new", { space: tg.space }],
+        [tr("menu.tab.close"), "tab.close", { id: tg.id }],
       ];
     case "space":
       return [
-        ["Rename", "space.rename", { id: tg.id }],
-        ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
-        ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
-        ["Close", "space.close", { id: tg.id }],
+        [tr("menu.space.rename"), "space.rename", { id: tg.id }],
+        ...(git ? [[tr("menu.space.worktree_new"), "worktree", { space: tg.id, action: "new" }], [tr("menu.space.worktree_open"), "worktree", { space: tg.id, action: "open" }]] : []),
+        ...(git === "linked" ? [[tr("menu.space.worktree_remove"), "worktree", { space: tg.id, action: "remove" }]] : []),
+        [tr("menu.space.close"), "space.close", { id: tg.id }],
       ];
     default:
       return [
-        ["New space", "space.new", {}],
-        ["Keybinds", "app.help", {}],
-        ["Theme: graphite", "app.theme", { name: "graphite" }],
-        ["Theme: ink", "app.theme", { name: "ink" }],
-        ["Theme: moss", "app.theme", { name: "moss" }],
-        ["Theme: atom one dark", "app.theme", { name: "atom-one-dark" }],
+        [tr("menu.global.space_new"), "space.new", {}],
+        [tr("menu.global.keybinds"), "app.help", {}],
+        [tr("menu.global.theme", { name: "graphite" }), "app.theme", { name: "graphite" }],
+        [tr("menu.global.theme", { name: "ink" }), "app.theme", { name: "ink" }],
+        [tr("menu.global.theme", { name: "moss" }), "app.theme", { name: "moss" }],
+        [tr("menu.global.theme", { name: "atom one dark" }), "app.theme", { name: "atom-one-dark" }],
       ];
   }
 }

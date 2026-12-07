@@ -2,16 +2,19 @@
 // orchestrator's API answers, the GitHub credential (D20), Azure DevOps and Jira when they
 // are configured, bond-app's and hc's versions against the minimums bond-app is tested
 // with (and a newer bond-app waiting for a restart), and how many runs are active.
-// Clicking the API, GitHub, Azure or Jira item opens its section of Ajustes.
+// Clicking the API, GitHub, Azure or Jira item opens its section of Settings.
 // It only reads: GET /health (no token), /settings/{github,azure-devops,jira} and /runs,
 // every 5 s. A token problem (no token file, a rotated token: 401) is told apart from the
 // API being down.
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, updates, openOverlay, run, exec, checking } from "herdr";
+import { theme, updates, openOverlay, run, exec, checking, t } from "herdr";
 import { api, health, updateCommand } from "./api.js";
 import { UI, settingsOverlay, stateColor } from "./brand.js";
 import { statusSummary, updateNotice, compareVersions, MIN_HERDR_APP, MIN_HC, POLL_MS } from "./model.js";
+
+/** A text of this mod (defaults/i18n/<language>/bond-status.json). */
+const tr = (key, vars) => t(`bond-status.${key}`, vars);
 
 export default class BondStatus extends View {
   init(_props, cx) {
@@ -62,7 +65,7 @@ export default class BondStatus extends View {
     });
   }
 
-  /** «Actualizar»: `bond-app update` in a space of its own on this computer (never a run's). */
+  /** «Update»: `bond-app update` in a space of its own on this computer (never a run's). */
   runUpdate() {
     try {
       run("space.new", { name: "bond-orchestrator update", machine: "", argv: updateCommand() });
@@ -85,12 +88,12 @@ export default class BondStatus extends View {
   render() {
     const t = theme();
     const u = updates();
-    const s = statusSummary(this.state, { app: u?.app?.version ?? null, core: u?.core?.version ?? null, appReady: u?.app?.ready ?? null, appInstalled: this.appInstalled });
-    const upd = updateNotice(this.state.updates);
+    const s = statusSummary(this.state, { app: u?.app?.version ?? null, core: u?.core?.version ?? null, appReady: u?.app?.ready ?? null, appInstalled: this.appInstalled }, tr);
+    const upd = updateNotice(this.state.updates, tr);
     const tone = { ok: stateColor(t, "running"), warn: t.bond_blocked ?? t.blocked, bad: t.blocked, unknown: t.dim };
     const version = (name, have, min) => {
       const ok = have && compareVersions(have, min) >= 0;
-      return this.item(`st-${name}`, null, `${name} ${have ?? "?"}${ok ? "" : ` (mín. ${min})`}`, ok ? t.dim : t.blocked);
+      return this.item(`st-${name}`, null, ok ? `${name} ${have}` : tr("version.below_min", { name, version: have ?? "?", min }), ok ? t.dim : t.blocked);
     };
     return h_flex().id("bond-status").size_full().px(8).gap(4).items_center().bg(t.chrome)
       .border_t(1).border_color(t.border).text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.muted)
@@ -102,7 +105,7 @@ export default class BondStatus extends View {
       .child(div().flex_1())
       .when(Boolean(upd), (el) => el.child(this.item("st-bond-update", t.accent, upd.text, t.accent, () => this.runUpdate())))
       .when(Boolean(s.versions.appNewer), (el) => el.child(this.item("st-app-update", t.accent,
-        s.versions.appRestart ? `bond-app ${s.versions.appNewer}: reiniciar` : `bond-app ${s.versions.appNewer} instalado: reinicia la app`,
+        tr(s.versions.appRestart ? "app.restart" : "app.installed", { version: s.versions.appNewer }),
         t.accent, s.versions.appRestart ? () => run("app.update") : null)))
       .child(version("bond-app", s.versions.app, MIN_HERDR_APP))
       .child(version("hc", s.versions.core, MIN_HC));

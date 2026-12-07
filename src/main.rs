@@ -174,6 +174,7 @@ fn main() {
     let fresh = !settings::path().exists();
     // The core people installed; without one, the setup screen installs it.
     let person = settings::load_person();
+    let language = i18n::resolve(person.as_ref().ok().and_then(|p| p.language.as_deref()));
     let choices = settings::load_connection_choices().unwrap_or_default();
     wsl::init(choices.wsl);
     let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {
@@ -207,6 +208,7 @@ fn main() {
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
         .with_assets(herdr_shell::AppAssets::new(mods::app_dir()).following_links())
         .run(move |cx| {
+            settings::set_language(language);
             let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
             if let Err(e) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");

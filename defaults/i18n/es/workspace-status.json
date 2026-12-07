@@ -1,0 +1,9 @@
+{
+  "palette.hint": "{key}  comandos",
+  "palette.commands": "comandos",
+  "machine.local": "Este ordenador",
+  "agents_one": "{count} agente",
+  "agents_other": "{count} agentes",
+  "needs_you_one": "· {count} te necesita",
+  "needs_you_other": "· {count} te necesitan"
+}

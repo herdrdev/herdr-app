@@ -4,6 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const source = await readFile(new URL("../defaults/mods/machine-add/main.js", import.meta.url), "utf8");
+// The app's t() (imported as tr): English texts from defaults/i18n/en/machine-add.json.
+const english: Record<string, string> = JSON.parse(await readFile(new URL("../defaults/i18n/en/machine-add.json", import.meta.url), "utf8"));
+const tr = (key: string, vars: Record<string, unknown> = {}) => {
+  const k = key.replace(/^machine-add\./, "");
+  const plural = typeof vars.count === "number" ? `${k}_${vars.count === 1 ? "one" : "other"}` : null;
+  const text = (plural && english[plural]) ?? english[k] ?? key;
+  return text.replace(/\{(\w+)\}/g, (m, name) => (name in vars ? String(vars[name]) : m));
+};
 
 function setup(result: any) {
   const calls: string[][] = [];
@@ -17,6 +25,7 @@ function setup(result: any) {
     InputState: { new: () => ({ on() {}, focus() {}, set_value() {} }) }, Input: {},
     home: () => "/home/test", readTextFile: async () => null,
     theme() {}, props: () => ({}), closeOverlay() {},
+    tr,
     openOverlay: (...args: unknown[]) => overlays.push(args),
     exec: async (_cmd: string, _args: string[], options: any) => {
       probes.push(options.on);
@@ -139,6 +148,7 @@ async function hostsUnder(prefix: string) {
     const values = {
       View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {}, InputState: {}, Input: {},
       hc() {}, theme() {}, props: () => ({}), closeOverlay() {}, openOverlay() {},
+      tr,
       home: () => home,
       readTextFile: (file: string) => readFile(file, "utf8"),
       exec: async (program: string, args: string[]) => {

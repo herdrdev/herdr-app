@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 
 // Exercise the shipped tab bar's wheel handler without a window or a core.
 type Handler = (event: unknown) => void;
@@ -30,6 +31,7 @@ const source = await readFile(new URL("../defaults/mods/tabs/main.js", import.me
 const element = () => new Element();
 const commands: string[] = [];
 const store: Record<string, string> = {};
+const catalogs: Record<string, Record<string, string>> = {};
 const values: Record<string, unknown> = {
   View: class {}, div: element, svg: element, image: element, h_flex: element,
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
@@ -37,6 +39,14 @@ const values: Record<string, unknown> = {
   panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
   window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
+  // The app's t() (imported as tr): English texts from defaults/i18n/en/<namespace>.json.
+  tr: (key: string, vars: Record<string, unknown> = {}) => {
+    const [ns, ...rest] = key.split("."), k = rest.join(".");
+    const english: Record<string, string> = catalogs[ns] ??= JSON.parse(readFileSync(new URL(`../defaults/i18n/en/${ns}.json`, import.meta.url), "utf8"));
+    const plural = typeof vars.count === "number" ? `${k}_${vars.count === 1 ? "one" : "other"}` : null;
+    const text = (plural && english[plural]) ?? english[k] ?? key;
+    return text.replace(/\{(\w+)\}/g, (m, name) => (name in vars ? String(vars[name]) : m));
+  },
 };
 const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
 

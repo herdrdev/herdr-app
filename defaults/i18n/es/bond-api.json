@@ -1,0 +1,7 @@
+{
+  "no_token": "no hay token en {path}: ¿está arrancado el orquestador (bond-orchestrator start)?",
+  "down": "{api} no responde",
+  "bad_token": "el token de {path} no es el de este orquestador (¿arrancado con otro --data-dir?)",
+  "update_done": "bond-orchestrator update ha terminado: ya puedes cerrar esta pestaña.",
+  "diagnose_done": "Listo: ya puedes cerrar esta pestaña."
+}

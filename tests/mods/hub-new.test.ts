@@ -4,9 +4,11 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { enT } from './i18n-en.ts';
 
 const mods = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'defaults', 'mods');
 const model = await import(path.join(mods, 'bond-board', 'model.js'));
+model.setTranslator(enT); // bond-board's texts in English
 // parseHubCreateInput (the orchestrator's side of the same body) is tested in bond-orchestrator.
 
 describe('Nuevo hub: the form', () => {
@@ -70,7 +72,7 @@ describe('Nuevo hub: following the job', () => {
     assert.strictEqual(running.title, 'Creando el hub con 2 repos…');
     assert.deepStrictEqual(running.log, ['l4', 'l5', 'l6', 'l7', 'l8', 'l9', 'l10', 'l11']);
     const done = model.hubJobView({ state: 'done', name: 'tienda', hub_url: 'https://github.com/acme/tienda.git' });
-    assert.match(done.detail, /favoritos/);
+    assert.match(done.detail, /favorites/);
     const withPrs = model.hubJobView({ state: 'done', name: 't', hub_url: 'u', prs: [{ repo: 'a/front', url: 'https://github.com/a/front/pull/3' }], pr_problems: ['a/back: no encaja'] });
     assert.deepStrictEqual([withPrs.prs.length, withPrs.prProblems], [1, ['a/back: no encaja']]);
     const failed = model.hubJobView({ state: 'failed', error: 'push: denied' });
@@ -79,7 +81,7 @@ describe('Nuevo hub: following the job', () => {
 
   it('the menu opens it as a dialog of bond-board', () => {
     const titlebar = fs.readFileSync(path.join(mods, 'bond-titlebar', 'main.js'), 'utf8');
-    assert.match(titlebar, /item\("menu-hubs", "hubs", "Nuevo hub…", true, \(\) => \{ close\(\); openOverlay\(hubNewOverlay\(\)\); \}\)/);
+    assert.match(titlebar, /item\("menu-hubs", "hubs", tr\("bond-titlebar\.menu\.hub"\), true, \(\) => \{ close\(\); openOverlay\(hubNewOverlay\(\)\); \}\)/);
     const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
     assert.match(board, /this\.view === "hub-new" \|\| this\.view === "catalog-new"\) return this\.renderHubNew\(\)/);
     assert.match(board, /Object\.assign\(BondBoard\.prototype, hubNewMethods\)/);
@@ -124,30 +126,30 @@ describe('Nuevo hub: the dialog in three blocks and a summary', () => {
       repos: [repo(), repo({ label: 'agenticsquad/back', base: 'main', branches: ['main'], noDevelop: true, otherHubs: [{ hub: 'demohub', base: 'develop' }] })] });
     assert.deepStrictEqual(plan.blockers, []);
     assert.deepStrictEqual(plan.lines, [
-      'Se crea el repo agenticsquad/tienda en GitHub (privado).',
-      'El hub trabaja en develop: su primer commit va a main y se suben main y develop.',
-      'Repos y su rama base: front → develop, back → main.',
-      'A los repos que aún no tienen bond se les abre una PR con su config hacia su base (si otro hub ya la abrió, se reutiliza).',
+      'The repo agenticsquad/tienda is created on GitHub (private).',
+      'The hub works on develop: its first commit goes to main, and main and develop are pushed.',
+      'Repos and their base branch: front → develop, back → main.',
+      "Repos that don't have bond yet get a PR with its config to their base (if another hub already opened it, it's reused).",
     ]);
-    assert.deepStrictEqual(plan.warnings, ['back: no tiene develop; entra en main.', 'back: en el hub demohub usa develop; las PR de cada hub irán a su base.']);
+    assert.deepStrictEqual(plan.warnings, ['back: has no develop; it goes in on main.', "back: in the hub demohub it uses develop; each hub's PRs will go to its own base."]);
     const azure = model.hubPlan({ pick: { kind: 'create', owner: { host: 'azure', kind: 'project', project: 'NAVIS', label: 'NAVIS' } }, name: 'h', hubBase: 'main', repos: [] });
-    assert.match(azure.lines[0], /en el proyecto NAVIS de Azure DevOps/);
-    assert.match(azure.lines.at(-1), /Sin repos por ahora/);
+    assert.match(azure.lines[0], /in the Azure DevOps project NAVIS/);
+    assert.match(azure.lines.at(-1), /No repos for now/);
   });
 
   it('what blocks «Crear hub» is said there', () => {
     const b = (s: Record<string, unknown>) => model.hubPlan({ hubBase: 'main', repos: [], name: 'h', ...s }).blockers;
-    assert.deepStrictEqual(b({ pick: null }), ['Elige el repo del hub, o crea uno nuevo.']);
-    assert.match(b({ pick: { kind: 'existing', label: 'a/b', empty: false } })[0], /a\/b tiene commits/);
-    assert.match(b({ pick: { kind: 'existing', label: 'a/b' } })[0], /Comprobando si a\/b está vacío/);
-    assert.match(b({ pick: { kind: 'create', owner: null } })[0], /Elige dónde crear/);
+    assert.deepStrictEqual(b({ pick: null }), ["Choose the hub's repo, or create a new one."]);
+    assert.match(b({ pick: { kind: 'existing', label: 'a/b', empty: false } })[0], /a\/b has commits/);
+    assert.match(b({ pick: { kind: 'existing', label: 'a/b' } })[0], /Checking whether a\/b is empty/);
+    assert.match(b({ pick: { kind: 'create', owner: null } })[0], /Choose where to create/);
     assert.match(b({ pick: { kind: 'create', owner: { ...owner, kind: 'typed' }, ownerCheck: { state: 'bad', error: 'No eres miembro de «x»' } } })[0], /No eres miembro/);
-    assert.match(b({ pick: { kind: 'create', owner }, name: 'mi hub' })[0], /sin espacios/);
-    assert.match(model.hubPlan({ pick: { kind: 'create', owner }, name: 'h', hubBase: 'main', repos: [repo({ branches: null })] }).blockers[0], /Leyendo las ramas de front/);
+    assert.match(b({ pick: { kind: 'create', owner }, name: 'mi hub' })[0], /no spaces/);
+    assert.match(model.hubPlan({ pick: { kind: 'create', owner }, name: 'h', hubBase: 'main', repos: [repo({ branches: null })] }).blockers[0], /Reading the branches of front/);
     const unknown = model.hubPlan({ pick: { kind: 'existing', label: 'a/b', empty: null, error: 'HTTP 403' }, name: 'b', hubBase: 'main', repos: [] });
     assert.deepStrictEqual(unknown.blockers, [], 'unknown emptiness does not block: the creation checks it');
-    assert.match(unknown.warnings[0], /No sé si a\/b está vacío \(HTTP 403\)/);
-    assert.match(model.hubPlan({ pick: { kind: 'create', owner }, name: 'h', hubBase: 'main', align: false, repos: [repo()] }).lines.at(-1), /Sin PR de config de bond/);
+    assert.match(unknown.warnings[0], /Not sure whether a\/b is empty \(HTTP 403\)/);
+    assert.match(model.hubPlan({ pick: { kind: 'create', owner }, name: 'h', hubBase: 'main', align: false, repos: [repo()] }).lines.at(-1), /No bond config PR/);
   });
 
   it('the job as a list of steps', () => {
@@ -157,6 +159,9 @@ describe('Nuevo hub: the dialog in three blocks and a summary', () => {
     assert.deepStrictEqual(failed.map((x: { key: string; state: string }) => `${x.key}:${x.state}`), ['box:done', 'hub:failed', 'push:todo'], 'no repo step when it did not create one');
     const done = model.hubJobSteps({ state: 'done', log: ['Preparando', 'Abriendo la PR de config de bond en a/f'], prs: [{ repo: 'a/f', url: 'u' }] });
     assert.ok(done.every((x: { state: string }) => x.state === 'done') && done.some((x: { key: string }) => x.key === 'prs'));
+    // The orchestrator answers in Bond's language: its English steps count the same.
+    const english = model.hubJobSteps({ state: 'running', created_repo: true, step: 'Creating the hub with 2 repos', log: ['Creating the repo a/h on GitHub', 'Preparing a container', 'Creating the hub with 2 repos'], prs: [] });
+    assert.deepStrictEqual(english.map((x: { key: string; state: string }) => `${x.key}:${x.state}`), ['repo:done', 'box:done', 'hub:doing', 'push:todo']);
   });
 
   it('the dialog: one search for the hub’s repo with «Crear nuevo» first, the owner search, the flow, the repos and the summary', () => {
@@ -172,26 +177,26 @@ describe('Nuevo catálogo (menu Catálogos)', () => {
     const owner = { key: 'gh:acme', host: 'github', kind: 'org', owner: 'acme', label: 'acme' };
     const plan = model.catalogPlan({ pick: { kind: 'create', owner, private: true }, name: 'skills' });
     assert.deepStrictEqual(plan.blockers, []);
-    assert.strictEqual(plan.lines[0], 'Se crea el repo acme/skills en GitHub (privado).');
-    assert.ok(plan.lines.some((l: string) => /catalog\.toml y las carpetas skills\/, commands\/ y mcps\//.test(l)));
+    assert.strictEqual(plan.lines[0], 'The repo acme/skills is created on GitHub (private).');
+    assert.ok(plan.lines.some((l: string) => /catalog\.toml and the folders skills\/, commands\/ and mcps\//.test(l)));
     assert.ok(plan.lines.some((l: string) => /bond catalog add/.test(l)));
-    assert.ok(!plan.lines.some((l: string) => /trabaja en|Repos y su rama/.test(l)), 'nothing of the hub’s flow or repos');
-    assert.deepStrictEqual(model.catalogPlan({ pick: null, name: '' }).blockers, ['Elige el repo del catálogo, o crea uno nuevo.']);
+    assert.ok(!plan.lines.some((l: string) => /works on|Repos and their base/.test(l)), 'nothing of the hub’s flow or repos');
+    assert.deepStrictEqual(model.catalogPlan({ pick: null, name: '' }).blockers, ["Choose the catalog's repo, or create a new one."]);
     assert.deepStrictEqual(model.catalogCreateBody({ name: 'skills', source: 'create', host: 'github', owner: 'acme', repoName: 'skills', private: false }).body,
       { name: 'skills', target: { kind: 'github', owner: 'acme', repo: 'skills', private: false } });
   });
 
   it('its job reads as a catalog', () => {
     const done = model.hubJobView({ kind: 'catalog', state: 'done', name: 'skills', hub_url: 'https://github.com/acme/skills.git' });
-    assert.strictEqual(done.title, 'Catálogo skills creado');
+    assert.strictEqual(done.title, 'Catalog skills created');
     assert.match(done.detail, /bond catalog add https:\/\/github\.com\/acme\/skills\.git/);
     const steps = model.hubJobSteps({ kind: 'catalog', state: 'running', step: 'Creando el catálogo', log: ['Preparando un contenedor', 'Creando el catálogo'] });
-    assert.deepStrictEqual(steps.map((x: { label: string; state: string }) => `${x.label}:${x.state}`), ['Preparar:done', 'Montar el catálogo:doing', 'Subir:todo']);
+    assert.deepStrictEqual(steps.map((x: { label: string; state: string }) => `${x.label}:${x.state}`), ['Prepare:done', 'Set up the catalog:doing', 'Push:todo']);
   });
 
   it('the menu opens it, and the board draws it with the hub dialog', () => {
     const titlebar = fs.readFileSync(path.join(mods, 'bond-titlebar', 'main.js'), 'utf8');
-    assert.match(titlebar, /item\("menu-catalogs", "catalogs", "Nuevo catálogo…", true, \(\) => \{ close\(\); openOverlay\(catalogNewOverlay\(\)\); \}\)/);
+    assert.match(titlebar, /item\("menu-catalogs", "catalogs", tr\("bond-titlebar\.menu\.catalog"\), true, \(\) => \{ close\(\); openOverlay\(catalogNewOverlay\(\)\); \}\)/);
     const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
     assert.match(board, /this\.view === "catalog-new"\) \{\n      this\.initHubNew\(cx, "catalog"\);/);
     assert.match(board, /this\.view === "hub-new" \|\| this\.view === "catalog-new"\) return this\.renderHubNew\(\)/);
@@ -202,10 +207,10 @@ describe('Nuevo ticket: «Comprimir contexto (headroom)» says when it does not 
   it('only pi with providers of its own; otherwise off, with the reason', () => {
     const ok = { configured: true, providers: ['llamaswap'] };
     assert.deepStrictEqual(model.compressApplies('pi', ok), { applies: true, why: null });
-    assert.match(model.compressApplies('claude', ok).why, /login de suscripción: tiene el MCP de headroom y rtk, nunca el proxy/);
-    assert.match(model.compressApplies('pi', null).why, /Comprobando/);
-    assert.match(model.compressApplies('pi', { configured: false, providers: [] }).why, /pi no está configurado/);
-    assert.match(model.compressApplies('pi', { configured: true, providers: [] }).why, /no tiene proveedores propios/);
+    assert.match(model.compressApplies('claude', ok).why, /subscription login: it has headroom's MCP and rtk, never the proxy/);
+    assert.match(model.compressApplies('pi', null).why, /Checking/);
+    assert.match(model.compressApplies('pi', { configured: false, providers: [] }).why, /pi isn't set up/);
+    assert.match(model.compressApplies('pi', { configured: true, providers: [] }).why, /has no providers of its own/);
   });
 
   it('the form never sends it when it does not apply, and draws it off', () => {

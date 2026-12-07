@@ -7,6 +7,16 @@ import { join } from "node:path";
 const source = (await readFile(new URL("../defaults/mods/worktree/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Worktree", "class Worktree");
 
+// The app's t() (imported as tr): English texts from defaults/i18n/en/<namespace>.json.
+const english = new Map<string, Record<string, string>>();
+for (const ns of ["worktree"]) english.set(ns, JSON.parse(await readFile(new URL(`../defaults/i18n/en/${ns}.json`, import.meta.url), "utf8")));
+(globalThis as any).tr = (key: string, vars: Record<string, unknown> = {}) => {
+  const dot = key.indexOf("."), catalog = english.get(key.slice(0, dot)) ?? {}, k = key.slice(dot + 1);
+  const plural = typeof vars.count === "number" ? `${k}_${vars.count === 1 ? "one" : "other"}` : null;
+  const text = (plural && catalog[plural]) ?? catalog[k] ?? key;
+  return text.replace(/\{(\w+)\}/g, (m, name) => (name in vars ? String(vars[name]) : m));
+};
+
 // Execute conditional builders and retain text, without native GPUI layout.
 function element() {
   const node = { id: "", children: [] as any[] };

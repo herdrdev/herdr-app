@@ -32,12 +32,16 @@
 // for the dialogs each agent row opens on top.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run } from "herdr";
+import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run, t } from "herdr";
 import { api, diagnose, health, resetToken, startCommand, updateCommand, diagnoseCommand, apiUrl } from "./api.js";
 import { UI, stateColor } from "./brand.js";
 import { buildPiModelsDoc, validateConfigJson, normalizeBaseUrl, parseModelIds, suggestSuggestionModel, suggestDefaultModel, toggleModelLine } from "./pi-models.js";
 
 const RELOAD_KEY = "bond.settings.reload";
+
+/** A text of this mod (defaults/i18n/<language>/bond-settings.json). Module-level, so the
+ *  views' `const t = theme()` never shadows it. */
+const tr = (key, vars) => t(`bond-settings.${key}`, vars);
 
 /** DOM-safe id fragment for a provider model id (they carry :, / and spaces). */
 const slug = (s) => String(s).replace(/[^A-Za-z0-9_.-]/g, "_");
@@ -46,83 +50,39 @@ const slug = (s) => String(s).replace(/[^A-Za-z0-9_.-]/g, "_");
  * Agents whose credential comes from a login driven in a throwaway container (the
  * orchestrator's /settings/<agent>/login/* API) instead of a pasted config.
  */
-const LOGIN_TEXT = {
-  agy: {
-    button: "Login OAuth…",
-    title: "Login OAuth de agy",
-    intro: "Login OAuth para agy en un contenedor efímero. Al autenticar, la sesión se guarda en el orquestador (0600) y se inyecta en cada run.",
-    starting: "Iniciando contenedor y agy…",
-    startingSub: "Generando la URL de autorización de Google…",
-    placeholder: "pega aquí el código de autorización",
-    step2: "2. Pega el código de autorización:",
-    authenticating: "Verificando código y autenticando con agy…",
-    success: (email) => `✓ Autenticado con éxito${email ? `: ${email}` : ""}`,
-    successSub: "La sesión ha quedado guardada en el orquestador (0600). El contenedor efímero se ha destruido.",
-  },
-  claude: {
-    button: "Login con Claude…",
-    title: "Login con Claude",
-    intro: "«claude setup-token» en un contenedor efímero: un token de un año que solo sirve para inferencia con tu suscripción. Se guarda en el orquestador (0600) y se inyecta en cada run. Se revoca en claude.ai/settings/claude-code.",
-    starting: "Iniciando contenedor y claude…",
-    startingSub: "Generando la URL de autorización de Anthropic…",
-    placeholder: "pega aquí el código que muestra la página",
-    step2: "2. Autoriza y pega el código que te muestra la página:",
-    authenticating: "Verificando código y obteniendo el token…",
-    success: () => `✓ Token guardado · caduca el ${new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10)}`,
-    successSub: "El token no sale del orquestador ni se muestra aquí. El contenedor efímero se ha destruido. Para revocarlo: claude.ai/settings/claude-code.",
-  },
-  codex: {
-    button: "Login con ChatGPT…",
-    title: "Login con ChatGPT (codex)",
-    intro: "codex usa tu cuenta de ChatGPT (también las personales, Plus o Pro). El login corre en un contenedor efímero; la sesión se guarda en el orquestador (0600) y llega a cada run por stdin.",
-    starting: "Iniciando contenedor y codex…",
-    startingSub: "Generando la URL de autorización de OpenAI…",
-    placeholder: "http://127.0.0.1:1455/auth/callback?code=…",
-    step2: "2. Al autorizar, el navegador acaba en una página que no carga (127.0.0.1:1455). Es lo esperado: copia la dirección completa de la barra y pégala aquí:",
-    authenticating: "Entregando la autorización a codex…",
-    success: (email) => `✓ Sesión de ChatGPT guardada${email ? `: ${email}` : ""}`,
-    successSub: "La sesión no sale del orquestador ni se muestra aquí. El contenedor efímero se ha destruido. Para cerrarla: ChatGPT → Ajustes → Seguridad → cerrar sesión en todos los dispositivos.",
-  },
-  copilot: {
-    button: "Login con Copilot…",
-    title: "Login con Copilot",
-    intro: "copilot inicia sesión con tu cuenta de GitHub (necesita Copilot). Ojo: su token lleva permiso «repo» y un agente del run puede leerlo. Se guarda en el orquestador (0600) y llega a cada run por stdin.",
-    starting: "Iniciando contenedor y copilot…",
-    startingSub: "Pidiendo un código de dispositivo a GitHub…",
-    placeholder: "",
-    step2: "2. Escribe este código en esa página y autoriza:",
-    authenticating: "Esperando a que autorices en GitHub…",
-    success: (email) => `✓ Sesión de copilot guardada${email ? `: ${email}` : ""}`,
-    successSub: "El token no sale del orquestador ni se muestra aquí. El contenedor efímero se ha destruido. Para revocarlo: github.com/settings/applications (GitHub Copilot CLI).",
-  },
-  // Issue #4 (P1): the person's Azure session with az's device code.
-  azure: {
-    button: "Iniciar sesión en Azure…",
-    title: "Iniciar sesión en Azure",
-    intro: "az inicia sesión con tu cuenta de Microsoft (código de dispositivo). Ojo: los runs con «Login de Azure» actúan en Azure con tus permisos, producción incluida. La sesión se guarda en el orquestador (0600) y llega a cada run por stdin.",
-    starting: "Iniciando contenedor y az…",
-    startingSub: "Pidiendo un código de dispositivo a Microsoft…",
-    placeholder: "",
-    step2: "2. Escribe este código en esa página e inicia sesión:",
-    authenticating: "Esperando a que inicies sesión en Microsoft…",
-    success: (email) => `✓ Sesión de Azure guardada${email ? `: ${email}` : ""}`,
-    successSub: "Los tokens no salen del orquestador ni se muestran aquí. El contenedor efímero se ha destruido. Elige la suscripción por defecto en Ajustes → Azure.",
-  },
-};
+const LOGIN_AGENTS = ["agy", "claude", "codex", "copilot", "azure"];
+const isLogin = (agent) => LOGIN_AGENTS.includes(agent);
 
-/** « · caduca el AAAA-MM-DD» for credentials with a known expiry (claude's setup-token). */
-const expiryText = (iso) => (iso ? ` · caduca el ${String(iso).slice(0, 10)}` : "");
+/** The texts of an agent's login dialog, in Bond's language. */
+function loginText(agent) {
+  const k = (name, vars) => tr(`login.${agent}.${name}`, vars);
+  return {
+    title: k("title"),
+    intro: k("intro"),
+    starting: k("starting"),
+    startingSub: k("starting_sub"),
+    placeholder: agent === "codex" ? "http://127.0.0.1:1455/auth/callback?code=…" : agent === "agy" || agent === "claude" ? k("placeholder") : "",
+    step2: k("step2"),
+    authenticating: k("authenticating"),
+    success: (email) => (agent === "claude"
+      ? k("success", { date: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10) })
+      : email ? k("success_email", { email }) : k("success")),
+    successSub: k("success_sub"),
+  };
+}
 
 /** The dialog's sections, in order; the wizard walks WIZARD_STEPS of them. */
 export const SECTIONS = [
-  { id: "orchestrator", label: "Orquestador" },
-  { id: "agents", label: "Agentes" },
-  { id: "github", label: "GitHub" },
-  { id: "azure", label: "Azure" },
-  { id: "jira", label: "Jira" },
-  { id: "image", label: "Imagen" },
-  { id: "advanced", label: "Avanzado" },
+  { id: "orchestrator" },
+  { id: "agents" },
+  { id: "github" },
+  { id: "azure" },
+  { id: "jira" },
+  { id: "image" },
+  { id: "advanced" },
 ];
+/** A section's name in the navigation (and the wizard's «integrations» step). */
+const sectionLabel = (id) => tr(`section.${id}`);
 export const WIZARD_STEPS = ["agents", "github", "integrations", "image"];
 
 /** Agents whose tickets block without a credential (their login is driven here). */
@@ -183,10 +143,10 @@ export default class BondSettings extends View {
       // agents only have the paste, as before.
       this.isPi = p.agent === "pi";
       this.advanced = !this.isPi;
-      this.piName = InputState.new({ placeholder: "sin espacios; p. ej. lan u ollama", value: p.provider ?? "" });
-      this.piUrl = InputState.new({ placeholder: "p. ej. http://192.168.1.20:11434/v1" });
-      this.piKey = InputState.new({ placeholder: "vacío si el endpoint no la pide" });
-      this.piModels = TextareaState.new({ placeholder: "un id por línea; p. ej. qwen2.5-coder:7b" });
+      this.piName = InputState.new({ placeholder: tr("pi.name_placeholder"), value: p.provider ?? "" });
+      this.piUrl = InputState.new({ placeholder: tr("pi.url_placeholder") });
+      this.piKey = InputState.new({ placeholder: tr("pi.key_placeholder") });
+      this.piModels = TextareaState.new({ placeholder: tr("pi.models_placeholder") });
       this.piModels.set_rows(4);
       // W-P4: the model multiselector. The textarea stays the source of truth of the
       // checked ids (criterion 2: only the marked models reach models.json); «Cargar del
@@ -242,15 +202,15 @@ export default class BondSettings extends View {
           /* orchestrator unreachable: the form works without the saved choice */
         }
       });
-      this.provider = InputState.new({ placeholder: "proveedor (opcional)", value: p.provider ?? "" });
-      this.config = TextareaState.new({ placeholder: "config JSON del agente: sustituye a la anterior" });
+      this.provider = InputState.new({ placeholder: tr("cred.provider_placeholder"), value: p.provider ?? "" });
+      this.config = TextareaState.new({ placeholder: tr("cred.config_placeholder") });
       this.config.set_rows(8);
       if (this.advanced) this.config.focus();
       else this.piName.focus();
       return;
     }
     if (this.view === "agy-login") {
-      this.loginAgent = LOGIN_TEXT[p.agent] ? p.agent : "agy";
+      this.loginAgent = isLogin(p.agent) ? p.agent : "agy";
       this.agyUserCode = null;
       this.agyDevice = false;
       this.agyAuto = false; // codex: the orchestrator catches the browser's return
@@ -259,7 +219,7 @@ export default class BondSettings extends View {
       this.agyUrl = null;
       this.agyEmail = null;
       this.agyError = null;
-      this.agyCode = InputState.new({ placeholder: LOGIN_TEXT[this.loginAgent].placeholder });
+      this.agyCode = InputState.new({ placeholder: loginText(this.loginAgent).placeholder });
       this.agyBusy = false;
       this.startAgyLogin(cx);
       cx.timer.every(800, (cx) => {
@@ -274,16 +234,16 @@ export default class BondSettings extends View {
     // Plan bond-app-azure-jira P1: Azure DevOps (Azure Repos). The PAT field never shows the
     // stored one; an empty PAT with a stored credential only changes the switch.
     this.azureDevOps = null;
-    this.azureTenant = InputState.new({ placeholder: "id del tenant o dominio (contoso.onmicrosoft.com); vacío: el de tu cuenta" });
+    this.azureTenant = InputState.new({ placeholder: tr("azure.tenant_placeholder") });
     this.azureTenantLoaded = false;
-    this.azureOrg = InputState.new({ placeholder: "https://dev.azure.com/tu-organización" });
-    this.azurePat = InputState.new({ placeholder: "PAT con Code: read & write (y Pull requests si tus skills lo usan)" });
+    this.azureOrg = InputState.new({ placeholder: tr("azure.org_placeholder") });
+    this.azurePat = InputState.new({ placeholder: tr("azure.pat_placeholder") });
     this.azurePat.set_masked(true);
     this.azureAgents = true;
     this.azureBusy = false;
     this.azureOrgLoaded = false;
     this.rbStatus = null; // GET /system/rebuild: { running, step, total, detail, ok, error }
-    this.aptInput = InputState.new({ placeholder: "p. ej. graphviz tmux (separados por espacios o comas)" });
+    this.aptInput = InputState.new({ placeholder: tr("image.apt_placeholder") });
     this.aptLoaded = null; // what the field was filled with, so polling never overwrites typing
     this.loadError = null;
     this.github = null; // what the orchestrator has stored: { configured, login }
@@ -292,9 +252,9 @@ export default class BondSettings extends View {
     this.jira = null;
     this.favorites = null; // ★ repos of the new-ticket dialog (GET /repos/favorites)
     this.favBusy = false;
-    this.jiraSite = InputState.new({ placeholder: "https://tu-organizacion.atlassian.net" });
-    this.jiraEmail = InputState.new({ placeholder: "tu-email@empresa.com" });
-    this.jiraToken = InputState.new({ placeholder: "API token de Jira Cloud (atlassian.com)" });
+    this.jiraSite = InputState.new({ placeholder: tr("jira.site_placeholder") });
+    this.jiraEmail = InputState.new({ placeholder: tr("jira.email_placeholder") });
+    this.jiraToken = InputState.new({ placeholder: tr("jira.token_placeholder") });
     this.jiraAgentsEnabled = true;
     this.jiraBusy = false;
     this.jiraError = null;
@@ -413,7 +373,7 @@ export default class BondSettings extends View {
 
   /** `bond-app update` in a space of its own on this computer: bond-app, bond, mods and service. */
   runUpdate() {
-    this.runInSpace("bond-orchestrator update", updateCommand(), "Actualizando bond-app: al terminar, el orquestador se reinicia.");
+    this.runInSpace("bond-orchestrator update", updateCommand(), tr("versions.updating"));
   }
 
   /**
@@ -427,15 +387,15 @@ export default class BondSettings extends View {
       run("space.new", { name, machine: "", argv, focus: true });
       notify({ title: name, body: message, level: "info" });
     } catch (e) {
-      notify({ title: `No se pudo abrir «${name}»`, body: String(e?.message ?? e), level: "error" });
+      notify({ title: tr("space.open_failed", { name }), body: String(e?.message ?? e), level: "error" });
     }
   }
 
   /** «Exportar diagnóstico» / «Abrir issue»: bond-app diagnose in a space of its own (works with the orchestrator down). */
   runDiagnose(issue) {
     this.runInSpace(issue ? "bond-orchestrator issue" : "bond-orchestrator diagnose", diagnoseCommand(issue), issue
-      ? "Revisa lo que se va a enviar y contesta en ese espacio si abre la issue."
-      : "El zip queda en la carpeta de datos de bond-app; la ruta sale en ese espacio.");
+      ? tr("diagnose.issue_hint")
+      : tr("diagnose.zip_hint"));
   }
 
   /** «Navegador del host»: its state, and «Abrir» (POST) starts its Chrome to sign in. */
@@ -483,15 +443,15 @@ export default class BondSettings extends View {
         });
         const r = res?.removed ?? {};
         const parts = [];
-        if (r.containers) parts.push(`${r.containers} contenedores`);
-        if (r.volumes) parts.push(`${r.volumes} volúmenes`);
-        if (r.networks) parts.push(`${r.networks} redes`);
-        if (r.machines) parts.push(`${r.machines} máquinas hc`);
-        if (r.captures) parts.push(`${r.captures} capturas`);
-        if (r.dangling_images) parts.push(`${r.dangling_images} imágenes`);
-        const errSuffix = res?.errors?.length ? ` (${res.errors.length} errores)` : "";
+        for (const [field, name] of [["containers", "containers"], ["volumes", "volumes"], ["networks", "networks"], ["machines", "machines"], ["captures", "captures"], ["dangling_images", "images"]]) {
+          if (r[field]) parts.push(tr(`cleanup.count.${name}`, { count: r[field] }));
+        }
+        const errors = res?.errors?.length ?? 0;
+        const items = parts.join(", ");
         this.cleanupMsg = {
-          text: (parts.length ? `Eliminado: ${parts.join(", ")}` : "Nada que limpiar.") + errSuffix,
+          text: parts.length
+            ? (errors ? tr("cleanup.removed_errors", { items, errors }) : tr("cleanup.removed", { items }))
+            : (errors ? tr("cleanup.nothing_errors", { errors }) : tr("cleanup.nothing")),
           error: Boolean(res?.errors?.length),
         };
         this.cleanup = (await api("/cleanup")) ?? null;
@@ -511,46 +471,46 @@ export default class BondSettings extends View {
       ? (c.containers?.length ?? 0) + (c.volumes?.length ?? 0) + (c.networks?.length ?? 0) + (c.captures?.length ?? 0)
       : 0;
     const summary = !c
-      ? (this.cleanupBusy ? "Comprobando…" : "—")
+      ? (this.cleanupBusy ? tr("common.checking") : "—")
       : totalOrphans === 0 && (c.dangling_images ?? 0) === 0
-        ? "Sin recursos huérfanos."
-        : `${c.containers?.length ?? 0} contenedores · ${c.volumes?.length ?? 0} volúmenes · ${c.networks?.length ?? 0} redes · ${c.captures?.length ?? 0} capturas · ${c.dangling_images ?? 0} imágenes <none>`;
+        ? tr("cleanup.none")
+        : tr("cleanup.summary", { containers: c.containers?.length ?? 0, volumes: c.volumes?.length ?? 0, networks: c.networks?.length ?? 0, captures: c.captures?.length ?? 0, images: c.dangling_images ?? 0 });
     return v_flex().id("cleanup-block").gap(8)
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Limpieza"))
-        .child(this.button("cleanup-refresh", this.cleanupBusy ? "Comprobando…" : "Comprobar", false, (cx) => this.loadCleanup(cx)))
-        .child(this.button("cleanup-run", "Limpiar huérfanos", false, (cx) => this.runCleanupNow(cx, false)))
-        .when(Boolean(c?.dangling_images), (el) => el.child(this.button("cleanup-run-images", "Limpiar + imágenes <none>", false, (cx) => this.runCleanupNow(cx, true)))))
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child(tr("cleanup.title")))
+        .child(this.button("cleanup-refresh", this.cleanupBusy ? tr("common.checking") : tr("cleanup.check"), false, (cx) => this.loadCleanup(cx)))
+        .child(this.button("cleanup-run", tr("cleanup.run"), false, (cx) => this.runCleanupNow(cx, false)))
+        .when(Boolean(c?.dangling_images), (el) => el.child(this.button("cleanup-run-images", tr("cleanup.run_images"), false, (cx) => this.runCleanupNow(cx, true)))))
       .child(div().id("cleanup-summary").text_size(UI.text.small).text_color(t.muted).child(summary))
       .when(Boolean(this.cleanupMsg), (el) => el.child(div().id("cleanup-msg").text_size(UI.text.small).text_color(this.cleanupMsg?.error ? t.blocked : t.dim).child(this.cleanupMsg?.text ?? "")))
-      .child(this.note("Elimina contenedores, volúmenes colgantes, redes y capturas de runs antiguos de bond-app sin tocar ningún run activo. También disponible desde CLI con bond-app clean."));
+      .child(this.note(tr("cleanup.note")));
   }
 
   hostBrowserBlock() {
     const t = theme();
     const hb = this.hb;
     const state = !hb ? "…"
-      : !hb.chrome ? "No encuentro Chrome, Chromium ni Edge (pon su ruta en BOND_APP_CHROME)"
-      : hb.mcp_running ? `En marcha${hb.relays?.length ? ` · ${hb.relays.length} run${hb.relays.length === 1 ? "" : "s"} conectado${hb.relays.length === 1 ? "" : "s"}` : ""}`
-      : "Parado: arranca cuando un run lo usa, o con «Abrir»";
+      : !hb.chrome ? tr("host_browser.no_chrome")
+      : hb.mcp_running ? (hb.relays?.length ? tr("host_browser.running_relays", { count: hb.relays.length }) : tr("host_browser.running"))
+      : tr("host_browser.stopped");
     return v_flex().id("host-browser-block").gap(8)
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Navegador del host"))
-        .child(this.button("host-browser-open", this.hbBusy ? "Abriendo…" : "Abrir para iniciar sesión", false, (cx) => this.loadHostBrowser(cx, true))))
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child(tr("host_browser.title")))
+        .child(this.button("host-browser-open", this.hbBusy ? tr("host_browser.opening") : tr("host_browser.open"), false, (cx) => this.loadHostBrowser(cx, true))))
       .child(div().text_size(UI.text.small).text_color(t.muted).child(state))
       .when(Boolean(hb?.error || this.hbError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(String(hb?.error || this.hbError))))
-      .child(this.note("Un Chrome de este equipo con su propio perfil de bond-app (no el tuyo de diario). Inicia sesión en él solo en lo que los agentes puedan usar. Los runs con «Navegador del host» lo manejan con Playwright MCP a través de docker exec: sin puertos ni red hacia el equipo."))
-      .when(Boolean(hb?.profile_dir), (el) => el.child(this.note(`Perfil: ${hb.profile_dir}`)));
+      .child(this.note(tr("host_browser.note")))
+      .when(Boolean(hb?.profile_dir), (el) => el.child(this.note(tr("host_browser.profile", { path: hb.profile_dir }))));
   }
 
   diagnoseBlock() {
     const t = theme();
     return v_flex().id("diagnose-block").gap(8)
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Informar de un problema"))
-        .child(this.button("diagnose-zip", "Exportar diagnóstico", false, () => this.runDiagnose(false)))
-        .child(this.button("diagnose-issue", "Abrir issue en GitHub", false, () => this.runDiagnose(true))))
-      .child(this.note("Un zip con los logs del orquestador y de bond-app, el estado de la instalación, las versiones, el servicio y los últimos runs, sin tokens ni credenciales. «Abrir issue» te enseña lo que va a enviar y te pregunta antes; el zip lo adjuntas tú a la issue."));
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child(tr("diagnose.title")))
+        .child(this.button("diagnose-zip", tr("diagnose.export"), false, () => this.runDiagnose(false)))
+        .child(this.button("diagnose-issue", tr("diagnose.issue"), false, () => this.runDiagnose(true))))
+      .child(this.note(tr("diagnose.note")));
   }
 
   versionsBlock() {
@@ -559,16 +519,17 @@ export default class BondSettings extends View {
     const row = (id, name, p) => h_flex().id(id).gap(8).items_center()
       .child(div().w(90).flex_none().text_size(UI.text.small).font_semibold().text_color(t.foreground).child(name))
       .child(div().flex_1().text_size(UI.text.small).text_color(p?.update ? this.tone(t, "waiting") : t.muted)
-        .child(p ? `${p.installed ?? "?"}${p.latest ? (p.update ? ` → ${p.latest} disponible` : " (la última)") : ""}` : "…"));
+        .child(!p ? "…" : !p.latest ? String(p.installed ?? "?")
+          : tr(p.update ? "versions.available" : "versions.latest", { installed: p.installed ?? "?", latest: p.latest })));
     return v_flex().id("versions-block").gap(8)
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Versiones"))
-        .child(this.button("updates-check", this.updatesBusy ? "Comprobando…" : "Comprobar ahora", false, (cx) => this.loadUpdates(cx, true)))
-        .when(Boolean(u?.available), (el) => el.child(this.button("updates-run", "Actualizar", true, () => this.runUpdate()))))
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child(tr("versions.title")))
+        .child(this.button("updates-check", this.updatesBusy ? tr("common.checking") : tr("versions.check"), false, (cx) => this.loadUpdates(cx, true)))
+        .when(Boolean(u?.available), (el) => el.child(this.button("updates-run", tr("versions.update"), true, () => this.runUpdate()))))
       .child(row("version-bond-app", "bond-app", u?.bond_app))
       .child(row("version-bond", "bond", u?.bond))
-      .when(Boolean(u?.error), (el) => el.child(this.note(`No se pudo consultar npm: ${u.error}`)))
-      .child(this.note("Se comprueba al arrancar el orquestador y una vez al día. «Actualizar» ejecuta bond-app update (bond-app, bond, mods y servicio); si la imagen del runner queda vieja, te avisa para reconstruirla."));
+      .when(Boolean(u?.error), (el) => el.child(this.note(tr("versions.npm_error", { error: u.error }))))
+      .child(this.note(tr("versions.note")));
   }
 
   loadDoctor(cx) {
@@ -611,13 +572,13 @@ export default class BondSettings extends View {
       try {
         const r = await exec("gh", ["auth", "token", "--hostname", "github.com"]);
         if (r.code !== 0 || !r.stdout.trim()) {
-          throw new Error("gh no tiene sesión: pulsa «Iniciar sesión» y vuelve aquí");
+          throw new Error(tr("github.gh_no_session"));
         }
         const login = this.ghLocal?.login ?? null;
         this.github = await api("/settings/github", { method: "PUT", body: { token: r.stdout.trim(), login } });
-        notify({ title: "GitHub conectado", body: login ? `Sesión de ${login}` : "", level: "success" });
+        notify({ title: tr("github.connected_notice"), body: login ? tr("github.session_of", { login }) : "", level: "success" });
       } catch (e) {
-        notify({ title: "No se pudo usar la sesión de gh", body: String(e?.message ?? e), level: "error" });
+        notify({ title: tr("github.use_failed"), body: String(e?.message ?? e), level: "error" });
       } finally {
         this.ghBusy = false;
       }
@@ -629,9 +590,9 @@ export default class BondSettings extends View {
     cx.spawn(async (cx) => {
       try {
         this.github = await api("/settings/github", { method: "DELETE" });
-        notify({ title: "Credencial de GitHub quitada", level: "info" });
+        notify({ title: tr("github.removed"), level: "info" });
       } catch (e) {
-        notify({ title: "No se pudo quitar", body: String(e?.message ?? e), level: "error" });
+        notify({ title: tr("common.remove_failed"), body: String(e?.message ?? e), level: "error" });
       }
       cx.notify();
     });
@@ -656,7 +617,7 @@ export default class BondSettings extends View {
         baseUrl: this.piUrl.value(),
         apiKey: this.piKey.value(),
         modelsText: this.piModels.value(),
-      });
+      }, tr);
       if (built.error) {
         this.error = built.error;
         cx.notify();
@@ -667,11 +628,11 @@ export default class BondSettings extends View {
     } else {
       configJson = this.config.value().trim();
       if (!configJson) {
-        this.error = "La config no puede estar vacía.";
+        this.error = tr("cred.config_empty");
         cx.notify();
         return;
       }
-      const badJson = validateConfigJson(configJson); // criterion 4: invalid JSON never leaves the dialog
+      const badJson = validateConfigJson(configJson, tr); // criterion 4: invalid JSON never leaves the dialog
       if (badJson) {
         this.error = badJson;
         cx.notify();
@@ -696,7 +657,7 @@ export default class BondSettings extends View {
           try {
             await api("/setup", { method: "PUT", body: { suggestions_model: cur ? this.piFullId(cur) : null } });
           } catch (e) {
-            notify({ title: "Credencial guardada, pero no el modelo de sugerencias", body: String(e?.message ?? e), level: "warning" });
+            notify({ title: tr("cred.saved_no_suggestions"), body: String(e?.message ?? e), level: "warning" });
           }
         }
         if (this.isPi && !this.advanced && (this.checkedModels().length > 0 || this.piDefault !== undefined)) {
@@ -711,10 +672,10 @@ export default class BondSettings extends View {
               },
             });
           } catch (e) {
-            notify({ title: "Credencial guardada, pero no el modelo por defecto", body: String(e?.message ?? e), level: "warning" });
+            notify({ title: tr("cred.saved_no_default"), body: String(e?.message ?? e), level: "warning" });
           }
         }
-        notify({ title: `Credencial de ${p.agent} guardada`, level: "success" });
+        notify({ title: tr("cred.saved", { agent: p.agent }), level: "success" });
         setShared(RELOAD_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -779,7 +740,7 @@ export default class BondSettings extends View {
     if (this.piListBusy) return;
     const url = normalizeBaseUrl(this.piUrl.value());
     if (!url) {
-      this.piListError = "Pon antes una base URL http(s) válida.";
+      this.piListError = tr("pi.url_first");
       cx.notify();
       return;
     }
@@ -794,9 +755,9 @@ export default class BondSettings extends View {
         if (key) body.api_key = key; // only in this request's body; never logged
         const res = await api("/setup/models", { method: "POST", body });
         this.piModelList = Array.isArray(res?.models) ? res.models : [];
-        if (this.piModelList.length === 0) this.piListError = "El provider no devolvió modelos: escríbelos a mano.";
+        if (this.piModelList.length === 0) this.piListError = tr("pi.no_models");
       } catch (e) {
-        this.piListError = `No se pudieron listar los modelos (${String(e?.message ?? e)}). Escribe los ids a mano, uno por línea:`;
+        this.piListError = tr("pi.list_failed", { error: String(e?.message ?? e) });
         this.piModelList = null;
       } finally {
         this.piLoadedUrl = url; // same URL blurring again must not nag-reload
@@ -853,12 +814,12 @@ export default class BondSettings extends View {
   // What the orchestrator is missing; empty when complete. Used by the panel section and
   // by step 4 so the person sees what «Finalizar» would be leaving pending.
   pendingParts(s) {
-    if (!s) return ["sin datos del orquestador"];
+    if (!s) return [tr("pending.no_data")];
     const parts = [];
-    if (!s.agents_selected.length) parts.push("sin agentes elegidos");
-    if (!(s.agents ?? []).some((a) => a.configured)) parts.push("ningún agente con credencial");
-    if (!s.github?.configured) parts.push("GitHub");
-    if (!s.image?.present) parts.push("imagen del runner");
+    if (!s.agents_selected.length) parts.push(tr("pending.no_agents"));
+    if (!(s.agents ?? []).some((a) => a.configured)) parts.push(tr("pending.no_credential"));
+    if (!s.github?.configured) parts.push(tr("pending.github"));
+    if (!s.image?.present) parts.push(tr("pending.image"));
     return parts;
   }
 
@@ -906,12 +867,12 @@ export default class BondSettings extends View {
     if (this.busy || !this.setup) return;
     if (WIZARD_STEPS[this.step - 1] === "agents") {
       if (!this.selectedAgents().length) {
-        this.error = "Añade al menos un agente para continuar.";
+        this.error = tr("wizard.need_agent");
         cx.notify();
         return;
       }
       if (!this.anyCredential()) {
-        this.error = "Conecta al menos un agente: sin credencial ningún ticket puede arrancar.";
+        this.error = tr("wizard.need_credential");
         cx.notify();
         return;
       }
@@ -924,7 +885,7 @@ export default class BondSettings extends View {
   wizFinish(cx) {
     if (this.busy) return;
     if (!this.anyCredential()) {
-      this.error = "Finalizar exige al menos un agente con credencial.";
+      this.error = tr("wizard.finish_needs_credential");
       cx.notify();
       return;
     }
@@ -935,7 +896,7 @@ export default class BondSettings extends View {
       try {
         // setup_done only via this explicit write (W-P1); the wizard never bothers again.
         this.setup = await api("/setup", { method: "PUT", body: { setup_done: true } });
-        notify({ title: "Configuración guardada", body: "Puedes cambiarla cuando quieras en Ajustes.", level: "success" });
+        notify({ title: tr("wizard.saved"), body: tr("wizard.saved_body"), level: "success" });
         setShared(RELOAD_KEY, Date.now());
         closeOverlay(props().overlay);
       } catch (e) {
@@ -952,13 +913,13 @@ export default class BondSettings extends View {
     if (this.rbBusy) return;
     const agents = this.selectedAgents();
     this.rbBusy = true;
-    this.rbStatus = { running: true, step: 0, total: 0, detail: "Preparando el build…", started_at: new Date().toISOString() };
+    this.rbStatus = { running: true, step: 0, total: 0, detail: tr("image.preparing"), started_at: new Date().toISOString() };
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const res = await api("/system/rebuild", { method: "POST", body: agents.length ? { agents } : {} });
-        notify({ title: "Imagen reconstruida", body: String(res?.image ?? ""), level: "success" });
+        notify({ title: tr("image.rebuilt"), body: String(res?.image ?? ""), level: "success" });
       } catch (e) {
         this.error = String(e?.message ?? e);
       }
@@ -991,7 +952,7 @@ export default class BondSettings extends View {
     return v_flex().id("image-progress").gap(6).p(10).rounded(UI.radius).border_1().border_color(t.border).bg(t.background)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().text_size(UI.text.small).font_semibold().text_color(t.foreground)
-          .child(st.total ? `Paso ${st.step} de ${st.total}` : "Empezando…"))
+          .child(st.total ? tr("common.step", { step: st.step, total: st.total }) : tr("image.starting")))
         .child(div().text_size(UI.text.small).text_color(t.dim).child(clock)))
       .child(div().w_full().h(6).rounded(3).bg(t.raised).overflow_hidden()
         .child(div().h_full().rounded(3).bg(t.accent).w(`${pct}%`)))
@@ -1000,11 +961,11 @@ export default class BondSettings extends View {
 
   /** Opens the credential or login dialog of an agent on top of this one. */
   openCredential(agent) {
-    if (LOGIN_TEXT[agent] && this.imageMissing()) return;
+    if (isLogin(agent) && this.imageMissing()) return;
     const c = (this.creds ?? []).find((x) => x.agent === agent);
     openOverlay({
       mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
-      props: LOGIN_TEXT[agent] ? { view: "agy-login", agent } : { view: "credential", agent, provider: c?.provider ?? "" },
+      props: isLogin(agent) ? { view: "agy-login", agent } : { view: "credential", agent, provider: c?.provider ?? "" },
     });
   }
 
@@ -1052,24 +1013,24 @@ export default class BondSettings extends View {
   orchestratorSection() {
     const t = theme();
     const c = this.conn;
-    const labels = { ok: "Conectado", down: "No responde", "no-token": "Sin fichero de token", "bad-token": "El token no es de este orquestador", error: "Error al hablar con la API" };
-    const busy = { reconnect: "Reconectando…", restart: "Reiniciando…", start: "Arrancando…" }[this.connBusy];
-    const text = busy ?? (!c ? "Comprobando…" : labels[c.state] ?? c.state);
+    const labels = { ok: tr("common.connected"), down: tr("orchestrator.down"), "no-token": tr("orchestrator.no_token"), "bad-token": tr("orchestrator.bad_token"), error: tr("orchestrator.error") };
+    const busy = { reconnect: tr("orchestrator.reconnecting"), restart: tr("orchestrator.restarting"), start: tr("orchestrator.starting") }[this.connBusy];
+    const text = busy ?? (!c ? tr("common.checking") : labels[c.state] ?? c.state);
     const color = busy || !c ? t.dim : this.tone(t, c.state === "ok" ? "ok" : "error");
     const canRestart = c?.state === "ok" || c?.state === "error";
     const needsStart = c?.state === "down" || c?.state === "no-token";
     return v_flex().gap(12)
-      .child(this.sectionTitle("Orquestador", "El proceso local que lanza los runs y guarda credenciales."))
+      .child(this.sectionTitle(sectionLabel("orchestrator"), tr("orchestrator.subtitle")))
       .child(v_flex().gap(4)
         .child(this.status("conn-status", text, color))
         .child(div().text_size(UI.text.small).text_color(t.muted).child(apiUrl())))
       .when(Boolean(c?.detail) && c?.state !== "ok" && !busy, (el) => el.child(this.note(c.detail)))
-      .when(c?.state === "bad-token", (el) => el.child(this.note("Reinstala apuntando a su token: npm run app:install -- --token-file <data-dir>/token")))
+      .when(c?.state === "bad-token", (el) => el.child(this.note(tr("orchestrator.reinstall"))))
       .child(h_flex().gap(6)
-        .when(needsStart, (el) => el.child(this.button("conn-start", "Arrancar", true, (cx) => this.startOrchestrator(cx))))
-        .child(this.tipButton("conn-reconnect", "Reconectar", false, "Vuelve a leer el token y comprueba la conexión", (cx) => this.reconnect(cx)))
-        .when(canRestart, (el) => el.child(this.tipButton("conn-restart", "Reiniciar", false,
-          "Para y arranca el orquestador con el mismo comando. Los runs con contenedor vivo siguen y se reconcilian al volver.",
+        .when(needsStart, (el) => el.child(this.button("conn-start", tr("orchestrator.start"), true, (cx) => this.startOrchestrator(cx))))
+        .child(this.tipButton("conn-reconnect", tr("orchestrator.reconnect"), false, tr("orchestrator.reconnect_tip"), (cx) => this.reconnect(cx)))
+        .when(canRestart, (el) => el.child(this.tipButton("conn-restart", tr("orchestrator.restart"), false,
+          tr("orchestrator.restart_tip"),
           (cx) => this.restartOrchestrator(cx)))));
   }
 
@@ -1086,16 +1047,17 @@ export default class BondSettings extends View {
     let text;
     let color;
     if (!configured) {
-      text = BLOCKING.has(name) ? "sin credencial · sus tickets se bloquean" : "sin credencial";
+      text = BLOCKING.has(name) ? tr("agents.no_credential_blocking") : tr("agents.no_credential");
       color = this.tone(t, BLOCKING.has(name) ? "error" : "waiting");
     } else if (expired) {
-      text = `caducó el ${String(c.expires_at).slice(0, 10)}`;
+      text = tr("agents.expired", { date: String(c.expires_at).slice(0, 10) });
       color = this.tone(t, "error");
     } else {
-      text = (c?.email || c?.provider || "credencial guardada") + expiryText(c?.expires_at);
+      const cred = c?.email || c?.provider || tr("agents.credential_saved");
+      text = c?.expires_at ? tr("agents.credential_expires", { credential: cred, date: String(c.expires_at).slice(0, 10) }) : cred;
       color = soon ? this.tone(t, "waiting") : t.muted;
     }
-    const action = name === "pi" ? (configured ? "Configurar" : "Conectar") : (configured ? "Renovar" : "Conectar");
+    const action = !configured ? tr("agents.connect") : name === "pi" ? tr("agents.configure") : tr("agents.renew");
     return h_flex().id(`agent-row-${name}`).gap(10).items_center().px(10).py(8).rounded(UI.radius)
       .border_1().border_color(t.border).bg(t.background)
       .child(this.agentBadge(name))
@@ -1104,29 +1066,29 @@ export default class BondSettings extends View {
         .child(div().text_size(UI.text.small).text_color(color).truncate().child(text))
         .when(!inImage, (el) => el.child(div().id(`agent-noimage-${name}`).text_size(UI.text.small).text_color(this.tone(t, "waiting"))
           .cursor_pointer().on_click((_e, cx) => { this.goTo(cx, "image"); })
-          .child("⟳ no está en la imagen: reconstrúyela en Imagen"))))
+          .child(tr("agents.not_in_image")))))
       .child(this.button(`agent-cred-${name}`, action, !configured || expired, () => this.openCredential(name))
         .tooltip(name === "pi"
-          ? "Abre el formulario «modelo local / OpenAI-compatible» (nombre, URL, clave opcional); los modelos se cargan del provider."
-          : LOGIN_TEXT[name] ? `${LOGIN_TEXT[name].title} en un contenedor efímero` : "Pega la config del agente tras iniciar sesión"))
+          ? tr("agents.pi_tip")
+          : isLogin(name) ? tr("agents.login_tip", { title: loginText(name).title }) : tr("agents.paste_tip")))
       .child(div().id(`agent-remove-${name}`).w(22).h(22).rounded(UI.radius).flex().items_center().justify_center()
         .text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
-        .tooltip("Quitar de tus agentes (la credencial se conserva)")
+        .tooltip(tr("agents.remove_tip"))
         .on_click((_e, cx) => this.toggleAgent(cx, name)).child("✕"));
   }
 
   agentsSection() {
     const t = theme();
     const s = this.setup;
-    if (!s) return v_flex().gap(12).child(this.sectionTitle("Agentes")).child(this.note("Cargando…"));
+    if (!s) return v_flex().gap(12).child(this.sectionTitle(sectionLabel("agents"))).child(this.note(tr("common.loading")));
     const sel = this.selectedAgents();
     const others = (s.agents ?? []).map((a) => a.agent).filter((a) => !sel.includes(a));
     return v_flex().gap(12)
-      .child(this.sectionTitle("Agentes", "Los agentes que pueden trabajar en tus tickets."))
-      .when(sel.length === 0, (el) => el.child(this.note("Aún no has elegido ninguno: añade al menos uno.")))
+      .child(this.sectionTitle(sectionLabel("agents"), tr("agents.subtitle")))
+      .when(sel.length === 0, (el) => el.child(this.note(tr("agents.none_chosen"))))
       .child(v_flex().gap(6).children(sel.map((name) => this.agentRow(name))))
       .when(others.length > 0, (el) => el.child(v_flex().gap(6)
-        .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child("Añadir agente"))
+        .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child(tr("agents.add")))
         .child(h_flex().gap(6).flex_wrap().children(others.map((name) =>
           h_flex().id(`agent-add-${name}`).gap(6).items_center().h(UI.button).pl(4).pr(10).rounded(UI.radius)
             .border_1().border_color(t.border).bg(t.raised).cursor_pointer()
@@ -1134,7 +1096,7 @@ export default class BondSettings extends View {
             .on_click((_e, cx) => this.toggleAgent(cx, name))
             .child(this.agentBadge(name, 18))
             .child(div().text_size(UI.text.small).text_color(t.foreground).child(`+ ${name}`)))))))
-      .child(this.note("Las credenciales se guardan en el orquestador y llegan a cada run por stdin; nunca van en la imagen."));
+      .child(this.note(tr("agents.note")));
   }
 
   githubSection() {
@@ -1143,25 +1105,25 @@ export default class BondSettings extends View {
     const local = this.ghLocal;
     const stored = Boolean(gh?.configured);
     const localLine = !local
-      ? "Comprobando gh en este equipo…"
+      ? tr("github.local_checking")
       : !local.installed
-        ? "gh no está instalado en este equipo."
+        ? tr("github.local_missing")
         : local.ok
-          ? `gh en este equipo: sesión de ${local.login ?? "GitHub"}.`
-          : "gh en este equipo no tiene sesión.";
+          ? (local.login ? tr("github.local_session", { login: local.login }) : tr("github.local_session_unknown"))
+          : tr("github.local_no_session");
     const canUse = Boolean(local?.ok) && (!stored || (local.login && local.login !== gh?.login));
     return v_flex().gap(12)
-      .child(this.sectionTitle("GitHub", "Para clonar los repos de los tickets, crear ramas y abrir PR."))
+      .child(this.sectionTitle("GitHub", tr("github.subtitle")))
       .child(v_flex().gap(4)
-        .child(this.status("gh-status", stored ? `Conectado${gh.login ? ` como ${gh.login}` : ""}` : "Sin conectar",
+        .child(this.status("gh-status", stored ? (gh.login ? tr("common.connected_as", { who: gh.login }) : tr("common.connected")) : tr("common.not_connected"),
           this.tone(t, stored ? "ok" : "error")))
-        .when(!stored, (el) => el.child(this.note("Sin GitHub no se pueden lanzar tickets.")))
+        .when(!stored, (el) => el.child(this.note(tr("github.required"))))
         .child(this.note(localLine)))
       .child(h_flex().gap(6).flex_wrap()
-        .when(canUse, (el) => el.child(this.tipButton("gh-use", this.ghBusy ? "Guardando…" : `Usar la sesión de gh${local?.login ? ` (${local.login})` : ""}`, true,
-          "Lee `gh auth token` y lo guarda el orquestador; llega a cada run por stdin, nunca a la imagen.", (cx) => this.useGhSession(cx))))
-        .when(Boolean(local?.installed) && !local?.ok, (el) => el.child(this.button("gh-login", "Iniciar sesión en gh", !stored, () => this.ghLogin())))
-        .when(stored, (el) => el.child(this.button("gh-remove", "Quitar", false, (cx) => this.removeGithub(cx)))));
+        .when(canUse, (el) => el.child(this.tipButton("gh-use", this.ghBusy ? tr("common.saving") : local?.login ? tr("github.use_login", { login: local.login }) : tr("github.use"), true,
+          tr("github.use_tip"), (cx) => this.useGhSession(cx))))
+        .when(Boolean(local?.installed) && !local?.ok, (el) => el.child(this.button("gh-login", tr("github.login"), !stored, () => this.ghLogin())))
+        .when(stored, (el) => el.child(this.button("gh-remove", tr("common.remove"), false, (cx) => this.removeGithub(cx)))));
   }
 
   // ---- Plan bond-app-azure-jira P1: Azure DevOps -----------------------------------------
@@ -1175,7 +1137,7 @@ export default class BondSettings extends View {
     if (pat) body = { org_url: org, pat, agents_enabled: this.azureAgents };
     else if (stored) body = { agents_enabled: this.azureAgents };
     else {
-      this.error = "Escribe la URL de la organización y el PAT.";
+      this.error = tr("azure.need_org_pat");
       cx.notify();
       return;
     }
@@ -1186,7 +1148,7 @@ export default class BondSettings extends View {
       try {
         this.azureDevOps = await api("/settings/azure-devops", { method: "PUT", body });
         this.azurePat.set_value("");
-        notify({ title: "Azure DevOps guardado", body: this.azureDevOps?.account ?? "", level: "success" });
+        notify({ title: tr("azure.saved"), body: this.azureDevOps?.account ?? "", level: "success" });
       } catch (e) {
         this.error = `Azure DevOps: ${String(e?.message ?? e)}`;
       }
@@ -1200,7 +1162,7 @@ export default class BondSettings extends View {
       try {
         this.azureDevOps = await api("/settings/azure-devops", { method: "DELETE" });
         this.azureOrgLoaded = false;
-        notify({ title: "Credencial de Azure DevOps quitada", level: "info" });
+        notify({ title: tr("azure.removed"), level: "info" });
       } catch (e) {
         this.error = String(e?.message ?? e);
       }
@@ -1216,7 +1178,7 @@ export default class BondSettings extends View {
    */
   imageMissing() {
     if (this.setup?.image?.present !== false) return false;
-    notify({ title: "Primero, la imagen del runner", body: "Los logins de los agentes se hacen dentro de ella. Constrúyela en Imagen (tarda unos minutos) y vuelve a iniciar sesión.", level: "warning" });
+    notify({ title: tr("image.missing_title"), body: tr("image.missing_body"), level: "warning" });
     if (this.view === "wizard") this.step = WIZARD_STEPS.indexOf("image") + 1;
     else this.section = "image";
     return true;
@@ -1247,7 +1209,7 @@ export default class BondSettings extends View {
     cx.spawn(async (cx) => {
       try {
         this.azureLogin = await api("/settings/azure-login", { method: "DELETE" });
-        notify({ title: "Sesión de Azure cerrada", body: "bond-app la ha olvidado; para revocarla del todo: myaccount.microsoft.com → Dispositivos / Sesiones.", level: "info" });
+        notify({ title: tr("azure.signed_out"), body: tr("azure.signed_out_body"), level: "info" });
       } catch (e) {
         this.error = `Azure: ${String(e?.message ?? e)}`;
       }
@@ -1260,7 +1222,10 @@ export default class BondSettings extends View {
     const az = this.azureLogin ?? { configured: false };
     const on = Boolean(az.configured);
     const days = az.expires_at ? Math.floor((Date.parse(az.expires_at) - Date.now()) / 86_400_000) : null;
-    const expiry = az.expired ? "caducada: vuelve a iniciar sesión" : days === null ? "" : `caduca en ~${days} días`;
+    const expiry = az.expired ? tr("azure.session_expired") : days === null ? "" : tr("azure.session_expires", { days });
+    const who = az.user
+      ? (az.tenant_name ? tr("azure.session_in", { user: az.user, tenant: az.tenant_name }) : tr("azure.session", { user: az.user }))
+      : (az.tenant_name ? tr("azure.session_unknown_in", { tenant: az.tenant_name }) : tr("azure.session_unknown"));
     const subs = az.subscriptions ?? [];
     // Several tenants: each subscription says which one it lives in.
     const tenants = new Set(subs.map((x) => x.tenant_id).filter(Boolean));
@@ -1275,20 +1240,20 @@ export default class BondSettings extends View {
       .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => this.setAzureSubscription(sub.id, cx))
       .child(subLabel(sub));
     return v_flex().gap(10)
-      .child(this.sectionTitle("Sesión de Azure", "Para que los agentes de un run usen az (recursos, Key Vault, AKS…) sin hacer az login dentro."))
-      .child(this.status("azure-login-status", on ? `Sesión de ${az.user ?? "Azure"}${az.tenant_name ? ` en ${az.tenant_name}` : ""}${expiry ? ` · ${expiry}` : ""}` : "Sin sesión",
+      .child(this.sectionTitle(tr("azure.session_title"), tr("azure.session_subtitle")))
+      .child(this.status("azure-login-status", on ? (expiry ? `${who} · ${expiry}` : who) : tr("azure.no_session"),
         on ? (az.expired ? t.blocked : this.tone(t, "ok")) : t.dim))
       .when(on && subs.length > 0, (el) => el.child(v_flex().gap(4)
-        .child(div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child("Suscripción por defecto"))
+        .child(div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child(tr("azure.default_subscription")))
         .child(h_flex().flex_wrap().gap(6).children(subs.map(chip)))))
       .child(v_flex().gap(4)
-        .child(div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child("Tenant (opcional)"))
+        .child(div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child(tr("azure.tenant")))
         .child(Input.new(this.azureTenant).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-      .child(this.note("Si tus suscripciones están en otro tenant que tu cuenta (eres invitado, o ese tenant pide su propio MFA), pon aquí ese tenant e inicia sesión. Azure DevOps va aparte: su PAT es de la organización y no depende de este tenant."))
-      .child(this.note("Solo la reciben los tickets con «Login de Azure», que viene marcado mientras haya sesión (desmárcalo en el ticket que no la necesite). Con tu cuenta, el agente tiene en Azure tus mismos permisos, producción incluida: para el día a día, mejor un service principal con permisos acotados (fase siguiente)."))
+      .child(this.note(tr("azure.tenant_note")))
+      .child(this.note(tr("azure.session_note")))
       .child(h_flex().gap(6)
-        .child(this.button("azure-login", on ? "Volver a iniciar sesión…" : "Iniciar sesión en Azure…", !on, () => this.openAzureLogin()))
-        .when(on, (el) => el.child(this.button("azure-logout", "Cerrar sesión de Azure", false, (cx) => this.logoutAzure(cx)))));
+        .child(this.button("azure-login", on ? tr("azure.sign_in_again") : tr("azure.sign_in"), !on, () => this.openAzureLogin()))
+        .when(on, (el) => el.child(this.button("azure-logout", tr("azure.sign_out"), false, (cx) => this.logoutAzure(cx)))));
   }
 
   azureSection() {
@@ -1303,25 +1268,25 @@ export default class BondSettings extends View {
     const label = (text) => div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
     const input = (state) => Input.new(state).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12);
     return v_flex().gap(12)
-      .child(this.sectionTitle("Azure DevOps", "Para tickets sobre repos de Azure Repos: clonar, crear ramas y abrir PR."))
-      .child(this.status("azure-status", stored ? `Conectado${az.account ? ` como ${az.account}` : ""}` : "Sin conectar",
+      .child(this.sectionTitle("Azure DevOps", tr("azure.subtitle")))
+      .child(this.status("azure-status", stored ? (az.account ? tr("common.connected_as", { who: az.account }) : tr("common.connected")) : tr("common.not_connected"),
         stored ? this.tone(t, "ok") : t.dim))
-      .when(stored, (el) => el.child(this.note(`Organización: ${az.org_url}`)))
-      .when(!stored, (el) => el.child(this.note("Opcional: solo hace falta si tus tickets trabajan sobre Azure Repos.")))
+      .when(stored, (el) => el.child(this.note(tr("azure.org", { url: az.org_url }))))
+      .when(!stored, (el) => el.child(this.note(tr("azure.optional"))))
       .child(v_flex().gap(4)
-        .child(label("Organización"))
+        .child(label(tr("azure.org_label")))
         .child(input(this.azureOrg))
-        .child(label(stored ? "PAT (vacío: conserva el guardado)" : "PAT"))
+        .child(label(stored ? tr("azure.pat_keep") : "PAT"))
         .child(input(this.azurePat)))
       .child(h_flex().id("azure-agents").gap(8).items_center().cursor_pointer()
         .on_click((_e, cx) => { this.azureAgents = !this.azureAgents; cx.notify(); })
         .child(this.checkbox(this.azureAgents))
-        .child(div().text_size(UI.text.body).text_color(t.foreground).child("Disponible para los agentes del run")))
-      .when(this.azureAgents, (el) => el.child(this.note("Los agentes reciben AZURE_DEVOPS_ORG_URL, AZURE_DEVOPS_PAT y AZURE_DEVOPS_EXT_PAT (az devops, skills de PR): pueden usar el PAT con todos sus permisos. Dale solo los que necesites.")))
+        .child(div().text_size(UI.text.body).text_color(t.foreground).child(tr("azure.agents"))))
+      .when(this.azureAgents, (el) => el.child(this.note(tr("azure.agents_note"))))
       .child(h_flex().gap(6)
-        .child(this.button("azure-save", this.azureBusy ? "Comprobando…" : "Guardar", true, (cx) => this.saveAzure(cx)))
-        .when(stored, (el) => el.child(this.button("azure-remove", "Quitar", false, (cx) => this.removeAzure(cx)))))
-      .child(this.note("Se comprueba contra la organización al guardar; el PAT se guarda en el orquestador y llega a cada run por stdin, nunca a la imagen."))
+        .child(this.button("azure-save", this.azureBusy ? tr("common.checking") : tr("common.save"), true, (cx) => this.saveAzure(cx)))
+        .when(stored, (el) => el.child(this.button("azure-remove", tr("common.remove"), false, (cx) => this.removeAzure(cx)))))
+      .child(this.note(tr("azure.save_note")))
       .child(div().w_full().h(1).bg(t.border))
       .child(this.azureLoginBlock());
   }
@@ -1331,26 +1296,26 @@ export default class BondSettings extends View {
     const j = this.jira;
     const configured = Boolean(j?.configured);
     const statusText = configured
-      ? `Conectado como ${j.account_name ?? j.email} en ${j.site}`
-      : "Sin conectar";
+      ? tr("jira.connected", { who: j.account_name ?? j.email, site: j.site })
+      : tr("common.not_connected");
     const statusColor = configured ? this.tone(t, "ok") : t.muted;
 
     return v_flex().gap(12)
-      .child(this.sectionTitle("Jira", "Para enlazar issues como historia del ticket y dar acceso a los agentes."))
+      .child(this.sectionTitle("Jira", tr("jira.subtitle")))
       .child(v_flex().gap(4)
         .child(this.status("jira-status", statusText, statusColor))
-        .when(!configured, (el) => el.child(this.note("Jira es opcional: configúralo para buscar y enlazar issues de Jira Cloud como historias de tus tickets."))))
+        .when(!configured, (el) => el.child(this.note(tr("jira.optional")))))
       .child(v_flex().gap(8)
         .child(v_flex().gap(3)
-          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Sitio de Jira Cloud"))
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(tr("jira.site")))
           .child(Input.new(this.jiraSite).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
         .child(v_flex().gap(3)
-          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Email de la cuenta"))
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(tr("jira.email")))
           .child(Input.new(this.jiraEmail).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
         .child(v_flex().gap(3)
-          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("API token de Jira Cloud"))
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(tr("jira.token")))
           .child(Input.new(this.jiraToken).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12))
-          .child(div().text_size(UI.text.tiny).text_color(t.dim).child("El token nunca se muestra tras guardarse y viaja a los agentes solo por stdin. Déjalo vacío para conservar el token guardado.")))
+          .child(div().text_size(UI.text.tiny).text_color(t.dim).child(tr("jira.token_note"))))
         .child(v_flex().gap(2)
           .child(h_flex().id("jira-agents-enabled").gap(7).items_center().px(2).py(3).cursor_pointer()
             .text_color(t.foreground).font_family(UI.fontSans).text_size(UI.text.small)
@@ -1362,13 +1327,13 @@ export default class BondSettings extends View {
               .border_color(this.jiraAgentsEnabled ? t.accent : t.border)
               .bg(this.jiraAgentsEnabled ? t.accent : t.input)
               .child(div().text_size(10).text_center().text_color(t.chrome).child(this.jiraAgentsEnabled ? "✓" : "")))
-            .child("Disponible para los agentes"))
+            .child(tr("jira.agents")))
           .when(this.jiraAgentsEnabled, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
-            .child("Aviso de riesgo: con «Disponible para los agentes» activado, cualquier agente del run puede usar el API token con todos sus permisos (JIRA_URL, JIRA_USERNAME, JIRA_API_TOKEN por stdin).")))))
+            .child(tr("jira.agents_risk"))))))
       .when(Boolean(this.jiraError), (el) => el.child(div().id("jira-error").text_size(UI.text.small).text_color(t.blocked).child(this.jiraError)))
       .child(h_flex().gap(6).flex_wrap()
-        .child(this.button("jira-save", this.jiraBusy ? "Guardando…" : "Guardar", true, (cx) => this.saveJira(cx)))
-        .when(configured, (el) => el.child(this.button("jira-remove", "Quitar", false, (cx) => this.removeJira(cx)))));
+        .child(this.button("jira-save", this.jiraBusy ? tr("common.saving") : tr("common.save"), true, (cx) => this.saveJira(cx)))
+        .when(configured, (el) => el.child(this.button("jira-remove", tr("common.remove"), false, (cx) => this.removeJira(cx)))));
   }
 
   saveJira(cx) {
@@ -1376,17 +1341,17 @@ export default class BondSettings extends View {
     const email = this.jiraEmail.value().trim();
     const token = this.jiraToken.value().trim();
     if (!site) {
-      this.jiraError = "Introduce la URL de tu sitio de Jira Cloud (https://<algo>.atlassian.net)";
+      this.jiraError = tr("jira.need_site");
       cx.notify();
       return;
     }
     if (!email) {
-      this.jiraError = "Introduce el email de tu cuenta";
+      this.jiraError = tr("jira.need_email");
       cx.notify();
       return;
     }
     if (!token && !this.jira?.configured) {
-      this.jiraError = "Introduce el API token de Jira";
+      this.jiraError = tr("jira.need_token");
       cx.notify();
       return;
     }
@@ -1465,7 +1430,7 @@ export default class BondSettings extends View {
     const pkgs = [...new Set(String(this.aptInput.value() ?? "").split(/[\s,]+/).map((x) => x.trim()).filter(Boolean))];
     const bad = pkgs.filter((x) => !APT_RE.test(x));
     if (bad.length) {
-      this.error = `Nombre de paquete no válido: ${bad.join(", ")}`;
+      this.error = tr("image.bad_packages", { names: bad.join(", ") });
       cx.notify();
       return;
     }
@@ -1475,7 +1440,7 @@ export default class BondSettings extends View {
         this.setup = await api("/setup", { method: "PUT", body: { apt_extra: pkgs } });
         this.aptLoaded = (this.setup?.apt_extra ?? []).join(" ");
         this.aptInput.set_value(this.aptLoaded);
-        notify({ title: "Paquetes guardados", body: pkgs.length ? pkgs.join(", ") : "ninguno", level: "success" });
+        notify({ title: tr("image.packages_saved"), body: pkgs.length ? pkgs.join(", ") : tr("image.packages_none"), level: "success" });
       } catch (e) {
         this.error = String(e?.message ?? e);
       }
@@ -1496,9 +1461,9 @@ export default class BondSettings extends View {
     const on = this.selectedTools().includes(g.id);
     const inImage = (img.tools ?? []).includes(g.id);
     const state = !img.present ? null
-      : on && !inImage ? { text: "falta", tone: "waiting" }
-      : !on && inImage ? { text: "sobra", tone: "waiting" }
-      : inImage ? { text: "en la imagen", tone: "ok" } : null;
+      : on && !inImage ? { text: tr("image.tool_missing"), tone: "waiting" }
+      : !on && inImage ? { text: tr("image.tool_extra"), tone: "waiting" }
+      : inImage ? { text: tr("image.tool_in"), tone: "ok" } : null;
     return h_flex().id(`tool-${g.id}`).gap(10).items_start().px(10).py(7).rounded(UI.radius).cursor_pointer()
       .border_1().border_color(on ? t.accent : t.border).bg(t.background)
       .hover((st) => st.bg(t.hover))
@@ -1525,47 +1490,47 @@ export default class BondSettings extends View {
     const sdks = catalog.filter((g) => !g.default);
     const total = catalog.filter((g) => this.selectedTools().includes(g.id)).reduce((n, g) => n + g.size_mb, 0);
     const changes = [];
-    if (missing.length) changes.push(`añadir ${missing.join(", ")}`);
-    if (img.missing_tools?.length) changes.push(`instalar ${img.missing_tools.join(", ")}`);
-    if (img.extra_tools?.length) changes.push(`quitar ${img.extra_tools.join(", ")}`);
-    if (img.apt_changed) changes.push("paquetes apt");
-    if (img.recipe_changed) changes.push("receta de la imagen actualizada en bond-app (setup.sh, versiones…)");
+    if (missing.length) changes.push(tr("image.change.add", { names: missing.join(", ") }));
+    if (img.missing_tools?.length) changes.push(tr("image.change.install", { names: img.missing_tools.join(", ") }));
+    if (img.extra_tools?.length) changes.push(tr("image.change.remove", { names: img.extra_tools.join(", ") }));
+    if (img.apt_changed) changes.push(tr("image.change.apt"));
+    if (img.recipe_changed) changes.push(tr("image.change.recipe"));
     const label = (text) => div().pt(4).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
     const building = this.rbBusy || Boolean(this.rbStatus?.running);
     return v_flex().gap(12)
-      .child(this.sectionTitle("Imagen del runner", "La imagen Docker en la que corre cada run: agentes y herramientas."))
+      .child(this.sectionTitle(tr("image.title"), tr("image.subtitle")))
       .child(v_flex().gap(6)
-        .child(this.status("image-status", !s ? "Comprobando…" : !img.present ? "No hay imagen" : stale ? "Desfasada" : "Al día",
+        .child(this.status("image-status", !s ? tr("common.checking") : !img.present ? tr("image.none") : stale ? tr("image.stale") : tr("image.up_to_date"),
           !s ? t.dim : this.tone(t, !img.present ? "error" : stale ? "waiting" : "ok")))
         .when(Boolean(img.present && img.agents?.length), (el) => el.child(h_flex().gap(6).flex_wrap().items_center()
-          .child(div().text_size(UI.text.small).text_color(t.muted).child("Agentes:"))
+          .child(div().text_size(UI.text.small).text_color(t.muted).child(tr("image.agents")))
           .children(img.agents.map((a) => h_flex().id(`image-agent-${a}`).gap(4).items_center()
             .child(this.agentBadge(a, 18)).child(div().text_size(UI.text.small).text_color(t.foreground).child(a))))))
         .when(changes.length > 0, (el) => el.child(div().id("image-stale").text_size(UI.text.small).text_color(this.tone(t, "waiting"))
-          .child(`⟳ Cambios sin aplicar: ${changes.join(" · ")}. Reconstruye para aplicarlos.`)))
-        .when(extra.length > 0, (el) => el.child(this.note(`También lleva ${extra.join(", ")}, que no tienes elegidos.`))))
+          .child(tr("image.changes", { changes: changes.join(" · ") }))))
+        .when(extra.length > 0, (el) => el.child(this.note(tr("image.extra_agents", { names: extra.join(", ") })))))
       .when(catalog.length > 0, (el) => el
-        .child(label("Herramientas"))
+        .child(label(tr("image.tools")))
         .child(v_flex().gap(6).children(base.map((g) => this.toolRow(g, img))))
-        .child(label("SDK y extras (opcionales: si tus repos traen devcontainer, no hacen falta)"))
+        .child(label(tr("image.sdks")))
         .child(v_flex().gap(6).children(sdks.map((g) => this.toolRow(g, img))))
-        .child(label("Paquetes de Debian adicionales"))
+        .child(label(tr("image.apt")))
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().child(Input.new(this.aptInput).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-          .child(this.button("apt-save", "Guardar", false, (cx) => this.saveAptExtra(cx))))
-        .child(this.note(`Herramientas elegidas: ~${(total / 1000).toFixed(1)} GB sobre la imagen base.`)))
+          .child(this.button("apt-save", tr("common.save"), false, (cx) => this.saveAptExtra(cx))))
+        .child(this.note(tr("image.tools_total", { size: (total / 1000).toFixed(1) }))))
       .when(building, (el) => el.child(this.rebuildProgress()))
       .when(!building && this.rbStatus?.ok === false, (el) => el.child(div().id("image-build-error").text_size(UI.text.small).text_color(t.blocked)
-        .child(`El último build falló${this.rbStatus.error ? `: ${String(this.rbStatus.error).slice(0, 160)}` : ""}. El detalle está en el log del orquestador.`)))
+        .child(this.rbStatus.error ? tr("image.build_failed_error", { error: String(this.rbStatus.error).slice(0, 160) }) : tr("image.build_failed"))))
       .child(h_flex().gap(6).items_center()
-        .child(this.button("image-rebuild", building ? "Reconstruyendo…" : (img.present ? "Reconstruir" : "Construir"), needs && !building, (cx) => { if (!building) this.rebuildImage(cx); }))
-        .when(building, (el) => el.child(this.note("Puede tardar varios minutos; puedes cerrar Ajustes, el build sigue."))))
-      .child(this.note("Reconstruir trae las versiones fijadas de bond, hc, los agentes y las herramientas. No toca las credenciales."));
+        .child(this.button("image-rebuild", building ? tr("image.rebuilding") : (img.present ? tr("image.rebuild") : tr("image.build")), needs && !building, (cx) => { if (!building) this.rebuildImage(cx); }))
+        .when(building, (el) => el.child(this.note(tr("image.building_note")))))
+      .child(this.note(tr("image.rebuild_note")));
   }
 
   integrationsWizardSection() {
     return v_flex().id("wiz-integrations").gap(18)
-      .child(this.note("Paso opcional: configura Azure DevOps y/o Jira si tus tickets trabajan con ellos, o pulsa Saltar / Siguiente para hacerlo más tarde en Ajustes."))
+      .child(this.note(tr("wizard.integrations_note")))
       .child(this.azureSection())
       .child(div().h(1).bg(theme().border))
       .child(this.jiraSection());
@@ -1578,11 +1543,11 @@ export default class BondSettings extends View {
       .child(div().w(150).flex_none().text_size(UI.text.small).text_color(t.muted).child(label))
       .child(div().flex_1().min_w(0).text_size(UI.text.small).text_color(t.foreground).child(value));
     return v_flex().gap(12)
-      .child(this.sectionTitle("Avanzado"))
+      .child(this.sectionTitle(sectionLabel("advanced")))
       .child(v_flex().gap(8)
         .child(row("API", apiUrl()))
-        .child(row("Asistente", s ? (s.setup_done ? "terminado" : "sin terminar") : "—"))
-        .child(row("Credenciales", "En el orquestador, 0600; llegan a cada run por stdin.")))
+        .child(row(tr("advanced.wizard"), s ? (s.setup_done ? tr("advanced.wizard_done") : tr("advanced.wizard_pending")) : "—"))
+        .child(row(tr("advanced.credentials"), tr("advanced.credentials_where"))))
       .child(this.versionsBlock())
       .child(this.doctorBlock())
       .child(this.diagnoseBlock())
@@ -1590,7 +1555,7 @@ export default class BondSettings extends View {
       .child(this.favoritesBlock())
       .child(this.hostBrowserBlock())
       .child(this.cleanupBlock())
-      .child(h_flex().child(this.button("wiz-reopen", "Abrir el asistente", false, (cx) => {
+      .child(h_flex().child(this.button("wiz-reopen", tr("advanced.open_wizard"), false, (cx) => {
         this.view = "wizard";
         this.step = 1;
         this.error = null;
@@ -1607,11 +1572,11 @@ export default class BondSettings extends View {
       .child(control)
       .child(div().flex_1().min_w(0).text_size(UI.text.tiny).text_color(t.dim).child(hint));
     return v_flex().id("loop-block").gap(8)
-      .child(div().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Modo loop"))
-      .child(row("Iteraciones", input(this.loopMax), "Por defecto en un ticket nuevo con «Modo loop» (cada ticket puede cambiarlo o quitar el límite)."))
-      .child(row("Atasco tras", input(this.loopStall), "Vueltas de gru sin avance que paran el bucle y piden a una persona."))
+      .child(div().text_size(UI.text.body).font_semibold().text_color(t.foreground).child(tr("loop.title")))
+      .child(row(tr("loop.iterations"), input(this.loopMax), tr("loop.iterations_hint")))
+      .child(row(tr("loop.stall"), input(this.loopStall), tr("loop.stall_hint")))
       .child(h_flex().gap(10).items_center()
-        .child(this.button("loop-save", "Guardar", false, (cx) => this.saveLoop(cx)))
+        .child(this.button("loop-save", tr("common.save"), false, (cx) => this.saveLoop(cx)))
         .when(Boolean(this.loopMsg), (el) => el.child(div().text_size(UI.text.small).text_color(this.loopMsg?.error ? t.blocked : t.dim).child(this.loopMsg?.text ?? ""))));
   }
 
@@ -1623,7 +1588,7 @@ export default class BondSettings extends View {
         const d = await api("/settings/loop", { method: "PUT", body });
         this.loopMax.set_value(String(d.max_iterations));
         this.loopStall.set_value(String(d.stall_iterations));
-        this.loopMsg = { text: "Guardado" };
+        this.loopMsg = { text: tr("common.saved") };
       } catch (e) {
         this.loopMsg = { text: String(e?.message ?? e), error: true };
       }
@@ -1637,15 +1602,15 @@ export default class BondSettings extends View {
     const iconFor = (status) => (status === "ok" ? "✓" : status === "warn" ? "!" : "✗");
     const toneFor = (status) => (status === "ok" ? "ok" : status === "warn" ? "waiting" : "error");
     const summaryText = d?.summary
-      ? `${d.platform ?? ""} · ${d.summary.ok ?? 0} bien · ${d.summary.warn ?? 0} avisos · ${d.summary.fail ?? 0} fallos`
+      ? tr("doctor.summary", { platform: d.platform ?? "", ok: d.summary.ok ?? 0, warn: d.summary.warn ?? 0, fail: d.summary.fail ?? 0 })
       : null;
     return v_flex().id("doctor-block").gap(8)
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Estado de la instalación"))
-        .child(this.button("doctor-refresh", this.doctorBusy ? "Comprobando…" : "Volver a comprobar", false, (cx) => this.loadDoctor(cx))))
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child(tr("doctor.title")))
+        .child(this.button("doctor-refresh", this.doctorBusy ? tr("common.checking") : tr("doctor.refresh"), false, (cx) => this.loadDoctor(cx))))
       .when(Boolean(summaryText), (el) => el.child(div().id("doctor-summary").text_size(UI.text.small).text_color(t.muted).child(summaryText)))
       .when(Boolean(this.doctorError), (el) => el.child(div().id("doctor-error").text_size(UI.text.small).text_color(t.blocked).child(this.doctorError)))
-      .when(!d && !this.doctorError, (el) => el.child(this.note(this.doctorBusy ? "Comprobando…" : "Sin datos de diagnóstico.")))
+      .when(!d && !this.doctorError, (el) => el.child(this.note(this.doctorBusy ? tr("common.checking") : tr("doctor.no_data"))))
       .when(Boolean(d?.checks?.length), (el) => el.child(v_flex().gap(6).children(d.checks.map((c) =>
         v_flex().id(`doctor-check-${c.id}`).gap(2).p(8).rounded(UI.radius).border_1().border_color(t.border).bg(t.background)
           .child(h_flex().gap(8).items_center()
@@ -1653,7 +1618,7 @@ export default class BondSettings extends View {
             .child(div().flex_1().min_w(0).text_size(UI.text.small).font_semibold().text_color(t.foreground).child(c.name))
             .child(div().flex_none().text_size(UI.text.tiny).text_color(this.tone(t, toneFor(c.status))).child(c.status)))
           .child(div().pl(22).text_size(UI.text.small).text_color(t.muted).child(c.detail))
-          .when(Boolean(c.fix), (fixEl) => fixEl.child(div().id(`doctor-fix-${c.id}`).pl(22).text_size(UI.text.tiny).text_color(t.dim).child(`Solución: ${c.fix}`)))))));
+          .when(Boolean(c.fix), (fixEl) => fixEl.child(div().id(`doctor-fix-${c.id}`).pl(22).text_size(UI.text.tiny).text_color(t.dim).child(tr("doctor.fix", { fix: c.fix }))))))));
   }
 
   /** The ★ repos of the new-ticket dialog («Dónde»): listed here to remove them. */
@@ -1668,15 +1633,15 @@ export default class BondSettings extends View {
     };
     const slug = (url) => url.replace(/[^A-Za-z0-9.-]/g, "_");
     return v_flex().id("fav-repos").gap(6)
-      .child(div().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Repos favoritos"))
+      .child(div().text_size(UI.text.body).font_semibold().text_color(t.foreground).child(tr("favorites.title")))
       .child(favs.length === 0
-        ? this.note("Sin favoritos. Márcalos con ★ en «Dónde» al crear un ticket.")
+        ? this.note(tr("favorites.none"))
         : v_flex().gap(4).children(favs.map((url) => h_flex().id(`fav-${slug(url)}`).gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(UI.text.small).text_color(t.foreground).child(label(url)))
           .child(div().id(`fav-del-${slug(url)}`).px(6).rounded(UI.radius).cursor_pointer().text_size(UI.text.small)
             .text_color(t.muted).hover((st) => st.bg(t.hover)).child("✕")
             .on_click((_e, cx) => this.removeFavorite(cx, url))))))
-      .when(favs.length > 0, (el) => el.child(this.note("Se marcan y desmarcan con ★ en el alta de ticket.")));
+      .when(favs.length > 0, (el) => el.child(this.note(tr("favorites.note"))));
   }
 
   removeFavorite(cx, url) {
@@ -1688,7 +1653,7 @@ export default class BondSettings extends View {
       try {
         this.favorites = (await api("/repos/favorites", { method: "PUT", body: { favorites: next } }))?.favorites ?? next;
       } catch (e) {
-        this.error = `No se pudo quitar el favorito: ${String(e?.message ?? e)}`;
+        this.error = tr("favorites.remove_failed", { error: String(e?.message ?? e) });
       }
       this.favBusy = false;
       cx.notify();
@@ -1728,14 +1693,13 @@ export default class BondSettings extends View {
     const wizard = this.view === "wizard";
     const current = this.currentSection();
     const marks = sectionMarks({ conn: this.conn, setup: this.setup, creds: this.creds, jira: this.jira });
-    const WIZARD_LABELS = { integrations: "Azure DevOps y Jira" };
     const nav = wizard
       ? WIZARD_STEPS.map((id, i) => {
-        const label = WIZARD_LABELS[id] ?? SECTIONS.find((x) => x.id === id).label;
+        const label = sectionLabel(id);
         const mark = i + 1 < this.step ? { mark: "✓", tone: "ok" } : marks[id] ?? null;
         return this.navItem(id, `${i + 1}  ${label}`, current === id, mark, (cx) => this.goTo(cx, id));
       })
-      : SECTIONS.map((x) => this.navItem(x.id, x.label, current === x.id, marks[x.id] ?? null, (cx) => this.goTo(cx, x.id)));
+      : SECTIONS.map((x) => this.navItem(x.id, sectionLabel(x.id), current === x.id, marks[x.id] ?? null, (cx) => this.goTo(cx, x.id)));
     const body = {
       orchestrator: () => this.orchestratorSection(),
       agents: () => this.agentsSection(),
@@ -1748,11 +1712,11 @@ export default class BondSettings extends View {
     }[current]();
     const actions = [];
     if (wizard) {
-      if (this.step > 1) actions.push(this.button("wiz-back", "Atrás", false, (cx) => this.wizBack(cx)));
-      if (current === "integrations") actions.push(this.button("wiz-skip", "Saltar", false, (cx) => this.wizNext(cx)));
+      if (this.step > 1) actions.push(this.button("wiz-back", tr("wizard.back"), false, (cx) => this.wizBack(cx)));
+      if (current === "integrations") actions.push(this.button("wiz-skip", tr("wizard.skip"), false, (cx) => this.wizNext(cx)));
       actions.push(this.step < WIZARD_STEPS.length
-        ? this.button("wiz-next", "Siguiente", true, (cx) => this.wizNext(cx))
-        : this.button("wiz-finish", this.busy ? "Guardando…" : "Finalizar", true, (cx) => this.wizFinish(cx)));
+        ? this.button("wiz-next", tr("wizard.next"), true, (cx) => this.wizNext(cx))
+        : this.button("wiz-finish", this.busy ? tr("common.saving") : tr("wizard.finish"), true, (cx) => this.wizFinish(cx)));
     }
     const pending = wizard && this.step === WIZARD_STEPS.length && this.setup && !this.setup.complete ? this.pendingParts(this.setup) : [];
     return v_flex().id(wizard ? "bond-wizard" : "bond-settings-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
@@ -1760,11 +1724,11 @@ export default class BondSettings extends View {
       .font_family("JetBrains Mono").overflow_hidden()
       .child(h_flex().h(46).flex_none().px(16).gap(10).items_center().border_b_1().border_color(t.border)
         .child(div().flex_1().text_size(UI.text.title + 2).font_family(UI.fontSans).font_semibold()
-          .child(wizard ? "Configuración inicial" : "Ajustes"))
-        .when(wizard, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(`Paso ${this.step} de ${WIZARD_STEPS.length}`)))
+          .child(wizard ? tr("wizard.title") : tr("settings.title")))
+        .when(wizard, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(tr("common.step", { step: this.step, total: WIZARD_STEPS.length }))))
         .child(div().id("settings-close").w(24).h(24).rounded(UI.radius).flex().items_center().justify_center()
           .text_color(t.muted).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
-          .tooltip("Cerrar (Esc). Lo guardado no se pierde.")
+          .tooltip(tr("settings.close_tip"))
           .on_click(() => closeOverlay(props().overlay)).child("✕")))
       .child(h_flex().flex_1().min_h(0).items_start()
         .child(v_flex().id("settings-nav").w(176).flex_none().h_full().p(8).gap(2).border_r_1().border_color(t.border).children(nav))
@@ -1772,7 +1736,7 @@ export default class BondSettings extends View {
           .when(Boolean(this.loadError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(`API: ${this.loadError}`)))
           .child(body)
           .when(Boolean(this.error), (el) => el.child(div().id("settings-error").text_size(UI.text.small).text_color(t.blocked).child(this.error)))
-          .when(pending.length > 0, (el) => el.child(this.note(`Al finalizar quedará pendiente: ${pending.join(" · ")}. Podrás completarlo en Ajustes.`)))))
+          .when(pending.length > 0, (el) => el.child(this.note(tr("wizard.pending", { items: pending.join(" · ") }))))))
       .when(wizard, (el) => el.child(h_flex().h(52).flex_none().px(16).gap(8).items_center().justify_end().border_t_1().border_color(t.border)
         .children(actions)));
   }
@@ -1804,7 +1768,7 @@ export default class BondSettings extends View {
       this.conn = await diagnose();
       this.connBusy = null;
       this.load(cx);
-      notify({ title: "Orquestador", body: this.conn.state === "ok" ? "Conectado" : this.conn.detail, level: this.conn.state === "ok" ? "success" : "error" });
+      notify({ title: sectionLabel("orchestrator"), body: this.conn.state === "ok" ? tr("common.connected") : this.conn.detail, level: this.conn.state === "ok" ? "success" : "error" });
       cx.notify();
     });
   }
@@ -1834,11 +1798,11 @@ export default class BondSettings extends View {
         // It answers first and goes down right after; then the new process comes up.
         await this.waitHealth(cx, false, 10000);
         const back = await this.waitHealth(cx, true, 30000);
-        if (!back) throw new Error(`no ha vuelto en 30 s: mira <data-dir>/orchestrator.log (${apiUrl()})`);
+        if (!back) throw new Error(tr("orchestrator.not_back", { url: apiUrl() }));
         resetToken();
-        notify({ title: "Orquestador reiniciado", body: apiUrl(), level: "success" });
+        notify({ title: tr("orchestrator.restarted"), body: apiUrl(), level: "success" });
       } catch (e) {
-        notify({ title: "No se pudo reiniciar", body: String(e?.message ?? e), level: "error" });
+        notify({ title: tr("orchestrator.restart_failed"), body: String(e?.message ?? e), level: "error" });
       }
       this.connBusy = null;
       this.load(cx);
@@ -1854,7 +1818,7 @@ export default class BondSettings extends View {
     cx.spawn(async (cx) => {
       const up = await this.waitHealth(cx, true, 30000);
       resetToken();
-      if (!up) notify({ title: "El orquestador no arranca", body: "Mira la pestaña «bond-orchestrator»", level: "error" });
+      if (!up) notify({ title: tr("orchestrator.start_failed"), body: tr("orchestrator.start_failed_body"), level: "error" });
       this.connBusy = null;
       this.load(cx);
       cx.notify();
@@ -1931,7 +1895,7 @@ export default class BondSettings extends View {
   submitAgyCode(cx) {
     const code = this.agyCode.value().trim();
     if (!code) {
-      this.agyError = "El código no puede estar vacío.";
+      this.agyError = tr("login.code_empty");
       cx.notify();
       return;
     }
@@ -1975,7 +1939,7 @@ export default class BondSettings extends View {
     try {
       if (cx && typeof cx.write_to_clipboard === "function") {
         cx.write_to_clipboard(text);
-        notify({ title: "URL copiada", body: "Pégala en tu navegador para autorizar", level: "info" });
+        notify({ title: tr("login.copied"), body: tr("login.copied_body"), level: "info" });
         return;
       }
     } catch {}
@@ -1984,7 +1948,7 @@ export default class BondSettings extends View {
         exec("xclip", ["-selection", "clipboard"]).catch(() => {});
       });
     } catch {}
-    notify({ title: "URL copiada", body: "Pégala en tu navegador para autorizar", level: "info" });
+    notify({ title: tr("login.copied"), body: tr("login.copied_body"), level: "info" });
   }
 
   finishAgyLogin(cx) {
@@ -2002,7 +1966,7 @@ export default class BondSettings extends View {
 
   renderAgyLogin(p) {
     const t = theme();
-    const L = LOGIN_TEXT[this.loginAgent ?? "agy"];
+    const L = loginText(this.loginAgent ?? "agy");
     const children = [];
 
     children.push(div().text_size(11.5).text_color(t.dim).child(L.intro));
@@ -2016,16 +1980,16 @@ export default class BondSettings extends View {
     } else if (this.agyStatus === "waiting_code") {
       children.push(
         v_flex().gap(8)
-          .child(div().text_size(12).font_semibold().text_color(t.foreground).child("1. Abre este enlace en tu navegador:"))
+          .child(div().text_size(12).font_semibold().text_color(t.foreground).child(tr("login.step1")))
           .child(
             h_flex().gap(6).items_center()
               .child(
                 div().flex_1().p(8).rounded(UI.radius).border_1().border_color(t.border).bg(t.background).text_size(11).truncate()
-                  .child(this.agyUrl || "Cargando URL…")
+                  .child(this.agyUrl || tr("login.loading_url"))
               )
               .when(Boolean(this.agyUrl), (el) =>
                 el.child(
-                  this.button("agy-copy-url", "Copiar", false, (cx) => {
+                  this.button("agy-copy-url", tr("login.copy"), false, (cx) => {
                     this.copyToClipboard(this.agyUrl, cx);
                   })
                 )
@@ -2035,11 +1999,11 @@ export default class BondSettings extends View {
           // codex with the return caught by the orchestrator: nothing to paste unless it fails.
           .when(this.agyAuto, (el) => el
             .child(div().id("login-auto").text_size(12).font_semibold().text_color(t.foreground).pt(4)
-              .child("2. Autoriza en el navegador: bond-app recoge la vuelta solo y este diálogo se cierra al terminar."))
+              .child(tr("login.auto")))
             .when(!this.agyShowPaste, (x) => x.child(div().id("login-show-paste").text_size(11).text_color(t.dim).cursor_pointer()
               .hover((st) => st.text_color(t.foreground))
               .on_click((_e, cx) => { this.agyShowPaste = true; cx.notify(); this.agyCode.focus(); })
-              .child("¿El navegador se queda en una página que no carga? Pega aquí su dirección")))
+              .child(tr("login.show_paste"))))
             .when(this.agyShowPaste, (x) => x.child(div().text_size(11.5).text_color(t.dim).child(L.step2))))
           .when(!this.agyDevice && (!this.agyAuto || this.agyShowPaste), (el) => el.child(
             Input.new(this.agyCode).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5)
@@ -2049,14 +2013,14 @@ export default class BondSettings extends View {
             .child(h_flex().gap(8).items_center()
               .child(div().id("login-user-code").px(14).py(8).rounded(UI.radius).border_1().border_color(t.accent).bg(t.background)
                 .text_size(20).font_semibold().text_color(t.foreground).child(this.agyUserCode))
-              .child(this.button("login-copy-code", "Copiar código", false, (cx) => this.copyToClipboard(this.agyUserCode, cx))))
-            .child(div().text_size(11.5).text_color(t.dim).child("Esperando a que autorices… se cierra solo al terminar.")))
+              .child(this.button("login-copy-code", tr("login.copy_code"), false, (cx) => this.copyToClipboard(this.agyUserCode, cx))))
+            .child(div().text_size(11.5).text_color(t.dim).child(tr("login.device_waiting"))))
       );
     } else if (this.agyStatus === "authenticating") {
       children.push(
         v_flex().gap(6).py(12).items_center()
           .child(div().text_size(12).text_color(t.muted).child(L.authenticating))
-          .child(div().text_size(11).text_color(t.dim).child("Guardando sesión en el orquestador…"))
+          .child(div().text_size(11).text_color(t.dim).child(tr("login.saving_session")))
       );
     } else if (this.agyStatus === "success") {
       children.push(
@@ -2074,17 +2038,17 @@ export default class BondSettings extends View {
 
     const actions = [];
     if (this.agyStatus === "success") {
-      actions.push(this.button("agy-finish", "Listo", true, (cx) => this.finishAgyLogin(cx)));
+      actions.push(this.button("agy-finish", tr("login.done"), true, (cx) => this.finishAgyLogin(cx)));
     } else if (this.agyStatus === "waiting_code") {
-      actions.push(this.button("agy-cancel", "Cancelar", false, (cx) => this.cancelAgyLogin(cx)));
+      actions.push(this.button("agy-cancel", tr("common.cancel"), false, (cx) => this.cancelAgyLogin(cx)));
       if (!this.agyDevice && (!this.agyAuto || this.agyShowPaste)) {
-        actions.push(this.button("agy-submit", this.agyBusy ? "Enviando…" : (this.loginAgent === "codex" ? "Enviar dirección" : "Enviar código"), true, (cx) => this.submitAgyCode(cx)));
+        actions.push(this.button("agy-submit", this.agyBusy ? tr("login.sending") : (this.loginAgent === "codex" ? tr("login.send_address") : tr("login.send_code")), true, (cx) => this.submitAgyCode(cx)));
       }
     } else if (this.agyStatus === "error") {
-      actions.push(this.button("agy-cancel", "Cerrar", false, (cx) => this.cancelAgyLogin(cx)));
-      actions.push(this.button("agy-retry", "Reintentar", true, (cx) => this.startAgyLogin(cx)));
+      actions.push(this.button("agy-cancel", tr("common.close"), false, (cx) => this.cancelAgyLogin(cx)));
+      actions.push(this.button("agy-retry", tr("login.retry"), true, (cx) => this.startAgyLogin(cx)));
     } else {
-      actions.push(this.button("agy-cancel", "Cancelar", false, (cx) => this.cancelAgyLogin(cx)));
+      actions.push(this.button("agy-cancel", tr("common.cancel"), false, (cx) => this.cancelAgyLogin(cx)));
     }
 
     return this.renderDialog(L.title, children, actions, true);
@@ -2112,41 +2076,41 @@ export default class BondSettings extends View {
     const label = (txt) => div().text_size(11).font_semibold().text_color(t.muted).child(txt);
     const input = (state) => Input.new(state).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5);
     if (this.advanced) {
-      return this.renderDialog(`Credencial de ${p.agent}`, [
-        div().text_size(11.5).text_color(t.dim).child("Modo avanzado: pega el models.json completo del agente. Se guarda en el orquestador y llega a cada run por stdin; no va en la imagen."),
+      return this.renderDialog(tr("cred.title", { agent: p.agent }), [
+        div().text_size(11.5).text_color(t.dim).child(tr("cred.advanced_intro")),
         Input.new(this.provider).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
         Textarea.new(this.config).h(150).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12),
       ], [
-        this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
-        this.button("cred-mode", "Usar el formulario", false, (cx) => this.toggleMode(cx)),
-        this.button("cred-save", this.busy ? "Guardando…" : "Guardar", true, (cx) => this.saveCredential(cx)),
+        this.button("cred-back", tr("cred.back"), false, () => closeOverlay(p.overlay)),
+        this.button("cred-mode", tr("cred.use_form"), false, (cx) => this.toggleMode(cx)),
+        this.button("cred-save", this.busy ? tr("common.saving") : tr("common.save"), true, (cx) => this.saveCredential(cx)),
       ], true);
     }
-    return this.renderDialog("Credencial de pi · modelo local / OpenAI-compatible", [
-      div().text_size(11.5).text_color(t.dim).child("Pi se conecta a un endpoint compatible (Ollama, LM Studio, vLLM, una LAN…). El wizard monta el models.json por ti; no se comprueba la red: se guarda tal cual. La lista de modelos se carga sola al salir del campo URL."),
-      label("NOMBRE DEL PROVIDER"),
+    return this.renderDialog(tr("pi.title"), [
+      div().text_size(11.5).text_color(t.dim).child(tr("pi.intro")),
+      label(tr("pi.name_label")),
       input(this.piName),
       label("BASE URL"),
       input(this.piUrl),
-      div().text_size(11).text_color(t.dim).child("Si no le pones ruta, se añade /v1 (donde suelen servir estos servidores)."),
-      label("API KEY (OPCIONAL)"),
+      div().text_size(11).text_color(t.dim).child(tr("pi.url_hint")),
+      label(tr("pi.key_label")),
       input(this.piKey),
-      div().text_size(11).text_color(t.dim).child("Vacía conserva la clave que ya tenía este provider (por seguridad no se muestra); si nunca tuvo, se guarda «none», que pi acepta con servidores que no la comprueban."),
+      div().text_size(11).text_color(t.dim).child(tr("pi.key_hint")),
       // W-P5: no «Cargar» button and no duplicated MODELOS field: the list loads on the
       // URL blur (tiny animated line while waiting) and the checkboxes are the only UI.
       ...(this.piListBusy
         ? [h_flex().id("pi-loading").gap(6).items_center().child(div().text_size(11).text_color(t.working)
-            .child(`Cargando modelos del provider ${"·".repeat(this.piSpin + 1)}`))]
+            .child(tr("pi.loading", { dots: "·".repeat(this.piSpin + 1) })))]
         : []),
       // Criterio 1: with an unreachable URL the only fallback is this compact manual field.
       ...(this.piListError
         ? [div().id("pi-list-error").text_size(11).text_color(t.blocked).child(this.piListError),
-           label("MODELOS (IDS, UNO POR LÍNEA)"),
+           label(tr("pi.models_label")),
            Textarea.new(this.piModels).h(72).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12)]
         : []),
       ...(this.piModelList
         ? [div().text_size(11).text_color(t.dim)
-            .child(`${this.piModelList.length} del provider: marca los que vayas a usar; solo esos entran en el models.json.`),
+            .child(tr("pi.models_loaded", { count: this.piModelList.length })),
            ...[...new Set([...this.piModelList, ...this.checkedModels()])].map((id) => {
             const on = this.checkedModels().includes(id);
             return h_flex().id(`pi-model-${slug(id)}`).gap(8).items_center().px(4).py(2).rounded(UI.radius).cursor_pointer()
@@ -2159,9 +2123,9 @@ export default class BondSettings extends View {
       // Elegir modelo de trabajo por defecto y «para sugerencias» solo entre los marcados.
       ...(this.checkedModels().length > 0 ? [this.piDefaultModelArea(), this.piSuggestionsArea()] : []),
     ], [
-      this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
-      this.button("cred-mode", "Modo avanzado: pegar JSON", false, (cx) => this.toggleMode(cx)),
-      this.button("cred-save", this.busy ? "Guardando…" : "Guardar", true, (cx) => this.saveCredential(cx)),
+      this.button("cred-back", tr("cred.back"), false, () => closeOverlay(p.overlay)),
+      this.button("cred-mode", tr("cred.advanced"), false, (cx) => this.toggleMode(cx)),
+      this.button("cred-save", this.busy ? tr("common.saving") : tr("common.save"), true, (cx) => this.saveCredential(cx)),
     ], true);
   }
 
@@ -2184,12 +2148,12 @@ export default class BondSettings extends View {
         .child(div().flex_1().text_size(UI.text.small).text_color(t.foreground).truncate().child(text));
     };
     return v_flex().gap(2)
-      .child(div().text_size(11).font_semibold().text_color(t.muted).child("MODELO DE TRABAJO POR DEFECTO"))
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child(tr("pi.default_label")))
       .children(this.checkedModels().map((id) =>
-        row(`pi-def-${slug(id)}`, id, id + (this.piDefault === undefined && cur === id ? " · sugerido" : ""))))
-      .child(row("pi-def-none", null, "sin modelo por defecto"))
+        row(`pi-def-${slug(id)}`, id, this.piDefault === undefined && cur === id ? tr("pi.suggested", { id }) : id)))
+      .child(row("pi-def-none", null, tr("pi.no_default")))
       .child(div().text_size(11).text_color(t.dim)
-        .child("Se usa en los runs de tickets que no especifiquen modelo. Si el ticket trae uno explícito, manda el del ticket."));
+        .child(tr("pi.default_hint")));
   }
 
   /** W-P4: «para sugerencias» se elige solo entre los marcados; la heurística propone
@@ -2206,12 +2170,12 @@ export default class BondSettings extends View {
         .child(div().flex_1().text_size(UI.text.small).text_color(t.foreground).truncate().child(text));
     };
     return v_flex().gap(2)
-      .child(div().text_size(11).font_semibold().text_color(t.muted).child("MODELO PARA SUGERENCIAS"))
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child(tr("pi.suggestions_label")))
       .children(this.checkedModels().map((id) =>
-        row(`pi-sug-${slug(id)}`, id, id + (this.piSuggest === undefined && cur === id ? " · sugerido" : ""))))
-      .child(row("pi-sug-none", null, "sin sugerencias"))
+        row(`pi-sug-${slug(id)}`, id, this.piSuggest === undefined && cur === id ? tr("pi.suggested", { id }) : id)))
+      .child(row("pi-sug-none", null, tr("pi.no_suggestions")))
       .child(div().text_size(11).text_color(t.dim)
-        .child("Lo usa el paquete supi dentro del contenedor. Mientras la imagen del runner no lo incluya (P2 del plan de la imagen, pendiente), la elección se guarda y queda inactiva."));
+        .child(tr("pi.suggestions_hint")));
   }
 
   render() {
@@ -2219,13 +2183,13 @@ export default class BondSettings extends View {
     const p = props() ?? {};
     if (this.view === "credential" && this.isPi) return this.renderPiCredential(p);
     if (this.view === "credential") {
-      return this.renderDialog(`Credencial de ${p.agent}`, [
-        div().text_size(11.5).text_color(t.dim).child("Pega la config del agente tras iniciar sesión. Se guarda en el orquestador y llega a cada run por stdin; no va en la imagen."),
+      return this.renderDialog(tr("cred.title", { agent: p.agent }), [
+        div().text_size(11.5).text_color(t.dim).child(tr("cred.paste_intro")),
         Input.new(this.provider).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
         Textarea.new(this.config).h(150).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12),
       ], [
-        this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
-        this.button("cred-save", this.busy ? "Guardando…" : "Guardar", true, (cx) => this.saveCredential(cx)),
+        this.button("cred-back", tr("cred.back"), false, () => closeOverlay(p.overlay)),
+        this.button("cred-save", this.busy ? tr("common.saving") : tr("common.save"), true, (cx) => this.saveCredential(cx)),
       ], true);
     }
     if (this.view === "agy-login") return this.renderAgyLogin(p);

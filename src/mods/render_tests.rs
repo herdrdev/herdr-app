@@ -1547,6 +1547,24 @@ fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn welcome_and_settings_offer_english_and_spanish(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    // The welcome's first page starts with the language picker, the one in use ticked.
+    let tree = describe(cx, &staged, "frame/welcome", true, props(), updates("current", "current"), Some("this.page = 1;")).unwrap();
+    for expected in ["w-lang-en", "w-lang-es", "English", "Español", "Language"] {
+        assert!(tree.contains(expected), "welcome language {expected}: {tree}");
+    }
+    let tree = describe(cx, &staged, "frame/welcome", true, props(), updates("current", "current"), Some("this.page = 2;")).unwrap();
+    assert!(!tree.contains("w-lang-en"), "only on the first page: {tree}");
+    // Settings › Look has the same choice.
+    let tree = describe(cx, &staged, "frame/settings", true, props(), updates("current", "current"), None).unwrap();
+    for expected in ["st-lang-en", "st-lang-es", "Español", "Bond's language"] {
+        assert!(tree.contains(expected), "settings language {expected}: {tree}");
+    }
+}
+
+#[gpui::test]
 fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();

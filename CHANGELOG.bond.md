@@ -1,13 +1,14 @@
 # Bond changelog
 
-## [1.0.3] - 2026-12-07
+## [1.1.0] - 2026-12-07
 
 ### New
-- **The theme sets the look.** Picking a dark theme keeps Bond dark and a light one keeps it light, whatever your system shows; Bond's own theme has both and follows the system. In the welcome and in the title bar's Tema.
+- **Bond in English or Spanish.** Pick the language on the welcome's first page or in Settings › Look; until you do, Bond follows your system's language. The whole app changes at once: the board, its dialogs, Settings, the agents panel, the menus and the messages bond-orchestrator sends (with bond-orchestrator 0.5.0).
+- **The theme sets the look.** Picking a dark theme keeps Bond dark and a light one keeps it light, whatever your system shows; Bond's own theme has both and follows the system. In the welcome and in the title bar's Theme.
 - **The welcome's last page is Your Bond:** pick a theme (the installed ones and more to download) and the size. The page about changing Bond through AGENTS.md is gone.
 
 ### Changed
-- The Agentes button in the title bar shows a robot.
+- The Agents button in the title bar shows a robot.
 
 ## [1.0.2] - 2026-12-07
 

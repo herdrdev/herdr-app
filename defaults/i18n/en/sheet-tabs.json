@@ -1,0 +1,11 @@
+{
+  "tab.new": "New tab",
+  "tab.close": "Close tab",
+  "sidebar.show": "Show sidebar",
+  "panel.files": "Files",
+  "panel.changes": "Changes",
+  "window.minimize": "Minimize",
+  "window.maximize": "Maximize",
+  "window.restore": "Restore",
+  "window.close": "Close window"
+}

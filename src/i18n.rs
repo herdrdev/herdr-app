@@ -110,6 +110,7 @@ fn interpolate(text: &str, vars: &Value) -> String {
 }
 
 /// Every key in a language's catalogs (tests check both languages have the same keys).
+#[cfg(test)]
 pub fn keys(lang: &str) -> Vec<String> {
     let mut keys: Vec<String> = catalogs().get(lang).map(|c| c.keys().cloned().collect()).unwrap_or_default();
     keys.sort();

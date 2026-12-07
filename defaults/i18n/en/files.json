@@ -1,0 +1,13 @@
+{
+  "title": "Files",
+  "loading": "Loading files…",
+  "loading_file": "Loading file…",
+  "empty": "No files",
+  "no_folder": "No folder",
+  "limited": "File list limited to 500 entries per folder and 5,000 total",
+  "error.list": "Cannot list this folder",
+  "preview.gone": "This file is no longer available",
+  "preview.binary": "Binary file · no text preview",
+  "preview.failed": "Cannot preview this file (binary, too large, or unreadable)",
+  "preview.truncated": "… (file truncated)"
+}

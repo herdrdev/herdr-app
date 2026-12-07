@@ -67,11 +67,11 @@ describe('pi provider builder (W-P3)', () => {
 
   it('validación en vivo: nombre con espacios o vacío, URL que no es http(s), cero modelos', () => {
     const ok = { name: 'lan', baseUrl: 'http://h:1/v1', apiKey: '', modelsText: 'm' };
-    assert.match(buildPiModelsDoc({ ...ok, name: '  ' }).error, /nombre/);
-    assert.match(buildPiModelsDoc({ ...ok, name: 'mi proveedor' }).error, /espacios/);
-    assert.match(buildPiModelsDoc({ ...ok, baseUrl: 'ftp://h:1' }).error, /http/);
-    assert.match(buildPiModelsDoc({ ...ok, baseUrl: 'localhost:11434' }).error, /http/);
-    assert.match(buildPiModelsDoc({ ...ok, modelsText: '\n \n' }).error, /modelo/);
+    assert.match(buildPiModelsDoc({ ...ok, name: '  ' }).error, /pi\.error\.name_required/);
+    assert.match(buildPiModelsDoc({ ...ok, name: 'mi proveedor' }).error, /pi\.error\.name_spaces/);
+    assert.match(buildPiModelsDoc({ ...ok, baseUrl: 'ftp://h:1' }).error, /pi\.error\.base_url/);
+    assert.match(buildPiModelsDoc({ ...ok, baseUrl: 'localhost:11434' }).error, /pi\.error\.base_url/);
+    assert.match(buildPiModelsDoc({ ...ok, modelsText: '\n \n' }).error, /pi\.error\.no_models/);
   });
 
   it('normalizeBaseUrl: /v1 solo si falta la ruta; rutas propias respetadas', () => {
@@ -94,8 +94,8 @@ describe('pi provider builder (W-P3)', () => {
   it('criterio 4: validateConfigJson acepta JSON completo y rechaza el inválido', () => {
     assert.strictEqual(validateConfigJson('{"providers": {}}'), null);
     assert.strictEqual(validateConfigJson('[1, 2]'), null);
-    assert.match(validateConfigJson('{no es json'), /JSON no válido/);
-    assert.match(validateConfigJson(''), /JSON no válido/);
+    assert.strictEqual(validateConfigJson('{no es json'), 'pi.error.json_invalid', 'without a translator: the key');
+    assert.match(validateConfigJson('', (key: string, vars: Record<string, string>) => `${key}: ${vars.error}`), /^pi\.error\.json_invalid: /, 'the parser error travels as {error}');
   });
 });
 

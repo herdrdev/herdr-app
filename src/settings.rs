@@ -557,7 +557,8 @@ impl Default for Settings {
             theme_light: DEFAULT_LIGHT.into(),
             theme_dark: DEFAULT_DARK.into(),
             dark: true,
-            language: crate::i18n::FALLBACK.into(),
+            // Before settings.json is read (and in `bond-app check`): BOND_LANGUAGE or the system's.
+            language: crate::i18n::resolve(None).into(),
             colors: BTreeMap::new(),
             pane_scrollbars: true,
             terminal_padding: [10.0, 6.0],
@@ -853,6 +854,19 @@ fn person_text(person: &Person, previous: &str) -> std::io::Result<String> {
         raw.extend(owned);
     }
     Ok(serde_json::to_string_pretty(&raw)? + "\n")
+}
+
+/// The person's language before the window composes the settings, so the
+/// setup screen and the first menu bar speak it too.
+pub fn set_language(language: &str) {
+    CURRENT.with(|c| {
+        let mut current = c.borrow_mut();
+        if current.0.language != language {
+            let mut s = (*current.0).clone();
+            s.language = language.to_owned();
+            current.0 = Rc::new(s);
+        }
+    });
 }
 
 /// Installs new settings; returns whether anything changed.

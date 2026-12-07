@@ -1,0 +1,9 @@
+{
+  "status.blocked": "Needs you",
+  "split.right": "Split right",
+  "split.down": "Split down",
+  "zoom.restore": "Restore",
+  "zoom.in": "Zoom",
+  "hide": "Hide (the agent keeps running)",
+  "close": "Close"
+}

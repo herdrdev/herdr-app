@@ -1,7 +1,7 @@
 // bond-app API client for the bond-* mods (same file in each mod: mods cannot import
 // from another mod's folder). It reads the D13 token from its file, never stores it on
 // disk, and calls the orchestrator's local API with `Authorization: Bearer`.
-import { readTextFile, home, hc, window as win, language } from "herdr";
+import { readTextFile, home, hc, window as win, language, t as tr } from "herdr";
 import { CONFIG } from "./config.js";
 
 let token = null;
@@ -15,7 +15,9 @@ async function getToken() {
   const path = tokenPath();
   const text = await readTextFile(path);
   if (!text || !text.trim()) {
-    throw new Error(`no hay token en ${path}: ¿está arrancado el orquestador (npm start)?`);
+    const err = new Error(tr("bond-api.no_token", { path }));
+    err.code = "no-token";
+    throw err;
   }
   token = text.trim();
   return token;
@@ -79,7 +81,7 @@ export async function diagnose() {
   try {
     await health();
   } catch {
-    return { state: "down", detail: `${CONFIG.api} no responde` };
+    return { state: "down", detail: tr("bond-api.down", { api: CONFIG.api }) };
   }
   token = null;
   try {
@@ -87,9 +89,9 @@ export async function diagnose() {
     return { state: "ok", detail: CONFIG.api };
   } catch (e) {
     const msg = String(e?.message ?? e);
-    if (msg.startsWith("no hay token")) return { state: "no-token", detail: msg };
+    if (e?.code === "no-token") return { state: "no-token", detail: msg };
     if (/unauthorized|HTTP 401/i.test(msg)) {
-      return { state: "bad-token", detail: `el token de ${tokenPath()} no es el de este orquestador (¿arrancado con otro --data-dir?)` };
+      return { state: "bad-token", detail: tr("bond-api.bad_token", { path: tokenPath() }) };
     }
     return { state: "error", detail: msg };
   }
@@ -105,7 +107,7 @@ export function startCommand() {
  * «start»), in a shell that stays open so the person reads how it went.
  */
 export function updateCommand() {
-  return bondAppCommand(["update"], "bond-orchestrator update ha terminado: ya puedes cerrar esta pestaña.");
+  return bondAppCommand(["update"], tr("bond-api.update_done"));
 }
 
 /**
@@ -116,7 +118,7 @@ export function diagnoseCommand(issue = false) {
   const start = startCommand();
   const d = start.indexOf("--data-dir");
   const dataDir = d >= 0 && start[d + 1] ? ["--data-dir", start[d + 1]] : [];
-  return bondAppCommand(["diagnose", ...dataDir, ...(issue ? ["--issue"] : [])], "Listo: ya puedes cerrar esta pestaña.");
+  return bondAppCommand(["diagnose", ...dataDir, ...(issue ? ["--issue"] : [])], tr("bond-api.diagnose_done"));
 }
 
 /** A bond-app subcommand with the bond-app that starts the orchestrator, in a shell that stays open. */

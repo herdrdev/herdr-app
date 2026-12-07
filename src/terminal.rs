@@ -4,6 +4,7 @@
 mod drag_paths;
 
 use crate::hc::{Core, Stream};
+use crate::i18n::{t, t_with};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
 use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
@@ -216,6 +217,7 @@ pub struct TerminalView {
     pub right_click_to_program: bool,
     /// Files on their way to this terminal's machine for over a second: what
     /// the pane says meanwhile, by send.
+    /// Sends under way, each with its label's text key.
     sending: Vec<(u64, &'static str)>,
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
@@ -846,9 +848,9 @@ impl TerminalView {
         static SENDS: AtomicU64 = AtomicU64::new(0);
         let send = SENDS.fetch_add(1, Ordering::Relaxed);
         let label = match (copies, paths.len()) {
-            (true, _) => "Sending image…",
-            (false, 1) => "Sending file…",
-            _ => "Sending files…",
+            (true, _) => "app.terminal.sending.image",
+            (false, 1) => "app.terminal.sending.file",
+            _ => "app.terminal.sending.files",
         };
         let done = Rc::new(Cell::new(false));
         let shown = done.clone();
@@ -862,15 +864,18 @@ impl TerminalView {
             }
         })
         .detach();
+        // Off the main thread, where the settings (the language) aren't.
+        let language = crate::settings::get().language.clone();
         cx.spawn(async move |this, cx| {
             let (there, refused) = cx
                 .background_executor()
                 .spawn(async move {
+                    let text = |key: &str| crate::i18n::text(&language, key, &Value::Null);
                     let (mut there, mut refused) = (Vec::new(), Vec::new());
                     for p in &paths {
-                        let name = || if copies { "the pasted image".to_owned() } else { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned() };
+                        let name = || if copies { text("app.terminal.pasted_image") } else { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned() };
                         if let Some(why) = drag_paths::upload_refusal(p) {
-                            refused.push((name(), why.to_owned()));
+                            refused.push((name(), text(why)));
                             continue;
                         }
                         let path = match crate::wsl::linux_path_if_active(p) {
@@ -1034,7 +1039,7 @@ impl TerminalView {
         let input = if let Some(input) = self.search_input.clone() {
             input
         } else {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in terminal"));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("app.find.placeholder")));
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     this.search_query = input.read(cx).value().to_string();
@@ -1730,11 +1735,11 @@ fn put_answer(stdout: &[u8], stderr: &[u8]) -> Result<String, String> {
 fn refusal_notice(refused: &[(String, String)]) -> Option<(String, String)> {
     match refused {
         [] => None,
-        [(name, why)] => Some((format!("Couldn't send {name}"), why.clone())),
+        [(name, why)] => Some((t_with("app.terminal.send_failed", json!({ "name": name })), why.clone())),
         many => {
             let mut why: Vec<&str> = many.iter().map(|(_, w)| w.as_str()).collect();
             why.dedup();
-            Some((format!("Couldn't send {} files", many.len()), why.join("; ")))
+            Some((t_with("app.terminal.send_failed_many", json!({ "count": many.len() })), why.join("; ")))
         }
     }
 }
@@ -3189,19 +3194,23 @@ impl Render for TerminalView {
         let grid_paint = self.grid.clone();
         let selection_view = cx.entity().downgrade();
         let (input_focus, input_view) = (self.focus.clone(), cx.entity());
-        let ended = self.ended.clone().or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
+        let ended = match self.ended.as_deref() {
+            Some(why @ ("exited" | "killed" | "finished" | "ended")) => Some(t(&format!("app.terminal.ended.{why}"))),
+            Some(why) => Some(why.to_owned()),
+            None => self.lost.then(|| t("app.terminal.reconnecting")),
+        };
         let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
         let search_progress = self.grid.borrow().vt.search_progress();
         let search_label = if self.search_query.is_empty() {
             String::new()
         } else if !search_progress.complete {
-            if search_progress.total == 0 { "Searching…".to_owned() } else { format!("{}+", search_progress.total) }
+            if search_progress.total == 0 { t("app.find.searching") } else { format!("{}+", search_progress.total) }
         } else if search_progress.total == 0 {
-            "No matches".to_owned()
+            t("app.find.no_matches")
         } else if let Some(selected) = search_progress.selected {
             format!("{} / {}", selected + 1, search_progress.total)
         } else {
-            format!("{} matches", search_progress.total)
+            t_with("app.find.matches", json!({ "count": search_progress.total }))
         };
         let address = self.address.clone();
 
@@ -3518,7 +3527,7 @@ impl Render for TerminalView {
                         .bg(crate::settings::color("raised"))
                         .text_color(hsla(vt::theme().fg))
                         .text_xs()
-                        .child(*label),
+                        .child(t(label)),
                 )
             })
     }

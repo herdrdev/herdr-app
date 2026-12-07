@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { enT } from './i18n-en.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const appDir = path.join(repoRoot, 'defaults');
@@ -145,6 +146,7 @@ describe('brand.js and the P6 models', () => {
   before(async () => {
     brand = await import(path.join(modsDir, 'bond-titlebar', 'brand.js'));
     board = await import(path.join(modsDir, 'bond-board', 'model.js'));
+    board.setTranslator(enT); // bond-board's texts in English
     status = await import(path.join(modsDir, 'bond-status', 'model.js'));
     agents = await import(path.join(modsDir, 'bond-agents', 'model.js'));
   });
@@ -275,8 +277,8 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(nonPiModel.body.model, undefined, 'no model for non-pi agent');
 
     assert.deepStrictEqual(board.TEAM_ENGINES, [
-      { id: 'hc', label: 'Paneles nativos (hc)' },
-      { id: 'herdr', label: 'TUI clásica (herdr)' },
+      { id: 'hc', label: 'Native panes (hc)' },
+      { id: 'herdr', label: 'Classic TUI (herdr)' },
     ]);
     const rHc = board.validateNewTicket({ ...base, mode: 'hub', hub: 'https://github.com/org/hub.git', team_engine: 'hc' });
     assert.strictEqual(rHc.body.team_engine, 'hc');
@@ -294,17 +296,17 @@ describe('brand.js and the P6 models', () => {
     }
     assert.ok(board.validateNewTicket({ title: 't', repo: 'https://github.com/org/api', agent: 'pi', budget: '1', timeout: '-1' }).errors.timeout);
     const one = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/org/api', budget: '1', timeout: '5' });
-    assert.match(one.errors.repos, /al menos dos/);
+    assert.match(one.errors.repos, /at least two/);
     const dup = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/org/api\nhttps://github.com/org/api.git', budget: '1', timeout: '5' });
-    assert.match(dup.errors.repos, /repetido/);
+    assert.match(dup.errors.repos, /Repeated/);
     // Like the server: two repos with the same name clash in the hub even from two orgs.
     const sameName = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/o1/api\nhttps://github.com/o2/API', budget: '1', timeout: '5' });
-    assert.match(sameName.errors.repos, /repetido/);
+    assert.match(sameName.errors.repos, /Repeated/);
     const nine = Array.from({ length: 9 }, (_, i) => `https://github.com/org/r${i}`).join('\n');
-    assert.match(board.validateNewTicket({ title: 't', mode: 'list', repos: nine, budget: '1', timeout: '5' }).errors.repos, /Como mucho 8/);
+    assert.match(board.validateNewTicket({ title: 't', mode: 'list', repos: nine, budget: '1', timeout: '5' }).errors.repos, /8 repos at most/);
     // The same cap as the orchestrator's MAX_TICKET_REPOS (src/db/ticket-repo.ts in bond-orchestrator).
     const badAgent = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/org/api foo\nhttps://github.com/org/web', budget: '1', timeout: '5' });
-    assert.match(badAgent.errors.repos, /Agente desconocido/);
+    assert.match(badAgent.errors.repos, /Unknown agent/);
     assert.match(board.validateNewTicket({ title: 't', mode: 'hub', hub: 'http://github.com/o/h', budget: '1', timeout: '5' }).errors.hub, /URL/);
   });
 
@@ -363,7 +365,7 @@ describe('brand.js and the P6 models', () => {
     // launchSummary includes branch for PR tickets and stays unchanged for scratch tickets
     assert.strictEqual(
       board.launchSummary({ budget_usd: 2, timeout_minutes: 0, agent: 'pi' }),
-      'Coste estimado: hasta $2.00 USD (tope del run) · sin timeout · agente pi'
+      "Estimated cost: up to $2.00 USD (the run's cap) · no timeout · agent pi"
     );
     assert.strictEqual(
       board.launchSummary({
@@ -374,7 +376,7 @@ describe('brand.js and the P6 models', () => {
         target_branch: 'feat/x',
         base_branch: 'main',
       }),
-      'Coste estimado: hasta $2.00 USD (tope del run) · sin timeout · agente pi · rama feat/x → main'
+      "Estimated cost: up to $2.00 USD (the run's cap) · no timeout · agent pi · branch feat/x → main"
     );
 
     // parsePrSearchInput splits owner/repo and filter words
@@ -382,12 +384,12 @@ describe('brand.js and the P6 models', () => {
     assert.deepStrictEqual(board.parsePrSearchInput('org/api login fix'), { repo: 'org/api', q: 'login fix' });
     assert.deepStrictEqual(board.parsePrSearchInput('login fix'), { repo: '', q: 'login fix' });
 
-    // formatSourceError maps source_* / github_* / azure_* to Spanish
+    // formatSourceError maps source_* / github_* / azure_* to a text
     assert.match(board.formatSourceError('source_fork'), /fork/);
-    assert.match(board.formatSourceError('source_closed'), /cerrada o mergeada/);
-    assert.match(board.formatSourceError('source_not_found'), /No se encontró/);
-    assert.match(board.formatSourceError('github_not_configured'), /Ajustes/);
-    assert.match(board.formatSourceError('azure_not_configured'), /Ajustes/);
+    assert.match(board.formatSourceError('source_closed'), /closed or merged/);
+    assert.match(board.formatSourceError('source_not_found'), /wasn't found/);
+    assert.match(board.formatSourceError('github_not_configured'), /Settings/);
+    assert.match(board.formatSourceError('azure_not_configured'), /Settings/);
     assert.match(board.formatSourceError(new Error('source_azure_hub')), /Azure DevOps/);
 
     // searchPullRequests and resolvePullRequest hit the P1 endpoints
@@ -450,10 +452,16 @@ describe('brand.js and the P6 models', () => {
   });
 
   it('the status bar says API, GitHub, versions and active runs', () => {
-    let s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.15', core: '0.1.20' });
+    // The texts in English from bond-status's catalog (the mod passes herdr's `t`).
+    const en = JSON.parse(fs.readFileSync(path.join(appDir, 'i18n', 'en', 'bond-status.json'), 'utf8'));
+    const tr = (key: string, vars: Record<string, string | number> = {}) => {
+      const plural = typeof vars.count === 'number' ? en[`${key}_${vars.count === 1 ? 'one' : 'other'}`] : undefined;
+      return String(plural ?? en[key] ?? key).replace(/\{(\w+)\}/g, (m, n) => (n in vars ? String(vars[n]) : m));
+    };
+    let s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.15', core: '0.1.20' }, tr);
     assert.strictEqual(s.api.tone, 'unknown');
-    s = status.statusSummary({ api: { ok: true }, github: { configured: true, login: 'octo' }, runs: [{ state: 'running' }, { state: 'blocked' }, { state: 'failed' }] }, { app: '0.1.15', core: '0.1.20' });
-    assert.deepStrictEqual([s.api.tone, s.github.text, s.runs.text], ['ok', 'GitHub: octo', '2 runs activos']);
+    s = status.statusSummary({ api: { ok: true }, github: { configured: true, login: 'octo' }, runs: [{ state: 'running' }, { state: 'blocked' }, { state: 'failed' }] }, { app: '0.1.15', core: '0.1.20' }, tr);
+    assert.deepStrictEqual([s.api.tone, s.github.text, s.runs.text], ['ok', 'GitHub: octo', '2 active runs']);
     assert.deepStrictEqual(s.versions, { app: '0.1.15', core: '0.1.20', appNewer: null, appRestart: false });
     // Counts waiting and finished-alive runs too (P7 criterion 10)
     s = status.statusSummary({
@@ -466,29 +474,31 @@ describe('brand.js and the P6 models', () => {
         { state: 'finished', container_name: null },
         { state: 'failed' },
       ],
-    }, {});
-    assert.strictEqual(s.runs.text, '3 runs activos');
-    s = status.statusSummary({ api: { ok: true }, github: { configured: false }, runs: [] }, {});
-    assert.deepStrictEqual([s.github.tone, s.runs.text], ['warn', '0 runs activos']);
-    s = status.statusSummary({ api: { ok: false, error: 'x' }, github: null, runs: null }, {});
-    assert.deepStrictEqual([s.api.text, s.github.tone], ['API caída', 'unknown']);
+    }, {}, tr);
+    assert.strictEqual(s.runs.text, '3 active runs');
+    s = status.statusSummary({ api: { ok: true }, github: { configured: false }, runs: [] }, {}, tr);
+    assert.deepStrictEqual([s.github.tone, s.runs.text], ['warn', '0 active runs']);
+    s = status.statusSummary({ api: { ok: false, error: 'x' }, github: null, runs: null }, {}, tr);
+    assert.deepStrictEqual([s.api.text, s.github.tone], ['API down', 'unknown']);
     // Azure DevOps and Jira: an item only when configured.
     assert.deepStrictEqual([s.azure, s.jira], [null, null]);
     s = status.statusSummary({ api: { ok: true }, github: { configured: true, login: 'octo' }, runs: [],
-      azure: { configured: true, org_url: 'https://dev.azure.com/veltechai' }, jira: { configured: true, site: 'https://corp.atlassian.net' } }, {});
+      azure: { configured: true, org_url: 'https://dev.azure.com/veltechai' }, jira: { configured: true, site: 'https://corp.atlassian.net' } }, {}, tr);
     assert.deepStrictEqual([s.azure.text, s.jira.text], ['Azure: veltechai', 'Jira: corp']);
-    s = status.statusSummary({ api: { ok: true }, github: null, runs: [], azure: { configured: false }, jira: { configured: false } }, {});
+    s = status.statusSummary({ api: { ok: true }, github: null, runs: [], azure: { configured: false }, jira: { configured: false } }, {}, tr);
     assert.deepStrictEqual([s.azure, s.jira], [null, null]);
     // A newer herdr-app: downloaded (a click restarts into it) or installed on disk (restart by hand).
-    s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.16', appReady: '0.1.18' });
+    s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.16', appReady: '0.1.18' }, tr);
     assert.deepStrictEqual([s.versions.appNewer, s.versions.appRestart], ['0.1.18', true]);
-    s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.16', appInstalled: '0.1.18' });
+    s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.16', appInstalled: '0.1.18' }, tr);
     assert.deepStrictEqual([s.versions.appNewer, s.versions.appRestart], ['0.1.18', false]);
-    s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.18', appInstalled: '0.1.18' });
+    s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.18', appInstalled: '0.1.18' }, tr);
     assert.strictEqual(s.versions.appNewer, null);
     // /health answers but the token is missing or rotated: not «down», and it says why.
-    s = status.statusSummary({ api: { ok: true }, github: null, runs: null, error: 'HTTP 401' }, {});
+    s = status.statusSummary({ api: { ok: true }, github: null, runs: null, error: 'HTTP 401' }, {}, tr);
     assert.deepStrictEqual([s.api.tone, s.api.text], ['bad', 'API: HTTP 401']);
+    assert.strictEqual(status.statusSummary({ api: { ok: true }, github: null, runs: [{ state: 'running' }] }, {}).runs.text, 'runs.active', 'without a translator: the key');
+    assert.strictEqual(status.statusSummary({ api: { ok: true }, github: null, runs: [{ state: 'running' }] }, {}, tr).runs.text, '1 active run');
     const statusMain = fs.readFileSync(path.join(modsDir, 'bond-status', 'main.js'), 'utf8');
     assert.match(statusMain, /await health\(\);/);
     const apiSrc = fs.readFileSync(path.join(modsDir, 'bond-status', 'api.js'), 'utf8');
@@ -505,7 +515,7 @@ describe('brand.js and the P6 models', () => {
 
     const info = agents.stateInfo('trabajando');
     assert.strictEqual(info.icon, '🔄');
-    assert.strictEqual(info.label, 'Trabajando');
+    assert.strictEqual(info.label, 'bond-agents.state.working', 'without tr: the key');
     assert.strictEqual(info.tone, 'working');
 
     const blocked = agents.stateInfo('bloqueado');
@@ -596,11 +606,11 @@ describe('brand.js and the P6 models', () => {
     );
     assert.strictEqual(nullSections.length, 1);
     assert.strictEqual(nullSections[0].rows.length, 2);
-    assert.strictEqual(nullSections[0].rows[0].agentName, 'agente');
+    assert.strictEqual(nullSections[0].rows[0].agentName, 'bond-agents.agent.fallback');
     assert.strictEqual(nullSections[0].rows[0].aheadLabel, '-');
     assert.strictEqual(nullSections[0].rows[0].filesLabel, '-');
     assert.strictEqual(nullSections[0].rows[0].repoLabel, '-');
-    assert.strictEqual(nullSections[0].rows[1].agentName, 'agente');
+    assert.strictEqual(nullSections[0].rows[1].agentName, 'bond-agents.agent.fallback');
     assert.strictEqual(nullSections[0].rows[1].question, null);
 
     // Hub leader agent formatting:
@@ -651,19 +661,19 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(hubLeaderSections[0].rows[0].agentStatus, 'en espera');
     assert.strictEqual(hubLeaderSections[0].rows[0].question, '¿Proceder con la refactorización?');
     assert.strictEqual(hubLeaderSections[0].rows[0].style.icon, '⏳');
-    assert.strictEqual(hubLeaderSections[0].rows[0].style.label, 'En espera');
+    assert.strictEqual(hubLeaderSections[0].rows[0].style.label, 'bond-agents.state.waiting');
     assert.strictEqual(hubLeaderSections[0].rows[1].agentName, 'pi');
     assert.strictEqual(hubLeaderSections[0].rows[1].repoLabel, 'frontend');
     assert.strictEqual(hubLeaderSections[0].rows[1].style.icon, '🔄');
 
     // P2: STATE_STYLES contains arrancando, sin estado, live, and idle
-    assert.strictEqual(agents.stateInfo('arrancando').label, 'Arrancando');
+    assert.strictEqual(agents.stateInfo('arrancando').label, 'bond-agents.state.starting');
     assert.strictEqual(agents.stateInfo('arrancando').icon, '🚀');
-    assert.strictEqual(agents.stateInfo('sin estado').label, 'Sin estado');
+    assert.strictEqual(agents.stateInfo('sin estado').label, 'bond-agents.state.none');
     assert.strictEqual(agents.stateInfo('sin estado').icon, '•');
-    assert.strictEqual(agents.stateInfo('live').label, 'Live');
+    assert.strictEqual(agents.stateInfo('live').label, 'bond-agents.state.live');
     assert.strictEqual(agents.stateInfo('live').icon, '⚡');
-    assert.strictEqual(agents.stateInfo('idle').label, 'Idle');
+    assert.strictEqual(agents.stateInfo('idle').label, 'bond-agents.state.idle');
     assert.strictEqual(agents.stateInfo('idle').icon, '💤');
 
     // P2: Solo run with in-flight empty teamStatus synthesizes fallback orchestrator row
@@ -751,6 +761,6 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(rowDelegate.pane, 'bond-run-del/t2');
     assert.strictEqual(rowDelegate.where, '/workspace/repo');
     assert.strictEqual(rowDelegate.repoLabel, '/workspace/repo');
-    assert.strictEqual(rowDelegate.style.label, 'Trabajando');
+    assert.strictEqual(rowDelegate.style.label, 'bond-agents.state.working');
   });
 });

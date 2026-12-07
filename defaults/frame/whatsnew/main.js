@@ -2,7 +2,7 @@
 // release range; only entries shown in full here count as presented.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { theme, props, closeOverlay, presentUpdateNotes, updates } from "herdr";
+import { theme, props, closeOverlay, presentUpdateNotes, updates, t as tr } from "herdr";
 import { versionHeader, releaseItems } from "./release-notes.js";
 
 /** Bond's isotype that suits theme `t`: the dark version on dark bars (as bond-titlebar picks it). */
@@ -52,7 +52,7 @@ export default class WhatsNew extends View {
       })
       .child(h_flex().flex_none().h(52).cursor_grab().pl(20).pr(12).gap(10).items_center().border_b(1).border_color(t.border)
         .child(image(bondLogo(t)).w(22 * LOGO_RATIO).h(22).flex_none())
-        .child(div().text_size(14).font_semibold().text_color(t.foreground).child("What's new in Bond"))
+        .child(div().text_size(14).font_semibold().text_color(t.foreground).child(tr("frame-whatsnew.title")))
         .child(div().flex_1())
         .child(div().id("wn-close").size(26).rounded(7).flex().items_center().justify_center()
           .text_color(t.muted).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -65,9 +65,9 @@ export default class WhatsNew extends View {
         .child(Scrollbar.vertical("wn-body").mode("always").absolute().inset_0()))
       .child(h_flex().flex_none().px(16).py(12).gap(8).items_center().border_t(1).border_color(t.border)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(div().pl(6).flex_1().text_size(12).text_color(t.dim).child("Something off or missing? Settings › Send feedback opens an issue on GitHub."))
+        .child(div().pl(6).flex_1().text_size(12).text_color(t.dim).child(tr("frame-whatsnew.footer")))
         .child(h_flex().id("wn-done").h(30).px(12).items_center().rounded(8).cursor_pointer()
           .text_size(12.5).font_medium().bg(t.solid).text_color(t.solid_foreground).hover(s => s.opacity(0.88))
-          .on_click(() => this.done()).child("Got it")));
+          .on_click(() => this.done()).child(tr("frame-whatsnew.done"))));
   }
 }

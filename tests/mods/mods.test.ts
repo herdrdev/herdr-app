@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { enT } from './i18n-en.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const modsDir = path.join(repoRoot, 'defaults', 'mods');
@@ -52,6 +53,7 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
   before(async () => {
     const modelPath = path.join(modsDir, 'bond-board', 'model.js');
     model = await import(modelPath);
+    model.setTranslator(enT); // bond-board's texts in English
   });
 
   it('puts tickets in their status columns, queued with ready (P7)', () => {
@@ -60,7 +62,7 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.deepStrictEqual(ids.ready, ['t-ready', 't-q']);
     assert.deepStrictEqual(ids.running, ['t-run']);
     assert.deepStrictEqual(ids.error, ['t-fail']);
-    assert.deepStrictEqual(cols.map((c: { label: string }) => c.label), ['Listos', 'En curso', 'En espera', 'Terminados', 'Con error']);
+    assert.deepStrictEqual(cols.map((c: { label: string }) => c.label), ['Ready', 'Running', 'Waiting', 'Finished', 'Failed']);
   });
 
   it('shows ticket, repo, branch, time, cost and agent state on each card', () => {
@@ -73,7 +75,7 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.strictEqual(c.elapsed, '4 min 30 s');
     assert.strictEqual(c.costUsd, 0.25);
     assert.strictEqual(c.budgetUsd, 2);
-    assert.strictEqual(c.agentState, 'agente: trabajando');
+    assert.strictEqual(c.agentState, 'agent: working');
     assert.strictEqual(c.terminal, 'bond-r-run/t1');
     assert.strictEqual(c.canOpen, true);
     assert.strictEqual(c.canCancel, true);
@@ -92,15 +94,15 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
 
     const queued = cards.find((x: { id: string }) => x.id === 't-q');
     assert.strictEqual(queued.canOpen, false, 'no session while the run is still starting');
-    assert.strictEqual(queued.agentState, 'arrancando…');
+    assert.strictEqual(queued.agentState, 'starting…');
   });
 
   it('P4 criterion 7: shows the live agent status hc reports, in the {app, state} shape of hc 0.1.20 too', () => {
     const run = runs[0];
-    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: { app: 'pi', state: 'working' } }), 'agente: trabajando');
-    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: { app: 'pi', state: 'blocked' } }), 'agente: bloqueado (espera respuesta)');
-    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: 'idle' }), 'agente: en espera');
-    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: { app: 'pi', state: 'done' } }), 'agente: en espera (terminó su turno)');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: { app: 'pi', state: 'working' } }), 'agent: working');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: { app: 'pi', state: 'blocked' } }), 'agent: blocked (waiting for an answer)');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: 'idle' }), 'agent: waiting');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: { app: 'pi', state: 'done' } }), 'agent: waiting (finished its turn)');
     assert.ok(!model.agentStateLabel(run, { state: 'live', status: { app: 'pi' } }).includes('object'), 'never [object Object]');
   });
 
@@ -167,7 +169,7 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     await model.deliverRun(api, 'r-run');
     await model.nudgeRun(api, 'r-b', '  mira los tests  ');
     await model.finishRun(api, 'r-run');
-    await assert.rejects(() => model.nudgeRun(api, 'r-b', '   '), /Escribe/);
+    await assert.rejects(() => model.nudgeRun(api, 'r-b', '   '), /Write what you tell/);
     assert.deepStrictEqual(calls, [
       ['POST /runs/r-run/deliver', {}],
       ['POST /runs/r-b/nudge', { message: 'mira los tests' }],
@@ -180,8 +182,8 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.strictEqual(model.agentStateLabel(run, null), 'run: running');
     assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: null }), 'run: running');
     assert.notStrictEqual(model.agentStateLabel(run, { state: 'live', status: null }), 'agente: vivo (sin estado)');
-    assert.strictEqual(model.agentStateLabel(run, { state: 'finished', status: null }), 'agente: terminó');
-    assert.strictEqual(model.agentStateLabel(null, null), 'sin run');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'finished', status: null }), 'agent: finished');
+    assert.strictEqual(model.agentStateLabel(null, null), 'no run');
   });
 
   it('a refresh only reads: a Ready ticket never starts on its own (D4, negative)', async () => {
@@ -237,7 +239,7 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.deepStrictEqual(calls, [{ path: '/runs/r-run/cancel', method: 'POST', body: {} }]);
     assert.match(model.launchSummary(tickets[1]), /\$2\.00 USD.*30 min.*claude/);
     // 0 (el defecto) es sin timeout (decisión 2026-11-24).
-    assert.match(model.launchSummary({ ...tickets[1], timeout_minutes: 0 }), /sin timeout/);
+    assert.match(model.launchSummary({ ...tickets[1], timeout_minutes: 0 }), /no timeout/);
   });
 });
 
@@ -687,7 +689,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // 1. Sin API desde el arranque: tarjeta dedicada, sin kanban de ceros; el crudo solo para revisar.
     const downSpec = checkSpec(patch('bond-board', 'board-api-down', [apiDown, noRefresh, noCheckSetup]));
     assert.match(downSpec, /check passed/);
-    assert.ok(downSpec.includes('Sin conexión con el orquestador'), 'api-down card');
+    assert.ok(downSpec.includes('No connection to the orchestrator'), 'api-down card');
     assert.ok(downSpec.includes('btn-api-retry'), 'retry button');
     assert.ok(downSpec.includes('bond-orchestrator start'), 'says how to fix it');
     assert.ok(!downSpec.includes('col-ready'), 'no kanban of fakes');
@@ -695,7 +697,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // 2. Primer refresco en vuelo: cargando, no un tablero vacio.
     const loadingSpec = checkSpec(patch('bond-board', 'board-loading', [noRefresh, noCheckSetup]));
     assert.match(loadingSpec, /check passed/);
-    assert.ok(loadingSpec.includes('Cargando el tablero'), 'loading state');
+    assert.ok(loadingSpec.includes('Loading the board'), 'loading state');
     assert.ok(!loadingSpec.includes('col-ready'), 'no kanban while loading');
 
     // 3. La API cae tras cargar: se conserva el kanban con aviso compacto, sin el crudo.
@@ -708,14 +710,14 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       noCheckSetup,
     ]));
     assert.match(staleSpec, /check passed/);
-    assert.ok(staleSpec.includes('Sin respuesta del orquestador'), 'compact banner');
+    assert.ok(staleSpec.includes('No answer from the orchestrator'), 'compact banner');
     assert.ok(staleSpec.includes('col-ready'), 'last board kept');
     assert.ok(!staleSpec.includes('error sending request'), 'no raw error on the banner');
 
     // 4. Barra de título: sin estadísticas «—»; con ellas, los números de siempre.
     const barDownSpec = checkSpec(patch('bond-titlebar', 'titlebar-no-stats', []));
     assert.match(barDownSpec, /check passed/);
-    assert.ok(barDownSpec.includes('Tablero:') && /text "—"/.test(barDownSpec), 'dashes without stats');
+    assert.ok(barDownSpec.includes('Board:') && /text "—"/.test(barDownSpec), 'dashes without stats');
     const barUpSpec = checkSpec(patch('bond-titlebar', 'titlebar-with-stats', [
       ['const stats = shared("bond.board_stats") ?? null;', 'const stats = { total: 3, counts: { ready: 1, running: 1, waiting: 0, finished: 0, error: 1 }, cost: 1.5, budget: 5 };'],
     ]));
@@ -749,30 +751,30 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     ];
     const board = specOf('bond-board', 'main-board', {}, BOARD);
     assert.match(board, /check passed/);
-    for (const label of ['LISTOS', 'EN CURSO', 'CON ERROR']) assert.ok(board.includes(label), label);
-    assert.ok(!/"READY"|"RUNNING"|"WAITING"|"FINISHED"/.test(board), 'sin columnas en inglés');
+    for (const label of ['"READY"', '"RUNNING"', '"FAILED"']) assert.ok(board.includes(label), label);
+    assert.ok(!/"LISTOS"|"EN CURSO"|"EN ESPERA"|"TERMINADOS"/.test(board), 'columns in Bond\'s language (English in tests)');
     // En espera y Terminados, vacías: abiertas con una línea corta, sin el hueco punteado.
-    assert.ok(board.includes('col-waiting') && board.includes('Nada en espera') && board.includes('Nada terminado') && !board.includes('Ninguna tarea finalizada hoy'));
+    assert.ok(board.includes('col-waiting') && board.includes('Nothing waiting') && board.includes('Nothing finished') && !board.includes('No tasks finished today'));
     // Tarjeta: chip de la issue (Jira), host AZ/GH, rama; fuera las etiquetas y el pie de siempre.
     assert.ok(board.includes('card-issue-jira-corp-vel-7') && board.includes('"VEL-7"') && board.includes('"AZ"') && board.includes('"GH"'));
     assert.ok(!board.includes('Haz clic para') && !board.includes('"repo:"') && !board.includes('historia:'));
     assert.ok(board.includes('"acme/P/api"'), 'repo de Azure abreviado, no la URL');
     // La acción principal aparece al pasar el ratón.
     const hover = specOf('bond-board', 'main-hover', {}, [...BOARD, ['this.boardMode = "kanban";', 'this.boardMode = "kanban"; this.hoveredCard = "t-ready";']]);
-    assert.ok(hover.includes('card-act-t-ready') && hover.includes('Lanzar…'));
+    assert.ok(hover.includes('card-act-t-ready') && hover.includes('Launch…'));
     // Filtrar por columna (contadores de la barra de título): solo esa, con la vuelta a todas.
     const only = specOf('bond-board', 'main-only', {}, [...BOARD, ['this.loaded = true;', 'this.loaded = true; setShared("bond.board.filter", { column: "running" });']]);
-    assert.ok(only.includes('card-t-run') && !only.includes('card-t-ready') && !only.includes('col-ready') && only.includes('col-show-all') && only.includes('Ver todas las columnas'));
+    assert.ok(only.includes('card-t-run') && !only.includes('card-t-ready') && !only.includes('col-ready') && only.includes('col-show-all') && only.includes('Show all columns'));
     // Tablero sin tickets: «Listos» abierta con su pista (no «arrastra»).
     const empty = specOf('bond-board', 'main-empty', {}, [['this.loaded = false;', 'this.loaded = true;'], ['    this.refresh(cx);\n    cx.timer', '    cx.timer'], ['    this.checkSetup(cx);\n', '']]);
-    assert.ok(empty.includes('Sin tareas pendientes') && empty.includes('+ Nuevo ticket') && !empty.includes('arrastra'));
+    assert.ok(empty.includes('No pending tasks') && empty.includes('+ New ticket') && !empty.includes('arrastra'));
 
     // Barra de título: «Ajustes», singular, contadores con nombre y filtro.
     const STATS = (column: string | null) => [['this.seenStats = null;', `this.seenStats = null; setShared("bond.board_stats", ${JSON.stringify({ total: 1, counts: { ready: 1, running: 0, waiting: 0, finished: 0, error: 0 } })}); setShared("bond.board.filter", ${JSON.stringify({ column })});`]] as Array<[string, string]>;
     const bar = specOf('bond-titlebar', 'main-bar', {}, STATS(null));
-    assert.ok(bar.includes('"Ajustes"') && !bar.includes('"Settings"') && bar.includes('1 ticket"') && bar.includes('1 listo') && bar.includes('0 en curso'));
-    assert.ok(!bar.includes(' wait') && !bar.includes('count-error'), 'sin «wait»; «con error» solo si hay');
-    assert.ok(specOf('bond-titlebar', 'main-bar-f', {}, STATS('ready')).includes('Quitar el filtro'));
+    assert.ok(bar.includes('"Settings"') && !bar.includes('"Ajustes"') && bar.includes('1 ticket"') && bar.includes('1 ready') && bar.includes('0 running'));
+    assert.ok(!/ wait"/.test(bar) && !bar.includes('count-error'), 'sin «wait»; «con error» solo si hay');
+    assert.ok(specOf('bond-titlebar', 'main-bar-f', {}, STATS('ready')).includes('Clear the filter'));
 
     // Barra de estado: Azure y Jira configurados.
     const st = specOf('bond-status', 'main-status', {}, [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo' }, runs: [], azure: { configured: true, org_url: 'https://dev.azure.com/acme' }, jira: { configured: true, site: 'https://corp.atlassian.net' } })}; return;`]]);
@@ -783,7 +785,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.match(tabsSrc, /c\.named === false/);
     // Panel de Agentes: sin el título ni la rama repetidos; estado en español.
     const agentsSrc = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
-    assert.ok(!agentsSrc.includes('agents-run-title') && agentsSrc.includes('running: "EN CURSO"'));
+    assert.ok(!agentsSrc.includes('agents-run-title') && agentsSrc.includes('tr(`bond-agents.run_state.${s.state}`)'));
     // Ningún color fijo en los mods: todos salen del tema o de markColor/stateColor.
     for (const m of ['bond-board', 'bond-titlebar', 'bond-agents', 'bond-status', 'bond-tabs', 'bond-settings', 'bond-pane']) {
       assert.ok(!/"#[0-9a-fA-F]{6}"/.test(fs.readFileSync(path.join(modsDir, m, 'main.js'), 'utf8')), `${m} sin hex fijos`);
@@ -811,11 +813,11 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const plain = spec();
     assert.match(plain, /check passed/);
     for (const id of ['create-block-1', 'create-block-2', 'create-block-3', 'src-github', 'src-jira', 'src-manual', 'create-summary', 'opts-toggle']) assert.ok(plain.includes(id), id);
-    assert.ok(plain.includes('Historia (lo que lee el agente; editable)') && plain.includes('el repo no tiene por qué ser el de la issue'));
+    assert.ok(plain.includes('Story (what the agent reads; editable)') && plain.includes("the repo need not be the issue's"));
     assert.ok(!plain.includes('Descripción') && !plain.includes('Encargo') && !plain.includes('Verificación'), 'campos fuera');
-    assert.ok(plain.includes('Modelo') && !plain.includes('Tope USD'), 'modelo para pi; tope USD oculto sin costes');
-    assert.ok(!plain.includes('ticket-docker') && plain.includes('bondificar sí · Docker no · sin timeout'), 'opciones plegadas con su resumen (un repo: solo Bondificar, decisión 2026-11-27)');
-    assert.ok(plain.includes('repo sin elegir') && plain.includes('Ready: no arranca hasta que lo lances'));
+    assert.ok(plain.includes('Model') && !plain.includes('USD cap'), 'modelo para pi; tope USD oculto sin costes');
+    assert.ok(!plain.includes('ticket-docker') && plain.includes('bondify yes · Docker no · no timeout'), 'opciones plegadas con su resumen (un repo: solo Bondificar, decisión 2026-11-27)');
+    assert.ok(plain.includes('no repo chosen') && plain.includes("Ready: it doesn't start until you launch it"));
 
     // 2. Issues de GitHub asignadas en la lista; elegida, se pliega y precarga su repo (cambiable).
     const list = spec([['this.assignedPool = null;', `this.assignedPool = ${GH};`]]);
@@ -826,8 +828,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.repoSel = null;', 'this.repoSel = { url: "https://github.com/org/repo", label: "org/repo", host: "github" };'],
       ['this.repoChoosing = true;', 'this.repoChoosing = false;'],
     ]);
-    assert.ok(picked.includes('iss-change') && picked.includes('repo-change') && picked.includes('desde #42'));
-    assert.ok(picked.includes('rama feat/gh-org-repo-42') && picked.includes('"GitHub"'), 'resumen con la rama y el host');
+    assert.ok(picked.includes('iss-change') && picked.includes('repo-change') && picked.includes('from #42'));
+    assert.ok(picked.includes('branch feat/gh-org-repo-42') && picked.includes('"GitHub"'), 'resumen con la rama y el host');
 
     // 3. Jira: su buscador y sus issues.
     const jira = spec([
@@ -835,9 +837,9 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.assignedPool = null;', 'this.assignedPool = [{ key: "PROJ-101", summary: "Support Jira Cloud", url: "https://corp.atlassian.net/browse/PROJ-101", status: "To Do", project: "Core" }];'],
     ]);
     assert.ok(jira.includes('iss-jira-go') && jira.includes('iss-row-PROJ-101') && jira.includes('Support Jira Cloud') && jira.includes('"To Do"'));
-    assert.ok(jira.includes('iss-jira-mine') && jira.includes('✓ Asignadas a mí'), 'filtro «Asignadas a mí», activo por defecto');
+    assert.ok(jira.includes('iss-jira-mine') && jira.includes('✓ Assigned to me'), 'filtro «Asignadas a mí», activo por defecto');
     const jiraAll = spec([['this.source = "github";', 'this.source = "jira"; this.issueProvider = "jira";'], ['this.jiraMine = true;', 'this.jiraMine = false;'], ['this.assignedPool = null;', 'this.assignedPool = [];']]);
-    assert.ok(jiraAll.includes('iss-jira-mine') && !jiraAll.includes('✓ Asignadas a mí') && jiraAll.includes('Sin issues: busca por texto'));
+    assert.ok(jiraAll.includes('iss-jira-mine') && !jiraAll.includes('✓ Assigned to me') && jiraAll.includes('No issues: search by text'));
     assert.ok(!jira.includes('Jira (después)'));
 
     // 4. Dónde: favoritos, recientes, GitHub y Azure con filtros; ★ marca el favorito.
@@ -847,12 +849,12 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
     // 5. Varios (hub): chips de repos y aviso de que solo GitHub.
     const hub = spec([['this.mode = "repo";', 'this.mode = "list";'], ['this.listRepos = [];', 'this.listRepos = [{ url: "https://github.com/org/a", label: "org/a" }];']]);
-    assert.ok(hub.includes('list-chip-https___github.com_org_a') && hub.includes('Un hub solo admite repos de GitHub'));
+    assert.ok(hub.includes('list-chip-https___github.com_org_a') && hub.includes('A hub only takes GitHub repos'));
 
     // 6. Opciones abiertas: bondificar, Docker (con el aviso y la marca de devcontainer) y timeout.
     const opts = spec([['this.optionsOpen = false;', 'this.optionsOpen = true;'], ['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true; this.dockerTouched = true;']]);
-    assert.ok(opts.includes('ticket-bondify') && opts.includes('ticket-docker') && opts.includes('va privilegiado') && opts.includes('Timeout min'));
-    assert.ok(opts.includes('Este repo trae devcontainer'), 'aviso en Dónde');
+    assert.ok(opts.includes('ticket-bondify') && opts.includes('ticket-docker') && opts.includes('is privileged') && opts.includes('Timeout min'));
+    assert.ok(opts.includes('This repo has a devcontainer'), 'aviso en Dónde');
 
     // 7. Hub detectado (hub.toml): sin botones de modo; leyenda y paso a hub, o repo normal.
     assert.ok(!plain.includes('mode-hub') && !plain.includes('mode-repo'), 'el modo no se elige a mano');
@@ -862,10 +864,10 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.hubDetected = null;', 'this.hubDetected = "https://github.com/org/hub";'],
     ];
     const hubSel = spec([...SEL, ['this.mode = "repo";', 'this.mode = "hub";']]);
-    assert.ok(hubSel.includes('repo-hub-detected') && hubSel.includes('Tipo hub detectado') && hubSel.includes('Tratarlo como repo normal'));
-    assert.ok(hubSel.includes('org/hub (hub)') && hubSel.includes('Rama base del hub'), 'resumen y rama del hub');
+    assert.ok(hubSel.includes('repo-hub-detected') && hubSel.includes('Hub detected') && hubSel.includes('Treat it as a plain repo'));
+    assert.ok(hubSel.includes('org/hub (hub)') && hubSel.includes("Hub's base branch"), 'resumen y rama del hub');
     const asRepo = spec([...SEL, ['this.hubAsRepo = false;', 'this.hubAsRepo = true;']]);
-    assert.ok(asRepo.includes('Hub detectado, tratado como repo normal') && asRepo.includes('Usarlo como hub') && !asRepo.includes('org/hub (hub)'));
+    assert.ok(asRepo.includes('Hub detected, treated as a plain repo') && asRepo.includes('Use it as a hub') && !asRepo.includes('org/hub (hub)'));
   });
 
   it('Nuevo ticket «Desde una PR» (P3): selector De cero | Desde una PR, búsqueda, forks/cerradas deshabilitadas, resumen y hub', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
@@ -887,7 +889,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // 1. Selector visible al principio: De cero (por defecto) | Desde una PR.
     const scratchSpec = spec();
     assert.match(scratchSpec, /check passed/);
-    assert.ok(scratchSpec.includes('kind-scratch') && scratchSpec.includes('kind-pr') && scratchSpec.includes('De cero') && scratchSpec.includes('Desde una PR'));
+    assert.ok(scratchSpec.includes('kind-scratch') && scratchSpec.includes('kind-pr') && scratchSpec.includes('From scratch') && scratchSpec.includes('From a PR'));
 
     // 2. Modo «Desde una PR»: lista con loading/error/vacío, chip de host y PR de fork deshabilitada.
     const prList = spec([
@@ -896,11 +898,11 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     ]);
     assert.ok(prList.includes('pr-list') && prList.includes('Arreglar login') && prList.includes('#42'));
     assert.ok(prList.includes('"GitHub"') && prList.includes('"Azure"'));
-    assert.ok(prList.includes('fork, solo lectura'), 'PR de fork deshabilitada con motivo');
+    assert.ok(prList.includes('fork, read-only'), 'PR de fork deshabilitada con motivo');
     // Filtros de la búsqueda: dónde (Todas · GitHub · Azure) y de quién (Todas · Asignadas a mí · Mías).
     for (const id of ['prh-todas', 'prh-github', 'prh-azure', 'prm-todas', 'prm-assigned', 'prm-author']) assert.ok(prList.includes(id), id);
-    assert.ok(prList.includes('Asignadas a mí') && prList.includes('"Mías"'));
-    assert.ok(prList.includes('Elige primero una PR o pega su URL arriba'), 'Dónde espera la PR');
+    assert.ok(prList.includes('Assigned to me') && prList.includes('"Mine"'));
+    assert.ok(prList.includes('First choose a PR or paste its URL above'), 'Dónde espera la PR');
 
     // 3. PR elegida: rellena Qué (título/historia editables), fija Dónde (sin buscador ni base editable) y resumen «PR #n · rama X → base».
     const prPicked = spec([
@@ -908,10 +910,10 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.pickedPr = null;', 'this.pickedPr = { kind: "pr", host: "github", url: "https://github.com/org/api/pull/42", repo_url: "https://github.com/org/api.git", repo_label: "org/api", number: 42, title: "Arreglar login", body: "Detalle", head: "feat/login", base: "main", state: "open", is_fork: false, is_hub: false };'],
       ['this.prChoosing = true;', 'this.prChoosing = false;'],
     ]);
-    assert.ok(prPicked.includes('pr-change') && prPicked.includes('desde PR #42'));
+    assert.ok(prPicked.includes('pr-change') && prPicked.includes('from PR #42'));
     assert.ok(prPicked.includes('pr-where-repo') && prPicked.includes('pr-where-branch') && prPicked.includes('feat/login → main'));
     assert.ok(!prPicked.includes('repo-change') && !prPicked.includes('rf-todos'), 'repo y base no editables');
-    assert.ok(prPicked.includes('PR #42 · rama feat/login → main'), 'resumen con PR, rama y base');
+    assert.ok(prPicked.includes('PR #42 · branch feat/login → main'), 'resumen con PR, rama y base');
 
     // 4. Rama sin PR y hub: resumen «rama X → base» y «hub» (y Motor de equipo al abrir Opciones).
     const branchHub = spec([
@@ -920,8 +922,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.prChoosing = true;', 'this.prChoosing = false;'],
       ['this.optionsOpen = false;', 'this.optionsOpen = true;'],
     ]);
-    assert.ok(branchHub.includes('rama feat/x → main') && !branchHub.includes('PR #'));
-    assert.ok(branchHub.includes('pr-where-hub') && branchHub.includes('"hub"') && branchHub.includes('Motor de equipo'));
+    assert.ok(branchHub.includes('branch feat/x → main') && !branchHub.includes('PR #'));
+    assert.ok(branchHub.includes('pr-where-hub') && branchHub.includes('"hub"') && branchHub.includes('Team engine'));
 
     // 5. P5: PR de un repo con hubs propuestos -> selector 'Hub' + 'Ninguno (solo este repo)', lista de repos del hub y resumen.
     const repoWithHubs = spec([
@@ -929,8 +931,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.pickedPr = null;', 'this.pickedPr = { kind: "pr", host: "azure", url: "https://dev.azure.com/veltechai/NAVIS/_git/api/pullrequest/17", repo_url: "https://dev.azure.com/veltechai/NAVIS/_git/api", repo_label: "veltechai/NAVIS/api", number: 17, title: "Vertical", body: "", head: "feat/v", base: "develop", state: "open", is_fork: false, is_hub: false, hubs: [{ url: "https://dev.azure.com/veltechai/NAVIS/_git/ismHUB", name: "ismHUB" }], hub: { url: "https://dev.azure.com/veltechai/NAVIS/_git/ismHUB", name: "ismHUB", base: "develop", repos: [{ name: "api", url: "https://dev.azure.com/veltechai/NAVIS/_git/api", base: "develop", branch_exists: true, pr_url: "https://dev.azure.com/veltechai/NAVIS/_git/api/pullrequest/17" }, { name: "web", url: "https://dev.azure.com/veltechai/NAVIS/_git/web", base: "develop", branch_exists: false, pr_url: null }] } }; this.pickedPrHub = "https://dev.azure.com/veltechai/NAVIS/_git/ismHUB";'],
       ['this.prChoosing = true;', 'this.prChoosing = false;'],
     ]);
-    assert.ok(repoWithHubs.includes('pr-hub-selector') && repoWithHubs.includes('Ninguno (solo este repo)') && repoWithHubs.includes('ismHUB'));
-    assert.ok(repoWithHubs.includes('pr-hub-repos') && repoWithHubs.includes('PR #17 · rama feat/v') && repoWithHubs.includes('sin rama: base develop'));
+    assert.ok(repoWithHubs.includes('pr-hub-selector') && repoWithHubs.includes('None (this repo only)') && repoWithHubs.includes('ismHUB'));
+    assert.ok(repoWithHubs.includes('pr-hub-repos') && repoWithHubs.includes('PR #17 · branch feat/v') && repoWithHubs.includes('no branch: base develop'));
     assert.ok(repoWithHubs.includes('veltechai/NAVIS/api · hub ismHUB'));
   });
 
@@ -975,15 +977,15 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // 1. Ajustes: cabecera, las secciones y la sección pedida.
     const agents = settings('dlg-agents', { view: 'settings', section: 'agents' }, [withSetup(SETUP()), withCreds(CREDS_PI), withConn('ok')]);
     assert.match(agents, /check passed/);
-    assert.ok(agents.includes('"Ajustes"') && agents.includes('bond-settings-dialog'));
+    assert.ok(agents.includes('"Settings"') && agents.includes('bond-settings-dialog'));
     for (const id of ['orchestrator', 'agents', 'github', 'azure', 'jira', 'image', 'advanced']) assert.ok(agents.includes(`nav-${id}`), `sección ${id}`);
     assert.ok(!/W-P\d|\(D\d+\)/.test(agents), 'sin códigos internos en pantalla');
     // Agentes: solo los elegidos, con estado y una acción; el resto para añadir.
     assert.ok(agents.includes('agent-row-pi') && agents.includes('agent-row-claude') && !agents.includes('agent-row-codex'));
-    assert.ok(agents.includes('"anthropic"') && agents.includes('sin credencial · sus tickets se bloquean'), 'estado por agente');
-    assert.ok(agents.includes('"Configurar"') && agents.includes('"Conectar"'));
+    assert.ok(agents.includes('"anthropic"') && agents.includes('no credential · its tickets get blocked'), 'estado por agente');
+    assert.ok(agents.includes('"Configure"') && agents.includes('"Connect"'));
     for (const a of ['codex', 'copilot', 'agy']) assert.ok(agents.includes(`agent-add-${a}`), `añadir ${a}`);
-    assert.ok(agents.includes('modelo local / OpenAI-compatible'), 'pi ofrece el formulario');
+    assert.ok(agents.includes('local model / OpenAI-compatible'), 'pi ofrece el formulario');
     // Marcas: Agentes (claude sin credencial), GitHub e Imagen pendientes; Orquestador bien; Jira opcional sin marca.
     assert.ok(agents.includes('nav-mark-agents') && agents.includes('nav-mark-github') && agents.includes('nav-mark-image'));
     assert.ok(!agents.includes('nav-mark-orchestrator') && !agents.includes('nav-mark-jira'));
@@ -1003,37 +1005,37 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     });
     const img = settings('dlg-image', { view: 'settings', section: 'image' }, [withSetup(stale), withConn('ok')]);
     assert.match(img, /check passed/);
-    assert.ok(img.includes('"Desfasada"') && img.includes('image-agent-pi') && img.includes('image-agent-claude'));
-    assert.ok(img.includes('⟳ Cambios sin aplicar: añadir codex · instalar shell · quitar busqueda · paquetes apt. Reconstruye para aplicarlos.'));
-    assert.ok(img.includes('También lleva claude, que no tienes elegidos.'));
-    assert.ok(img.includes('"⟳"') && img.includes('"Reconstruir"'));
+    assert.ok(img.includes('"Out of date"') && img.includes('image-agent-pi') && img.includes('image-agent-claude'));
+    assert.ok(img.includes('⟳ Changes not applied yet: add codex · install shell · remove busqueda · apt packages. Rebuild to apply them.'));
+    assert.ok(img.includes("It also carries claude, which you haven't chosen."));
+    assert.ok(img.includes('"⟳"') && img.includes('"Rebuild"'));
     for (const id of ['esenciales', 'busqueda', 'shell', 'go', 'cloud']) assert.ok(img.includes(`tool-${id}`), `grupo ${id}`);
-    assert.ok(img.includes('SDK y extras (opcionales'), 'los SDK aparte');
-    assert.ok(img.includes('tool-state-shell') && img.includes('"falta"') && img.includes('"sobra"') && img.includes('"en la imagen"'));
+    assert.ok(img.includes('SDKs and extras (optional'), 'los SDK aparte');
+    assert.ok(img.includes('tool-state-shell') && img.includes('"missing"') && img.includes('"extra"') && img.includes('"in the image"'));
     assert.ok(img.includes('"~1.2 GB"') && img.includes('"~480 MB"'), 'tamaño por grupo');
-    assert.ok(img.includes('Herramientas elegidas: ~0.6 GB'), 'total de lo elegido');
-    assert.ok(img.includes('Paquetes de Debian adicionales') && img.includes('apt-save'));
+    assert.ok(img.includes('Chosen tools: ~0.6 GB'), 'total de lo elegido');
+    assert.ok(img.includes('Extra Debian packages') && img.includes('apt-save'));
     const fresh = settings('dlg-image-ok', { view: 'settings', section: 'image' }, [withSetup(SETUP({
       agents_selected: ['pi'], tools_selected: ['esenciales'], catalog: CATALOG,
       image: { present: true, agents: ['pi'], tools: ['esenciales'], stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false },
     })), withConn('ok')]);
-    assert.ok(fresh.includes('"Al día"') && !fresh.includes('image-stale') && !fresh.includes('nav-mark-image'));
+    assert.ok(fresh.includes('"Up to date"') && !fresh.includes('image-stale') && !fresh.includes('nav-mark-image'));
     // Solo cambió la receta (setup.sh, versions.env…): desfasada con ese motivo.
     const recipe = settings('dlg-image-recipe', { view: 'settings', section: 'image' }, [withSetup(SETUP({
       agents_selected: ['pi'], tools_selected: ['esenciales'], catalog: CATALOG,
       image: { present: true, agents: ['pi'], tools: ['esenciales'], stale: true, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false, recipe_changed: true },
     })), withConn('ok')]);
-    assert.ok(recipe.includes('"Desfasada"') && recipe.includes('receta de la imagen actualizada en bond-app') && recipe.includes('nav-mark-image'));
+    assert.ok(recipe.includes('"Out of date"') && recipe.includes('image recipe updated in bond-app') && recipe.includes('nav-mark-image'));
     // Build en marcha: barra con paso, total y lo que hace; el botón no relanza.
     const building = settings('dlg-image-building', { view: 'settings', section: 'image' }, [withSetup(stale), withConn('ok'),
       ['this.rbStatus = null;', 'this.rbStatus = { running: true, step: 12, total: 27, detail: "agente instalado: claude@2.1.328", started_at: "2026-11-24T09:00:00Z" };']]);
     assert.match(building, /check passed/);
-    assert.ok(building.includes('image-progress') && building.includes('"Paso 12 de 27"') && building.includes('agente instalado: claude@2.1.328'));
+    assert.ok(building.includes('image-progress') && building.includes('"Step 12 of 27"') && building.includes('agente instalado: claude@2.1.328'));
     assert.ok(building.includes('.w[Str("44%")]'), 'barra al 44 %');
-    assert.ok(building.includes('"Reconstruyendo…"') && building.includes('puedes cerrar Ajustes, el build sigue'));
+    assert.ok(building.includes('"Rebuilding…"') && building.includes('you can close Settings, the build keeps going'));
     const failed = settings('dlg-image-failed', { view: 'settings', section: 'image' }, [withSetup(stale), withConn('ok'),
       ['this.rbStatus = null;', 'this.rbStatus = { running: false, ok: false, error: "Runner image build failed for bond-app-runner:p7" };']]);
-    assert.ok(failed.includes('image-build-error') && failed.includes('El último build falló: Runner image build failed'));
+    assert.ok(failed.includes('image-build-error') && failed.includes('The last build failed: Runner image build failed'));
     const staleRow = settings('dlg-agents-stale', { view: 'settings', section: 'agents' }, [withSetup(stale), withConn('ok')]);
     assert.ok(staleRow.includes('agent-noimage-codex') && !staleRow.includes('agent-noimage-pi'));
 
@@ -1041,26 +1043,26 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const gh = settings('dlg-github', { view: 'settings', section: 'github' }, [withSetup(SETUP()), withConn('ok'),
       ['this.ghLocal = null;', 'this.ghLocal = { installed: true, ok: true, login: "octo-cat" };']]);
     assert.match(gh, /check passed/);
-    assert.ok(gh.includes('"Sin conectar"') && gh.includes('Usar la sesión de gh (octo-cat)'));
+    assert.ok(gh.includes('"Not connected"') && gh.includes('Use the gh session (octo-cat)'));
     const ghOk = settings('dlg-github-ok', { view: 'settings', section: 'github' }, [withSetup(SETUP()), withConn('ok'),
       ['this.github = null;', 'this.github = { configured: true, login: "octo-cat" };'],
       ['this.ghLocal = null;', 'this.ghLocal = { installed: true, ok: true, login: "octo-cat" };']]);
-    assert.ok(ghOk.includes('Conectado como octo-cat') && ghOk.includes('"Quitar"') && !ghOk.includes('Usar la sesión de gh'), 'sin estados contradictorios');
+    assert.ok(ghOk.includes('Connected as octo-cat') && ghOk.includes('"Remove"') && !ghOk.includes('Use the gh session'), 'sin estados contradictorios');
 
     // 3b. Azure DevOps (plan bond-app-azure-jira P1): opcional, campos, interruptor de agentes.
     const az0 = settings('dlg-azure-none', { view: 'settings', section: 'azure' }, [withSetup(SETUP()), withConn('ok')]);
     assert.match(az0, /check passed/);
-    assert.ok(az0.includes('nav-azure') && az0.includes('"Sin conectar"') && az0.includes('Opcional: solo hace falta'));
-    assert.ok(az0.includes('azure-agents') && az0.includes('Disponible para los agentes del run') && az0.includes('AZURE_DEVOPS_PAT'));
+    assert.ok(az0.includes('nav-azure') && az0.includes('"Not connected"') && az0.includes('Optional: only needed'));
+    assert.ok(az0.includes('azure-agents') && az0.includes('Available to the run') && az0.includes('AZURE_DEVOPS_PAT'));
     assert.ok(!az0.includes('nav-mark-azure'), 'opcional: sin marca de pendiente');
     const az1 = settings('dlg-azure-ok', { view: 'settings', section: 'azure' }, [withSetup(SETUP()), withConn('ok'),
       ['this.azureDevOps = null;', 'this.azureDevOps = { configured: true, org_url: "https://dev.azure.com/acme", account: "Ana <ana@acme.com>", agents_enabled: true };']]);
-    assert.ok(az1.includes('Conectado como Ana <ana@acme.com>') && az1.includes('Organización: https://dev.azure.com/acme'));
-    assert.ok(az1.includes('PAT (vacío: conserva el guardado)') && az1.includes('azure-remove'));
+    assert.ok(az1.includes('Connected as Ana <ana@acme.com>') && az1.includes('Organization: https://dev.azure.com/acme'));
+    assert.ok(az1.includes('PAT (empty: keeps the stored one)') && az1.includes('azure-remove'));
     // 3b. Jira: estado, campos, interruptor para agentes y sin enseñar el token
     const jiraUnconfigured = settings('dlg-jira-unconfigured', { view: 'settings', section: 'jira' }, [withSetup(SETUP()), withConn('ok')]);
     assert.match(jiraUnconfigured, /check passed/);
-    assert.ok(jiraUnconfigured.includes('"Sin conectar"') && jiraUnconfigured.includes('jira-save'));
+    assert.ok(jiraUnconfigured.includes('"Not connected"') && jiraUnconfigured.includes('jira-save'));
     assert.ok(!jiraUnconfigured.includes('nav-mark-jira'), 'Jira es opcional: sin marca si no está configurado');
 
     const jiraConfigured = settings('dlg-jira-configured', { view: 'settings', section: 'jira' }, [
@@ -1068,11 +1070,11 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.jira = null;', 'this.jira = { configured: true, site: "https://my-team.atlassian.net", email: "user@example.com", account_name: "Jane Doe", agents_enabled: true };']
     ]);
     assert.match(jiraConfigured, /check passed/);
-    assert.ok(jiraConfigured.includes('Conectado como Jane Doe en https://my-team.atlassian.net'));
-    assert.ok(jiraConfigured.includes('"Quitar"') && jiraConfigured.includes('"Guardar"'));
-    assert.ok(jiraConfigured.includes('Disponible para los agentes'));
-    assert.ok(jiraConfigured.includes('Aviso de riesgo'));
-    assert.ok(jiraConfigured.includes('vacío para conservar'), 'token vacío = conservar el guardado (F8)');
+    assert.ok(jiraConfigured.includes('Connected as Jane Doe on https://my-team.atlassian.net'));
+    assert.ok(jiraConfigured.includes('"Remove"') && jiraConfigured.includes('"Save"'));
+    assert.ok(jiraConfigured.includes('Available to the agents'));
+    assert.ok(jiraConfigured.includes('Risk warning'));
+    assert.ok(jiraConfigured.includes('empty to keep'), 'token vacío = conservar el guardado (F8)');
     assert.ok(!jiraConfigured.includes('nav-mark-jira'), 'sin marca cuando está configurado correctamente');
 
     const jiraInvalid = settings('dlg-jira-invalid', { view: 'settings', section: 'jira' }, [
@@ -1084,26 +1086,26 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // 4. Orquestador caído: marca, «Arrancar» y el diagnóstico.
     const down = settings('dlg-orch', { view: 'settings', section: 'orchestrator' }, [withSetup(SETUP()), withConn('down')]);
     assert.match(down, /check passed/);
-    assert.ok(down.includes('"No responde"') && down.includes('"Arrancar"') && down.includes('nav-mark-orchestrator'));
+    assert.ok(down.includes('"Not responding"') && down.includes('"Start"') && down.includes('nav-mark-orchestrator'));
 
     // 5. Asistente: cuatro pasos con «Azure DevOps y Jira» opcional/saltable entre GitHub e Imagen.
     const w1 = settings('wiz-1', { view: 'wizard', step: 1 }, [withSetup(SETUP()), withCreds(CREDS_PI)]);
     assert.match(w1, /check passed/);
-    assert.ok(w1.includes('Configuración inicial') && w1.includes('Paso 1 de 4') && w1.includes('bond-wizard'));
+    assert.ok(w1.includes('Initial setup') && w1.includes('Step 1 of 4') && w1.includes('bond-wizard'));
     assert.ok(
-      w1.includes('1  Agentes') && w1.includes('2  GitHub') && w1.includes('3  Azure DevOps y Jira') && w1.includes('4  Imagen')
+      w1.includes('1  Agents') && w1.includes('2  GitHub') && w1.includes('3  Azure DevOps and Jira') && w1.includes('4  Image')
       && !w1.includes('nav-advanced'),
     );
-    assert.ok(w1.includes('agent-row-pi') && w1.includes('"Siguiente"') && !w1.includes('"Atrás"'));
+    assert.ok(w1.includes('agent-row-pi') && w1.includes('"Next"') && !w1.includes('"Back"'));
 
     const w3 = settings('wiz-3', { view: 'wizard', step: 3 }, [withSetup(SETUP())]);
     assert.match(w3, /check passed/);
-    assert.ok(w3.includes('Paso 3 de 4') && w3.includes('wiz-integrations') && w3.includes('wiz-skip') && w3.includes('"Saltar"'));
-    assert.ok(w3.includes('azure-save') && w3.includes('jira-save') && w3.includes('"Siguiente"') && w3.includes('"Atrás"'));
+    assert.ok(w3.includes('Step 3 of 4') && w3.includes('wiz-integrations') && w3.includes('wiz-skip') && w3.includes('"Skip"'));
+    assert.ok(w3.includes('azure-save') && w3.includes('jira-save') && w3.includes('"Next"') && w3.includes('"Back"'));
 
     const w4 = settings('wiz-4', { view: 'wizard', step: 4 }, [withSetup(SETUP())]);
-    assert.ok(w4.includes('Paso 4 de 4') && w4.includes('"Finalizar"') && w4.includes('"Atrás"') && w4.includes('"Construir"'));
-    assert.ok(w4.includes('Al finalizar quedará pendiente: GitHub · imagen del runner'));
+    assert.ok(w4.includes('Step 4 of 4') && w4.includes('"Finish"') && w4.includes('"Back"') && w4.includes('"Build"'));
+    assert.ok(w4.includes('Still pending after you finish: GitHub · runner image'));
     assert.ok(w4.includes('"✓"'), 'pasos anteriores marcados');
 
     // 6. Comportamiento en el código: la selección se guarda con cada clic, Esc cierra sin
@@ -1111,7 +1113,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const src = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
     assert.ok(src.includes('this.setup = await api("/setup", { method: "PUT", body: { agents_selected: sel } });'), 'cada clic guarda la selección');
     assert.match(src, /if \(e\.key === "escape"\) \{\n\s*closeOverlay\(props\(\)\.overlay\);/);
-    assert.ok(src.includes('Añade al menos un agente para continuar.') && src.includes('Conecta al menos un agente'));
+    assert.ok(src.includes('this.error = tr("wizard.need_agent");') && src.includes('this.error = tr("wizard.need_credential");'));
     assert.ok(src.includes('body: agents.length ? { agents } : {}'), 'el rebuild lleva los agentes elegidos');
     assert.ok(src.includes('body: { tools_selected: sel }'), 'cada casilla de herramientas se guarda');
     assert.match(fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8'),
@@ -1121,16 +1123,16 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     //    y el tablero ofrece el asistente una vez por sesión.
     // Avanzado: los repos favoritos del alta (★), cada uno con ✕ para quitarlo.
     const favNone = settings('dlg-fav-none', { view: 'settings', section: 'advanced' }, [withSetup(SETUP()), withConn('ok')]);
-    assert.ok(favNone.includes('Repos favoritos') && favNone.includes('Sin favoritos'));
+    assert.ok(favNone.includes('Favorite repos') && favNone.includes('No favorites'));
     const favs = settings('dlg-fav', { view: 'settings', section: 'advanced' }, [withSetup(SETUP()), withConn('ok'),
       ['this.favorites = null;', 'this.favorites = ["https://github.com/org/web", "https://dev.azure.com/acme/Web%20App/_git/api"];'],
       ['this.doctor = null;', 'this.doctor = { ok: false, platform: "linux", summary: { ok: 1, warn: 1, fail: 1 }, checks: [{ id: "node", name: "Node.js", status: "ok", essential: true, detail: "v22.15.0" }, { id: "gh", name: "GitHub CLI", status: "warn", essential: false, detail: "not found", fix: "install gh" }, { id: "docker", name: "Docker", status: "fail", essential: true, detail: "daemon down", fix: "systemctl start docker" }] };']]);
     assert.ok(favs.includes('org/web') && favs.includes('acme/Web App/api') && favs.includes('fav-del-https___github.com_org_web'));
-    assert.ok(favs.includes('doctor-block') && favs.includes('Estado de la instalación') && favs.includes('doctor-refresh') && favs.includes('"Volver a comprobar"'));
+    assert.ok(favs.includes('doctor-block') && favs.includes('Installation status') && favs.includes('doctor-refresh') && favs.includes('"Check again"'));
     assert.ok(favs.includes('versions-block') && favs.includes('updates-check') && favs.includes('diagnose-block') && favs.includes('diagnose-issue'), 'Versiones and «Informar de un problema»');
-    assert.ok(favs.includes('doctor-summary') && favs.includes('1 bien · 1 avisos · 1 fallos'));
+    assert.ok(favs.includes('doctor-summary') && favs.includes('1 ok · 1 warnings · 1 failures'));
     assert.ok(favs.includes('doctor-check-node') && favs.includes('doctor-check-gh') && favs.includes('doctor-check-docker'));
-    assert.ok(favs.includes('doctor-fix-docker') && favs.includes('Solución: systemctl start docker'));
+    assert.ok(favs.includes('doctor-fix-docker') && favs.includes('Fix: systemctl start docker'));
     const brandSrc = fs.readFileSync(path.join(modsDir, 'bond-settings', 'brand.js'), 'utf8');
     assert.match(brandSrc, /export function settingsOverlay/);
     assert.match(fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8'), /openOverlay\(settingsOverlay\(\)\)/);
@@ -1160,7 +1162,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const launch = board.slice(board.indexOf('if (this.view === "launch") {', board.indexOf('  render() {')));
     const launchView = launch.slice(0, launch.indexOf('if (this.view === "cancel")'));
     assert.ok(launchView.length > 0 && !/Input\.new|Textarea\.new/.test(launchView), 'no input in the launch dialog');
-    assert.match(board, /conéctala en Ajustes/);
+    assert.match(board, /tr\("bond-board\.launch\.no_github"\)/, 'says to connect GitHub in Settings');
     const settings = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
     assert.match(settings, /exec\("gh", \["auth", "token", "--hostname", "github\.com"\]\)/);
     assert.match(settings, /\["gh", "auth", "login", "--web"\]/);
@@ -1198,33 +1200,33 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     //    campos del plan (nombre, base URL, API key opcional, modelos) y el toggle.
     const builder = checkSpec(settings('pi-builder', CRED_PI, []));
     assert.match(builder, /check passed/);
-    assert.ok(builder.includes('modelo local / OpenAI-compatible'), 'título del formulario');
-    for (const f of ['NOMBRE DEL PROVIDER', 'BASE URL', 'API KEY (OPCIONAL)']) {
+    assert.ok(builder.includes('local model / OpenAI-compatible'), 'título del formulario');
+    for (const f of ['PROVIDER NAME', 'BASE URL', 'API KEY (OPTIONAL)']) {
       assert.ok(builder.includes(f), `campo ${f}`);
     }
     // W-P5: sin campo MODELOS duplicado y sin botón de cargar (la lista sale sola).
-    assert.ok(!builder.includes('MODELOS (IDS'), 'sin textarea duplicado con la lista');
-    assert.ok(!builder.includes('Cargar del provider'), 'sin botón de cargar');
-    assert.ok(builder.includes('Modo avanzado: pegar JSON'), 'toggle al modo avanzado');
-    assert.ok(builder.includes('no se comprueba la red'), 'criterio 5: guardar no toca la red');
+    assert.ok(!builder.includes('MODELS (IDS'), 'sin textarea duplicado con la lista');
+    assert.ok(!builder.includes('Load from the provider'), 'sin botón de cargar');
+    assert.ok(builder.includes('Advanced mode: paste JSON'), 'toggle al modo avanzado');
+    assert.ok(builder.includes('the network is not checked'), 'criterio 5: guardar no toca la red');
 
     // 2. Modo avanzado: el pegado del JSON completo de W-P2 sigue tal cual, con
     //    botón para volver al formulario.
     const advanced = checkSpec(settings('pi-advanced', CRED_PI, [['this.advanced = !this.isPi;', 'this.advanced = true; //']]));
     assert.match(advanced, /check passed/);
-    assert.ok(advanced.includes('Usar el formulario'), 'toggle de vuelta');
-    assert.ok(!advanced.includes('NOMBRE DEL PROVIDER'), 'el formulario deja sitio al textarea');
+    assert.ok(advanced.includes('Use the form'), 'toggle de vuelta');
+    assert.ok(!advanced.includes('PROVIDER NAME'), 'el formulario deja sitio al textarea');
 
     // 3. Los demás agentes no cambian: solo el pegado de siempre, sin constructor.
     const claude = checkSpec(settings('claude-cred', { view: 'credential', overlay: 'o1', agent: 'claude', provider: '' }, []));
     assert.match(claude, /check passed/);
-    assert.ok(claude.includes('Credencial de claude') && !claude.includes('Modo avanzado'), 'sin constructor para claude');
+    assert.ok(claude.includes('claude credential') && !claude.includes('Advanced mode'), 'sin constructor para claude');
 
     // 4. Guardar: pi pasa por el builder (criterio 1) y ningún JSON inválido sale del
     //    diálogo (criterio 4); el provider elegido se guarda como etiqueta.
     const src = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
     assert.match(src, /const built = buildPiModelsDoc\(\{[\s\S]{0,260}?if \(built\.error\)/, 'guardar usa el builder');
-    assert.match(src, /const badJson = validateConfigJson\(configJson\)/, 'el JSON pegado se parsea antes de guardar');
+    assert.match(src, /const badJson = validateConfigJson\(configJson, tr\)/, 'el JSON pegado se parsea antes de guardar');
     assert.match(src, /body: \{ config_json: configJson, provider \}/);
     // W-P5: la carga se dispara al perder el foco la URL, y el diálogo tiene cuerpo con
     // scroll para que los botones (Guardar/Cancelar) queden siempre visibles.
@@ -1234,7 +1236,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
     // 5. El paso 2 del wizard dice que pi ofrece el formulario (plan: «la entrada de pi
     //    ofrece modelo local / OpenAI-compatible»).
-    assert.ok(src.includes('«modelo local / OpenAI-compatible» (nombre, URL, clave opcional)'), 'pista del paso 2');
+    assert.ok(src.includes('? tr("agents.pi_tip")'), 'pista del paso 2');
+    assert.ok(JSON.parse(fs.readFileSync(path.join(repoRoot, 'defaults', 'i18n', 'en', 'bond-settings.json'), 'utf8'))['agents.pi_tip'].includes('“local model / OpenAI-compatible” form (name, URL, optional key)'), 'pista del paso 2 (texto)');
   });
 
   it('claude P3: «Login con Claude…» en Ajustes con su caducidad y el diálogo de setup-token (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
@@ -1267,16 +1270,16 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const panel = settings('claude-panel', { view: 'settings', section: 'agents' }, [['this.creds = [];', `this.creds = ${JSON.stringify(creds)};`],
       ['this.setup = null; // W-P2', `this.setup = ${JSON.stringify(setup)}; //`], ['    this.load(cx);\n    cx.timer.every(1000', '    cx.timer.every(1000']]);
     assert.match(panel, /check passed/);
-    assert.ok(panel.includes('agent-cred-claude') && panel.includes('Login con Claude en un contenedor efímero'), 'login de claude');
-    assert.ok(panel.includes('Login OAuth de agy en un contenedor efímero'), 'agy sigue con el suyo');
-    assert.ok(panel.includes('caduca el 2027-11-24'), 'caducidad del token');
+    assert.ok(panel.includes('agent-cred-claude') && panel.includes('Sign in with Claude in a throwaway container'), 'login de claude');
+    assert.ok(panel.includes('agy OAuth sign-in in a throwaway container'), 'agy sigue con el suyo');
+    assert.ok(panel.includes('expires on 2027-11-24'), 'caducidad del token');
 
     const dialog = settings('claude-dialog', { view: 'agy-login', overlay: 'o1', agent: 'claude' },
       [['this.startAgyLogin(cx);\n      cx.timer', 'this.agyStatus = "waiting_code"; this.agyUrl = "https://claude.ai/oauth/authorize?x=1";\n      cx.timer']]);
     assert.match(dialog, /check passed/);
-    assert.ok(dialog.includes('Login con Claude'), 'título');
+    assert.ok(dialog.includes('Sign in with Claude'), 'título');
     assert.ok(dialog.includes('claude.ai/settings/claude-code'), 'cómo revocarlo');
-    assert.ok(dialog.includes('Autoriza y pega el código'), 'paso del código');
+    assert.ok(dialog.includes('Authorize and paste the code'), 'paso del código');
     assert.ok(!dialog.includes('Google'), 'sin textos de agy');
   });
 
@@ -1296,19 +1299,19 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     };
     const codex = dialog('codex-login', 'codex', [['this.startAgyLogin(cx);\n      cx.timer', 'this.agyStatus = "waiting_code"; this.agyUrl = "https://auth.openai.com/oauth/authorize?state=x";\n      cx.timer']]);
     assert.match(codex, /check passed/);
-    assert.ok(codex.includes('Login con ChatGPT (codex)') && codex.includes('también las personales'));
-    assert.ok(codex.includes('127.0.0.1:1455') && codex.includes('"Enviar dirección"'), 'pide la dirección de vuelta');
+    assert.ok(codex.includes('Sign in with ChatGPT (codex)') && codex.includes('personal ones too'));
+    assert.ok(codex.includes('127.0.0.1:1455') && codex.includes('"Send address"'), 'pide la dirección de vuelta');
     assert.ok(!codex.includes('login-user-code'));
     // Con la vuelta recogida por el orquestador: nada que pegar salvo que se pida.
     const auto = dialog('codex-login-auto', 'codex', [['this.startAgyLogin(cx);\n      cx.timer', 'this.agyStatus = "waiting_code"; this.agyUrl = "https://auth.openai.com/oauth/authorize?state=x"; this.agyAuto = true;\n      cx.timer']]);
     assert.match(auto, /check passed/);
-    assert.ok(auto.includes('login-auto') && auto.includes('bond-app recoge la vuelta solo'));
+    assert.ok(auto.includes('login-auto') && auto.includes('bond-app catches the return by itself'));
     assert.ok(auto.includes('login-show-paste') && !auto.includes('agy-submit'), 'pegar queda como alternativa');
     const copilot = dialog('copilot-login', 'copilot', [['this.startAgyLogin(cx);\n      cx.timer', 'this.agyStatus = "waiting_code"; this.agyUrl = "https://github.com/login/device"; this.agyUserCode = "A10B-9346"; this.agyDevice = true;\n      cx.timer']]);
     assert.match(copilot, /check passed/);
-    assert.ok(copilot.includes('Login con Copilot') && copilot.includes('permiso «repo»'), 'avisa del alcance del token');
-    assert.ok(copilot.includes('login-user-code') && copilot.includes('"A10B-9346"') && copilot.includes('"Copiar código"'));
-    assert.ok(copilot.includes('se cierra solo al terminar') && !copilot.includes('agy-submit'), 'nada que enviar');
+    assert.ok(copilot.includes('Sign in with Copilot') && copilot.includes('“repo” scope'), 'avisa del alcance del token');
+    assert.ok(copilot.includes('login-user-code') && copilot.includes('"A10B-9346"') && copilot.includes('"Copy code"'));
+    assert.ok(copilot.includes('closes by itself when done') && !copilot.includes('agy-submit'), 'nada que enviar');
   });
 
   it('wizard W-P4: multiselector de modelos cargado del provider y modelo de sugerencias (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
@@ -1338,40 +1341,40 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // Lista del provider fijada y dos modelos marcados (el textarea es la fuente de
     // verdad de lo marcado; el valor entra por el TextareaState inicial).
     const LIST: [string, string] = ['this.piModelList = null; // ids loaded', 'this.piModelList = ["gpt-4o", "llama-3b:free", "qwen-flash", "otro modelo raro"]; //'];
-    const CHECKED: [string, string] = ['TextareaState.new({ placeholder: "un id por línea; p. ej. qwen2.5-coder:7b" })', 'TextareaState.new({ placeholder: "x", value: "gpt-4o\\nllama-3b:free" })'];
+    const CHECKED: [string, string] = ['TextareaState.new({ placeholder: tr("pi.models_placeholder") })', 'TextareaState.new({ placeholder: "x", value: "gpt-4o\\nllama-3b:free" })'];
 
     // 1. Criterios 1 y 2: lista con checkboxes (marcados = textarea), estado cargando, y
     //    con fallo de red aviso + entrada manual sigue operativa.
     const loaded = checkSpec(settings('wp4-loaded', [LIST, CHECKED]));
     assert.match(loaded, /check passed/);
-    assert.ok(!loaded.includes('Cargar del provider'), 'W-P5: sin botón, la lista se carga al perder el foco la URL');
-    assert.ok(!loaded.includes('MODELOS (IDS'), 'W-P5: sin campo duplicado, solo la lista');
+    assert.ok(!loaded.includes('Load from the provider'), 'W-P5: sin botón, la lista se carga al perder el foco la URL');
+    assert.ok(!loaded.includes('MODELS (IDS'), 'W-P5: sin campo duplicado, solo la lista');
     assert.ok(loaded.includes('pi-model-gpt-4o') && loaded.includes('pi-model-llama-3b_free') && loaded.includes('pi-model-otro_modelo_raro'), 'filas por modelo (id saneado)');
     assert.ok(loaded.includes('[x]') && loaded.includes('[ ]'), 'checkboxes: marcados y sin marcar');
-    assert.ok(loaded.includes('solo esos entran en el models.json'), 'criterio 2 a la vista');
+    assert.ok(loaded.includes('only those go into the models.json'), 'criterio 2 a la vista');
 
     const loading = checkSpec(settings('wp4-loading', [['this.piListBusy = false;', 'this.piListBusy = true; //']]));
     assert.match(loading, /check passed/);
-    assert.ok(loading.includes('Cargando modelos del provider'), 'estado cargando animado');
+    assert.ok(loading.includes('Loading the provider'), 'estado cargando animado');
 
     const failed = checkSpec(settings('wp4-error', [['this.piListError = null;', 'this.piListError = "No se pudieron listar los modelos (could not reach the provider). Puedes escribirlos a mano arriba."; //']]));
     assert.match(failed, /check passed/);
     assert.ok(failed.includes('Puedes escribirlos a mano arriba'), 'criterio 1: aviso con la red');
-    assert.ok(failed.includes('MODELOS (IDS, UNO POR LÍNEA)'), 'la entrada manual sigue en pantalla');
+    assert.ok(failed.includes('MODELS (IDS, ONE PER LINE)'), 'la entrada manual sigue en pantalla');
 
     // 2. Sugerencias: se elige solo entre los marcados; la heurística propone el gratis
     //    («llama-3b:free» gana a «gpt-4o») y «sin sugerencias» está siempre.
-    assert.ok(loaded.includes('MODELO PARA SUGERENCIAS') && loaded.includes('pi-sug-gpt-4o') && loaded.includes('pi-sug-llama-3b_free') && loaded.includes('pi-sug-none'), 'selector entre los marcados');
-    assert.ok(loaded.includes('llama-3b:free · sugerido'), 'criterio 3: la heurística propone el pequeño/gratis');
-    assert.ok(loaded.includes('sin sugerencias'), 'opción «sin sugerencias» (guarda null)');
-    assert.ok(loaded.includes('P2 del plan de la imagen, pendiente'), 'aviso: supi aún no está en la imagen');
-    assert.ok(loaded.includes('MODELO DE TRABAJO POR DEFECTO') && loaded.includes('pi-def-gpt-4o') && loaded.includes('pi-def-none'), 'selector de default_model');
-    assert.ok(loaded.includes('gpt-4o · sugerido'), 'criterio D-M1: la heurística de default propone modelo con tools');
-    assert.ok(loaded.includes('sin modelo por defecto'), 'opción «sin modelo por defecto»');
+    assert.ok(loaded.includes('SUGGESTIONS MODEL') && loaded.includes('pi-sug-gpt-4o') && loaded.includes('pi-sug-llama-3b_free') && loaded.includes('pi-sug-none'), 'selector entre los marcados');
+    assert.ok(loaded.includes('llama-3b:free · suggested'), 'criterio 3: la heurística propone el pequeño/gratis');
+    assert.ok(loaded.includes('no suggestions'), 'opción «sin sugerencias» (guarda null)');
+    assert.ok(loaded.includes('P2 of the image plan, pending'), 'aviso: supi aún no está en la imagen');
+    assert.ok(loaded.includes('DEFAULT WORKING MODEL') && loaded.includes('pi-def-gpt-4o') && loaded.includes('pi-def-none'), 'selector de default_model');
+    assert.ok(loaded.includes('gpt-4o · suggested'), 'criterio D-M1: la heurística de default propone modelo con tools');
+    assert.ok(loaded.includes('no default model'), 'opción «sin modelo por defecto»');
     const nothingChecked = checkSpec(settings('wp4-nothing', [LIST]));
     assert.match(nothingChecked, /check passed/);
-    assert.ok(!nothingChecked.includes('MODELO PARA SUGERENCIAS'), 'sin marcados no hay selector de sugerencias');
-    assert.ok(!nothingChecked.includes('MODELO DE TRABAJO POR DEFECTO'), 'sin marcados no hay selector de default_model');
+    assert.ok(!nothingChecked.includes('SUGGESTIONS MODEL'), 'sin marcados no hay selector de sugerencias');
+    assert.ok(!nothingChecked.includes('DEFAULT WORKING MODEL'), 'sin marcados no hay selector de default_model');
 
     // W-P5 (regresiones del usuario): el id que se guarda lleva prefijo `provider/`
     // (así lo espera supi/pi), la elección se persiste al hacer clic —no solo al
@@ -1591,11 +1594,11 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // M-5: Terminado opens confirmation dialog like other actions
     assert.match(boardSrc, /openFinish\(card\)/, 'uses openFinish dialog for confirmation');
     assert.match(boardSrc, /this\.view === "finish"/, 'renders finish dialog view');
-    assert.match(boardSrc, /¿Marcar «\$\{p\.title \?\? ""\}» como terminado\?/, 'dialog has confirmation title');
+    assert.match(boardSrc, /tr\("bond-board\.finish\.title", \{ title: p\.title \?\? "" \}\)/, 'dialog has confirmation title');
 
     // M-1: notify must pass object with title, body, level
     assert.strictEqual(boardSrc.includes('notify("Run marcado como terminado")'), false, 'notify string literal is gone');
-    assert.match(boardSrc, /notify\(\{\s*title:\s*"Terminado",\s*body:\s*[^,]+,\s*level:\s*"success"\s*\}\)/, 'notify receives {title, body, level}');
+    assert.match(boardSrc, /notify\(\{\s*title:\s*tr\("bond-board\.toast\.finished"\),\s*body:\s*[^,]+,\s*level:\s*"success"\s*\}\)/, 'notify receives {title, body, level}');
   });
 
   it('P2: menu de tarjeta accesible (⋯) en cada tarjeta y borrado de tickets', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
@@ -1755,13 +1758,13 @@ describe('bond-agents solo agentes y purga de espejados (plan bond-app-agentes-m
     }
     fs.writeFileSync(main, src);
     const spec = execFileSync(BOND_APP, ['check', dir, '--print-spec'], {
-      env: { ...process.env, HERDR_APP_HOME: path.join(scratchDir, 'home') },
+      env: { ...process.env, HERDR_APP_HOME: path.join(scratchDir, 'home'), BOND_LANGUAGE: 'en' },
       encoding: 'utf8',
       stdio: 'pipe',
       timeout: 60_000,
     });
     assert.match(spec, /check passed/);
-    assert.ok(spec.includes('text "2 activos"'), '2 activos');
+    assert.ok(spec.includes('text "2 active"'), '2 activos');
     assert.ok(spec.includes('antigravity'), 'delegado antigravity listado');
     assert.ok(spec.includes('icons/antigravity.svg'), 'la fila del delegado lleva el icono de su agente');
     assert.ok(!/agent-row-npm/.test(spec), 'sin fila npm');
@@ -2048,17 +2051,25 @@ describe('panel Agentes · lista compacta (2026-11-23)', () => {
   before(async () => {
     m = await import(path.join(modsDir, 'bond-agents', 'model.js'));
   });
+  // The model's texts in English, as herdr's t gives them (defaults/i18n/en/bond-agents.json).
+  const enCat = JSON.parse(fs.readFileSync(path.join(repoRoot, 'defaults', 'i18n', 'en', 'bond-agents.json'), 'utf8'));
+  const en = (key: string, vars: Record<string, unknown> = {}) => {
+    const k = key.replace(/^bond-agents\./, '');
+    const n = vars.count;
+    const text: string = (typeof n === 'number' && enCat[`${k}${n === 1 ? '_one' : '_other'}`]) || enCat[k] || key;
+    return text.replace(/\{(\w+)\}/g, (x, name) => (vars[name] === undefined ? x : String(vars[name])));
+  };
   const gru = { repo: 'orquestador', pane: 'bond-run-r1/t1', minion: 'gru', agentName: 'antigravity', ahead: 3, files: ['a', 'b'], style: { label: 'En espera', tone: 'blocked' }, agentStatus: 'en espera' };
   const kevin = { isDelegate: true, pane: 'bond-run-r1/t2', minion: 'kevin', agentName: 'pi', ahead: 0, files: [], style: { label: 'Trabajando', tone: 'working' }, agentStatus: 'working', question: null };
 
   it('nombre, rol corto y estadísticas solo con datos', () => {
     assert.strictEqual(m.rowName(gru), 'gru');
-    assert.strictEqual(m.rowRole(gru), 'agy · orquestador');
-    assert.strictEqual(m.rowRole(kevin), 'pi · delegado');
+    assert.strictEqual(m.rowRole(gru, en), 'agy · orchestrator');
+    assert.strictEqual(m.rowRole(kevin, en), 'pi · delegate');
     assert.strictEqual(m.rowRole({ agentName: 'claude', repoLabel: 'web' }), 'claude · web', 'un worker de hub enseña su repo');
-    assert.strictEqual(m.rowStats(gru), '3 commits · 2 ficheros');
+    assert.strictEqual(m.rowStats(gru, en), '3 commits · 2 files');
     assert.strictEqual(m.rowStats(kevin), null, 'sin «- commits · - ficheros»');
-    assert.strictEqual(m.rowStats({ ahead: 1, files: ['x'] }), '1 commit · 1 fichero');
+    assert.strictEqual(m.rowStats({ ahead: 1, files: ['x'] }, en), '1 commit · 1 file');
   });
 
   it('un solo aviso: quién espera y su pregunta; la genérica «Esperando respuesta» no se repite', () => {
@@ -2071,9 +2082,9 @@ describe('panel Agentes · lista compacta (2026-11-23)', () => {
   it('la vista: filas sin tarjetas anidadas, estado de ancho fijo, aviso único, ocultos aparte y conmutador segmentado', () => {
     const src = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
     assert.match(src, /\.child\(div\(\)\.max_w\(76\)\.truncate\(\)\.child\(stateLabel\)\)/, 'el estado no se sale');
-    assert.match(src, /attentionOf\(shown, s\.state === "waiting" \? s\.run\?\.failure_reason : null\)/);
-    assert.match(src, /`Ocultos \(\$\{hiddenRows\.length\}\)`/);
-    assert.match(src, /seg\("agents-mode-tabs", "Pestañas", !panels\)/);
+    assert.match(src, /attentionOf\(shown, s\.state === "waiting" \? s\.run\?\.failure_reason : null, tr\)/);
+    assert.match(src, /tr\("bond-agents\.section\.hidden", \{ count: hiddenRows\.length \}\)/);
+    assert.match(src, /seg\("agents-mode-tabs", tr\("bond-agents\.mode\.tabs"\), !panels\)/);
     assert.ok(!src.includes('Git Worktree:'), 'sin la caja de worktree vacía');
     assert.ok(!src.includes('Esperando respuesta:"'), 'la pregunta ya no se repite dentro de la fila');
   });
@@ -2083,7 +2094,7 @@ describe('cabecera de sesión en una línea (2026-11-23)', () => {
   const src = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
   const bar = src.slice(src.indexOf('  renderSessionBar(card) {'), src.indexOf('  // El orquestador nunca respondió'));
   it('a la vista solo volver, estado, título, rama, Shell, la acción principal y «⋯»', () => {
-    assert.match(bar, /iconBtn\("btn-back-to-kanban", "←", "Volver al kanban"/);
+    assert.match(bar, /iconBtn\("btn-back-to-kanban", "←", tr\("bond-board\.session\.back"\)/);
     assert.match(bar, /\.when\(Boolean\(primary\), \(el\) => el\.child\(this\.button\(`session-\$\{primary\[0\]\}-\$\{card\.id\}`/);
     assert.match(bar, /props: \{ view: "card-menu", cardId: card\.id, card, session: true \}/);
     for (const gone of ['"danger"', 'session-delete-', 'session-cancel-', 'Terminado…', 'containerCommand)', '📋']) {

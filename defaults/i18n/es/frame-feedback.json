@@ -1,0 +1,17 @@
+{
+  "title": "Enviar comentarios",
+  "message.placeholder": "¿Qué ha pasado? ¿Qué esperabas?",
+  "message.label": "Tu mensaje (hasta 4000 caracteres). Pega o suelta capturas de pantalla, hasta {count}.",
+  "email.placeholder": "Correo (opcional)",
+  "email.label": "Correo: solo si quieres respuesta",
+  "what_we_send": "Lo que enviamos: exactamente este JSON, más las capturas de arriba. Ni registros ni ID de instalación.",
+  "add_screenshot": "Añadir captura",
+  "error.too_many": "Hasta {count} capturas.",
+  "unavailable": "Esta compilación se hizo desde el código fuente y no envía comentarios. Usa una versión publicada.",
+  "from_agent": "Redactado por un agente: léelo antes de enviarlo",
+  "sent": "Enviado. Gracias por ayudarnos a mejorar Bond.",
+  "done": "Hecho",
+  "cancel": "Cancelar",
+  "sending": "Enviando…",
+  "send": "Enviar"
+}

@@ -3,9 +3,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { enT } from './i18n-en.ts';
 
 const modelPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'defaults', 'mods', 'bond-board', 'model.js');
 const model = await import(modelPath);
+model.setTranslator(enT); // bond-board's texts in English
 
 const hubTicket = {
   id: 't1', title: 'US', repo_url: 'https://github.com/o/hub.git', hub_url: 'https://github.com/o/hub.git',
@@ -55,7 +57,7 @@ describe('P5 board: hub cards', () => {
 
   it('an analyzing run sits in Ready and says so; a running hub run can be delivered', () => {
     const [a] = model.buildCards([hubTicket], [run({ state: 'analyzing', failure_reason: null, hub_analysis: null })]);
-    assert.strictEqual(a.agentState, 'analizando el hub…');
+    assert.strictEqual(a.agentState, 'analyzing the hub…');
     const cols = model.groupByColumn([a]);
     assert.strictEqual(cols.find((c: { id: string }) => c.id === 'ready').cards.length, 1);
     const [r] = model.buildCards([hubTicket], [run({ state: 'running', failure_reason: null, hc_terminal: 'bond-r1/t1' })]);
@@ -80,7 +82,7 @@ describe('P5 board: hub cards', () => {
   it('a ticket that creates its hub shows its listed repos; a single-repo ticket is unchanged', () => {
     const created = { ...hubTicket, hub_url: null, repos: [{ url: 'https://github.com/o/a.git' }, { url: 'https://github.com/o/b.git' }] };
     const [c] = model.buildCards([created], []);
-    assert.strictEqual(c.repo, 'hub nuevo · 2 repos');
+    assert.strictEqual(c.repo, 'new hub · 2 repos');
     assert.deepStrictEqual(c.hub.repos, ['a', 'b']);
     const single = { ...hubTicket, hub_url: null, mode: 'single', repos: [{ url: 'https://github.com/o/a.git' }], repo_url: 'https://github.com/o/a.git' };
     const [s] = model.buildCards([single], [run({ state: 'running', failure_reason: null, hub_analysis: null })]);

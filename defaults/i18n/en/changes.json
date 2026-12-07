@@ -1,0 +1,22 @@
+{
+  "title": "Changes",
+  "files_one": "{count} files",
+  "files_other": "{count} files",
+  "loading": "Loading changes…",
+  "empty": "No uncommitted changes",
+  "no_folder": "No folder",
+  "limited": "Showing the first 1,000 changed files",
+  "select_file": "Select a file to view its changes",
+  "error.not_repo": "Not a git repository",
+  "preview.diff_failed": "Cannot preview this diff (too large or unreadable)",
+  "preview.diff_failed_error": "Cannot preview this diff (too large or unreadable): {error}",
+  "preview.file_failed": "Cannot preview this file (binary, too large, or unreadable)",
+  "preview.binary_new": "Binary file · no text diff",
+  "preview.binary_changed": "Binary file changed",
+  "preview.no_text": "No text diff available",
+  "preview.truncated": "{line}… (line truncated)",
+  "commit.placeholder": "Commit message",
+  "commit.button": "Commit",
+  "commit.busy": "Committing…",
+  "commit.failed": "Commit failed: {error}"
+}

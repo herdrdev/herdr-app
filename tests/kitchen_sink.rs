@@ -288,6 +288,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }),
         ),
         ("settings", json!({ "dark": true, "zoom": 1.0 })),
+        ("language", json!("en")),
         ("keys", json!([{ "section": "spaces", "keys": "ctrl-tab", "action": "space.next" }])),
         ("props", json!({ "overlay": "ks-overlay" })),
         ("feedbackPasteImage", Value::Null),
@@ -314,6 +315,13 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "available": true,
                 "body": { "message": a.string(0)?, "email": a.string(1)? }
             })))
+        });
+    }
+    {
+        let state = state.clone();
+        module = module.function("t", move |a| {
+            state.borrow_mut().called.insert("t".into());
+            Ok(HostValue::Str(a.string(0)?.to_owned()))
         });
     }
     {

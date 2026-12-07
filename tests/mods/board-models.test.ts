@@ -4,10 +4,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import path from 'node:path';
+import { enT } from './i18n-en.ts';
 
 const mods = path.join(import.meta.dirname, '..', '..', 'defaults', 'mods');
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const board: any = await import(path.join(mods, 'bond-board', 'model.js'));
+board.setTranslator(enT); // bond-board's texts in English
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const agentsModel: any = await import(path.join(mods, 'bond-agents', 'model.js'));
 const boardModel = board;
@@ -50,8 +52,8 @@ describe('«Modo loop» in the new-ticket form (LOOP P1)', () => {
     assert.strictEqual(board.validateNewTicket(hub).body.loop, undefined, 'unticked: not sent');
     assert.deepStrictEqual(board.validateNewTicket({ ...hub, loop: true, loop_max: '12' }).body.loop, { enabled: true, max_iterations: 12 });
     assert.deepStrictEqual(board.validateNewTicket({ ...hub, loop: true, loop_max: 'x', loop_unlimited: true }).body.loop, { enabled: true, max_iterations: null });
-    assert.match(board.validateNewTicket({ ...hub, loop: true, loop_max: '0' }).errors.loop, /de 1 a 1000/);
-    assert.match(board.validateNewTicket({ ...repo, loop: true, loop_max: '5' }).errors.loop, /tickets de hub/);
+    assert.match(board.validateNewTicket({ ...hub, loop: true, loop_max: '0' }).errors.loop, /from 1 to 1000/);
+    assert.match(board.validateNewTicket({ ...repo, loop: true, loop_max: '5' }).errors.loop, /on hub tickets/);
     assert.deepStrictEqual(board.validateNewTicket({ ...repo, kind: 'pr', source_pr_url: 'https://github.com/o/hub/pull/1', is_hub: true, loop: true, loop_max: '3' }).body.loop, { enabled: true, max_iterations: 3 });
   });
 });
@@ -80,19 +82,19 @@ describe('p1-debt: waiting labels and the team engine field', () => {
       );
 
       assert.strictEqual(sections[0].rows[0].agentStatus, 'en espera');
-      assert.strictEqual(sections[0].rows[0].style.label, 'En espera');
+      assert.strictEqual(sections[0].rows[0].style.label, 'bond-agents.state.waiting');
       assert.strictEqual(sections[0].rows[0].style.icon, '⏳');
 
       // Legacy fallback also formats cleanly as en espera
       assert.strictEqual(sections[0].rows[1].agentStatus, 'en espera');
-      assert.strictEqual(sections[0].rows[1].style.label, 'En espera');
+      assert.strictEqual(sections[0].rows[1].style.label, 'bond-agents.state.waiting');
 
       // 2. Board card label
       const label1 = boardModel.agentStateLabel({ state: 'waiting' }, { status: 'en espera' });
-      assert.strictEqual(label1, 'agente: en espera');
+      assert.strictEqual(label1, 'agent: waiting');
 
       const labelLegacy = boardModel.agentStateLabel({ state: 'waiting' }, { status: 'idle-waiting' });
-      assert.strictEqual(labelLegacy, 'agente: en espera');
+      assert.strictEqual(labelLegacy, 'agent: waiting');
       assert.ok(!labelLegacy.includes('idle-waiting'));
     });
 

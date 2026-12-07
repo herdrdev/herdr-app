@@ -91,8 +91,14 @@ const commands: string[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
 const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
+// Bond's English texts, as `t` from "herdr" gives them (imported as `tr`).
+const english = JSON.parse(await readFile(new URL("../defaults/i18n/en/frame-settings.json", import.meta.url), "utf8"));
+const tr = (key: string, vars: Record<string, unknown> = {}) =>
+  (english[key.replace(/^frame-settings\./, "")] ?? key).replace(/\{(\w+)\}/g, (m: string, n: string) => (n in vars ? String(vars[n]) : m));
 const values: Record<string, any> = {
   View: class {},
+  tr,
+  language: () => "en",
   div: makeElement,
   h_flex: makeElement,
   v_flex: makeElement,
@@ -132,7 +138,7 @@ const values: Record<string, any> = {
     disk.raw = text;
   },
 };
-const names = [...source.matchAll(/^import \{([^}]*)\}/gm)].flatMap(m => m[1].split(",").map(n => n.trim()));
+const names = [...source.matchAll(/^import \{([^}]*)\}/gm)].flatMap(m => m[1].split(",").map(n => n.trim().split(/\s+as\s+/).pop()!));
 const args = names.map(name => values[name] ?? (() => undefined));
 const Settings = new Function(...names, source.replace(/^import .*;\n/gm, "").replace("export default class Settings", "return class Settings"))(...args);
 
