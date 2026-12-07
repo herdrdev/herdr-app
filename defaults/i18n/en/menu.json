@@ -1,0 +1,21 @@
+{
+  "pane.rename": "Rename",
+  "pane.split_right": "Split right",
+  "pane.split_down": "Split down",
+  "pane.zoom": "Zoom",
+  "pane.right_click_menu": "Use Bond right-click menu",
+  "pane.right_click_program": "Send right-clicks to pane",
+  "pane.send_back": "Send back to {name}",
+  "pane.close": "Close pane",
+  "tab.rename": "Rename",
+  "tab.new": "New tab",
+  "tab.close": "Close",
+  "space.rename": "Rename",
+  "space.worktree_new": "New worktree",
+  "space.worktree_open": "Open worktree",
+  "space.worktree_remove": "Remove worktree",
+  "space.close": "Close",
+  "global.space_new": "New space",
+  "global.keybinds": "Keybinds",
+  "global.theme": "Theme: {name}"
+}

@@ -1,0 +1,12 @@
+{
+  "title": "Go to…",
+  "filter.placeholder": "Go to a tab, space or agent…",
+  "earlier_one": "earlier: {count} quiet space {arrow}",
+  "earlier_other": "earlier: {count} quiet spaces {arrow}",
+  "new.tab": "new tab",
+  "new.space": "new space",
+  "new.space_on": "new space on {machine}",
+  "agent.fallback": "agent",
+  "status.blocked": "needs you",
+  "status.done": "finished"
+}

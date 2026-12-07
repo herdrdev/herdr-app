@@ -5,6 +5,7 @@
 //! anything: keys, mods, menus and agents all run them.
 
 use crate::hc::Core;
+use crate::i18n::{t, t_with};
 mod corners;
 mod floats;
 mod movable;
@@ -141,7 +142,8 @@ fn unix_agent_argv(sh: String, cmd: Vec<String>, login: bool) -> Vec<String> {
     run
 }
 
-fn launch_failure(record: &Value, output: &str) -> Option<String> {
+/// `language`: it runs off the main thread, where the settings aren't.
+fn launch_failure(language: &str, record: &Value, output: &str) -> Option<String> {
     let code = record["exit_code"].as_i64().filter(|c| *c != 0)?;
     let elapsed = record["finished_ms"].as_u64()?.checked_sub(record["created_ms"].as_u64()?)?;
     if record["reason"].as_str() != Some("exited") || elapsed > 2000 {
@@ -149,7 +151,8 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     }
     let lines = output.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>();
     let tail = lines[lines.len().saturating_sub(5)..].join("\n");
-    Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
+    let exit = crate::i18n::text(language, "app.terminal.exit_code", &json!({ "code": code }));
+    Some(if tail.is_empty() { exit } else { format!("{exit}\n{tail}") })
 }
 
 /// The shipped layouts (defaults/layouts). bond-app ships only `bond` (the
@@ -724,7 +727,7 @@ impl AppWindow {
         w.publish_layout_options();
         w.show_layout_notes(window, cx);
         if let Some((n, gone)) = missing {
-            let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Bond instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
+            let note = json!({ "title": t_with("app.layout.missing_mods.title", json!({ "layout": n })), "body": t_with("app.layout.missing_mods.body", json!({ "layout": n, "mods": gone.join(", ") })), "level": "info", "timeout": 12000 });
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
         }
 
@@ -892,7 +895,7 @@ impl AppWindow {
                     if failures == 3 && let (Some(message), Some(id)) = (message, notice.as_ref()) {
                         if this.update_in(cx, |this, window, cx| {
                             this.open_overlay(id.clone(), json!({"kind":"toast", "notification":{
-                                "title":message, "body":"Bond will reconnect automatically. Your last layout is kept.", "level":"warning"
+                                "title":message, "body":t("app.core.reconnecting.body"), "level":"warning"
                             }}), window, cx);
                         }).is_err() { return; }
                     }
@@ -1085,7 +1088,14 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
+        #[cfg(target_os = "macos")]
+        let language_changed = s.language != settings::get().language;
         if settings::set(s) {
+            // The menu bar is native: built in the language it was built in.
+            #[cfg(target_os = "macos")]
+            if language_changed {
+                crate::macos::refresh_menus(cx);
+            }
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
@@ -1396,7 +1406,7 @@ impl AppWindow {
     /// What installing layouts kept of the person's own, as toasts.
     fn show_layout_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for clone in mods::take_sync_notes() {
-            let n = json!({ "title": format!("Your edits are in {clone}"), "body": "Bond's own layouts and mods can't be changed: clone one to make it yours.", "level": "info", "timeout": 12000 });
+            let n = json!({ "title": t_with("app.layout.edits_kept.title", json!({ "clone": clone })), "body": t("app.layout.edits_kept.body"), "level": "info", "timeout": 12000 });
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": n }), window, cx);
         }
     }
@@ -2383,7 +2393,8 @@ impl AppWindow {
                     if notify {
                         tracing::warn!("layout on {machine:?} unavailable: {error}");
                         slot.notified_error = Some(error.clone());
-                        self.layout_notice("Layout unavailable", &format!("{}: {error}", if machine.is_empty() { "This machine" } else { &machine }), window, cx);
+                        let place = if machine.is_empty() { t("app.layout.this_machine") } else { machine.clone() };
+                        self.layout_notice(&t("app.layout.unavailable"), &format!("{place}: {error}"), window, cx);
                     }
                     continue;
                 }
@@ -2400,7 +2411,7 @@ impl AppWindow {
                 changed = true;
             }
             if conflict {
-                self.layout_notice("Layout changed elsewhere", "The other screen's layout is shown.", window, cx);
+                self.layout_notice(&t("app.layout.changed_elsewhere.title"), &t("app.layout.changed_elsewhere.body"), window, cx);
             }
         }
         if let Some(machines) = machines {
@@ -2484,7 +2495,7 @@ impl AppWindow {
                     Ok(true) => {}
                     Err((name, error)) => {
                         tracing::warn!(mod_name = %name, "link.js: {error}");
-                        this.error_notice(&format!("Link handler {name} failed"), &error, window, cx);
+                        this.error_notice(&t_with("app.link.handler_failed", json!({ "name": name })), &error, window, cx);
                         this.link_errors.insert(name, error);
                     }
                 }
@@ -2602,7 +2613,7 @@ impl AppWindow {
         let name = rec
             .and_then(|r| r.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
             .or_else(|| app.as_deref().map(crate::programs::name))
-            .unwrap_or_else(|| "An agent".into());
+            .unwrap_or_else(|| t("app.agent.someone"));
         // A sub-agent lives where its top agent does.
         let home = self.root_agent(addr);
         let place = self.model.pane_of(&home).and_then(|pane| {
@@ -2610,8 +2621,8 @@ impl AppWindow {
             Some(format!("{} / {}", self.model.space_name(p, &self::home()), Model::tab_name(p, c)))
         });
         let (title, level) = match alert {
-            model::Alert::Blocked => (format!("{name} needs you"), "error"),
-            model::Alert::Done => (format!("{name} finished"), "info"),
+            model::Alert::Blocked => (t_with("app.agent.needs_you", json!({ "name": name })), "error"),
+            model::Alert::Done => (t_with("app.agent.finished", json!({ "name": name })), "info"),
         };
         let notification = json!({
             "title": title, "body": place, "level": level,
@@ -2817,16 +2828,17 @@ impl AppWindow {
         }
         let core = self.core.clone();
         let address = address.to_owned();
+        let language = settings::get().language.clone();
         cx.spawn_in(window, async move |this, cx| {
             let failure = cx.background_executor().spawn(async move {
                 let record = core.call("terminal.get", json!({"terminal": address})).ok()?;
-                launch_failure(&record, "")?;
+                launch_failure(&language, &record, "")?;
                 let output = core.call("terminal.read", json!({"terminal": address, "lines": 5})).unwrap_or(Value::Null);
-                launch_failure(&record, output["text"].as_str().unwrap_or_default())
+                launch_failure(&language, &record, output["text"].as_str().unwrap_or_default())
             }).await;
             if let Some(body) = failure {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.open_overlay(mods::new_overlay_id(), json!({"kind":"toast", "notification":{"title":"Terminal failed to start", "body":body, "level":"error"}}), window, cx);
+                    this.open_overlay(mods::new_overlay_id(), json!({"kind":"toast", "notification":{"title":t("app.terminal.failed_to_start"), "body":body, "level":"error"}}), window, cx);
                 });
             }
         }).detach();
@@ -3130,7 +3142,7 @@ impl AppWindow {
         self.changing_terminals.remove(&address);
         if let Err(error) = result {
             tracing::error!("terminal change for {address} failed: {error}");
-            if !self.draining { self.layout_notice("Could not change terminal pane", &error, window, cx); }
+            if !self.draining { self.layout_notice(&t("app.pane.change_failed"), &error, window, cx); }
             return;
         }
         match change {
@@ -3265,7 +3277,7 @@ impl AppWindow {
     }
 
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({"kind":"toast", "notification":{"title":format!("{name} failed"),"body":error,"level":"error"}});
+        let spec = json!({"kind":"toast", "notification":{"title":t_with("app.command.failed", json!({ "name": name })),"body":error,"level":"error"}});
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -3356,19 +3368,19 @@ impl AppWindow {
                 let id = Self::owned(&args, "id").or_else(|| self.model.active.clone());
                 let current = id.as_deref().and_then(|i| self.model.space(i)).map(|p| p.name.clone());
                 args["id"] = json!(id);
-                ("rename space", "empty: named after its folder", current)
+                (t("app.rename.space.title"), t("app.rename.space.hint"), current)
             }
             "pane.rename" => {
                 let id = Self::owned(&args, "pane").or_else(|| self.model.focused_pane());
                 let current = id.as_deref().and_then(|i| self.model.tab_of(i)?.root.find(i)?.title.clone());
                 args["pane"] = json!(id);
-                ("rename pane", "empty: unnamed", current)
+                (t("app.rename.pane.title"), t("app.rename.pane.hint"), current)
             }
             _ => {
                 let id = Self::owned(&args, "id").or_else(|| self.model.active_tab().map(|c| c.id.clone()));
                 let current = id.as_deref().and_then(|i| self.model.tab(i)).map(|c| c.name.clone());
                 args["id"] = json!(id);
-                ("rename tab", "empty: its number", current)
+                (t("app.rename.tab.title"), t("app.rename.tab.hint"), current)
             }
         };
         // Once: a second rename press closes the open prompt instead of stacking another.
@@ -3399,8 +3411,9 @@ impl AppWindow {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
                     let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
-                    self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    let detail = format!("{} \u{2014} {}, {}", self.model.space_name(p, &home()),
+                        t_with("app.space.close.tabs", json!({ "count": p.tabs.len() })), t_with("app.space.close.terminals", json!({ "count": panes })));
+                    self.confirm(&t("app.space.close.title"), &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
                 let addrs = self.model.remove_space(&id);
@@ -3808,7 +3821,7 @@ impl AppWindow {
                 self.switch_layout(Some(&to), window, cx);
                 if let Some(warning) = warning && warning.has_choices.unwrap_or(had_choices) {
                     tracing::warn!("cannot copy layout options from {name} to {to}: {}", warning.error);
-                    self.layout_notice("Layout options weren’t copied", "The duplicate starts with default options because settings.json could not be used.", window, cx);
+                    self.layout_notice(&t("app.layout.options_not_copied.title"), &t("app.layout.options_not_copied.body"), window, cx);
                 }
                 return;
             }
@@ -5107,7 +5120,7 @@ impl AppWindow {
                     .items_center()
                     .justify_center()
                     .text_color(c("dim"))
-                    .child("no agents yet. start claude, codex or pi in a terminal")
+                    .child(t("app.agent.none_yet"))
                     .into_any_element(),
             },
             Content::Context { pane, .. } => {
@@ -5125,8 +5138,8 @@ impl AppWindow {
                     None => {
                         let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
                             .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
+                                || t("app.space.none.about"),
+                                |(_, key, _)| t_with("app.space.none.press", json!({ "key": crate::keys::shortcut_label(&key) })),
                             );
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
@@ -5137,7 +5150,7 @@ impl AppWindow {
                                 .p(settings::z(12.0)).text_center().whitespace_normal()
                                 .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
                                 .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c("foreground")).child("No space open"))
+                                    .text_color(c("foreground")).child(t("app.space.none.title")))
                                 .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
                             .into_any_element()
                     }
@@ -5196,7 +5209,7 @@ impl AppWindow {
                 .text_xs()
                 .text_color(c("blocked"))
                 .overflow_y_scroll()
-                .child(format!("{} did not load:\n\n{}\n\nFix the files; Bond retries on save.", inst.name, error.as_deref().unwrap_or("?")))
+                .child(t_with("app.mod.did_not_load_full", json!({ "name": inst.name, "error": error.as_deref().unwrap_or("?") })))
                 .into_any_element(),
             None => div().into_any_element(),
         }
@@ -5480,7 +5493,7 @@ impl AppWindow {
                 .occlude().flex().items_center().gap(settings::z(8.0))
                 .child(div().id("core-update-error").flex_1().min_w_0().cursor_pointer()
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx)))
-                    .child(format!("herdr-core update failed: {error} · Open Updates")))
+                    .child(t_with("app.update.core_failed", json!({ "error": error }))))
                 .child(div().id("core-update-error-dismiss").size(settings::z(24.0)).flex_none()
                     .flex().items_center().justify_center().rounded_full().cursor_pointer()
                     .text_color(c("dim")).hover(|s| s.bg(c("raised")).text_color(c("foreground"))).child("×")
@@ -5596,9 +5609,9 @@ impl AppWindow {
         let core = crate::update::core();
         let core = core.ready.filter(|_| !core.updating && core.managed.is_none());
         match (crate::update::ready(), core) {
-            (Some(a), Some(c)) => Some(format!("Bond {a} and herdr-core {c} are ready")),
-            (Some(a), None) => Some(format!("Bond {a} is ready")),
-            (None, Some(c)) => Some(format!("herdr-core {c} is ready")),
+            (Some(a), Some(c)) => Some(t_with("app.update.both_ready", json!({ "app": a, "core": c }))),
+            (Some(a), None) => Some(t_with("app.update.app_ready", json!({ "version": a }))),
+            (None, Some(c)) => Some(t_with("app.update.core_ready", json!({ "version": c }))),
             (None, None) => None,
         }
     }
@@ -5607,7 +5620,7 @@ impl AppWindow {
         let app_version = crate::update::ready();
         let app_ready = app_version.is_some();
         let success = self.update_ready.is_none() && self.update_success;
-        let label = self.update_ready.clone().or_else(|| success.then(|| format!("Updated to {}", env!("CARGO_PKG_VERSION"))))?;
+        let label = self.update_ready.clone().or_else(|| success.then(|| t_with("app.update.updated", json!({ "version": env!("CARGO_PKG_VERSION") }))))?;
         let dismissal = app_version.map(|v| format!("app:{v}")).unwrap_or_else(|| label.clone());
         if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
         let pill = div()
@@ -5639,11 +5652,11 @@ impl AppWindow {
                     .text_color(c("accent_foreground"))
                     .font_weight(FontWeight::SEMIBOLD)
                     .hover(|s| s.opacity(0.9))
-                    .child("Restart")
+                    .child(t("app.update.restart"))
                     .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
             ))
             .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent"))
-                .child(if app_ready || success { "What changed" } else { "Open Updates" })
+                .child(if app_ready || success { t("app.update.what_changed") } else { t("app.update.open") })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if success { this.update_success = false; }
                     this.run("app.settings", json!({ "section": "updates" }), w, cx);
@@ -5852,7 +5865,7 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
     match distro {
         Some(distro) => (
             Duration::from_secs(u64::from(failures.saturating_add(1).min(5))),
-            (failures >= 3).then(|| format!("Waiting for WSL ({distro})…")),
+            (failures >= 3).then(|| t_with("app.core.waiting_for_wsl", json!({ "distro": distro }))),
         ),
         None => (Duration::from_secs(1), None),
     }
@@ -6834,19 +6847,19 @@ mod tests {
     #[test]
     fn early_launch_failures_show_exit_code_and_last_output_lines() {
         let mut record = serde_json::json!({"reason":"exited", "exit_code":127, "created_ms":1000, "finished_ms":3000});
-        assert_eq!(super::launch_failure(&record, "old\none\ntwo\nthree\nfour\nfive\n\n").as_deref(), Some("Exit code 127\none\ntwo\nthree\nfour\nfive"));
-        assert_eq!(super::launch_failure(&record, "").as_deref(), Some("Exit code 127"));
+        assert_eq!(super::launch_failure("en", &record, "old\none\ntwo\nthree\nfour\nfive\n\n").as_deref(), Some("Exit code 127\none\ntwo\nthree\nfour\nfive"));
+        assert_eq!(super::launch_failure("en", &record, "").as_deref(), Some("Exit code 127"));
         record["exit_code"] = 0.into();
-        assert!(super::launch_failure(&record, "").is_none());
+        assert!(super::launch_failure("en", &record, "").is_none());
         record["exit_code"] = 1.into();
         record["finished_ms"] = 3001.into();
-        assert!(super::launch_failure(&record, "").is_none());
+        assert!(super::launch_failure("en", &record, "").is_none());
         record["finished_ms"] = 999.into();
-        assert!(super::launch_failure(&record, "").is_none());
+        assert!(super::launch_failure("en", &record, "").is_none());
         record["finished_ms"] = 2000.into();
         record["reason"] = "killed".into();
-        assert!(super::launch_failure(&record, "").is_none());
-        assert!(super::launch_failure(&serde_json::Value::Null, "").is_none());
+        assert!(super::launch_failure("en", &record, "").is_none());
+        assert!(super::launch_failure("en", &serde_json::Value::Null, "").is_none());
     }
 
     #[gpui::test]

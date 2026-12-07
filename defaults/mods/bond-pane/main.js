@@ -10,7 +10,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, terminals, props, run, theme, home, shared, setShared } from "herdr";
+import { panes, terminals, props, run, theme, home, shared, setShared, t as tr } from "herdr";
 import { isRunAgent, paneTitle } from "./model.js";
 
 const ICONS = "mods/bond-pane";
@@ -90,14 +90,14 @@ export default class BondPane extends View {
       .child(div().flex_none().truncate().max_w(300).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().truncate().text_color(t.dim).child(folder(p.cwd)))
       .when(st === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-      .when(st === "blocked", (el) => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Te necesita")))
+      .when(st === "blocked", (el) => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child(tr("bond-pane.status.blocked"))))
       .when(st === "done", (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(this.hovered, (el) => el
-        .child(this.button(t, `bp-r-${pane}`, "split-right", "Dividir a la derecha", () => run("pane.split", { direction: "right", pane })))
-        .child(this.button(t, `bp-d-${pane}`, "split-down", "Dividir abajo", () => run("pane.split", { direction: "down", pane })))
-        .child(this.button(t, `bp-z-${pane}`, p.zoomed ? "unzoom" : "zoom", p.zoomed ? "Restaurar" : "Ampliar", () => run("pane.zoom", { pane })))
+        .child(this.button(t, `bp-r-${pane}`, "split-right", tr("bond-pane.split.right"), () => run("pane.split", { direction: "right", pane })))
+        .child(this.button(t, `bp-d-${pane}`, "split-down", tr("bond-pane.split.down"), () => run("pane.split", { direction: "down", pane })))
+        .child(this.button(t, `bp-z-${pane}`, p.zoomed ? "unzoom" : "zoom", p.zoomed ? tr("bond-pane.zoom.restore") : tr("bond-pane.zoom.in"), () => run("pane.zoom", { pane })))
         .child(runAgent
-          ? this.button(t, `bp-h-${pane}`, "hide", "Ocultar (el agente sigue vivo)", () => hide(p.terminal))
-          : this.button(t, `bp-x-${pane}`, "close", "Cerrar", () => run("pane.close", { pane }))));
+          ? this.button(t, `bp-h-${pane}`, "hide", tr("bond-pane.hide"), () => hide(p.terminal))
+          : this.button(t, `bp-x-${pane}`, "close", tr("bond-pane.close"), () => run("pane.close", { pane }))));
   }
 }

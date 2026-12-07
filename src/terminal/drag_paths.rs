@@ -1,4 +1,5 @@
 //! Routing and pasting paths without treating another machine's files as local.
+//! Their refusals are `app.drop.*` text keys (defaults/i18n/*/app.json).
 
 use herdr_shell::DraggedPaths;
 use std::path::PathBuf;
@@ -10,10 +11,10 @@ fn validate_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Result<()
         let path = path.as_ref();
         // Even inside shell quotes, a newline becomes Enter in an unbracketed paste.
         if path.is_empty() || path.chars().any(char::is_control) {
-            return Err("Paths containing control characters cannot be pasted safely");
+            return Err("app.drop.control_characters");
         }
     }
-    if any { Ok(()) } else { Err("No files were dropped") }
+    if any { Ok(()) } else { Err("app.drop.nothing") }
 }
 
 pub(super) fn same_machine(paths: &DraggedPaths, target: &str) -> Result<bool, &'static str> {
@@ -21,7 +22,7 @@ pub(super) fn same_machine(paths: &DraggedPaths, target: &str) -> Result<bool, &
     match paths.on.as_deref() {
         None => Ok(false),
         Some(source) if target.split_once('/').map(|(machine, _)| machine) == Some(source) => Ok(true),
-        Some(_) => Err("Drop these files into a terminal on their own machine. Copying from another machine is not supported yet."),
+        Some(_) => Err("app.drop.other_machine"),
     }
 }
 
@@ -31,7 +32,7 @@ pub(super) fn validate_upload(paths: &[PathBuf]) -> Result<(), &'static str> {
 
 /// Why this one item can't be copied to another machine; the rest of a drop still goes.
 pub(super) fn upload_refusal(path: &std::path::Path) -> Option<&'static str> {
-    path.is_dir().then_some("Copying local folders to another machine is not supported yet. Drop the folder into a terminal on this computer instead.")
+    path.is_dir().then_some("app.drop.folder")
 }
 
 /// Paths as the destination shell reads them, with a trailing space, never Enter.
@@ -51,10 +52,11 @@ pub(super) fn quote_paths(paths: impl IntoIterator<Item = String>, target: &str,
     Ok(out)
 }
 
-pub(super) fn unavailable(body: &str) {
+/// `key`: why, as an `app.drop.*` text.
+pub(super) fn unavailable(key: &str) {
     crate::mods::request(crate::mods::Request::OpenOverlay {
         id: crate::mods::new_overlay_id(),
-        spec: serde_json::json!({"kind":"toast", "notification":{"title":"File drop unavailable", "body":body, "level":"info"}}),
+        spec: serde_json::json!({"kind":"toast", "notification":{"title":crate::i18n::t("app.drop.unavailable"), "body":crate::i18n::t(key), "level":"info"}}),
     });
 }
 
@@ -160,7 +162,7 @@ mod tests {
         assert!(validate_upload(&[file.clone(), root.0.clone()]).is_ok());
         assert_eq!(upload_refusal(&file), None);
         let error = upload_refusal(&root.0).unwrap();
-        assert!(error.contains("Copying local folders"));
+        assert!(crate::i18n::text("en", error, &serde_json::Value::Null).contains("Copying local folders"));
         // Reject only the transfer: local and same-machine remote folder paths still paste.
         assert!(quote_paths(vec![root.0.to_string_lossy().into_owned()], "t1", cfg!(windows)).is_ok());
         assert!(quote_paths(vec!["/remote/a folder".into()], "remote/t1", true).is_ok());

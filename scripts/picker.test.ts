@@ -20,6 +20,14 @@ class Element {
   }
 }
 const source = await readFile(new URL("../defaults/mods/picker/main.js", import.meta.url), "utf8");
+// The app's t() (imported as tr): English texts from defaults/i18n/en/picker.json.
+const english: Record<string, string> = JSON.parse(await readFile(new URL("../defaults/i18n/en/picker.json", import.meta.url), "utf8"));
+const tr = (key: string, vars: Record<string, unknown> = {}) => {
+  const k = key.replace(/^picker\./, "");
+  const plural = typeof vars.count === "number" ? `${k}_${vars.count === 1 ? "one" : "other"}` : null;
+  const text = (plural && english[plural]) ?? english[k] ?? key;
+  return text.replace(/\{(\w+)\}/g, (m, name) => (name in vars ? String(vars[name]) : m));
+};
 const element = () => new Element();
 const commands: unknown[][] = [];
 let testSpaces: any[] = [];
@@ -30,6 +38,7 @@ const values: Record<string, any> = {
   agents: () => [], spaces: () => testSpaces, terminals: () => [], theme: () => ({ hover: "hover" }),
   settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: () => ({}),
   setShared() {}, closeOverlay() { closed++; }, openOverlay() {}, run(...args: unknown[]) { commands.push(args); }, hc() {},
+  tr,
 };
 const Picker = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Picker", "return class Picker"))(...Object.values(values));
 const cx = { notify() {}, stop_propagation() {}, timer: { after() {} }, focus_handle() {}, spawn() {} };

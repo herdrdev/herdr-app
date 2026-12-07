@@ -1,0 +1,20 @@
+{
+  "title": "Novedades de Bond",
+  "footer": "¿Algo falla o falta? Ajustes › Enviar comentarios abre una incidencia en GitHub.",
+  "done": "Entendido",
+  "notes.version": "Bond {version}",
+  "notes.date": "{day} {month}",
+  "notes.also_fixed": "También se ha corregido",
+  "notes.month.1": "ene",
+  "notes.month.2": "feb",
+  "notes.month.3": "mar",
+  "notes.month.4": "abr",
+  "notes.month.5": "may",
+  "notes.month.6": "jun",
+  "notes.month.7": "jul",
+  "notes.month.8": "ago",
+  "notes.month.9": "sept",
+  "notes.month.10": "oct",
+  "notes.month.11": "nov",
+  "notes.month.12": "dic"
+}

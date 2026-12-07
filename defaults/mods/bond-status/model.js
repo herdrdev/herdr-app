@@ -1,5 +1,7 @@
 // bond-status: what the status bar says. Pure JavaScript with no herdr or gpui imports, so
 // Node tests can import it (tests/ui). The view (main.js) only draws what this returns.
+// Texts come from `tr(key, vars)`, keys of the bond-status namespace (main.js passes herdr's
+// `t`); without one, the keys themselves.
 
 /** Minimum versions bond-app is tested with (src/runner/hc-client.ts has the same). */
 export const MIN_HERDR_APP = "0.1.12";
@@ -29,6 +31,8 @@ export function isRunActive(r) {
   return ACTIVE.includes(r.state);
 }
 
+const keyOnly = (key) => key;
+
 /** -1, 0 or 1, comparing "0.1.20" with "v0.1.17". */
 export function compareVersions(a, b) {
   const pa = String(a).replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
@@ -46,32 +50,34 @@ export function compareVersions(a, b) {
  * is why the authenticated calls failed while /health answered (no token file, a rotated
  * token). Tones: ok, warn, bad, unknown.
  */
-export function statusSummary(state, versions) {
+export function statusSummary(state, versions, tr = keyOnly) {
   const api = state?.api ?? null;
   const apiItem = api === null
-    ? { tone: "unknown", text: "API: conectando…" }
+    ? { tone: "unknown", text: tr("api.connecting") }
     : api.ok
       ? state?.error
-        ? { tone: "bad", text: `API: ${String(state.error).slice(0, 60)}` }
-        : { tone: "ok", text: "API en marcha" }
-      : { tone: "bad", text: "API caída" };
+        ? { tone: "bad", text: tr("api.error", { error: String(state.error).slice(0, 60) }) }
+        : { tone: "ok", text: tr("api.up") }
+      : { tone: "bad", text: tr("api.down") };
   const gh = state?.github ?? null;
   const githubItem = !api?.ok || gh === null
-    ? { tone: "unknown", text: "GitHub: ?" }
+    ? { tone: "unknown", text: tr("github.unknown") }
     : gh.configured
-      ? { tone: "ok", text: `GitHub: ${gh.login ?? "conectado"}` }
-      : { tone: "warn", text: "GitHub: sin credencial" };
+      ? { tone: "ok", text: gh.login ? tr("github.login", { login: gh.login }) : tr("github.connected") }
+      : { tone: "warn", text: tr("github.none") };
   const runs = Array.isArray(state?.runs) ? state.runs : null;
   const active = runs ? runs.filter((r) => isRunActive(r)).length : 0;
   const runsItem = runs === null
-    ? { active: 0, text: "runs: ?" }
-    : { active, text: active === 1 ? "1 run activo" : `${active} runs activos` };
+    ? { active: 0, text: tr("runs.unknown") }
+    : { active, text: tr("runs.active", { count: active }) };
   // Azure DevOps and Jira are optional: an item only when configured (else nothing to say).
+  const org = api?.ok && state?.azure?.configured ? String(state.azure.org_url ?? "").split("/").filter(Boolean).pop() : null;
   const azure = api?.ok && state?.azure?.configured
-    ? { tone: "ok", text: `Azure: ${String(state.azure.org_url ?? "").split("/").filter(Boolean).pop() || "conectado"}` }
+    ? { tone: "ok", text: org ? tr("azure.org", { org }) : tr("azure.connected") }
     : null;
+  const site = api?.ok && state?.jira?.configured ? String(state.jira.site ?? "").replace(/^https:\/\//, "").replace(/\.atlassian\.net\/?$/, "") : null;
   const jira = api?.ok && state?.jira?.configured
-    ? { tone: "ok", text: `Jira: ${String(state.jira.site ?? "").replace(/^https:\/\//, "").replace(/\.atlassian\.net\/?$/, "") || "conectado"}` }
+    ? { tone: "ok", text: site ? tr("jira.site", { site }) : tr("jira.connected") }
     : null;
   // A newer bond-app waiting: downloaded by the app (`ready`, a click restarts into it) or
   // installed on disk while this window still runs the old one (restart it by hand).
@@ -93,14 +99,15 @@ export function statusSummary(state, versions) {
 }
 
 /**
- * «Hay versión nueva» in the status bar: what is newer (bond-app first, then bond), from the
+ * «A new version» in the status bar: what is newer (bond-app first, then bond), from the
  * orchestrator's GET /system/updates. Null when everything is up to date or not known yet.
  */
-export function updateNotice(u) {
+export function updateNotice(u, tr = keyOnly) {
   if (!u || !u.available) return null;
-  const parts = [];
-  if (u.bond_app?.update) parts.push(`bond-app ${u.bond_app.latest}`);
-  if (u.bond?.update) parts.push(`bond ${u.bond.latest}`);
-  if (!parts.length) return null;
-  return { text: `${parts.join(" y ")} disponible${parts.length > 1 ? "s" : ""}: actualizar` };
+  const app = u.bond_app?.update ? u.bond_app.latest : null;
+  const bond = u.bond?.update ? u.bond.latest : null;
+  if (app && bond) return { text: tr("update.both", { app, bond }) };
+  if (app) return { text: tr("update.app", { version: app }) };
+  if (bond) return { text: tr("update.bond", { version: bond }) };
+  return null;
 }

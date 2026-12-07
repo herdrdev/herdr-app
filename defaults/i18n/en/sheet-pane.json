@@ -1,0 +1,6 @@
+{
+  "zoom.show_all": "Show all panes",
+  "zoom.zoomed_one": "Zoomed · {count} panes",
+  "zoom.zoomed_other": "Zoomed · {count} panes",
+  "status.blocked": "Needs you"
+}

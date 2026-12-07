@@ -391,6 +391,9 @@ pub struct Person {
     /// Light or dark: the system's, or one always.
     #[serde(skip_serializing_if = "Appearance::is_system")]
     pub appearance: Appearance,
+    /// Bond's language ("en", "es"); unset: the system's (src/i18n.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<crate::layout::ThemeChoice>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -459,6 +462,7 @@ impl Default for Person {
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
             appearance: Appearance::System,
+            language: None,
             theme: None,
             colors: BTreeMap::new(),
             layouts: serde_json::Value::Null,
@@ -496,6 +500,8 @@ pub struct Settings {
     pub theme_dark: String,
     /// Whether the window is dark now (the person's `appearance`, else the system's).
     pub dark: bool,
+    /// The language Bond shows ("en" or "es"): the person's, else the system's.
+    pub language: String,
     /// Any theme color by name (see `theme()` in herdr.d.ts), `#rrggbb` or `#rrggbbaa`.
     pub colors: BTreeMap<String, String>,
     /// A draggable scroll position thumb at a terminal pane's right edge.
@@ -551,6 +557,8 @@ impl Default for Settings {
             theme_light: DEFAULT_LIGHT.into(),
             theme_dark: DEFAULT_DARK.into(),
             dark: true,
+            // Before settings.json is read (and in `bond-app check`): BOND_LANGUAGE or the system's.
+            language: crate::i18n::resolve(None).into(),
             colors: BTreeMap::new(),
             pane_scrollbars: true,
             terminal_padding: [10.0, 6.0],
@@ -597,6 +605,7 @@ impl Settings {
             theme_light,
             theme_dark,
             dark,
+            language: crate::i18n::resolve(person.language.as_deref()).to_owned(),
             colors,
             pane_scrollbars: person.pane_scrollbars,
             terminal_padding: look.terminal_padding.unwrap_or(d.terminal_padding),
@@ -845,6 +854,19 @@ fn person_text(person: &Person, previous: &str) -> std::io::Result<String> {
         raw.extend(owned);
     }
     Ok(serde_json::to_string_pretty(&raw)? + "\n")
+}
+
+/// The person's language before the window composes the settings, so the
+/// setup screen and the first menu bar speak it too.
+pub fn set_language(language: &str) {
+    CURRENT.with(|c| {
+        let mut current = c.borrow_mut();
+        if current.0.language != language {
+            let mut s = (*current.0).clone();
+            s.language = language.to_owned();
+            current.0 = Rc::new(s);
+        }
+    });
 }
 
 /// Installs new settings; returns whether anything changed.

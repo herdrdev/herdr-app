@@ -1,0 +1,20 @@
+{
+  "title": "Agentes",
+  "empty": "Aún no hay estado de ningún agente. Los agentes aparecen aquí cuando informan de su estado. Puede que las versiones antiguas y los agentes dentro de tmux no lo hagan.",
+  "sort.title": "Ordenar agentes",
+  "sort.tooltip": "Ordenar agentes: {sort}",
+  "sort.priority": "Prioridad",
+  "sort.grouped": "Agrupados por espacio",
+  "section.blocked": "Te necesitan",
+  "section.done": "Terminados",
+  "section.working": "Trabajando",
+  "section.idle": "Inactivos",
+  "section.pinned": "Fijados",
+  "status.blocked": "Te necesita",
+  "pin.add": "Fijar arriba",
+  "pin.remove": "Desfijar",
+  "duration.under_minute": "<1 min",
+  "duration.minutes": "{m} min",
+  "duration.hours": "{h} h",
+  "duration.days": "{d} d"
+}

@@ -1,8 +1,20 @@
 import { test, expect } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
+
+// The app's t() (imported as tr): English texts from defaults/i18n/en/<namespace>.json.
+const english = new Map<string, Record<string, string>>();
+for (const file of await readdir(new URL("../defaults/i18n/en/", import.meta.url))) {
+  if (file.endsWith(".json")) english.set(file.slice(0, -5), JSON.parse(await readFile(new URL(`../defaults/i18n/en/${file}`, import.meta.url), "utf8")));
+}
+(globalThis as any).tr = (key: string, vars: Record<string, unknown> = {}) => {
+  const dot = key.indexOf("."), catalog = english.get(key.slice(0, dot)) ?? {}, k = key.slice(dot + 1);
+  const plural = typeof vars.count === "number" ? `${k}_${vars.count === 1 ? "one" : "other"}` : null;
+  const text = (plural && catalog[plural]) ?? catalog[k] ?? key;
+  return text.replace(/\{(\w+)\}/g, (m, name) => (name in vars ? String(vars[name]) : m));
+};
 
 function harness(pins: string[], globals: Record<string, unknown> = {}) {
   const data = new Map([["pins", JSON.stringify(pins)]]);

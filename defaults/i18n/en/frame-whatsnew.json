@@ -1,0 +1,20 @@
+{
+  "title": "What's new in Bond",
+  "footer": "Something off or missing? Settings › Send feedback opens an issue on GitHub.",
+  "done": "Got it",
+  "notes.version": "Bond {version}",
+  "notes.date": "{month} {day}",
+  "notes.also_fixed": "Also fixed",
+  "notes.month.1": "Jan",
+  "notes.month.2": "Feb",
+  "notes.month.3": "Mar",
+  "notes.month.4": "Apr",
+  "notes.month.5": "May",
+  "notes.month.6": "Jun",
+  "notes.month.7": "Jul",
+  "notes.month.8": "Aug",
+  "notes.month.9": "Sep",
+  "notes.month.10": "Oct",
+  "notes.month.11": "Nov",
+  "notes.month.12": "Dec"
+}

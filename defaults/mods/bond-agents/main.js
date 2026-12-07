@@ -3,7 +3,7 @@
 // fetched from GET /api/v1/runs/:id/team-status within the container.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
-import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify } from "herdr";
+import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify, t as tr } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
 import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, preparingNotice, cooldownNotice, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, INIT_ARGV, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces } from "./model.js";
@@ -13,11 +13,9 @@ import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNot
 // file is never rewritten: both modes are native spaces, tabs and splits.
 const PANELS_KEY = "bond.agents.panels";
 
-/** A run's state in the board's words (the session header and the cards say the same). */
-const RUN_STATE_ES = {
-  ready: "LISTO", queued: "EN COLA", analyzing: "ANALIZANDO", running: "EN CURSO", verifying: "VERIFICANDO",
-  waiting: "EN ESPERA", blocked: "EN ESPERA", finished: "TERMINADO", pr_ready: "PR LISTA", failed: "ERROR", error: "ERROR",
-};
+/** A run's state in the board's words (the session header and the cards say the same):
+ *  the key bond-agents.run_state.<state>. */
+const RUN_STATES = ["ready", "queued", "analyzing", "running", "verifying", "waiting", "blocked", "finished", "pr_ready", "failed", "error"];
 
 export default class BondAgents extends View {
   init(_props, cx) {
@@ -297,7 +295,7 @@ export default class BondAgents extends View {
    *  width (never past the edge), «program · role», stats only when there are some. Click:
    *  its terminal; the eye button hides it (or shows it again when hidden). */
   agentRow(row, t, hidden = false, runId = null) {
-    const name = rowName(row);
+    const name = rowName(row, tr);
     const leader = isLeaderRow(row);
     const slug = String(row.pane ?? name).replace(/[^a-zA-Z0-9]/g, "_");
     let program = null;
@@ -306,9 +304,9 @@ export default class BondAgents extends View {
     } catch {}
     const pic = agentIcon(program, row.agent?.kind || row.agentName);
     // «en espera» in the waiting yellow (its style tone is the red `blocked`); the rest as styled.
-    const tone = row.style?.label === "En espera" ? stateColor(t, "waiting") : (t[row.style?.tone] ?? t.dim);
+    const tone = row.style?.key === "state.waiting" ? stateColor(t, "waiting") : (t[row.style?.tone] ?? t.dim);
     const stateLabel = String(row.style?.label ?? "—").toLowerCase();
-    const stats = rowStats(row);
+    const stats = rowStats(row, tr);
     const remote = String(row.pane ?? "").includes("/");
     const mono = (el) => el.font_family("JetBrains Mono");
 
@@ -334,12 +332,12 @@ export default class BondAgents extends View {
           .child(mono(h_flex().flex_none().items_center().gap(4).text_size(UI.text.tiny).text_color(tone))
             .child(div().size(6).flex_none().rounded(3).bg(tone))
             .child(div().max_w(76).truncate().child(stateLabel))))
-        .child(mono(div().w_full().truncate().text_size(UI.text.tiny).text_color(t.dim)).child(rowRole(row)))
+        .child(mono(div().w_full().truncate().text_size(UI.text.tiny).text_color(t.dim)).child(rowRole(row, tr)))
         .when(Boolean(stats), (el) => el.child(mono(div().w_full().truncate().text_size(UI.text.tiny).text_color(t.muted)).child(stats))))
       .when(remote, (el) => el.child(
         div().id(`agent-${hidden ? "show" : "hide"}-${slug}`).flex_none().p(3).rounded(4).text_color(t.dim)
           .hover((st) => st.bg(t.raised).text_color(t.foreground))
-          .tooltip(hidden ? "Mostrar (vuelve a su pestaña)" : "Ocultar (el agente sigue vivo)")
+          .tooltip(hidden ? tr("bond-agents.row.show") : tr("bond-agents.row.hide"))
           .on_click((_e, cx) => {
             cx.stop_propagation();
             if (hidden) this.focusAgent(row);
@@ -355,18 +353,18 @@ export default class BondAgents extends View {
     const color = stateColor(t, s.state) ?? t.foreground;
     const waitColor = stateColor(t, "waiting");
     const title = String(s.title ?? s.run?.id ?? s.ticket?.id ?? "Run");
-    const stateText = RUN_STATE_ES[s.state] ?? String(s.state ?? "").toUpperCase();
+    const stateText = RUN_STATES.includes(s.state) ? tr(`bond-agents.run_state.${s.state}`) : String(s.state ?? "").toUpperCase();
     const hiddenSet = readHidden(shared(HIDDEN_KEY));
     const isHidden = (r) => String(r.pane ?? "").includes("/") && hiddenSet.has(String(r.pane));
     const shown = s.rows.filter((r) => !isHidden(r));
     const hiddenRows = s.rows.filter(isHidden);
     // Closed agents not already shown as a row (a dead gru still shows as its run's agent).
     const closed = closedNotShown(this.closedByRun?.[s.run?.id], s.rows);
-    const att = attentionOf(shown, s.state === "waiting" ? s.run?.failure_reason : null);
+    const att = attentionOf(shown, s.state === "waiting" ? s.run?.failure_reason : null, tr);
     const stuck = s.state === "waiting" && s.run ? stuckAgentOf(s.run.failure_reason) : null;
-    const loop = loopStripOf(s.run, s.ticket);
-    const warn = analysisWarnings(s.run, s.ticket);
-    const preparing = preparingNotice(s.run);
+    const loop = loopStripOf(s.run, s.ticket, tr);
+    const warn = analysisWarnings(s.run, s.ticket, tr);
+    const preparing = preparingNotice(s.run, Date.now(), tr);
     const panels = Boolean(s.run && this.isPanels(s.run.id));
     const mono = (el) => el.font_family("JetBrains Mono");
     const divider = () => div().w_full().h(1).bg(t.border);
@@ -391,8 +389,8 @@ export default class BondAgents extends View {
             .child(div().size(6).rounded(3).bg(color))
             .child(stateText)))
         .when(Boolean(s.run), (el) => el.child(h_flex().w_full().p(2).gap(2).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-          .child(seg("agents-mode-tabs", "Pestañas", !panels))
-          .child(seg("agents-mode-panels", "Paneles", panels)))))
+          .child(seg("agents-mode-tabs", tr("bond-agents.mode.tabs"), !panels))
+          .child(seg("agents-mode-panels", tr("bond-agents.mode.panels"), panels)))))
       // LOOP P3: the loop's state and the person's actions on it.
       .when(Boolean(loop), (el) => el.child(h_flex().id("agents-loop").w_full().min_w(0).items_center().gap(8).px(8).py(6)
         .rounded(UI.radius).bg(t.popover).border_1().border_color(t.border)
@@ -400,25 +398,25 @@ export default class BondAgents extends View {
         .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny).font_semibold().text_color(t.foreground)).child(loop.label))
         .children(loop.actions.map((a) => mono(div().id(`agents-loop-${a}`).flex_none().text_size(UI.text.tiny).font_semibold()
           .text_color(a === "stop" ? t.blocked : t.accent).cursor_pointer().hover((st) => st.text_color(t.foreground))
-          .on_click((_e, cx) => this.loopAction(s.run.id, a, cx, { max: loop.max, title }))).child(LOOP_ACTIONS[a])))))
+          .on_click((_e, cx) => this.loopAction(s.run.id, a, cx, { max: loop.max, title }))).child(tr(LOOP_ACTIONS[a]))))))
       // One attention notice
       .when(Boolean(att), (el) => el.child(v_flex().w_full().p(8).gap(4).rounded(UI.radius).bg(t.popover).border_1().border_color(waitColor)
         .child(h_flex().items_center().gap(6)
           .child(div().size(7).rounded(4).flex_none().bg(waitColor))
-          .child(div().flex_1().min_w(0).truncate().text_size(UI.text.small).font_semibold().font_family(UI.fontSans).text_color(waitColor).child(`${att.name} te necesita`)))
+          .child(div().flex_1().min_w(0).truncate().text_size(UI.text.small).font_semibold().font_family(UI.fontSans).text_color(waitColor).child(tr("bond-agents.attention.title", { name: att.name }))))
         .when(Boolean(att.text), (sub) => sub.child(div().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.foreground).child(`«${att.text}»`)))
         .when(Boolean(att.row?.pane) || Boolean(stuck), (sub) => sub.child(h_flex().justify_end().gap(12)
           // Issue #3 P3: a stuck agent (full context, exhausted budget) is relaunched, not answered.
           // P4: a budget stop with a known reset time can wait for it, with the same agent.
           .when(Boolean(stuck?.resets) && !stuck?.scheduled, (row) => row.child(mono(div().id("agents-resume").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
-            .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => this.scheduleResume(s.run.id, stuck.name, cx))).child(`Reanudar al restablecerse (${stuck.resets}) →`)))
+            .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => this.scheduleResume(s.run.id, stuck.name, cx))).child(tr("bond-agents.attention.resume", { time: stuck.resets }))))
           .when(Boolean(stuck), (row) => row.child(mono(div().id("agents-relaunch").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
-            .hover((st) => st.text_color(t.foreground)).on_click(() => this.openRelaunch(s.run.id, stuck.name, stuck.reason))).child("Relanzar con resumen →")))
+            .hover((st) => st.text_color(t.foreground)).on_click(() => this.openRelaunch(s.run.id, stuck.name, stuck.reason))).child(tr("bond-agents.attention.relaunch"))))
           .when(Boolean(att.row?.pane), (row) => row.child(mono(div().id("agents-answer").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
-            .hover((st) => st.text_color(t.foreground)).on_click(() => this.focusAgent(att.row))).child("Responder →")))))))
+            .hover((st) => st.text_color(t.foreground)).on_click(() => this.focusAgent(att.row))).child(tr("bond-agents.attention.answer"))))))))
       // Why it failed, when nobody is waiting (a waiting run says it in the notice)
       .when(!att && Boolean(s.run?.failure_reason), (el) => el.child(h_flex().w_full().min_w(0).gap(4).items_center()
-        .child(mono(div().flex_none().text_size(UI.text.tiny).font_semibold().text_color(color)).child("motivo:"))
+        .child(mono(div().flex_none().text_size(UI.text.tiny).font_semibold().text_color(color)).child(tr("bond-agents.section.reason")))
         .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny).text_color(t.foreground)).child(String(s.run.failure_reason)))))
       // The hub analysis as one warnings line; «Ver» opens the detail in a dialog.
       .when(Boolean(warn), (el) => el.child(h_flex().id("agents-analysis").w_full().min_w(0).items_center().gap(8).px(8).py(6)
@@ -426,7 +424,7 @@ export default class BondAgents extends View {
         .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => this.openAnalysis(warn, title))
         .child(mono(div().flex_none().text_size(UI.text.tiny).text_color(warn.blocking ? t.blocked : stateColor(t, "waiting"))).child("⚠"))
         .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny).font_semibold().text_color(warn.blocking ? t.blocked : t.foreground)).child(warn.label))
-        .child(mono(div().flex_none().text_size(UI.text.tiny).font_semibold().text_color(t.accent)).child("Ver"))))
+        .child(mono(div().flex_none().text_size(UI.text.tiny).font_semibold().text_color(t.accent)).child(tr("bond-agents.analysis.view")))))
       .child(divider())
       // Before the agents start (container, hub analysis): say what is going on and for how long.
       .when(s.rows.length === 0 && Boolean(preparing), (el) => el.child(v_flex().id("agents-preparing").w_full().p(8).gap(4)
@@ -435,16 +433,16 @@ export default class BondAgents extends View {
           .child(div().size(6).rounded(3).bg(stateColor(t, "working")))
           .child(mono(div().text_size(UI.text.tiny).font_semibold().text_color(t.foreground)).child(preparing.title)))
         .child(div().text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).child(preparing.detail))))
-      .when(s.rows.length === 0 && !preparing, (el) => el.child(mono(div().p(6).text_size(UI.text.small).text_color(t.dim)).child("Sin equipo de agentes activo")))
+      .when(s.rows.length === 0 && !preparing, (el) => el.child(mono(div().p(6).text_size(UI.text.small).text_color(t.dim)).child(tr("bond-agents.section.no_team"))))
       .when(shown.length > 0, (el) => el.child(v_flex().w_full().gap(2).children(shown.map((r) => this.agentRow(r, t, false, s.run?.id)))))
       .when(hiddenRows.length > 0, (el) => el
         .child(divider())
-        .child(mono(div().px(6).text_size(UI.text.tiny).font_semibold().text_color(t.dim)).child(`Ocultos (${hiddenRows.length})`))
+        .child(mono(div().px(6).text_size(UI.text.tiny).font_semibold().text_color(t.dim)).child(tr("bond-agents.section.hidden", { count: hiddenRows.length })))
         .child(v_flex().w_full().gap(2).children(hiddenRows.map((r) => this.agentRow(r, t, true, s.run?.id)))))
       // Issue #3: agents that ended and were not replaced (NAV-4588's gru): relaunch them.
       .when(closed.length > 0, (el) => el
         .child(divider())
-        .child(mono(div().px(6).text_size(UI.text.tiny).font_semibold().text_color(t.dim)).child(`Cerrados (${closed.length})`))
+        .child(mono(div().px(6).text_size(UI.text.tiny).font_semibold().text_color(t.dim)).child(tr("bond-agents.section.closed", { count: closed.length })))
         .child(v_flex().w_full().gap(2).children(closed.map((c) => this.closedRow(c, s.run.id, t)))));
   }
 
@@ -457,11 +455,11 @@ export default class BondAgents extends View {
     };
     return h_flex().id(`agent-closed-${c.name}`).w_full().min_w(0).items_center().gap(8).px(6).py(5)
       .rounded(UI.radius).cursor_pointer().opacity(0.7).hover((st) => st.bg(t.hover).opacity(1))
-      .tooltip("Relanzar con resumen…")
+      .tooltip(tr("bond-agents.relaunch.menu"))
       .on_click((_e, cx) => open(cx))
       .on_mouse_down("right", (_e, cx) => open(cx))
       .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.body).font_semibold().text_color(t.muted)).child(c.name))
-      .child(mono(div().flex_none().text_size(UI.text.tiny).text_color(t.dim)).child("cerrado · relanzar →"));
+      .child(mono(div().flex_none().text_size(UI.text.tiny).text_color(t.dim)).child(tr("bond-agents.closed.relaunch")));
   }
 
   // ---- issue #3: «Relanzar con resumen» ----
@@ -474,7 +472,7 @@ export default class BondAgents extends View {
   openAgentMenu(row, runId) {
     const name = this.terminalNameOf(row, runId);
     if (!runId || !name) {
-      notify({ title: "Sin acciones", body: "Este agente no es de un run que se pueda relanzar.", level: "info" });
+      notify({ title: tr("bond-agents.menu.none.title"), body: tr("bond-agents.menu.none.body"), level: "info" });
       return;
     }
     openOverlay({ mod: "bond-agents", kind: "popup", width: 250, props: { view: "agent-menu", runId, name } });
@@ -490,10 +488,10 @@ export default class BondAgents extends View {
     cx.spawn(async (cx) => {
       try {
         await api(loopActionPath(runId, action), { method: "POST", body: {} });
-        if (action === "start") notify({ title: "Loop iniciado", body: "gru ejecuta el plan con el equipo (skill loop-lead).", level: "success" });
+        if (action === "start") notify({ title: tr("bond-agents.loop.started.title"), body: tr("bond-agents.loop.started.body"), level: "success" });
         setShared(REFRESH_KEY, Date.now());
       } catch (e) {
-        notify({ title: `No se pudo ${LOOP_ACTIONS[action].toLowerCase()}`, body: String(e?.message ?? e), level: "error" });
+        notify({ title: tr(`bond-agents.loop.error.${action}`), body: String(e?.message ?? e), level: "error" });
       }
       cx.notify();
     });
@@ -504,10 +502,10 @@ export default class BondAgents extends View {
     cx.spawn(async (cx) => {
       try {
         await api(resumePath(runId, name), { method: "POST", body: {} });
-        notify({ title: `${name} se reanudará solo`, body: "Cuando se restablezca su presupuesto, seguirá donde lo dejó.", level: "success" });
+        notify({ title: tr("bond-agents.resume.done.title", { name }), body: tr("bond-agents.resume.done.body"), level: "success" });
         setShared(REFRESH_KEY, Date.now());
       } catch (e) {
-        notify({ title: "No se pudo programar la reanudación", body: String(e?.message ?? e), level: "error" });
+        notify({ title: tr("bond-agents.resume.error"), body: String(e?.message ?? e), level: "error" });
       }
       cx.notify();
     });
@@ -528,21 +526,21 @@ export default class BondAgents extends View {
       .size_full().min_h(0).p(18).gap(8).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .max_h(640)
       .child(h_flex().flex_none().items_center()
-        .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child("Análisis del hub"))
+        .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(tr("bond-agents.analysis.title")))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .when(Boolean(p.title), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).truncate().child(String(p.title))))
       .child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child(w.blocking
-        ? "Bloquean el run: arréglalos («Aprobar arreglos» o «Desbloquear…» en la tarjeta) o sigue sin ellos («Seguir sin ellos»)."
-        : "No bloquean: el run sigue. Quedan aquí por si alguno importa."))
+        ? tr("bond-agents.analysis.blocking")
+        : tr("bond-agents.analysis.not_blocking")))
       .child(v_flex().id("an-body").w_full().flex_1().min_h(0).gap(8).pr(4).overflow_y_scrollbar()
         .when((w.gaps ?? []).length > 0, (el) => el
-          .child(head(w.blocking ? "Huecos" : "Huecos (seguido sin ellos)"))
-          .children(w.gaps.map((g) => item(`· ${g.message}${g.fixable ? " (se arregla solo)" : ""}`, w.blocking ? t.blocked : t.foreground))))
+          .child(head(w.blocking ? tr("bond-agents.analysis.gaps_heading") : tr("bond-agents.analysis.gaps_heading_skipped")))
+          .children(w.gaps.map((g) => item(g.fixable ? tr("bond-agents.analysis.gap_fixable", { message: g.message }) : `· ${g.message}`, w.blocking ? t.blocked : t.foreground))))
         .when((w.warnings ?? []).length > 0, (el) => el
-          .child(head("Avisos"))
+          .child(head(tr("bond-agents.analysis.warnings_heading")))
           .children(w.warnings.map((x) => item(`· ${x}`, t.foreground))))
-        .when(Boolean(w.summary), (el) => el.child(head("Resumen del agente de hub")).child(item(w.summary, t.dim)))
-        .when(Boolean(w.checkedAt), (el) => el.child(mono(div().pt(4).text_size(UI.text.tiny).text_color(t.dim)).child(`Analizado: ${w.checkedAt}`))))
+        .when(Boolean(w.summary), (el) => el.child(head(tr("bond-agents.analysis.summary_heading"))).child(item(w.summary, t.dim)))
+        .when(Boolean(w.checkedAt), (el) => el.child(mono(div().pt(4).text_size(UI.text.tiny).text_color(t.dim)).child(tr("bond-agents.analysis.checked_at", { when: w.checkedAt })))))
       .when(Boolean(this.anError), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(String(this.anError))))
       .child(h_flex().flex_none().pt(6).gap(8).justify_end()
         .when(Boolean(w.blocking && w.runId), (el) => el
@@ -561,21 +559,21 @@ export default class BondAgents extends View {
                 },
               });
             })
-            .child("Desbloquear…")))
+            .child(tr("bond-agents.analysis.unblock"))))
         .when(Boolean(w.canApprove && w.runId), (el) => el
           .child(h_flex().id("an-approve").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
             .bg(t.accent).text_color(t.chrome).cursor_pointer()
             .on_click((_e, cx) => this.approveAnalysis(w.runId, p.title, p.overlay, cx))
-            .child(this.anBusy ? "Aplicando…" : "Aprobar arreglos")))
+            .child(this.anBusy ? tr("bond-agents.analysis.approving") : tr("bond-agents.analysis.approve"))))
         .when(Boolean(w.canProceed && w.runId), (el) => el
           .child(h_flex().id("an-proceed").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
             .bg(w.canApprove ? t.surface : t.accent).text_color(w.canApprove ? t.foreground : t.chrome)
             .when(Boolean(w.canApprove), (b) => b.border_1().border_color(t.border))
             .cursor_pointer()
             .on_click((_e, cx) => this.proceedAnalysis(w.runId, p.title, p.overlay, cx))
-            .child(this.anBusy ? "Arrancando…" : "Seguir sin ellos")))
+            .child(this.anBusy ? tr("bond-agents.analysis.proceeding") : tr("bond-agents.analysis.proceed"))))
         .child(h_flex().id("an-close").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
-          .border_1().border_color(t.border).bg(t.surface).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Cerrar")));
+          .border_1().border_color(t.border).bg(t.surface).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child(tr("bond-agents.analysis.close"))));
   }
 
   approveAnalysis(runId, title, overlay, cx) {
@@ -586,8 +584,10 @@ export default class BondAgents extends View {
     cx.spawn(async (cx) => {
       try {
         const res = await api(`/runs/${encodeURIComponent(runId)}/hub/approve`, { method: "POST", body: {} });
-        const failed = res?.failed?.length ? `\nSin aplicar: ${res.failed.join("; ")}` : "";
-        notify({ title: res?.failed?.length ? "Arreglos aplicados en parte" : "Arreglos aplicados", body: `${title || runId}: se vuelve a analizar el hub${failed}`, level: res?.failed?.length ? "warning" : "success" });
+        const run = title || runId;
+        notify(res?.failed?.length
+          ? { title: tr("bond-agents.approve.partial.title"), body: tr("bond-agents.approve.partial.body", { run, failed: res.failed.join("; ") }), level: "warning" }
+          : { title: tr("bond-agents.approve.done.title"), body: tr("bond-agents.approve.done.body", { run }), level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(overlay);
       } catch (e) {
@@ -606,7 +606,7 @@ export default class BondAgents extends View {
     cx.spawn(async (cx) => {
       try {
         await api(`/runs/${encodeURIComponent(runId)}/hub/proceed`, { method: "POST", body: {} });
-        notify({ title: "Equipo en marcha", body: `${title || runId}: sigue sin los repos que pedía el análisis`, level: "success" });
+        notify({ title: tr("bond-agents.proceed.done.title"), body: tr("bond-agents.proceed.done.body", { run: title || runId }), level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(overlay);
       } catch (e) {
@@ -641,14 +641,14 @@ export default class BondAgents extends View {
           this.openRelaunch(p.runId, p.name);
         })
         .child(div().w(16).text_center().child("↻"))
-        .child(div().truncate().child("Relanzar con resumen…")));
+        .child(div().truncate().child(tr("bond-agents.relaunch.menu"))));
   }
 
   initRelaunch(p, cx) {
     const reason = RELAUNCH_REASONS.some((r) => r.id === p.reason) ? p.reason : RELAUNCH_REASONS[0].id;
     this.rl = { runId: p.runId, name: p.name, options: null, agent: null, reason, loading: true, busy: false, error: null, generated: "" };
-    this.model = InputState.new({ placeholder: "modelo de pi (vacío: el del ticket o el de Ajustes)" });
-    this.handoff = TextareaState.new({ placeholder: "el traspaso que leerá el nuevo agente" });
+    this.model = InputState.new({ placeholder: tr("bond-agents.relaunch.model_placeholder") });
+    this.handoff = TextareaState.new({ placeholder: tr("bond-agents.relaunch.handoff_placeholder") });
     this.handoff.set_rows(18);
     this.loadHandoff(cx);
   }
@@ -697,7 +697,7 @@ export default class BondAgents extends View {
       try {
         const body = relaunchBody({ agent: rl.agent, model: this.model.value(), reason: rl.reason, handoff: this.handoff.value() });
         await api(relaunchPath(rl.runId, rl.name), { method: "POST", body });
-        notify({ title: `${rl.name} relanzado con ${rl.agent}`, body: "Arranca leyendo el traspaso.", level: "success" });
+        notify({ title: tr("bond-agents.relaunch.done.title", { name: rl.name, agent: rl.agent }), body: tr("bond-agents.relaunch.done.body"), level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(props().overlay);
       } catch (e) {
@@ -733,38 +733,38 @@ export default class BondAgents extends View {
     return v_flex().id("bond-relaunch").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .size_full().min_h(0).p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .child(h_flex().flex_none().items_center()
-        .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(`Relanzar ${rl.name} con resumen`))
+        .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(tr("bond-agents.relaunch.title", { name: rl.name })))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .child(v_flex().id("rl-body").flex_1().min_h(0).gap(10).pr(4).overflow_y_scrollbar()
       .child(div().text_size(UI.text.small).text_color(t.dim).child(opts
-        ? `Ahora: ${opts.from} en ${opts.cwd}. Se cierra desde fuera y el nuevo arranca con el mismo nombre leyendo este traspaso (sin secretos).`
-        : "Leyendo la sesión, git y las decisiones del agente…"))
-      .child(v_flex().gap(4).child(label("Agente"))
+        ? tr("bond-agents.relaunch.now", { agent: opts.from, cwd: opts.cwd })
+        : tr("bond-agents.relaunch.loading")))
+      .child(v_flex().gap(4).child(label(tr("bond-agents.relaunch.agent")))
         .child(h_flex().gap(6).flex_wrap().children((opts?.agents ?? []).map((a) => {
-          const cd = a.available ? cooldownNotice(a.agent, a.cooldown) : null;
+          const cd = a.available ? cooldownNotice(a.agent, a.cooldown, Date.now(), tr) : null;
           const text = cd ? `${a.agent} (${cd.chip})` : a.agent;
           return choice(`rl-agent-${a.agent}`, text, rl.agent === a.agent, a.available, a.available ? null : a.reason, (cx) => this.pick("agent", a.agent, cx));
         }))))
-      .when(rl.agent === "pi", (el) => el.child(v_flex().gap(4).child(label("Modelo"))
+      .when(rl.agent === "pi", (el) => el.child(v_flex().gap(4).child(label(tr("bond-agents.relaunch.model")))
         .child(Input.new(this.model).h(28).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12))))
-      .child(v_flex().gap(4).child(label("Motivo"))
+      .child(v_flex().gap(4).child(label(tr("bond-agents.relaunch.reason")))
         .child(h_flex().gap(6).flex_wrap().children(RELAUNCH_REASONS.map((r) =>
-          choice(`rl-reason-${r.id}`, r.label, rl.reason === r.id, true, null, (cx) => this.pick("reason", r.id, cx))))))
+          choice(`rl-reason-${r.id}`, tr(r.key), rl.reason === r.id, true, null, (cx) => this.pick("reason", r.id, cx))))))
       .when(sameBudget, (el) => el.child(div().text_size(UI.text.small).text_color(t.waiting ?? t.blocked)
-        .child("Con el mismo agente el presupuesto seguirá agotado: elige otro.")))
-      .when(!sameBudget && Boolean(cooldownNotice(rl.agent, (opts?.agents ?? []).find((a) => a.agent === rl.agent)?.cooldown)), (el) =>
+        .child(tr("bond-agents.relaunch.same_budget"))))
+      .when(!sameBudget && Boolean(cooldownNotice(rl.agent, (opts?.agents ?? []).find((a) => a.agent === rl.agent)?.cooldown, Date.now(), tr)), (el) =>
         el.child(div().text_size(UI.text.small).text_color(t.waiting ?? t.blocked)
-          .child(`⚠ ${cooldownNotice(rl.agent, (opts?.agents ?? []).find((a) => a.agent === rl.agent)?.cooldown).message}`)))
+          .child(`⚠ ${cooldownNotice(rl.agent, (opts?.agents ?? []).find((a) => a.agent === rl.agent)?.cooldown, Date.now(), tr).message}`)))
       .child(v_flex().gap(4)
         .child(h_flex().items_center().gap(8)
-          .child(div().flex_1().child(label(edited ? "Traspaso (editado: no se regenera)" : "Traspaso")))
+          .child(div().flex_1().child(label(edited ? tr("bond-agents.relaunch.handoff_edited") : tr("bond-agents.relaunch.handoff"))))
           .when(edited, (el) => el.child(mono(div().id("rl-regenerate").text_size(UI.text.tiny).text_color(t.accent).cursor_pointer()
-            .on_click((_e, cx) => this.loadHandoff(cx))).child("Regenerar"))))
+            .on_click((_e, cx) => this.loadHandoff(cx))).child(tr("bond-agents.relaunch.regenerate")))))
         .child(Textarea.new(this.handoff).h(300).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(11.5))))
       .when(Boolean(rl.error), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.blocked).child(rl.error)))
       .child(h_flex().flex_none().pt(6).gap(8).justify_end()
-        .child(button("rl-cancel", "Cancelar", false, !rl.busy, () => closeOverlay(props().overlay)))
-        .child(button("rl-go", rl.busy ? "Relanzando…" : "Relanzar", true, !rl.busy && !rl.loading && Boolean(rl.agent), (cx) => this.submitRelaunch(cx))));
+        .child(button("rl-cancel", tr("bond-agents.dialog.cancel"), false, !rl.busy, () => closeOverlay(props().overlay)))
+        .child(button("rl-go", rl.busy ? tr("bond-agents.relaunch.busy") : tr("bond-agents.relaunch.go"), true, !rl.busy && !rl.loading && Boolean(rl.agent), (cx) => this.submitRelaunch(cx))));
   }
 
   /** «Iniciar loop» (plan, instructions, iterations) and «Mensaje a gru». */
@@ -774,8 +774,8 @@ export default class BondAgents extends View {
     this.ld = { runId: p.runId, start, plans: [], plan: "", loading: start, busy: false, error: null,
       unlimited: start && (p.max === null || p.max === undefined) };
     this.ldText = TextareaState.new({ placeholder: start
-      ? "Opcional. Qué esperas de este loop: fases a hacer o no, prioridades, límites («no grabes el caso BDD», «solo P0–P2»…)"
-      : "La instrucción para gru: se añade al registro del loop y le llega ahora" });
+      ? tr("bond-agents.loop.start.placeholder")
+      : tr("bond-agents.loop.message.placeholder") });
     this.ldText.set_rows(start ? 8 : 6);
     this.ldMax = InputState.new({ placeholder: "1–1000" });
     if (start && p.max !== null && p.max !== undefined) this.ldMax.set_value(String(p.max));
@@ -796,8 +796,8 @@ export default class BondAgents extends View {
     const ld = this.ld;
     if (ld.busy) return;
     const built = ld.start
-      ? loopStartBody({ plan: ld.plan, instructions: this.ldText.value(), maxText: this.ldMax.value(), unlimited: ld.unlimited })
-      : loopMessageBody(this.ldText.value());
+      ? loopStartBody({ plan: ld.plan, instructions: this.ldText.value(), maxText: this.ldMax.value(), unlimited: ld.unlimited }, tr)
+      : loopMessageBody(this.ldText.value(), tr);
     if (built.error) {
       ld.error = built.error;
       cx.notify();
@@ -810,8 +810,8 @@ export default class BondAgents extends View {
       try {
         await api(loopActionPath(ld.runId, ld.start ? "start" : "message"), { method: "POST", body: built.body });
         notify(ld.start
-          ? { title: "Loop iniciado", body: `gru ejecuta ${ld.plan ? ld.plan.replace(/^docs\/plans\//, "") : "el plan de la historia"} con el equipo.`, level: "success" }
-          : { title: "Instrucción enviada a gru", body: "Queda también en el registro del loop.", level: "success" });
+          ? { title: tr("bond-agents.loop.started.title"), body: ld.plan ? tr("bond-agents.loop.started.plan", { plan: ld.plan.replace(/^docs\/plans\//, "") }) : tr("bond-agents.loop.started.story"), level: "success" }
+          : { title: tr("bond-agents.loop.message.sent.title"), body: tr("bond-agents.loop.message.sent.body"), level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(props().overlay);
       } catch (e) {
@@ -845,38 +845,38 @@ export default class BondAgents extends View {
     return v_flex().id("bond-loop-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .size_full().min_h(0).p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .child(h_flex().flex_none().items_center()
-        .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(ld.start ? "Iniciar loop" : "Mensaje a gru"))
+        .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(ld.start ? tr("bond-agents.loop.action.start") : tr("bond-agents.loop.action.message")))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .when(Boolean(title), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).truncate().child(String(title))))
       // With many plans the dialog outgrows the window: its body scrolls, the buttons stay.
       .child(v_flex().id("ld-body").flex_1().min_h(0).gap(10).pr(4).overflow_y_scrollbar()
       .child(div().text_size(UI.text.small).text_color(t.dim).child(ld.start
-        ? "gru dirige al equipo solo con la skill loop-lead. Lo que elijas aquí queda al principio del registro del loop (docs/loops/) y gru lo relee en cada vuelta."
-        : "La instrucción se añade al registro del loop y le llega a gru ahora; la tiene en cuenta en esta vuelta y en las siguientes."))
+        ? tr("bond-agents.loop.start.intro")
+        : tr("bond-agents.loop.message.intro")))
       .when(ld.start, (el) => el
-        .child(v_flex().gap(4).child(label("Plan"))
+        .child(v_flex().gap(4).child(label(tr("bond-agents.loop.start.plan")))
           .child(ld.loading
-            ? div().text_size(UI.text.small).text_color(t.dim).child("Buscando planes en docs/plans/ del hub…")
+            ? div().text_size(UI.text.small).text_color(t.dim).child(tr("bond-agents.loop.start.plans_loading"))
             : h_flex().flex_wrap().gap(6)
-              .child(choice("ld-plan-story", "Historia del ticket", ld.plan === "", (cx) => { ld.plan = ""; cx.notify(); }))
+              .child(choice("ld-plan-story", tr("bond-agents.loop.start.story"), ld.plan === "", (cx) => { ld.plan = ""; cx.notify(); }))
               .children(ld.plans.map((pl, i) =>
                 choice(`ld-plan-${i}`, pl.replace(/^docs\/plans\//, ""), ld.plan === pl, (cx) => { ld.plan = pl; cx.notify(); }))))
           .child(div().text_size(UI.text.tiny).text_color(t.dim).child(ld.plan === ""
-            ? "Sin fichero: gru sigue el plan que trae la historia y, si no está en docs/plans/, lo escribe ahí primero."
-            : `gru ejecuta ${ld.plan}.`)))
-        .child(v_flex().gap(4).child(label("Iteraciones"))
+            ? tr("bond-agents.loop.start.story_hint")
+            : tr("bond-agents.loop.start.plan_hint", { plan: ld.plan }))))
+        .child(v_flex().gap(4).child(label(tr("bond-agents.loop.start.iterations")))
           .child(h_flex().gap(8).items_center()
             .when(!ld.unlimited, (row) => row.child(div().w(90).child(Input.new(this.ldMax))))
-            .child(choice("ld-unlimited", "sin límite", ld.unlimited, (cx) => { ld.unlimited = !ld.unlimited; cx.notify(); })))))
+            .child(choice("ld-unlimited", tr("bond-agents.loop.start.unlimited"), ld.unlimited, (cx) => { ld.unlimited = !ld.unlimited; cx.notify(); })))))
       .child(v_flex().gap(4)
         .child(h_flex().items_center()
-          .child(div().flex_1().child(label(ld.start ? "Instrucciones para gru" : "Instrucción")))
+          .child(div().flex_1().child(label(ld.start ? tr("bond-agents.loop.start.instructions") : tr("bond-agents.loop.message.instruction"))))
           .child(mono(div().text_size(UI.text.tiny).text_color(length > LOOP_TEXT_MAX ? t.blocked : t.dim)).child(`${length}/${LOOP_TEXT_MAX}`)))
         .child(Textarea.new(this.ldText).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12))))
       .when(Boolean(ld.error), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.blocked).child(String(ld.error))))
       .child(h_flex().flex_none().pt(6).gap(8).justify_end()
-        .child(button("ld-cancel", "Cancelar", false, !ld.busy, () => closeOverlay(props().overlay)))
-        .child(button("ld-go", ld.busy ? (ld.start ? "Iniciando…" : "Enviando…") : (ld.start ? "Iniciar loop" : "Enviar"), true, ready, (cx) => this.submitLoopDialog(cx))));
+        .child(button("ld-cancel", tr("bond-agents.dialog.cancel"), false, !ld.busy, () => closeOverlay(props().overlay)))
+        .child(button("ld-go", ld.busy ? (ld.start ? tr("bond-agents.loop.start.busy") : tr("bond-agents.loop.message.busy")) : (ld.start ? tr("bond-agents.loop.action.start") : tr("bond-agents.loop.message.send")), true, ready, (cx) => this.submitLoopDialog(cx))));
   }
 
   render() {
@@ -892,13 +892,14 @@ export default class BondAgents extends View {
       this.selectedRunId,
       this.teamStatusByRun,
       this.selectedTicketId,
-      this.terminalsByRun
+      this.terminalsByRun,
+      tr
     );
     const hasRun = Boolean(sections[0]?.run);
     const activeCount = sections[0]?.rows?.length ?? 0;
     const pillText = hasRun
-      ? (activeCount > 0 ? `${activeCount} ${activeCount === 1 ? "activo" : "activos"}` : "1 activo")
-      : "Sin run activo";
+      ? tr("bond-agents.panel.active", { count: Math.max(activeCount, 1) })
+      : tr("bond-agents.panel.no_run");
     const pillActive = hasRun;
 
     return v_flex()
@@ -920,7 +921,7 @@ export default class BondAgents extends View {
               .font_semibold()
               .font_family(UI.fontSans)
               .text_color(t.muted)
-              .child("AGENTES")
+              .child(tr("bond-agents.panel.title"))
           )
           .child(
             h_flex()
@@ -999,7 +1000,7 @@ export default class BondAgents extends View {
                 .font_semibold()
                 .font_family(UI.fontSans)
                 .text_color(t.foreground)
-                .child("Selecciona una tarjeta para ver el detalle")
+                .child(tr("bond-agents.panel.empty.title"))
             )
             .child(
               div()
@@ -1007,7 +1008,7 @@ export default class BondAgents extends View {
                 .font_family(UI.fontSans)
                 .text_color(t.dim)
                 .text_center()
-                .child("Haz clic en cualquier ticket del tablero para desplegar la sesión, la consola y los agentes involucrados en su ejecución.")
+                .child(tr("bond-agents.panel.empty.body"))
             )
         )
       )
@@ -1018,7 +1019,7 @@ export default class BondAgents extends View {
             .text_size(UI.text.small)
             .font_family("JetBrains Mono")
             .text_color(t.dim)
-            .child("No hay agentes ni tareas en ejecución.")
+            .child(tr("bond-agents.panel.nothing"))
         )
       )
       .children(sections.map((s) => this.renderSection(s, t)));

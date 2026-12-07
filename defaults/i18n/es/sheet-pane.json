@@ -1,0 +1,6 @@
+{
+  "zoom.show_all": "Mostrar todos los paneles",
+  "zoom.zoomed_one": "Ampliado · {count} panel",
+  "zoom.zoomed_other": "Ampliado · {count} paneles",
+  "status.blocked": "Te necesita"
+}

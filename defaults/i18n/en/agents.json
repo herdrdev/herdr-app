@@ -1,0 +1,20 @@
+{
+  "title": "Agents",
+  "empty": "No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.",
+  "sort.title": "Sort agents",
+  "sort.tooltip": "Sort agents: {sort}",
+  "sort.priority": "Priority",
+  "sort.grouped": "Grouped by space",
+  "section.blocked": "Needs you",
+  "section.done": "Done",
+  "section.working": "Working",
+  "section.idle": "Idle",
+  "section.pinned": "Pinned",
+  "status.blocked": "Needs you",
+  "pin.add": "Pin to the top",
+  "pin.remove": "Unpin",
+  "duration.under_minute": "<1m",
+  "duration.minutes": "{m}m",
+  "duration.hours": "{h}h",
+  "duration.days": "{d}d"
+}

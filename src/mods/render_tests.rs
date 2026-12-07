@@ -191,6 +191,12 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             &json!({"available":true,"body":{"message":a.string(0)?,"email":a.string(1)?}}),
         ))
     });
+    // Texts as Bond shows them, in the tests' language (English: src/i18n.rs).
+    module = module.function("language", |_| Ok(HostValue::Str(crate::i18n::resolve(None).into())));
+    module = module.function("t", |a| {
+        let vars = a.get(1).map(from_host).unwrap_or(Value::Null);
+        Ok(HostValue::Str(crate::i18n::text(crate::i18n::resolve(None), a.string(0)?, &vars)))
+    });
     let shared = calls.clone();
     module = module.function("shared", move |a| {
         Ok(shared.borrow().shared.get(a.string(0)?).map(to_host).unwrap_or(HostValue::Null))
@@ -1538,6 +1544,24 @@ fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
     assert!(tree.contains("Newest details") && tree.contains("Older details"));
     assert!(tree.contains("Also fixed") && tree.contains("Newest fix"));
     assert!(tree.contains("Oct 26") && !tree.contains("2026-10-26"));
+}
+
+#[gpui::test]
+fn welcome_and_settings_offer_english_and_spanish(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    // The welcome's first page starts with the language picker, the one in use ticked.
+    let tree = describe(cx, &staged, "frame/welcome", true, props(), updates("current", "current"), Some("this.page = 1;")).unwrap();
+    for expected in ["w-lang-en", "w-lang-es", "English", "Español", "Language"] {
+        assert!(tree.contains(expected), "welcome language {expected}: {tree}");
+    }
+    let tree = describe(cx, &staged, "frame/welcome", true, props(), updates("current", "current"), Some("this.page = 2;")).unwrap();
+    assert!(!tree.contains("w-lang-en"), "only on the first page: {tree}");
+    // Settings › Look has the same choice.
+    let tree = describe(cx, &staged, "frame/settings", true, props(), updates("current", "current"), None).unwrap();
+    for expected in ["st-lang-en", "st-lang-es", "Español", "Bond's language"] {
+        assert!(tree.contains(expected), "settings language {expected}: {tree}");
+    }
 }
 
 #[gpui::test]

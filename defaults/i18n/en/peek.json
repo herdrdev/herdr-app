@@ -1,0 +1,9 @@
+{
+  "status.working": "working",
+  "status.blocked": "needs you",
+  "status.done": "finished",
+  "status.idle": "idle",
+  "from": "from {name}",
+  "button.go": "↗ go to",
+  "button.keep": "↗ keep"
+}

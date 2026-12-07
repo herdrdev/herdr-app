@@ -14,7 +14,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, run, openOverlay, theme, layout, shared, setShared } from "herdr";
+import { spaces, panes, terminals, run, openOverlay, theme, layout, shared, setShared, t as tr } from "herdr";
 import { UI } from "./brand.js";
 
 const ICONS = "mods/bond-tabs";
@@ -274,7 +274,7 @@ export default class BondTabs extends View {
           "tab-new",
           "+",
           () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }),
-          "Nueva pestaña"
+          tr("bond-tabs.new")
         )
       )
       .child(
@@ -282,7 +282,7 @@ export default class BondTabs extends View {
           "toggle-console",
           svg(`${ICONS}/${isMainHidden ? "expand" : "collapse"}.svg`).size(14),
           toggleConsole,
-          isMainHidden ? "Mostrar consola" : "Ocultar consola"
+          isMainHidden ? tr("bond-tabs.console.show") : tr("bond-tabs.console.hide")
         )
       )
       .when(!isMainHidden, (el) =>
@@ -291,7 +291,7 @@ export default class BondTabs extends View {
             "close-console",
             svg(`${ICONS}/close.svg`).size(12),
             toggleConsole,
-            "Cerrar panel de consola"
+            tr("bond-tabs.console.close")
           )
         )
       );

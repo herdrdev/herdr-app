@@ -1,0 +1,11 @@
+{
+  "title": "Atajos de teclado",
+  "filter.placeholder": "Escribe para filtrar…",
+  "group.spaces": "espacios",
+  "group.tabs": "pestañas",
+  "group.panes": "paneles",
+  "group.agents": "agentes",
+  "group.terminal": "terminal",
+  "group.window": "ventana",
+  "action.type": "escribir {text}"
+}

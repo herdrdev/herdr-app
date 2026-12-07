@@ -14,7 +14,7 @@
 // These are methods of BondBoard (main.js mixes them in), so `this` is the view.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { theme, props, closeOverlay, shared, setShared } from "herdr";
+import { theme, props, closeOverlay, shared, setShared, t as tr } from "herdr";
 import { api } from "./api.js";
 import { UI, markColor } from "./brand.js";
 import { HUB_NAME_RE, catalogCreateBody, catalogPlan, hubCreateBody, hubJobSteps, hubJobView, hubNameFromRepo, hubPlan, isHubRepoUrl, ownerOptions, pickRepoBase } from "./model.js";
@@ -46,10 +46,10 @@ export const hubNewMethods = {
       error: null,
     };
     this.hubFields = {
-      hubQuery: InputState.new({ placeholder: "buscar un repo vacío, pegar su URL o escribir el nombre de uno nuevo" }),
-      name: InputState.new({ placeholder: "nombre del hub" }),
-      ownerQuery: InputState.new({ placeholder: "buscar usuario, organización o proyecto" }),
-      query: InputState.new({ placeholder: "buscar repo en favoritos, recientes, GitHub y Azure Repos (o pega su URL)" }),
+      hubQuery: InputState.new({ placeholder: tr("bond-board.hub.query.placeholder") }),
+      name: InputState.new({ placeholder: tr("bond-board.hub.name.placeholder") }),
+      ownerQuery: InputState.new({ placeholder: tr("bond-board.hub.owner.placeholder") }),
+      query: InputState.new({ placeholder: tr("bond-board.create.repo_query.placeholder") }),
     };
     this.hubFields.hubQuery.on("change", (_e, cx) => this.hubSearchSoon(cx, "hub"));
     this.hubFields.query.on("change", (_e, cx) => this.hubSearchSoon(cx, "repos"));
@@ -133,7 +133,7 @@ export const hubNewMethods = {
       cx.spawn(async (cx) => {
         try {
           const res = await api(`/hubs/owner?name=${encodeURIComponent(o.owner)}`);
-          pick.ownerCheck = res?.ok ? { state: "ok", note: res.note ?? null } : { state: "bad", error: res?.error ?? "No se pudo comprobar" };
+          pick.ownerCheck = res?.ok ? { state: "ok", note: res.note ?? null } : { state: "bad", error: res?.error ?? tr("bond-board.hub.owner.check_failed") };
         } catch (e) {
           pick.ownerCheck = { state: "bad", error: String(e?.message ?? e) };
         }
@@ -176,7 +176,7 @@ export const hubNewMethods = {
       open: false,
       branchError: null,
       otherHubs: [], // the person's other hubs with this repo, and the base they give it
-      description: InputState.new({ placeholder: "qué es (opcional): «la web en React», «API de pagos»…" }),
+      description: InputState.new({ placeholder: tr("bond-board.hub.repo_description.placeholder") }),
     };
     this.hub.repos = [...this.hub.repos, row];
     this.hubFields.query.set_value("");
@@ -281,7 +281,6 @@ export const hubNewMethods = {
     const busy = h.sending || Boolean(job?.running);
     const locked = busy || Boolean(job?.done);
     const catalog = h.kind === "catalog";
-    const what = catalog ? "catálogo" : "hub";
     const plan = this.hubPlan();
     const close = () => closeOverlay(p.overlay);
     const hint = (text) => div().text_size(UI.text.tiny).text_color(t.dim).child(text);
@@ -321,19 +320,19 @@ export const hubNewMethods = {
           .bg(t.surface).border_1().border_color(t.border).hover((st) => st.bg(t.hover))
           .on_click((_e, cx) => this.hubPickCreate(cx, q))
           .child(div().w(14).flex_none().text_size(13).text_color(t.accent).child("+"))
-          .child(div().flex_1().text_size(12.5).text_color(t.foreground).child(`Crear «${q}» nuevo`))
-          .child(div().flex_none().text_size(UI.text.tiny).text_color(t.dim).child("vacío, en GitHub o Azure DevOps"))
+          .child(div().flex_1().text_size(12.5).text_color(t.foreground).child(tr("bond-board.hub.create_new", { name: q })))
+          .child(div().flex_none().text_size(UI.text.tiny).text_color(t.dim).child(tr("bond-board.hub.create_new.note")))
         : h_flex().id("hub-create-new").h(30).px(8).gap(10).items_center().rounded(UI.radius).bg(t.surface).border_1().border_color(t.border).opacity(0.7)
           .child(div().w(14).flex_none().text_size(13).text_color(t.dim).child("+"))
-          .child(div().flex_1().text_size(12.5).text_color(t.dim).child(q ? "Para crear uno nuevo, el nombre sin espacios (letras, números, «-», «_», «.»)" : "Crear uno nuevo: escribe su nombre"));
+          .child(div().flex_1().text_size(12.5).text_color(t.dim).child(q ? tr("bond-board.hub.create_new.bad_name") : tr("bond-board.hub.create_new.type_name")));
       if (canCreate) one.push(createRow);
       one.push(v_flex().gap(1).children(found.map((r) => repoRowLook(`hub-ex-${slug(r.url)}`, r, "", (cx) => this.hubPickExisting(cx, r)))));
-      if (!canCreate && h.targets) one.push(hint("Para crear el repo desde aquí hace falta la sesión de GitHub o el PAT de Azure DevOps (Ajustes). Mientras, elige un repo vacío."));
+      if (!canCreate && h.targets) one.push(hint(tr("bond-board.hub.create_needs_credentials")));
     } else if (pick.kind === "create") {
       const o = pick.owner;
-      const ownerLabel = !o ? "elige dónde ▾" : `${o.host === "azure" ? "Azure · " : ""}${o.label} ▾`;
+      const ownerLabel = !o ? `${tr("bond-board.hub.owner.choose")} ▾` : `${o.host === "azure" ? "Azure · " : ""}${o.label} ▾`;
       one.push(h_flex().gap(8).items_center().flex_wrap()
-        .child(div().text_size(UI.text.small).text_color(t.dim).child("Nuevo repo en"))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child(tr("bond-board.hub.new_repo_in")))
         .child(h_flex().id("hub-owner").h(26).px(8).gap(6).items_center().rounded(UI.radius).cursor_pointer()
           .border_1().border_color(h.ownerOpen ? t.accent : t.input).bg(t.background).hover((st) => st.bg(t.hover))
           .text_size(12.5).on_click((_e, cx) => { h.ownerOpen = !h.ownerOpen; cx.notify(); })
@@ -343,9 +342,9 @@ export const hubNewMethods = {
         .when(o?.host !== "azure", (el) => el.child(h_flex().id("hub-private").h(24).px(8).items_center().rounded(UI.radius).cursor_pointer()
           .border_1().border_color(t.input).bg(t.surface).text_size(UI.text.small).text_color(t.muted).hover((st) => st.bg(t.hover))
           .on_click((_e, cx) => { pick.private = pick.private === false; cx.notify(); })
-          .child(pick.private === false ? "🌐 público" : "🔒 privado")))
+          .child(pick.private === false ? `🌐 ${tr("bond-board.hub.public")}` : `🔒 ${tr("bond-board.hub.private")}`)))
         .child(div().flex_1())
-        .child(link("hub-pick-change", "Cambiar", () => { h.pick = null; h.ownerOpen = false; })));
+        .child(link("hub-pick-change", tr("bond-board.create.change"), () => { h.pick = null; h.ownerOpen = false; })));
       if (h.ownerOpen) {
         const options = ownerOptions(h.targets, f.ownerQuery.value());
         const group = (host) => options.filter((x) => x.host === host);
@@ -353,37 +352,38 @@ export const hubNewMethods = {
           .bg(o?.key === x.key ? t.selected : t.background).hover((st) => st.bg(t.hover))
           .on_click((_e, cx) => this.hubPickOwner(cx, x))
           .child(div().w(16).flex_none().text_size(12).child(x.kind === "user" ? "👤" : x.kind === "project" ? "📁" : "🏢"))
-          .child(div().flex_1().text_size(12.5).text_color(t.foreground).child(x.kind === "typed" ? `Usar la organización «${x.label}»` : x.kind === "user" ? `${x.label} (tú)` : x.label))
+          .child(div().flex_1().text_size(12.5).text_color(t.foreground).child(x.kind === "typed" ? tr("bond-board.hub.owner.use_org", { name: x.label }) : x.kind === "user" ? tr("bond-board.hub.owner.you", { name: x.label }) : x.label))
           .when(o?.key === x.key, (el) => el.child(div().text_size(UI.text.small).text_color(t.accent).child("✓")));
         const az = group("azure");
         one.push(v_flex().gap(2).p(6).rounded(UI.radius).border_1().border_color(t.border).bg(t.surface)
           .child(input(f.ownerQuery))
           .when(group("github").length > 0, (el) => el.child(hint("GitHub")).children(group("github").map(optRow)))
           .when(az.length > 0, (el) => el.child(hint(`Azure DevOps · ${String(h.targets?.azure?.org_url ?? "").replace("https://dev.azure.com/", "")}`)).children(az.map(optRow)))
-          .when(options.length === 0, (el) => el.child(hint("Nada coincide. En GitHub, escribe el nombre exacto de la organización.")))
-          .when(!h.targets?.github, (el) => el.child(hint("Sin sesión de GitHub (Ajustes): solo Azure DevOps."))));
+          .when(options.length === 0, (el) => el.child(hint(tr("bond-board.hub.owner.no_match"))))
+          .when(!h.targets?.github, (el) => el.child(hint(tr("bond-board.hub.owner.no_github")))));
       }
-      if (o?.kind === "typed" && pick.ownerCheck?.state === "checking") one.push(hint(`Comprobando «${o.owner}»…`));
+      if (o?.kind === "typed" && pick.ownerCheck?.state === "checking") one.push(hint(tr("bond-board.hub.owner.checking", { name: o.owner })));
     } else {
-      const status = pick.empty === undefined ? ["comprobando…", t.dim]
-        : pick.empty === true ? ["vacío ✓", t.accent]
-        : pick.empty === false ? ["tiene commits", t.blocked]
-        : ["no sé si está vacío", t.dim];
+      const status = pick.empty === undefined ? [tr("bond-board.hub.empty.checking"), t.dim]
+        : pick.empty === true ? [`${tr("bond-board.hub.empty.yes")} ✓`, t.accent]
+        : pick.empty === false ? [tr("bond-board.hub.empty.no"), t.blocked]
+        : [tr("bond-board.hub.empty.unknown"), t.dim];
       one.push(h_flex().gap(8).items_center()
         .child(h_flex().flex_1().min_w(0).h(30).px(8).gap(10).items_center().rounded(UI.radius).border_1().border_color(t.accent).bg(t.selected)
           .child(this.hostBadge(pick.host))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(pick.label))
           .child(div().flex_none().text_size(UI.text.small).text_color(status[1]).child(status[0])))
-        .child(link("hub-pick-change", "Cambiar", () => { h.pick = null; f.hubQuery.set_value(""); })));
+        .child(link("hub-pick-change", tr("bond-board.create.change"), () => { h.pick = null; f.hubQuery.set_value(""); })));
     }
+    const nameLabel = catalog ? tr("bond-board.hub.name.catalog") : tr("bond-board.hub.name.hub");
     if (pick) {
       one.push(h.nameEdit
-        ? h_flex().gap(8).items_center().child(div().text_size(UI.text.small).text_color(t.dim).child(`Nombre del ${what}`)).child(input(f.name, 260))
-          .child(link("hub-name-ok", "Listo", () => { h.nameEdit = false; }))
+        ? h_flex().gap(8).items_center().child(div().text_size(UI.text.small).text_color(t.dim).child(nameLabel)).child(input(f.name, 260))
+          .child(link("hub-name-ok", tr("bond-board.hub.name.done"), () => { h.nameEdit = false; }))
         : h_flex().gap(8).items_center()
-          .child(div().text_size(UI.text.small).text_color(t.dim).child(`Nombre del ${what}`))
+          .child(div().text_size(UI.text.small).text_color(t.dim).child(nameLabel))
           .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(String(f.name.value() ?? "") || "—"))
-          .child(link("hub-name-edit", "✎ cambiar", () => { h.nameEdit = true; })));
+          .child(link("hub-name-edit", `✎ ${tr("bond-board.hub.name.edit")}`, () => { h.nameEdit = true; })));
     }
 
     // ---- 2. Flujo de ramas ---------------------------------------------------------------
@@ -391,7 +391,7 @@ export const hubNewMethods = {
       h_flex().id("hub-base").w(360).p(2).gap(2).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
         .child(seg("hub-base-main", "trunk based: main", h.hubBase === "main", () => { h.hubBase = "main"; this.hubPickBases(); }))
         .child(seg("hub-base-develop", "gitflow: develop", h.hubBase === "develop", () => { h.hubBase = "develop"; this.hubPickBases(); })),
-      hint("De esta rama salen los runs del hub y a ella van sus PR. Con gitflow, en cada repo se propone develop si lo tiene."),
+      hint(tr("bond-board.hub.base.note")),
     ];
 
     // ---- 3. Repos ------------------------------------------------------------------------
@@ -402,9 +402,9 @@ export const hubNewMethods = {
       .filter((r) => !ql || `${r.label} ${r.url}`.toLowerCase().includes(ql)).slice(0, 5);
     const pasted = isHubRepoUrl(q) && !picked.has(ql) && !suggestions.some((r) => r.url.toLowerCase() === ql);
     const rowIssues = (r) => [
-      ...(r.branchError ? [`no pude leer sus ramas (${r.branchError})`] : []),
-      ...(r.noDevelop && r.base !== "develop" ? ["no tiene develop"] : []),
-      ...(r.otherHubs ?? []).filter((o) => r.branches !== null && o.base !== r.base).map((o) => `en el hub ${o.hub} usa ${o.base}`),
+      ...(r.branchError ? [tr("bond-board.hub.repo.branch_error", { error: r.branchError })] : []),
+      ...(r.noDevelop && r.base !== "develop" ? [tr("bond-board.hub.repo.no_develop")] : []),
+      ...(r.otherHubs ?? []).filter((o) => r.branches !== null && o.base !== r.base).map((o) => tr("bond-board.hub.repo.other_hub", { hub: o.hub, base: o.base })),
     ];
     const baseCombo = (r) => h_flex().id(`hub-base-${slug(r.url)}`).flex_none().h(24).px(8).gap(6).items_center().rounded(UI.radius)
       .border_1().border_color(r.open ? t.accent : t.input).bg(t.background).cursor_pointer().hover((st) => st.bg(t.hover))
@@ -418,8 +418,8 @@ export const hubNewMethods = {
         .border_1().border_color(b === r.base ? t.accent : t.input).bg(b === r.base ? t.selected : t.surface)
         .text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(b === r.base ? t.foreground : t.muted).cursor_pointer().hover((st) => st.bg(t.hover))
         .on_click((_e, cx) => { r.base = b; r.baseTouched = true; r.open = false; cx.notify(); })
-        .child(b === r.defaultBranch ? `${b} (por defecto)` : b)))
-      .when((r.branches ?? []).length > 40, (el) => el.child(hint(`… y ${r.branches.length - 40} más`)));
+        .child(b === r.defaultBranch ? tr("bond-board.hub.repo.default_branch", { branch: b }) : b)))
+      .when((r.branches ?? []).length > 40, (el) => el.child(hint(tr("bond-board.hub.repo.more_branches", { count: r.branches.length - 40 }))));
     const repoRow = (r) => {
       const issues = rowIssues(r);
       return v_flex().id(`hub-repo-${slug(r.url)}`).gap(4).p(8).rounded(UI.radius).border_1().border_color(t.border).bg(t.surface)
@@ -429,7 +429,7 @@ export const hubNewMethods = {
           .when(issues.length > 0, (el) => el.child(div().id(`hub-warn-${slug(r.url)}`).flex_none().text_size(12).text_color(t.dim).tooltip(issues.join(" · ")).child("⚠")))
           .child(baseCombo(r))
           .child(div().id(`hub-repo-x-${slug(r.url)}`).flex_none().px(4).text_size(13).text_color(t.dim).cursor_pointer()
-            .hover((st) => st.text_color(t.blocked)).tooltip("Quitar")
+            .hover((st) => st.text_color(t.blocked)).tooltip(tr("bond-board.hub.repo.remove"))
             .on_click((_e, cx) => { h.repos = h.repos.filter((x) => x !== r); cx.notify(); }).child("✕")))
         .when(r.open, (el) => el.child(branchList(r)))
         .child(input(r.description));
@@ -440,14 +440,14 @@ export const hubNewMethods = {
         .when(pasted, (c) => c.child(repoRowLook("hub-sug-pasted", { url: q, label: q }, "", (cx) => { this.hubAddRepo(cx, { url: q, label: q }); cx.notify(); })))
         .children(suggestions.map((r) => repoRowLook(`hub-sug-${slug(r.url)}`, r, r.base ?? "", (cx) => { this.hubAddRepo(cx, r); cx.notify(); }))),
       ...h.repos.map(repoRow),
-      hint("La base de cada repo es de donde salen sus runs y a donde abriremos su PR en modo vertical. La descripción ayuda a los agentes a repartir el trabajo."),
+      hint(tr("bond-board.hub.repos.note")),
     ];
 
     // ---- Qué va a pasar ------------------------------------------------------------------
     const summary = v_flex().id("hub-plan").gap(4).p(10).rounded(UI.radius).border_1().border_color(t.border).bg(t.surface)
-      .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child("Qué va a pasar"))
+      .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child(tr("bond-board.hub.plan.title")))
       .children(plan.lines.map((l, i) => div().id(`hub-plan-${i}`).text_size(UI.text.small).text_color(t.foreground).child(`• ${l}`)))
-      .when(h.repos.length > 0, (el) => el.child(link("hub-align", h.align ? "(no abrir PR de config)" : "(abrir PR de config)", () => { h.align = !h.align; })))
+      .when(h.repos.length > 0, (el) => el.child(link("hub-align", h.align ? tr("bond-board.hub.plan.no_align") : tr("bond-board.hub.plan.align"), () => { h.align = !h.align; })))
       .children(plan.warnings.map((w, i) => div().id(`hub-plan-w-${i}`).text_size(UI.text.small).text_color(t.muted).child(`⚠ ${w}`)))
       .children(plan.blockers.map((b, i) => div().id(`hub-plan-b-${i}`).text_size(UI.text.small).text_color(t.blocked).child(`✗ ${b}`)));
 
@@ -461,10 +461,10 @@ export const hubNewMethods = {
       .child(div().text_size(12.5).font_semibold().text_color(job.failed ? t.blocked : t.foreground).child(job.title))
       .when(Boolean(job.detail), (el) => el.child(div().text_size(UI.text.small).text_color(job.failed ? t.blocked : t.muted).child(job.detail)))
       .when(job.prs.length > 0, (el) => el.child(v_flex().gap(2)
-        .child(div().text_size(UI.text.small).text_color(t.muted).child("PR con la config de bond (al fusionarlas, el hub queda alineado):"))
-        .children(job.prs.map((pr, i) => div().id(`hub-pr-${i}`).text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.accent).child(`${pr.repo}: ${pr.url}${pr.reused ? " (ya abierta por otro hub)" : ""}`)))))
+        .child(div().text_size(UI.text.small).text_color(t.muted).child(tr("bond-board.hub.job.prs")))
+        .children(job.prs.map((pr, i) => div().id(`hub-pr-${i}`).text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.accent).child(pr.reused ? tr("bond-board.hub.job.pr_reused", { repo: pr.repo, url: pr.url }) : `${pr.repo}: ${pr.url}`)))))
       .when(job.prProblems.length > 0, (el) => el.child(v_flex().gap(2)
-        .child(div().text_size(UI.text.small).text_color(t.muted).child("Sin PR (sus runs prepararán la config):"))
+        .child(div().text_size(UI.text.small).text_color(t.muted).child(tr("bond-board.hub.job.no_prs")))
         .children(job.prProblems.map((x, i) => div().id(`hub-prp-${i}`).text_size(UI.text.small).text_color(t.muted).child(x)))))
       : null;
 
@@ -473,29 +473,29 @@ export const hubNewMethods = {
       .border_color(t.solid).bg(t.solid).text_color(t.solid_foreground).text_size(UI.text.small).font_family("JetBrains Mono").font_medium()
       .when(blocked, (el) => el.opacity(0.45))
       .when(!blocked, (el) => el.cursor_pointer().hover((st) => st.opacity(0.85)).on_click((_e, cx) => this.hubSubmit(cx)))
-      .child(job?.failed ? "Reintentar" : catalog ? "Crear catálogo" : "Crear hub");
+      .child(job?.failed ? tr("bond-board.api_down.retry") : catalog ? tr("bond-board.hub.create_catalog") : tr("bond-board.hub.create_hub"));
     const buttons = job?.done
-      ? [this.button("hub-close", "Cerrar", "primary", close)]
-      : [this.button("hub-cancel", job?.running ? "Cerrar (sigue en segundo plano)" : "Cancelar", "plain", close), ...(busy ? [] : [createButton])];
+      ? [this.button("hub-close", tr("bond-board.dialog.close"), "primary", close)]
+      : [this.button("hub-cancel", job?.running ? tr("bond-board.hub.close_background") : tr("bond-board.dialog.cancel"), "plain", close), ...(busy ? [] : [createButton])];
 
     const form = catalog
-      ? v_flex().gap(14).child(block(1, "Repo del catálogo", one)).child(summary)
+      ? v_flex().gap(14).child(block(1, tr("bond-board.hub.block.catalog_repo"), one)).child(summary)
       : v_flex().gap(14)
-        .child(block(1, "Repo del hub", one))
-        .child(block(2, "Flujo de ramas", two))
-        .child(block(3, `Repositorios referenciados${h.repos.length ? ` (${h.repos.length})` : ""}`, three))
+        .child(block(1, tr("bond-board.hub.block.hub_repo"), one))
+        .child(block(2, tr("bond-board.hub.block.branches"), two))
+        .child(block(3, h.repos.length ? tr("bond-board.hub.block.repos_count", { count: h.repos.length }) : tr("bond-board.hub.block.repos"), three))
         .child(summary);
 
     return v_flex().id("bond-hub-new").track_focus(this.handle)
       .on_key_down((ev, cx) => { if (ev.key === "escape") { close(); cx.stop_propagation(); } })
       .size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans)
       .child(h_flex().w_full().items_center()
-        .child(div().flex_1().text_size(16).font_semibold().child(catalog ? "Nuevo catálogo" : "Nuevo hub"))
+        .child(div().flex_1().text_size(16).font_semibold().child(catalog ? tr("bond-board.hub.title.catalog") : tr("bond-board.hub.title.hub")))
         .child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .child(div().text_size(UI.text.small).text_color(t.muted)
         .child(catalog
-          ? "Un catálogo reúne las skills, comandos y servidores MCP que tu equipo comparte entre repos. bond-app lo crea y lo sube; después cada repo lo añade con bond catalog add."
-          : "Un hub agrupa varios repos para trabajar en ellos a la vez con un equipo de agentes. bond-app lo crea, lo sube y lo deja en tus favoritos."))
+          ? tr("bond-board.hub.intro.catalog")
+          : tr("bond-board.hub.intro.hub")))
       .child(div().id("hub-new-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(locked ? form.opacity(0.6) : form))
       .when(Boolean(progress), (el) => el.child(progress))
       .when(Boolean(h.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(h.error)))

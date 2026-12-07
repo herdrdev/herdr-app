@@ -9,27 +9,36 @@ export const REFRESH_KEY = "bond.refresh";
 
 export const LIVE_STATES = ["running", "waiting", "verifying", "blocked", "finished", "pr_ready"];
 
-/** Icons and human labels for the states reported by bond team status. */
+/**
+ * Texts: this file is pure (tests import it), so the functions that show text take `tr`
+ * (herdr's `t`, passed by main.js) and give its texts; without it they give the keys.
+ */
+const keyOnly = (key) => key;
+
+/** Icons and label keys (bond-agents.<key>) for the states reported by bond team status. */
 export const STATE_STYLES = {
-  trabajando: { icon: "🔄", label: "Trabajando", tone: "working" },
-  bloqueado: { icon: "⛔", label: "Bloqueado", tone: "blocked" },
-  "sin commitear": { icon: "✏️", label: "Sin commitear", tone: "warn" },
-  lista: { icon: "📦", label: "Lista", tone: "ok" },
-  integrada: { icon: "✅", label: "Integrada", tone: "dim" },
-  "sin commits": { icon: "—", label: "Sin commits", tone: "dim" },
-  "en espera": { icon: "⏳", label: "En espera", tone: "blocked" },
-  waiting: { icon: "⏳", label: "En espera", tone: "blocked" },
-  "idle-waiting": { icon: "⏳", label: "En espera", tone: "blocked" },
-  working: { icon: "🔄", label: "Trabajando", tone: "working" },
-  blocked: { icon: "⛔", label: "Bloqueado", tone: "blocked" },
-  arrancando: { icon: "🚀", label: "Arrancando", tone: "working" },
-  live: { icon: "⚡", label: "Live", tone: "working" },
-  idle: { icon: "💤", label: "Idle", tone: "dim" },
-  "sin estado": { icon: "•", label: "Sin estado", tone: "dim" },
+  trabajando: { icon: "🔄", key: "state.working", tone: "working" },
+  bloqueado: { icon: "⛔", key: "state.blocked", tone: "blocked" },
+  "sin commitear": { icon: "✏️", key: "state.uncommitted", tone: "warn" },
+  lista: { icon: "📦", key: "state.ready", tone: "ok" },
+  integrada: { icon: "✅", key: "state.merged", tone: "dim" },
+  "sin commits": { icon: "—", key: "state.no_commits", tone: "dim" },
+  "en espera": { icon: "⏳", key: "state.waiting", tone: "blocked" },
+  waiting: { icon: "⏳", key: "state.waiting", tone: "blocked" },
+  "idle-waiting": { icon: "⏳", key: "state.waiting", tone: "blocked" },
+  working: { icon: "🔄", key: "state.working", tone: "working" },
+  blocked: { icon: "⛔", key: "state.blocked", tone: "blocked" },
+  arrancando: { icon: "🚀", key: "state.starting", tone: "working" },
+  live: { icon: "⚡", key: "state.live", tone: "working" },
+  idle: { icon: "💤", key: "state.idle", tone: "dim" },
+  "sin estado": { icon: "•", key: "state.none", tone: "dim" },
 };
 
-export function stateInfo(state) {
-  return STATE_STYLES[state] ?? { icon: "•", label: state || "Desconocido", tone: "dim" };
+/** { icon, label, tone, key }: an unknown state shows as it came. */
+export function stateInfo(state, tr = keyOnly) {
+  const s = STATE_STYLES[state];
+  if (s) return { ...s, label: tr(`bond-agents.${s.key}`) };
+  return { icon: "•", key: null, label: state || tr("bond-agents.state.unknown"), tone: "dim" };
 }
 
 export function formatAhead(ahead) {
@@ -166,8 +175,9 @@ export function terminalName(term) {
  * @param {Record<string, Array>} teamStatusByRun - Map of runId -> team status rows
  * @param {string|null} [selectedTicketId] - Ticket ID selected in the board (shared)
  * @param {Record<string, Array>} [terminalsByRun] - Map of runId -> live terminals from /runs/:id/terminals (P4)
+ * @param {Function} [tr] - herdr's t, for the texts (state labels, fallback names)
  */
-export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRun, selectedTicketId, terminalsByRun) {
+export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRun, selectedTicketId, terminalsByRun, tr = keyOnly) {
   if (!selectedRunId && !selectedTicketId) {
     return [];
   }
@@ -264,7 +274,7 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
           continue;
         }
 
-        const agentName = term.agent || term.name || "delegado";
+        const agentName = term.agent || term.name || tr("bond-agents.role.delegate");
         const where = term.where || term.cwd || "/workspace/repo";
         const status = term.status || term.state || "working";
         rows.push({
@@ -304,15 +314,15 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
         const agentStatus = agent.status === "idle-waiting" ? "en espera" : (agent.status || r?.state || "desconocido");
         return {
           ...r,
-          agentName: agent.name || agent.kind || "agente",
+          agentName: agent.name || agent.kind || tr("bond-agents.agent.fallback"),
           agentStatus,
           pane: agent.pane ?? r.pane ?? null,
           question: agent.question ?? null,
           aheadLabel: formatAhead(r?.ahead),
           filesLabel: formatFiles(r?.files),
-          repoLabel: r.isDelegate ? (r.where || r.path || "delegado") : repoDisplayName(r, ticket),
+          repoLabel: r.isDelegate ? (r.where || r.path || tr("bond-agents.role.delegate")) : repoDisplayName(r, ticket),
           where: r.where || r.path || null,
-          style: stateInfo(typeof stateKey === "string" ? stateKey : stateKey?.state),
+          style: stateInfo(typeof stateKey === "string" ? stateKey : stateKey?.state, tr),
         };
       }),
     }];
@@ -540,29 +550,29 @@ export function isLeaderRow(row) {
 }
 
 /** The row's name: its terminal's (gru, a minion), else its program's. */
-export function rowName(row) {
-  return String(row?.minion || row?.agentName || "agente");
+export function rowName(row, tr = keyOnly) {
+  return String(row?.minion || row?.agentName || tr("bond-agents.agent.fallback"));
 }
 
 /** Short program names for the role line (the command people type). */
 const KIND_SHORT = { antigravity: "agy", "claude-code": "claude", "github-copilot": "copilot", "gemini-cli": "gemini" };
 
 /** «agy · orquestador», «pi · delegado», «claude · web» (a hub worker shows its repo). */
-export function rowRole(row) {
-  const raw = String(row?.agentName || row?.agent?.kind || "agente");
+export function rowRole(row, tr = keyOnly) {
+  const raw = String(row?.agentName || row?.agent?.kind || tr("bond-agents.agent.fallback"));
   const kind = KIND_SHORT[raw.toLowerCase()] ?? raw;
-  const role = isLeaderRow(row) ? "orquestador" : row?.isDelegate ? "delegado" : String(row?.repoLabel || "worker");
+  const role = isLeaderRow(row) ? tr("bond-agents.role.leader") : row?.isDelegate ? tr("bond-agents.role.delegate") : String(row?.repoLabel || "worker");
   return `${kind} · ${role}`;
 }
 
 /** «3 commits · 5 ficheros», or null when there is nothing to say (no empty dashes). */
-export function rowStats(row) {
+export function rowStats(row, tr = keyOnly) {
   const ahead = Number(row?.ahead) || 0;
   const files = Array.isArray(row?.files) ? row.files.length : Number(row?.files) || 0;
   const dirty = Number(row?.dirty) || 0;
   const parts = [];
-  if (ahead > 0) parts.push(`${ahead} ${ahead === 1 ? "commit" : "commits"}`);
-  if (files > 0 || dirty > 0) parts.push(`${files || dirty} ${(files || dirty) === 1 ? "fichero" : "ficheros"}`);
+  if (ahead > 0) parts.push(tr("bond-agents.stats.commits", { count: ahead }));
+  if (files > 0 || dirty > 0) parts.push(tr("bond-agents.stats.files", { count: files || dirty }));
   return parts.length ? parts.join(" · ") : null;
 }
 
@@ -573,7 +583,7 @@ const GENERIC_WAIT = /^\s*esperando respuesta\s*:?/i;
  * or a waiting state), as { row, name, text }; `text` is the question itself, or null when
  * it only says «Esperando respuesta: x» (the title already says who). Null when none waits.
  */
-export function attentionOf(rows, runReason = null) {
+export function attentionOf(rows, runReason = null, tr = keyOnly) {
   // The run's own reason (failure_reason of a waiting run) is the question when no row has one.
   const fallback = runReason == null ? "" : String(runReason);
   for (const row of rows ?? []) {
@@ -581,7 +591,7 @@ export function attentionOf(rows, runReason = null) {
     const text = q == null ? "" : typeof q === "object" ? String(q.text ?? "") : String(q);
     const waiting = row?.style?.tone === "blocked" || /espera|blocked|bloque/i.test(String(row?.agentStatus ?? ""));
     if (text.trim() || waiting) {
-      return { row, name: rowName(row), text: text.trim() && !GENERIC_WAIT.test(text) ? text.trim() : null };
+      return { row, name: rowName(row, tr), text: text.trim() && !GENERIC_WAIT.test(text) ? text.trim() : null };
     }
   }
   return null;
@@ -590,12 +600,13 @@ export function attentionOf(rows, runReason = null) {
 
 // ---- issue #3: «Relanzar con resumen» ----
 
-/** Why an agent is relaunched: the chip and the text the run records (and the handoff says). */
+/** Why an agent is relaunched: the chip's text key and the text the run records (and the
+ *  handoff says; the orchestrator's words, not translated). */
 export const RELAUNCH_REASONS = [
-  { id: "contexto", label: "Contexto lleno", text: "contexto lleno (la compactación falló)" },
-  { id: "presupuesto", label: "Presupuesto agotado", text: "presupuesto agotado" },
-  { id: "rinde", label: "No rinde", text: "el modelo no rinde" },
-  { id: "otro", label: "Otro", text: "relanzado a mano" },
+  { id: "contexto", key: "bond-agents.relaunch.reason.context", text: "contexto lleno (la compactación falló)" },
+  { id: "presupuesto", key: "bond-agents.relaunch.reason.budget", text: "presupuesto agotado" },
+  { id: "rinde", key: "bond-agents.relaunch.reason.model", text: "el modelo no rinde" },
+  { id: "otro", key: "bond-agents.relaunch.reason.other", text: "relanzado a mano" },
 ];
 
 const reasonText = (id) => (RELAUNCH_REASONS.find((r) => r.id === id) ?? RELAUNCH_REASONS[RELAUNCH_REASONS.length - 1]).text;
@@ -669,35 +680,39 @@ export function resumePath(runId, name) {
  * What the Agents panel shows of a run's loop: null when the ticket has no loop; else a label
  * («Loop · iteración 3 de 10») and the actions the person can take now.
  */
-export function loopStripOf(run, ticket) {
+export function loopStripOf(run, ticket, tr = keyOnly) {
   const loop = ticket?.loop;
   if (!run || !loop?.enabled) return null;
   // The limit chosen at «Iniciar loop» (run.loop_config) wins over the ticket's.
   const cfg = run.loop_config;
   const max = cfg && cfg.max_iterations !== undefined ? cfg.max_iterations : (loop.max_iterations ?? null);
   const n = Number(run.loop_iteration ?? 0);
-  const of = max === null ? " (sin límite)" : ` de ${max}`;
+  // bond-agents.loop.<state>, or .<state>_unlimited without a limit.
+  const label = (state) => tr(`bond-agents.loop.${state}${max === null ? "_unlimited" : ""}`, { iteration: n, max });
   const live = run.state === "running" || run.state === "waiting";
   switch (run.loop_state ?? null) {
     case null:
-      return { label: `Loop · sin iniciar${max === null ? " · sin límite" : ` · máx. ${max}`}`, tone: "dim", actions: live ? ["start"] : [], max };
+      return { label: label("not_started"), tone: "dim", actions: live ? ["start"] : [], max };
     case "running":
-      return { label: `Loop · iteración ${n}${of}`, tone: "working", actions: ["message", "pause", "stop"], max };
+      return { label: label("running"), tone: "working", actions: ["message", "pause", "stop"], max };
     case "finishing":
-      return { label: `Loop · evaluando · iteración ${n}${of}`, tone: "working", actions: ["message", "stop"], max };
+      return { label: label("finishing"), tone: "working", actions: ["message", "stop"], max };
     case "paused":
-      return { label: `Loop · en pausa · iteración ${n}${of}`, tone: "waiting", actions: ["message", "resume", "stop"], max };
+      return { label: label("paused"), tone: "waiting", actions: ["message", "resume", "stop"], max };
     case "finished":
-      return { label: `Loop · terminado tras ${n} ${n === 1 ? "vuelta" : "vueltas"}`, tone: "dim", actions: [] };
+      return { label: tr("bond-agents.loop.finished", { count: n }), tone: "dim", actions: [] };
     case "stopped":
-      return { label: `Loop · parado tras ${n} ${n === 1 ? "vuelta" : "vueltas"}`, tone: "blocked", actions: live ? ["start"] : [], max };
+      return { label: tr("bond-agents.loop.stopped", { count: n }), tone: "blocked", actions: live ? ["start"] : [], max };
     default:
       return null;
   }
 }
 
-/** The label of each loop action, and its API path. */
-export const LOOP_ACTIONS = { start: "Iniciar loop", message: "Mensaje a gru", pause: "Pausar", resume: "Reanudar", stop: "Parar" };
+/** The label key of each loop action, and its API path. */
+export const LOOP_ACTIONS = {
+  start: "bond-agents.loop.action.start", message: "bond-agents.loop.action.message",
+  pause: "bond-agents.loop.action.pause", resume: "bond-agents.loop.action.resume", stop: "bond-agents.loop.action.stop",
+};
 export const loopActionPath = (runId, action) => `/runs/${encodeURIComponent(String(runId))}/loop/${action}`;
 
 /** The longest instructions or message the orchestrator takes (LOOP_TEXT_MAX). */
@@ -707,23 +722,23 @@ export const LOOP_TEXT_MAX = 2000;
  * «Iniciar loop» dialog → the request body, or the error to show. `maxText` is the iterations
  * field; `unlimited` the «sin límite» box.
  */
-export function loopStartBody({ plan, instructions, maxText, unlimited }) {
+export function loopStartBody({ plan, instructions, maxText, unlimited }, tr = keyOnly) {
   // plan "" (or null): the plan is the ticket's story.
   const text = String(instructions ?? "").trim();
-  if (text.length > LOOP_TEXT_MAX) return { error: `Las instrucciones pasan de ${LOOP_TEXT_MAX} caracteres (${text.length})` };
+  if (text.length > LOOP_TEXT_MAX) return { error: tr("bond-agents.loop.error.instructions_long", { max: LOOP_TEXT_MAX, length: text.length }) };
   let max = null;
   if (!unlimited) {
     max = Number(String(maxText ?? "").trim());
-    if (!Number.isInteger(max) || max < 1 || max > 1000) return { error: "Iteraciones: un entero de 1 a 1000, o «sin límite»" };
+    if (!Number.isInteger(max) || max < 1 || max > 1000) return { error: tr("bond-agents.loop.error.iterations") };
   }
   return { body: { plan: plan || "", instructions: text, max_iterations: max } };
 }
 
 /** «Mensaje a gru» → the request body, or the error to show. */
-export function loopMessageBody(textIn) {
+export function loopMessageBody(textIn, tr = keyOnly) {
   const text = String(textIn ?? "").trim();
-  if (!text) return { error: "Escribe la instrucción para gru" };
-  if (text.length > LOOP_TEXT_MAX) return { error: `El mensaje pasa de ${LOOP_TEXT_MAX} caracteres (${text.length})` };
+  if (!text) return { error: tr("bond-agents.loop.error.message_empty") };
+  if (text.length > LOOP_TEXT_MAX) return { error: tr("bond-agents.loop.error.message_long", { max: LOOP_TEXT_MAX, length: text.length }) };
   return { body: { text } };
 }
 
@@ -734,13 +749,13 @@ export function loopMessageBody(textIn) {
  */
 const HUB_OPINION_GAPS = new Set(["missing_repo", "agent_not_ready"]);
 
-export function analysisWarnings(run, ticket) {
+export function analysisWarnings(run, ticket, tr = keyOnly) {
   const a = run?.hub_analysis || ticket?.analysis;
   if (!a || typeof a !== "object") return null;
   const gaps = (Array.isArray(a.gaps) ? a.gaps : []).map((g) => ({
     id: String(g?.id ?? ""),
     repo: g?.repo ? String(g.repo) : null,
-    message: String(g?.message || g?.id || "hueco detectado"),
+    message: String(g?.message || g?.id || tr("bond-agents.analysis.gap_fallback")),
     fixable: Boolean(g?.fix || g?.fixable),
   }));
   const warnings = (Array.isArray(a.warnings) ? a.warnings : []).map((w) => String(w));
@@ -750,15 +765,15 @@ export function analysisWarnings(run, ticket) {
   const count = gaps.length + warnings.length;
   if (count === 0) return null;
   const parts = [];
-  if (gaps.length) parts.push(`${gaps.length} ${gaps.length === 1 ? "hueco" : "huecos"}${blocking ? "" : " (seguido sin ellos)"}`);
-  if (warnings.length) parts.push(`${warnings.length} ${warnings.length === 1 ? "aviso" : "avisos"}`);
+  if (gaps.length) parts.push(tr(blocking ? "bond-agents.analysis.gaps" : "bond-agents.analysis.gaps_skipped", { count: gaps.length }));
+  if (warnings.length) parts.push(tr("bond-agents.analysis.warnings", { count: warnings.length }));
   const fixable = gaps.filter((g) => g.fixable).length;
   const canApprove = Boolean(run && run.state === "blocked" && run.failure_reason === "hub_incomplete" && fixable > 0);
   const canProceed = Boolean(
     run && run.state === "blocked" && run.failure_reason === "hub_incomplete" &&
     gaps.length > 0 && a.gaps.every((g) => HUB_OPINION_GAPS.has(g?.kind))
   );
-  return { blocking, canApprove, canProceed, runId: run?.id ?? null, count, label: `Análisis del hub · ${parts.join(" · ")}`, gaps, warnings, summary: summary ? String(summary) : null, checkedAt: a.checked_at ?? null };
+  return { blocking, canApprove, canProceed, runId: run?.id ?? null, count, label: tr("bond-agents.analysis.label", { details: parts.join(" · ") }), gaps, warnings, summary: summary ? String(summary) : null, checkedAt: a.checked_at ?? null };
 }
 
 /**
@@ -766,35 +781,35 @@ export function analysisWarnings(run, ticket) {
  * hub analysis (minutes) does not look like a hung run. Null once the run is past it.
  * The start is the run's last change (updated_at): the analysis changes nothing while it runs.
  */
-export function preparingNotice(run, now = Date.now()) {
+export function preparingNotice(run, now = Date.now(), tr = keyOnly) {
   if (!run) return null;
   const since = Date.parse(run.updated_at ?? run.started_at ?? run.created_at ?? "");
   const secs = Number.isFinite(since) ? Math.max(0, Math.floor((now - since) / 1000)) : null;
   const clock = secs === null ? "" : ` · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
   if (run.state === "queued") {
-    return { title: `Preparando el contenedor${clock}`, detail: "Se crea el contenedor del run y se clona el código. Después arrancan los agentes." };
+    return { title: tr("bond-agents.preparing.queued.title", { clock }), detail: tr("bond-agents.preparing.queued.detail") };
   }
   if (run.state === "analyzing") {
-    return {
-      title: `Analizando el hub${clock} · hasta 5 min`,
-      detail: "Un agente de solo lectura revisa si al hub le falta algo para la historia. Al terminar arranca gru (o, si falta algo, el run te lo pide aquí).",
-    };
+    return { title: tr("bond-agents.preparing.analyzing.title", { clock }), detail: tr("bond-agents.preparing.analyzing.detail") };
   }
   return null;
 }
 
 /** Format an active agent budget cooldown for «Relanzar con resumen», or null if expired. */
-export function cooldownNotice(agent, cooldown, now = Date.now()) {
+export function cooldownNotice(agent, cooldown, now = Date.now(), tr = keyOnly) {
   if (!cooldown?.until) return null;
   const ms = Date.parse(cooldown.until);
   if (!Number.isFinite(ms) || ms <= now) return null;
   const d = new Date(ms);
-  const hhmm = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
-  const sameDay = d.toDateString() === new Date(now).toDateString();
-  const when = sameDay ? `las ${hhmm}` : `el ${d.toLocaleDateString("es-ES", { day: "numeric", month: "short" })} a las ${hhmm}`;
+  // The language's date format (bond-agents.cooldown.locale: "es-ES", "en-GB"); without tr, Spanish.
+  const loc = tr === keyOnly ? "es-ES" : tr("bond-agents.cooldown.locale");
+  const time = d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
+  const date = d.toLocaleDateString(loc, { day: "numeric", month: "short" });
+  const day = d.toDateString() === new Date(now).toDateString() ? "today" : "later";
+  const vars = { agent: agent || tr("bond-agents.cooldown.this_agent"), time, date };
   return {
-    chip: `congelado · ${hhmm}`,
-    when,
-    message: `${agent || "Este agente"} tiene el presupuesto congelado hasta ${when}: elige otro agente si quieres seguir ya.`,
+    chip: tr("bond-agents.cooldown.chip", vars),
+    when: tr(`bond-agents.cooldown.when_${day}`, vars),
+    message: tr(`bond-agents.cooldown.message_${day}`, vars),
   };
 }

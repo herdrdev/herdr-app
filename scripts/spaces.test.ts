@@ -6,6 +6,16 @@ import { join } from "node:path";
 const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
 
+// The app's t() (imported as tr): English texts from defaults/i18n/en/<namespace>.json.
+const english = new Map<string, Record<string, string>>();
+for (const ns of ["spaces"]) english.set(ns, JSON.parse(await readFile(new URL(`../defaults/i18n/en/${ns}.json`, import.meta.url), "utf8")));
+(globalThis as any).tr = (key: string, vars: Record<string, unknown> = {}) => {
+  const dot = key.indexOf("."), catalog = english.get(key.slice(0, dot)) ?? {}, k = key.slice(dot + 1);
+  const plural = typeof vars.count === "number" ? `${k}_${vars.count === 1 ? "one" : "other"}` : null;
+  const text = (plural && catalog[plural]) ?? catalog[k] ?? key;
+  return text.replace(/\{(\w+)\}/g, (m, name) => (name in vars ? String(vars[name]) : m));
+};
+
 type Space = { id: string; name: string; folder: string; machine?: string | null; active?: boolean };
 function harness(replies: unknown[] = [], storage = new Map<string, string>(), snapshot: Space[] = [], execGit?: (...args: any[]) => Promise<unknown>, watch?: (repo: string) => Promise<string[]>) {
   const calls: string[][] = [];

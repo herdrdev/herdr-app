@@ -9,7 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
+import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win, t as tr } from "herdr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -21,47 +21,53 @@ const HEAD_H = 26;
 const LIST_H = SHOWN * ROW_H;
 const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App"];
 
-// The palette's names for commands: [command, args, group, title, keywords].
+// The palette's names for commands: [command, args, group, text]. The title is
+// `frame-palette.cmd.<text>` and its search words `frame-palette.cmd.<text>.words`.
 const NAMED = [
-  ["tab.new", {}, "Tab", "New tab", "tab agent new task"],
-  ["mod.open", { name: "picker" }, "Tab", "Go to space or tab…", "switch jump find"],
-  ["tab.rename", {}, "Tab", "Rename tab", "tab"],
-  ["tab.close", {}, "Tab", "Close tab", "tab kill"],
-  ["tab.next", {}, "Tab", "Next tab", "tab"],
-  ["tab.prev", {}, "Tab", "Previous tab", "tab"],
-  ["pane.split", { direction: "right" }, "Pane", "Split right", "vertical"],
-  ["pane.split", { direction: "down" }, "Pane", "Split down", "horizontal"],
-  ["pane.close", {}, "Pane", "Close pane", "kill"],
-  ["pane.zoom", {}, "Pane", "Zoom pane", "maximize fullscreen"],
-  ...["left", "right", "up", "down"].map((d) => ["pane.go", { direction: d }, "Pane", `Focus pane ${d}`, "move go"]),
-  ...["left", "right", "up", "down"].map((d) => ["pane.swap", { direction: d }, "Pane", `Swap pane ${d}`, "move"]),
-  ["space.new", {}, "Space", "New space", "workspace"],
-  ["space.rename", {}, "Space", "Rename space", "workspace"],
-  ["space.close", {}, "Space", "Close space", "workspace kill"],
-  ["space.next", {}, "Space", "Next space", "workspace"],
-  ["space.prev", {}, "Space", "Previous space", "workspace"],
-  ["layout.switch", {}, "Layout", "Next layout", "look switch"],
-  ["layout.reset", {}, "Layout", "Reset layout", "new version default restore herdr's"],
-  ["layout.clone", {}, "Layout", "Duplicate layout", "clone copy customize"],
-  ["mod.clone", {}, "Layout", "Duplicate mod", "clone copy customize"],
-  ["terminal.open", {}, "Terminal", "New terminal", "shell"],
-  ["terminal.copy", {}, "Terminal", "Copy", "clipboard"],
-  ["terminal.paste", {}, "Terminal", "Paste", "clipboard"],
-  ["agent.next", {}, "Agent", "Next agent", ""],
-  ["agent.prev", {}, "Agent", "Previous agent", ""],
-  ["window.minimize", {}, "Window", "Minimize window", ""],
-  ["window.maximize", {}, "Window", "Maximize window", "restore"],
-  ["window.close", {}, "Window", "Close window", "quit"],
-  ["app.settings", {}, "App", "Settings", "preferences options config look font theme sound"],
-  ["app.help", {}, "App", "Keys", "keybindings shortcuts help"],
-  ["app.welcome", {}, "App", "Welcome", "intro start onboarding"],
-  ["app.whats_new", {}, "App", "What's new", "release changes news update"],
-  ["app.reset", {}, "App", "Reset to the default screen", "escape hatch broken restore"],
-  ["app.zoom_in", {}, "App", "Zoom in", "bigger font size"],
-  ["app.zoom_out", {}, "App", "Zoom out", "smaller font size"],
-  ["app.zoom_reset", {}, "App", "Reset zoom", "font size"],
-  ["app.quit", {}, "App", "Quit Bond", "exit"],
+  ["tab.new", {}, "Tab", "tab_new"],
+  ["mod.open", { name: "picker" }, "Tab", "goto"],
+  ["tab.rename", {}, "Tab", "tab_rename"],
+  ["tab.close", {}, "Tab", "tab_close"],
+  ["tab.next", {}, "Tab", "tab_next"],
+  ["tab.prev", {}, "Tab", "tab_prev"],
+  ["pane.split", { direction: "right" }, "Pane", "split_right"],
+  ["pane.split", { direction: "down" }, "Pane", "split_down"],
+  ["pane.close", {}, "Pane", "pane_close"],
+  ["pane.zoom", {}, "Pane", "pane_zoom"],
+  ...["left", "right", "up", "down"].map((d) => ["pane.go", { direction: d }, "Pane", `pane_go_${d}`]),
+  ...["left", "right", "up", "down"].map((d) => ["pane.swap", { direction: d }, "Pane", `pane_swap_${d}`]),
+  ["space.new", {}, "Space", "space_new"],
+  ["space.rename", {}, "Space", "space_rename"],
+  ["space.close", {}, "Space", "space_close"],
+  ["space.next", {}, "Space", "space_next"],
+  ["space.prev", {}, "Space", "space_prev"],
+  ["layout.switch", {}, "Layout", "layout_next"],
+  ["layout.reset", {}, "Layout", "layout_reset"],
+  ["layout.clone", {}, "Layout", "layout_clone"],
+  ["mod.clone", {}, "Layout", "mod_clone"],
+  ["terminal.open", {}, "Terminal", "terminal_open"],
+  ["terminal.copy", {}, "Terminal", "copy"],
+  ["terminal.paste", {}, "Terminal", "paste"],
+  ["agent.next", {}, "Agent", "agent_next"],
+  ["agent.prev", {}, "Agent", "agent_prev"],
+  ["window.minimize", {}, "Window", "window_minimize"],
+  ["window.maximize", {}, "Window", "window_maximize"],
+  ["window.close", {}, "Window", "window_close"],
+  ["app.settings", {}, "App", "settings"],
+  ["app.help", {}, "App", "keys"],
+  ["app.welcome", {}, "App", "welcome"],
+  ["app.whats_new", {}, "App", "whats_new"],
+  ["app.reset", {}, "App", "reset"],
+  ["app.zoom_in", {}, "App", "zoom_in"],
+  ["app.zoom_out", {}, "App", "zoom_out"],
+  ["app.zoom_reset", {}, "App", "zoom_reset"],
+  ["app.quit", {}, "App", "quit"],
 ];
+
+/** A group's name in Bond's language (a mod's own group shows as it wrote it). */
+function groupLabel(group) {
+  return GROUPS.includes(group) ? tr(`frame-palette.group.${group.toLowerCase()}`) : group;
+}
 
 // Commands that act on something you point at (ids, terminals): not for a list.
 const HIDDEN = new Set([
@@ -150,11 +156,11 @@ function entries(mods = []) {
   const mac = win()?.platform === "macos";
   const list = NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
-    .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
+    .map(([name, args, group, text]) => ({ name, args, group, title: tr(`frame-palette.cmd.${text}`), words: tr(`frame-palette.cmd.${text}.words`) }));
   const shown = layouts();
   for (const l of shown) {
-    const t = { main: "Bond", terminals: "Terminals" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
-    list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: `Layout: ${t}`, words: `look ${l}` });
+    const t = l === "main" ? "Bond" : l === "terminals" ? tr("frame-palette.layout_terminals") : l.charAt(0).toUpperCase() + l.slice(1);
+    list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: tr("frame-palette.layout", { name: t }), words: tr("frame-palette.layout_words", { name: l }) });
   }
   // `app.theme` sets the half of its theme's lightness, so only the themes
   // that can show now are offered: dark ones in a dark window, light ones in a
@@ -162,7 +168,7 @@ function entries(mods = []) {
   const dark = Boolean(settings().dark);
   for (const { name, light } of themes()) {
     if (Boolean(light) === dark || (name !== shared("layout") && shown.includes(name))) continue;
-    list.push({ name: "app.theme", args: { name }, group: "App", title: `Theme: ${name.replace(/-/g, " ")}`, words: "colors look" });
+    list.push({ name: "app.theme", args: { name }, group: "App", title: tr("frame-palette.theme", { name: name.replace(/-/g, " ") }), words: tr("frame-palette.theme_words") });
   }
   // Anything new in the app shows up too, until it gets a better name here.
   const named = new Set(NAMED.map(([n]) => n));
@@ -277,7 +283,7 @@ function fuzzy(q, text) {
 export default class Palette extends View {
   init(_props, cx) {
     this.query = "";
-    this.input = InputState.new({ placeholder: "Type a command…" });
+    this.input = InputState.new({ placeholder: tr("frame-palette.placeholder") });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
     this.input.on("submit", () => this.go(this.rows()[this.at]?.e));
     this.input.focus();
@@ -307,7 +313,7 @@ export default class Palette extends View {
     this.close();
     if (e.name === "mod.clone" && !e.args.name) {
       openOverlay({ mod: "prompt", kind: "dialog", width: 380, props: {
-        title: "Duplicate mod", hint: "Mod to copy; creates <name>-copy",
+        title: tr("frame-palette.clone.title"), hint: tr("frame-palette.clone.hint"),
         command: { name: "mod.clone", args: {} },
       } });
     } else {
@@ -323,13 +329,13 @@ export default class Palette extends View {
       const recent = this.recent.map((id) => all.find((e) => e.id === id)).filter(Boolean).slice(0, 5);
       const rest = GROUPS.slice(1).flatMap((g) => all.filter((e) => e.group === g && !recent.includes(e)));
       const others = all.filter((e) => !GROUPS.includes(e.group) && !recent.includes(e));
-      return [...recent.map((e) => ({ e, head: "Recent" })), ...[...rest, ...others].map((e) => ({ e, head: e.group }))];
+      return [...recent.map((e) => ({ e, head: groupLabel("Recent") })), ...[...rest, ...others].map((e) => ({ e, head: groupLabel(e.group) }))];
     }
     const rank = (e) => this.recent.indexOf(e.id);
     return all
       .map((e) => {
         const title = fuzzy(q, e.title);
-        const more = fuzzy(q, `${e.group} ${e.title} ${e.name} ${e.words}`);
+        const more = fuzzy(q, `${e.group} ${groupLabel(e.group)} ${e.title} ${e.name} ${e.words}`);
         const best = title ?? (more && { score: more.score - 4, hits: [] });
         return best && { e, score: best.score, hits: best.hits };
       })
@@ -411,7 +417,7 @@ export default class Palette extends View {
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.go(r.e))
           .child(div().flex_1().min_w(0).child(this.title(t, r.e.title, r.hits, on)))
-          .when(Boolean(this.query), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(r.e.group)))
+          .when(Boolean(this.query), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(groupLabel(r.e.group))))
           .when(Boolean(k), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(formatShortcut(k, mac)))),
       );
     });
@@ -467,7 +473,7 @@ export default class Palette extends View {
                 cx.notify();
               })
               .children(fixed ? list : [v_flex().children(list)])
-          : div().px(16).py(14).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Places are in the picker.`),
+          : div().px(16).py(14).text_size(13).text_color(t.dim).child(tr("frame-palette.nothing", { query: this.query })),
       );
   }
 }

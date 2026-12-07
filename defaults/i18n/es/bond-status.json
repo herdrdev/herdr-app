@@ -1,0 +1,23 @@
+{
+  "api.connecting": "API: conectando…",
+  "api.error": "API: {error}",
+  "api.up": "API en marcha",
+  "api.down": "API caída",
+  "github.unknown": "GitHub: ?",
+  "github.login": "GitHub: {login}",
+  "github.connected": "GitHub: conectado",
+  "github.none": "GitHub: sin credencial",
+  "runs.unknown": "runs: ?",
+  "runs.active_one": "{count} run activo",
+  "runs.active_other": "{count} runs activos",
+  "azure.org": "Azure: {org}",
+  "azure.connected": "Azure: conectado",
+  "jira.site": "Jira: {site}",
+  "jira.connected": "Jira: conectado",
+  "update.app": "bond-app {version} disponible: actualizar",
+  "update.bond": "bond {version} disponible: actualizar",
+  "update.both": "bond-app {app} y bond {bond} disponibles: actualizar",
+  "version.below_min": "{name} {version} (mín. {min})",
+  "app.restart": "bond-app {version}: reiniciar",
+  "app.installed": "bond-app {version} instalado: reinicia la app"
+}
