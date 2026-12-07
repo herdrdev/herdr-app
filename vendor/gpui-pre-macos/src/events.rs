@@ -117,6 +117,11 @@ const DELETE_KEY_EQUIVALENT: u32 = 0x7f;
 pub(crate) fn key_to_menu_equivalent(key: &str) -> Cow<'_, str> {
     let code = match key {
         "space" => SPACE_KEY,
+        // HERDR: left alone, the key's name goes to NSMenuItem as a whole word: it
+        // matches no key event and is drawn as its first letter (cmd-shift-enter
+        // showed as cmd-shift-E on the Zoom Pane item).
+        "enter" => ENTER_KEY,
+        "tab" => TAB_KEY,
         "backspace" => BACKSPACE_KEY_EQUIVALENT,
         "escape" => u32::from(ESCAPE_KEY),
         "up" => NSUpArrowFunctionKey,
@@ -964,5 +969,14 @@ mod tests {
             Some(own)
         );
         set_option_as_alt(Some(OptionAsAlt::None));
+    }
+
+    #[test]
+    fn menu_key_equivalents_cover_enter_and_tab() {
+        // A key name left as-is becomes the NSMenuItem key equivalent as a whole
+        // word: it matches no key event and is drawn as its first letter, so the
+        // Zoom Pane item read as cmd-shift-E instead of cmd-shift-enter.
+        assert_eq!(key_to_menu_equivalent("enter"), "\r");
+        assert_eq!(key_to_menu_equivalent("tab"), "\t");
     }
 }
