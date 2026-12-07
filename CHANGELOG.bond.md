@@ -1,5 +1,10 @@
 # Bond changelog
 
+## [1.2.1] - 2026-12-07
+
+### Fixed
+- «Start loop» is offered again after a loop finishes. The agents panel's loop strip showed no actions once the loop ended, even while the run was still alive (e.g. waiting after a negative evaluation), so the loop could never be started again; it now offers «Start loop» again whenever the run lives, like it already did for a stopped loop.
+
 ## [1.2.0] - 2026-12-07
 
 ### New
