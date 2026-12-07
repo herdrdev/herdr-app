@@ -103,13 +103,23 @@ fn play_file(path: &Path, level: Option<f32>) -> Result<(), String> {
 
 /// The player's own volume flag for `level` (0.0..1.0), also at 1.0: PipeWire and PulseAudio
 /// restore a level they stored for the player when no flag is given. Each player scales differently.
+/// paplay and pw-play also get `state.restore-props=false`: WirePlumber would otherwise store the
+/// level under the player's key and give it to the next stream with that key (other programs).
+/// paplay's flag is on PulseAudio's cubic scale; pw-play's is a linear gain, so it gets `level^3`.
 #[cfg(not(windows))]
 fn volume_args(program: &str, level: f32) -> Vec<String> {
     let scaled = |max: f32| (level * max).round() as u32;
     match program {
         "afplay" => vec!["-v".into(), format!("{level:.3}")],
-        "paplay" => vec![format!("--volume={}", scaled(65536.0))],
-        "pw-play" => vec![format!("--volume={level:.3}")],
+        "paplay" => vec![
+            format!("--volume={}", scaled(65536.0)),
+            "--property=state.restore-props=false".into(),
+        ],
+        "pw-play" => vec![
+            format!("--volume={:.6}", level.powi(3)),
+            "-P".into(),
+            "{ state.restore-props = false }".into(),
+        ],
         "ffplay" => vec!["-volume".into(), scaled(100.0).to_string()],
         "mpg123" => vec!["-f".into(), scaled(32768.0).to_string()],
         "mpv" => vec![format!("--volume={}", scaled(100.0))],
@@ -169,11 +179,14 @@ fn run(program: &str, args: &[String], path: &Path) -> Result<(), String> {
 mod tests {
     use super::volume_args;
 
+    const NO_STORE_PA: &str = "--property=state.restore-props=false";
+    const NO_STORE_PW: &str = "{ state.restore-props = false }";
+
     #[test]
     fn full_volume_is_passed_explicitly() {
         assert_eq!(volume_args("afplay", 1.0), ["-v", "1.000"]);
-        assert_eq!(volume_args("paplay", 1.0), ["--volume=65536"]);
-        assert_eq!(volume_args("pw-play", 1.0), ["--volume=1.000"]);
+        assert_eq!(volume_args("paplay", 1.0), ["--volume=65536", NO_STORE_PA]);
+        assert_eq!(volume_args("pw-play", 1.0), ["--volume=1.000000", "-P", NO_STORE_PW]);
         assert_eq!(volume_args("ffplay", 1.0), ["-volume", "100"]);
         assert_eq!(volume_args("mpg123", 1.0), ["-f", "32768"]);
         assert_eq!(volume_args("mpv", 1.0), ["--volume=100"]);
@@ -182,16 +195,24 @@ mod tests {
     #[test]
     fn half_volume_uses_each_players_scale() {
         assert_eq!(volume_args("afplay", 0.5), ["-v", "0.500"]);
-        assert_eq!(volume_args("paplay", 0.5), ["--volume=32768"]);
-        assert_eq!(volume_args("pw-play", 0.5), ["--volume=0.500"]);
+        assert_eq!(volume_args("paplay", 0.5), ["--volume=32768", NO_STORE_PA]);
+        assert_eq!(volume_args("pw-play", 0.5), ["--volume=0.125000", "-P", NO_STORE_PW]);
         assert_eq!(volume_args("ffplay", 0.5), ["-volume", "50"]);
         assert_eq!(volume_args("mpg123", 0.5), ["-f", "16384"]);
         assert_eq!(volume_args("mpv", 0.5), ["--volume=50"]);
     }
 
     #[test]
+    fn pw_play_gain_equals_paplay_gain_at_quarter_volume() {
+        // PulseAudio cubic scale: (16384 / 65536)^3 = 0.015625, the gain pw-play gets as a linear value.
+        assert_eq!(volume_args("paplay", 0.25)[0], "--volume=16384");
+        assert_eq!(volume_args("pw-play", 0.25)[0], "--volume=0.015625");
+    }
+
+    #[test]
     fn near_silent_and_unknown_player() {
-        assert_eq!(volume_args("paplay", 0.0), ["--volume=0"]);
+        assert_eq!(volume_args("paplay", 0.0), ["--volume=0", NO_STORE_PA]);
+        assert_eq!(volume_args("pw-play", 0.0), ["--volume=0.000000", "-P", NO_STORE_PW]);
         assert_eq!(volume_args("mpv", 0.004), ["--volume=0"]);
         assert!(volume_args("unknown", 0.5).is_empty());
     }
