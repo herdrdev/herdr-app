@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const HEADER: usize = 9;
+/// The largest payload read_frame accepts: well above any real frame, far below the 4 GB a u32 allows.
+const MAX_FRAME: usize = 64 << 20;
 const WSL_HELLO_TIMEOUT: Duration = Duration::from_secs(45);
 pub const DATA: u8 = 0;
 pub const CREDIT: u8 = 1;
@@ -332,6 +334,10 @@ fn read_frame(r: &mut impl Read) -> Option<(u32, u8, Vec<u8>)> {
     r.read_exact(&mut h).ok()?;
     let channel = u32::from_le_bytes(h[0..4].try_into().unwrap());
     let len = u32::from_le_bytes(h[5..9].try_into().unwrap()) as usize;
+    // a corrupt or hostile header would allocate up to 4 GB: drop the connection instead
+    if len > MAX_FRAME {
+        return None;
+    }
     let mut payload = vec![0; len];
     r.read_exact(&mut payload).ok()?;
     Some((channel, h[4], payload))
@@ -677,6 +683,24 @@ pub fn offline() -> Arc<Core> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_longer_than_the_cap_is_refused_before_allocating() {
+        let header = |len: u32| {
+            let mut h = vec![7, 0, 0, 0, 1];
+            h.extend_from_slice(&len.to_le_bytes());
+            h
+        };
+        let mut ok = header(3);
+        ok.extend_from_slice(b"abc");
+        assert_eq!(read_frame(&mut ok.as_slice()), Some((7, 1, b"abc".to_vec())));
+        // a stream that would fill any length: the oversized frame must be refused, not read
+        let big = header(MAX_FRAME as u32 + 1);
+        let mut oversized = big.as_slice().chain(std::io::repeat(0));
+        assert_eq!(read_frame(&mut oversized), None);
+        // only the header: a 4 GB length must not be allocated nor waited for
+        assert_eq!(read_frame(&mut header(u32::MAX).as_slice()), None);
+    }
 
     #[test]
     fn startup_errors_keep_the_cores_message_and_recovery_hint() {
