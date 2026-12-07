@@ -227,7 +227,7 @@ pub struct TerminalView {
     pending_focus: bool,
     /// The window frame this terminal was last put on screen in (`FRAME`).
     shown_in: Cell<u64>,
-    /// When the person last typed here: output right after is shown at once.
+    /// When the person last typed or sent an active pointer event here.
     typed_at: Cell<Option<Instant>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
     scrolled: Point<f32>,
@@ -762,7 +762,7 @@ impl TerminalView {
     }
 
     /// Output is drawn on a shared clock (~30 a second), so panes printing
-    /// out of step share window frames; right after typing, at once.
+    /// out of step share window frames; right after active input, at once.
     fn redraw_soon(&self, cx: &mut Context<Self>) {
         if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
             cx.notify();
@@ -841,6 +841,17 @@ impl TerminalView {
             && !bytes.is_empty()
         {
             g.vt.scroll_to_bottom();
+            g.core.input(ch, bytes);
+        }
+    }
+
+    fn send_pointer_input(&self, g: &Grid, bytes: &[u8], interactive: bool) {
+        if let Some(ch) = g.channel
+            && !bytes.is_empty()
+        {
+            if interactive {
+                self.typed_at.set(Some(Instant::now()));
+            }
             g.core.input(ch, bytes);
         }
     }
@@ -1247,9 +1258,7 @@ impl TerminalView {
         if g.vt.mouse_tracking() {
             let ((x, y), size) = mouse_at(&g, ev.position);
             let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
-            if let Some(ch) = g.channel {
-                g.core.input(ch, &out);
-            }
+            self.send_pointer_input(&g, &out, true);
         } else if n == 0 {
             return;
         } else if g.vt.alt_screen() {
@@ -1258,9 +1267,7 @@ impl TerminalView {
             for _ in 0..n {
                 out.extend(g.vt.encode_key(key, 0, 0, None, None));
             }
-            if let Some(ch) = g.channel {
-                g.core.input(ch, &out);
-            }
+            self.send_pointer_input(&g, &out, true);
         } else {
             g.vt.scroll_viewport(if up { -(n as isize) } else { n as isize });
         }
@@ -1338,9 +1345,8 @@ impl TerminalView {
         }
         let any = !g.buttons_down.is_empty();
         let bytes = g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
-        if let Some(ch) = g.channel {
-            g.core.input(ch, &bytes);
-        }
+        // Unpressed pointer motion keeps the normal output pacing.
+        self.send_pointer_input(&g, &bytes, action != GHOSTTY_MOUSE_ACTION_MOTION || button.is_some());
         true
     }
 
@@ -4694,6 +4700,52 @@ mod tests {
         assert!(!cache.request(Some(second)));
         assert!(cache.request(None));
         assert!(cache.resolved.is_none());
+    }
+
+    #[gpui::test]
+    fn terminal_pointer_input_prioritizes_wheel_and_button_responses(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 20), cx));
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.grid.borrow_mut().channel = Some(7);
+            let pos = point(px(27.), px(27.));
+            let wheel = ScrollEvent {
+                position: pos,
+                delta: ScrollDelta::Lines(point(0., 4.)),
+                ..Default::default()
+            };
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.get().is_none(), "scrollback is local to the app");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1049h");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "wheel sent arrow keys to the program");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1003h\x1b[?1006h");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "wheel sent mouse input to the program");
+
+            let mods = Modifiers::default();
+            let left = Some(MouseButton::Left);
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, pos, mods));
+            assert!(terminal.typed_at.get().is_none(), "hover should keep normal output pacing");
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_PRESS, left, pos, mods));
+            assert!(terminal.typed_at.replace(None).is_some());
+            let hover = point(px(36.), px(36.));
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, hover, mods));
+            assert!(terminal.typed_at.get().is_none(), "an earlier press should not turn hover into a drag");
+            let drag = point(px(45.), px(45.));
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, left, drag, mods));
+            assert!(terminal.typed_at.replace(None).is_some());
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, left, drag, mods));
+            assert!(terminal.typed_at.replace(None).is_some());
+
+            terminal.grid.borrow_mut().channel = None;
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.get().is_none(), "a detached pane sends nothing");
+        });
     }
 
     #[test]
