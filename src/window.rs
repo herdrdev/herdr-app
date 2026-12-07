@@ -378,6 +378,15 @@ struct Copy {
     error: Option<String>,
 }
 
+impl Copy {
+    /// What `status` says is wrong with it: a failed load, and renders whose error shows now.
+    fn errors(&self, cx: &App) -> Vec<String> {
+        let view = self.root.as_ref().and_then(|root| root.read(cx).content().clone().downcast::<herdr_shell::ScriptView>().ok());
+        let renders = view.map(|view| view.read(cx).build_errors(cx)).unwrap_or_default();
+        self.error.iter().chain(&renders).map(|error| format!("mod {}: {error}", self.inst.name)).collect()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum OverlayKind {
     Dialog,
@@ -4468,7 +4477,7 @@ impl AppWindow {
             let errors: Vec<String> = ["settings", "keys", "layout", "programs"]
                 .iter()
                 .filter_map(|w| std::fs::read_to_string(file(&format!("{w}.error"))).ok())
-                .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
+                .chain(self.copies.values().flat_map(|c| c.errors(cx)))
                 .chain(self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))))
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
@@ -7742,6 +7751,64 @@ export default class TestSettings extends Settings {
         });
         assert_eq!(edit_heavy(&view, 3, 140, cx), (1, vec![]));
         assert!(fresh.upgrade().is_none(), "a later edit can recover again");
+    }
+
+    #[test]
+    fn status_lists_render_errors_while_they_show() {
+        in_own_process("status_render_errors");
+    }
+
+    #[gpui::test]
+    fn status_render_errors(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("status_render_errors") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "probe", r#"
+            import { View, div } from "gpui-kit";
+            import { DockArea, dock_area } from "gpui-base";
+            import { nextCommand } from "herdr";
+            class Part extends View {
+              init(props) { this.props = props; }
+              update(props) { this.props = props; }
+              render() {
+                if (this.props.broken) throw new Error(`${this.props.name} broke`);
+                return div().child(this.props.name);
+              }
+            }
+            export default class Probe extends View {
+              init(_props, cx) {
+                this.child = cx.new(Part, { name: "child" });
+                this.panel = cx.new(Part, { name: "panel" });
+                this.dock = DockArea.new("probe");
+                this.dock.add_panel(this.panel, { name: "panel" });
+                cx.spawn(async (cx) => {
+                  while (true) {
+                    this.broken = await nextCommand();
+                    for (const name of ["child", "panel"]) this[name].set_props({ name, broken: this.broken === name });
+                    cx.notify();
+                  }
+                });
+              }
+              render() {
+                while (this.broken === "root") {}
+                return div().size_full().child(this.child).child(dock_area(this.dock).size_full());
+              }
+            }"#, json!({ "id": "probe", "type": "block", "content": { "mod": "probe" } }));
+        cx.run_until_parked();
+        let mut errors_with = |broken: &str| {
+            assert!(crate::mods::send_command("probe", broken));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let status = view.update_in(cx, |this, window, cx| this.control(json!({ "status": true }), window, cx));
+            status["errors"].as_array().unwrap().iter().filter_map(|e| Some(e.as_str()?.strip_prefix("mod probe: ")?.to_owned())).collect::<Vec<_>>()
+        };
+        assert!(errors_with("nothing").is_empty());
+        for (broken, message) in [("root", "interrupted"), ("child", "child broke"), ("panel", "panel broke")] {
+            let errors = errors_with(broken);
+            assert!(errors.len() == 1 && errors[0].contains(message), "{broken}: {errors:?}");
+            assert!(errors_with("nothing").is_empty(), "a good render clears it");
+        }
     }
 
     #[test]
