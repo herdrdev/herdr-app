@@ -953,8 +953,8 @@ What's about the user, never a look:
   0 (silent) to 1 (full) and applies to every sound, including `playSound()`;
   values outside that range are limited to it. Any value, also 1, is passed to
   the player, which overrides a level PipeWire or PulseAudio stored for it.
-  The level is not stored for other programs. `paplay` and `pw-play` give the
-  same loudness for one value (a cubic scale, as desktop sliders use).
+  The level is not stored for other programs. `paplay`, `pw-play`, `mpg123`, `ffplay` and `mpv` give
+  the same loudness for one value (a cubic scale, as desktop sliders use).
   Without `volume`, the player's own level applies. Changes apply live,
   including the Play buttons in Settings > Alerts.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
