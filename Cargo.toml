@@ -10,7 +10,7 @@ publish = false
 
 [package]
 name = "bond-app"
-version = "1.2.0"
+version = "1.2.1"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
