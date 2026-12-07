@@ -1,7 +1,7 @@
 // bond-app API client for the bond-* mods (same file in each mod: mods cannot import
 // from another mod's folder). It reads the D13 token from its file, never stores it on
 // disk, and calls the orchestrator's local API with `Authorization: Bearer`.
-import { readTextFile, home, hc, window as win } from "herdr";
+import { readTextFile, home, hc, window as win, language } from "herdr";
 import { CONFIG } from "./config.js";
 
 let token = null;
@@ -24,7 +24,8 @@ async function getToken() {
 /** Call the API: `api("/tickets")`, `api("/runs", { method: "POST", body: {...} })`. */
 export async function api(path, opts = {}) {
   const auth = await getToken();
-  const headers = { Authorization: `Bearer ${auth}` };
+  // The orchestrator answers its messages in Bond's language.
+  const headers = { Authorization: `Bearer ${auth}`, "Accept-Language": language() };
   const init = { method: opts.method || "GET", headers };
   if (opts.body !== undefined) {
     headers["Content-Type"] = "application/json";

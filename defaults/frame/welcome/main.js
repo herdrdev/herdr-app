@@ -5,7 +5,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { run, theme, themes, props, closeOverlay, setShared, home, appHome, readTextFile, writeTextFile, settings, keys, window } from "herdr";
+import { run, theme, themes, props, closeOverlay, setShared, home, appHome, readTextFile, writeTextFile, settings, keys, window, language } from "herdr";
 import { THEME_PICKS, themeDownloadUrl, themeFromAlacritty, isLightTheme, activeTheme, appearanceFor } from "./themes.js";
 
 const I = (name) => `frame/welcome/${name}.svg`;
@@ -28,7 +28,7 @@ const API = "http://127.0.0.1:6969/api/v1";
 async function api(path, opts = {}) {
   const token = ((await readTextFile(`${home()}/.bond-app/token`)) ?? "").trim();
   if (!token) throw new Error("no token");
-  const headers = { Authorization: `Bearer ${token}` };
+  const headers = { Authorization: `Bearer ${token}`, "Accept-Language": language() };
   const init = { method: opts.method || "GET", headers };
   if (opts.body !== undefined) {
     headers["Content-Type"] = "application/json";
