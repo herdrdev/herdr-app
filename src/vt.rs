@@ -197,6 +197,7 @@ struct Shared {
     title_changed: bool,
     /// Replies the terminal writes back to the program (e.g. kitty graphics acks).
     replies: Vec<u8>,
+    core_size_reports: bool,
     clipboard_write: bool,
     clipboard: [Option<String>; 2],
 }
@@ -444,7 +445,10 @@ impl KittyVirtualRun {
 unsafe extern "C" fn on_write_pty(_t: GhosttyTerminal, userdata: *mut c_void, data: *const u8, len: usize) {
     let shared = unsafe { &mut *(userdata as *mut Shared) };
     if !data.is_null() && len > 0 {
-        shared.replies.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        if !(shared.core_size_reports && bytes.starts_with(b"\x1b[48;") && bytes.ends_with(b"t")) {
+            shared.replies.extend_from_slice(bytes);
+        }
     }
 }
 
@@ -748,7 +752,7 @@ impl Vt {
             ok(ghostty_mouse_event_new(std::ptr::null(), &mut mouse_event), "mouse_event_new");
 
             install_png_decoder();
-            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, title_changed: false, replies: Vec::new(), clipboard_write: true, clipboard: [None, None] });
+            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, title_changed: false, replies: Vec::new(), core_size_reports: false, clipboard_write: true, clipboard: [None, None] });
             let ud = &mut *shared as *mut Shared as *const c_void;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_USERDATA, ud);
             let hold: GhosttyTerminalRenderHoldFn = Some(on_render_hold);
@@ -846,6 +850,10 @@ impl Vt {
         }
     }
 
+
+    pub fn set_core_size_reports(&mut self, on: bool) {
+        self.shared.core_size_reports = on;
+    }
 
     /// What the terminal wants to say back to the program since the last call.
     pub fn take_replies(&mut self) -> Vec<u8> {

@@ -20,9 +20,11 @@ pub const RESIZE: u8 = 3;
 pub const FOCUS: u8 = 4;
 pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
+const SIZE_CONTROL: u8 = 7;
 
 pub enum Stream {
     Data(Vec<u8>),
+    SizeControl { cols: u16, rows: u16, leads: bool },
     /// The core ended the stream; the payload says why (e.g. the program exited).
     Closed(Value),
     /// The connection to the core dropped. The program is most likely still
@@ -310,6 +312,7 @@ pub struct Core {
 }
 
 pub struct Attached {
+    pub size_control: bool,
     pub channel: u32,
     pub stream: async_channel::Receiver<Stream>,
     pub terminal: Value,
@@ -454,6 +457,11 @@ impl Core {
                 }
                 let item = match kind {
                     DATA => Stream::Data(payload),
+                    SIZE_CONTROL if let [c0, c1, r0, r1, flags] = payload.as_slice() => Stream::SizeControl {
+                        cols: u16::from_le_bytes([*c0, *c1]),
+                        rows: u16::from_le_bytes([*r0, *r1]),
+                        leads: flags & 1 != 0,
+                    },
                     CLOSE => Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
                     _ => continue,
                 };
@@ -547,22 +555,46 @@ impl Core {
         Ok((channel, rx, result))
     }
 
-    pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value) -> Result<Attached> {
-        let result = self.call(
-            "terminal.attach",
-            json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display}),
-        )?;
-        let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("attach returned no channel"))? as u32;
+    pub fn supports_size_control(&self) -> bool {
+        self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "size_control"))
+    }
+
+    pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value, resumed: bool) -> Result<Attached> {
+        let size_control = self.supports_size_control();
+        let mut params = json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display});
+        if size_control {
+            params["size_control"] = true.into();
+            params["resumed"] = resumed.into();
+        }
+        let channel_of = |result: &Value| {
+            result["channel"].as_u64().map(|ch| ch as u32).ok_or_else(|| anyhow!("attach returned no channel"))
+        };
+        let mut result = self.call("terminal.attach", params.clone())?;
+        let mut channel = channel_of(&result)?;
+        if size_control && resumed && result["size_control"] != true {
+            // The fallback paint may use another viewer's grid. Claim before
+            // replay and keep a viewer attached while making the switch.
+            params["resumed"] = false.into();
+            params["size_control"] = false.into();
+            let active = self.call("terminal.attach", params.clone());
+            self.detach(channel);
+            result = active?;
+            channel = channel_of(&result)?;
+        }
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
+        let mut closed = r.closed;
         for item in r.early.remove(&channel).unwrap_or_default() {
+            closed |= matches!(item, Stream::Closed(_));
             let _ = tx.try_send(item);
         }
-        r.streams.insert(channel, tx);
-        if self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
+        if !closed {
+            r.streams.insert(channel, tx);
+        }
+        if !closed && self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
             r.automatic_input.insert(channel);
         }
-        Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone() })
+        Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone(), size_control: params["size_control"] == true && result["size_control"] == true })
     }
 
     pub fn input(&self, channel: u32, bytes: &[u8]) {
@@ -601,7 +633,13 @@ impl Core {
 
     pub fn detach(&self, channel: u32) {
         let mut routes = self.routes.lock().unwrap();
-        routes.streams.remove(&channel);
+        if let Some(stream) = routes.streams.get(&channel) {
+            stream.close();
+        } else if !routes.closed && !routes.early.remove(&channel).is_some_and(|items| items.iter().any(|item| matches!(item, Stream::Closed(_)))) {
+            // Discard frames already on the wire until CLOSE acknowledges the detach.
+            let (discard, _) = async_channel::bounded(1);
+            routes.streams.insert(channel, discard);
+        }
         routes.automatic_input.remove(&channel);
         drop(routes);
         self.send(channel, CLOSE, &[]);
@@ -820,6 +858,46 @@ mod tests {
     }
 
     #[test]
+    fn an_older_relay_path_gets_an_active_attach_before_its_paint_is_drawn() {
+        let (writer, frames) = mpsc::channel();
+        let (_lost_tx, lost) = async_channel::bounded(1);
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let routes = Arc::new(Mutex::new(Routes::default()));
+        let core = Core {
+            hello: json!({"features": ["size_control"]}), writer, routes: routes.clone(),
+            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
+        };
+        let peer = std::thread::spawn(move || {
+            let request = || {
+                let frame = frames.recv_timeout(Duration::from_secs(1)).unwrap();
+                serde_json::from_slice::<Value>(&frame[HEADER..]).unwrap()
+            };
+            let first = request();
+            assert_eq!(first["params"]["resumed"], true);
+            assert_eq!(first["params"]["size_control"], true);
+            let reply = |request: Value, channel, paint: &[u8]| {
+                let mut routes = routes.lock().unwrap();
+                routes.early.insert(channel, vec![Stream::Data(paint.to_vec())]);
+                routes.replies.remove(&request["id"].as_u64().unwrap()).unwrap()
+                    .send(Ok(json!({"channel": channel, "size_control": false}))).unwrap();
+            };
+            reply(first, 7, b"wrong grid");
+            let second = request();
+            assert_eq!(second["params"]["resumed"], false);
+            assert_eq!(second["params"]["size_control"], false);
+            assert_eq!(second["params"]["cols"], 120);
+            assert_eq!(second["params"]["rows"], 40);
+            reply(second, 8, b"fitted grid");
+            assert_eq!(frames.recv_timeout(Duration::from_secs(1)).unwrap(), encode(7, CLOSE, &[]));
+        });
+        let attached = core.attach("older/t1", 120, 40, json!({}), true).unwrap();
+        assert!(!attached.size_control);
+        assert_eq!(attached.channel, 8);
+        assert!(matches!(attached.stream.try_recv(), Ok(Stream::Data(bytes)) if bytes == b"fitted grid"));
+        peer.join().unwrap();
+    }
+
+    #[test]
     fn replies_are_tagged_only_on_capable_attach_channels() {
         let (writer, frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
@@ -858,13 +936,15 @@ mod tests {
         );
         let result = core.call("terminal.run", json!({"argv": ["sh", "-c", program]})).unwrap();
         let t = result["address"].as_str().unwrap();
-        let idle = core.attach(t, 80, 24, json!({})).unwrap();
-        let leader = core.attach(t, 100, 30, json!({})).unwrap();
+        let idle = core.attach(t, 80, 24, json!({}), false).unwrap();
+        let leader = core.attach(t, 100, 30, json!({}), false).unwrap();
         let capable = core.routes.lock().unwrap().automatic_input.contains(&idle.channel);
         let mut idle_vt = crate::vt::Vt::new(80, 24);
         let mut leader_vt = crate::vt::Vt::new(100, 30);
         idle_vt.resize(80, 24, 10, 20);
         leader_vt.resize(100, 30, 10, 20);
+        idle_vt.set_core_size_reports(idle.size_control);
+        leader_vt.set_core_size_reports(leader.size_control);
         for round in 0..3 {
             std::fs::write(root.join(format!("query{round}")), "").unwrap();
             for (name, viewer, vt, expected) in [
@@ -881,6 +961,7 @@ mod tests {
                             core.credit(viewer.channel, bytes.len());
                             replies.extend(vt.take_replies());
                         }
+                        Ok(Stream::SizeControl { cols, rows, .. }) => vt.resize(cols, rows, 10, 20),
                         Ok(_) => panic!("viewer disconnected"),
                         Err(_) => std::thread::sleep(Duration::from_millis(10)),
                     }
