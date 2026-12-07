@@ -1,5 +1,13 @@
 # Bond changelog
 
+## [1.2.0] - 2026-12-07
+
+### New
+- **Container memory per ticket.** The ticket's «⋯» menu has «Container memory…» — the current size, presets from 2 to 64 GiB, or «default» — and the new-ticket form has a «Memory GiB» field (empty = the orchestrator's). Needs bond-orchestrator 0.6.0. With a live run the change applies to the running container right away (docker update, no restart); otherwise it applies the next time the ticket launches.
+
+### Fixed
+- Bond's logo shows in Plasma instead of a nested SVG placeholder.
+
 ## [1.1.0] - 2026-12-07
 
 ### New
