@@ -105,10 +105,12 @@ fn play_file(path: &Path, level: Option<f32>) -> Result<(), String> {
 /// restore a level they stored for the player when no flag is given. Each player scales differently.
 /// paplay and pw-play also get `state.restore-props=false`: WirePlumber would otherwise store the
 /// level under the player's key and give it to the next stream with that key (other programs).
-/// paplay's flag is on PulseAudio's cubic scale; pw-play's is a linear gain, so it gets `level^3`.
+/// paplay's flag is on PulseAudio's cubic scale; pw-play's, ffplay's and mpg123's are linear, so
+/// they get `level^3`. mpv's `--volume` is cubic already. afplay's scale is undocumented: unchanged.
 #[cfg(not(windows))]
 fn volume_args(program: &str, level: f32) -> Vec<String> {
     let scaled = |max: f32| (level * max).round() as u32;
+    let scaled_cubic = |max: f32| (level.powi(3) * max).round() as u32;
     match program {
         "afplay" => vec!["-v".into(), format!("{level:.3}")],
         "paplay" => vec![
@@ -120,8 +122,8 @@ fn volume_args(program: &str, level: f32) -> Vec<String> {
             "-P".into(),
             "{ state.restore-props = false }".into(),
         ],
-        "ffplay" => vec!["-volume".into(), scaled(100.0).to_string()],
-        "mpg123" => vec!["-f".into(), scaled(32768.0).to_string()],
+        "ffplay" => vec!["-volume".into(), scaled_cubic(100.0).to_string()],
+        "mpg123" => vec!["-f".into(), scaled_cubic(32768.0).to_string()],
         "mpv" => vec![format!("--volume={}", scaled(100.0))],
         _ => Vec::new(),
     }
@@ -197,8 +199,8 @@ mod tests {
         assert_eq!(volume_args("afplay", 0.5), ["-v", "0.500"]);
         assert_eq!(volume_args("paplay", 0.5), ["--volume=32768", NO_STORE_PA]);
         assert_eq!(volume_args("pw-play", 0.5), ["--volume=0.125000", "-P", NO_STORE_PW]);
-        assert_eq!(volume_args("ffplay", 0.5), ["-volume", "50"]);
-        assert_eq!(volume_args("mpg123", 0.5), ["-f", "16384"]);
+        assert_eq!(volume_args("ffplay", 0.5), ["-volume", "13"]);
+        assert_eq!(volume_args("mpg123", 0.5), ["-f", "4096"]);
         assert_eq!(volume_args("mpv", 0.5), ["--volume=50"]);
     }
 
@@ -207,6 +209,15 @@ mod tests {
         // PulseAudio cubic scale: (16384 / 65536)^3 = 0.015625, the gain pw-play gets as a linear value.
         assert_eq!(volume_args("paplay", 0.25)[0], "--volume=16384");
         assert_eq!(volume_args("pw-play", 0.25)[0], "--volume=0.015625");
+    }
+
+    #[test]
+    fn linear_players_match_paplay_gain_at_quarter_volume() {
+        // paplay 16384 is a gain of (16384 / 65536)^3 = 0.015625; mpg123 32768 * 0.015625 = 512.
+        assert_eq!(volume_args("paplay", 0.25)[0], "--volume=16384");
+        assert_eq!(volume_args("mpg123", 0.25), ["-f", "512"]);
+        assert_eq!(volume_args("ffplay", 0.25), ["-volume", "2"]);
+        assert_eq!(volume_args("mpv", 0.25), ["--volume=25"]);
     }
 
     #[test]
