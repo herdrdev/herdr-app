@@ -3390,7 +3390,13 @@ impl Render for TerminalView {
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, _, _cx| {
                 if !this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
-                    // macOS has no PRIMARY selection, so an unclaimed middle-click does nothing.
+                    #[cfg(target_os = "macos")]
+                    if crate::settings::get().middle_click_paste
+                        && let Some(text) = _cx.read_from_clipboard().and_then(|item| item.text()).filter(|text| !text.is_empty())
+                    {
+                        let bytes = this.grid.borrow().vt.paste_bytes(&text);
+                        this.send(&bytes);
+                    }
                     #[cfg(target_os = "linux")]
                     if let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty()) {
                         let bytes = this.grid.borrow().vt.paste_bytes(&text);
@@ -4025,6 +4031,63 @@ mod tests {
             cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position, modifiers: shift, click_count });
             assert_eq!(selected(cx).as_deref(), expected, "Shift+click count {click_count} with mouse tracking");
         }
+    }
+
+    #[gpui::test]
+    #[cfg(target_os = "macos")]
+    fn middle_click_can_paste_clipboard_text_without_stealing_mouse_reports(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        cx.update(gpui_base::init);
+        let original = crate::settings::get();
+        let (core, frames) = crate::hc::offline_with_frames();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root(cx.new(|cx| super::TerminalView::attach(core, "t1".into(), (40, 5), cx)))
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| root.0.update(cx, |terminal, _| {
+            let mut grid = terminal.grid.borrow_mut();
+            grid.channel = Some(23);
+            grid.vt.write(b"\x1b[?2004h");
+        }));
+        let point = root.read_with(cx, |root, cx| {
+            let grid = root.0.read(cx).grid.borrow();
+            point(grid.origin.x + grid.cell.width * 0.5, grid.origin.y + grid.cell.height * 0.5)
+        });
+        cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("clipboard text".into())));
+        let click = |cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(point, MouseButton::Middle, Modifiers::default());
+            cx.simulate_mouse_up(point, MouseButton::Middle, Modifiers::default());
+            frames.try_iter()
+                .filter(|frame| frame.starts_with(&23_u32.to_le_bytes()) && frame[4] == crate::hc::DATA)
+                .collect::<Vec<_>>()
+        };
+        let set = |enabled: bool| {
+            let mut settings = (*original).clone();
+            settings.middle_click_paste = enabled;
+            crate::settings::set(settings);
+        };
+        frames.try_iter().for_each(drop);
+        set(false);
+        assert!(click(cx).is_empty());
+        set(true);
+        let paste = click(cx);
+        assert_eq!(paste.len(), 1);
+        assert!(paste[0].ends_with(b"\x1b[200~clipboard text\x1b[201~"));
+        root.update(cx, |root, cx| {
+            root.0.update(cx, |terminal, _| terminal.grid.borrow_mut().vt.write(b"\x1b[?1000h\x1b[?1006h"));
+        });
+        let reports = click(cx);
+        assert_eq!(reports.len(), 2);
+        assert!(reports[0].ends_with(b"\x1b[<1;1;1M"));
+        assert!(reports[1].ends_with(b"\x1b[<1;1;1m"));
+        crate::settings::set((*original).clone());
     }
 
     #[gpui::test]
