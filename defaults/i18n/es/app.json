@@ -1,0 +1,5 @@
+{
+  "test.hello": "Hola, {name}",
+  "test.runs_one": "{count} run",
+  "test.runs_other": "{count} runs"
+}

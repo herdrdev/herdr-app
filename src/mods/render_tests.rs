@@ -191,6 +191,12 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             &json!({"available":true,"body":{"message":a.string(0)?,"email":a.string(1)?}}),
         ))
     });
+    // Texts as Bond shows them, in the tests' language (English: src/i18n.rs).
+    module = module.function("language", |_| Ok(HostValue::Str(crate::i18n::resolve(None).into())));
+    module = module.function("t", |a| {
+        let vars = a.get(1).map(from_host).unwrap_or(Value::Null);
+        Ok(HostValue::Str(crate::i18n::text(crate::i18n::resolve(None), a.string(0)?, &vars)))
+    });
     let shared = calls.clone();
     module = module.function("shared", move |a| {
         Ok(shared.borrow().shared.get(a.string(0)?).map(to_host).unwrap_or(HostValue::Null))

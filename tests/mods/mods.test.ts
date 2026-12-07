@@ -253,7 +253,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
   const check = (dir: string) =>
     execFileSync(BOND_APP, ['check', dir], {
-      env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+      env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' },
       encoding: 'utf8',
       stdio: 'pipe',
       timeout: 60_000,
@@ -660,7 +660,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
   it('primer arranque: sin API tarjeta dedicada, en vuelo loading, caída tras cargar kanban con aviso; barra sin estadísticas con «—» (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const checkSpec = (dir: string) =>
       execFileSync(BOND_APP, ['check', dir, '--print-spec'], {
-        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' },
         encoding: 'utf8',
         stdio: 'pipe',
         timeout: 60_000,
@@ -737,7 +737,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         out = out.replace(a, b);
       }
       fs.writeFileSync(main, out);
-      return execFileSync(BOND_APP, ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
+      return execFileSync(BOND_APP, ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
     };
     const withJira = [...tickets, { id: 'jira-corp-vel-7', title: 'Arreglar el zip', repo_url: 'https://dev.azure.com/acme/P/_git/api', target_branch: 'feat/jira-corp-vel-7', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'ready', issue_url: 'https://corp.atlassian.net/browse/VEL-7' }];
     const BOARD: Array<[string, string]> = [
@@ -803,7 +803,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         out = out.replace(a, b);
       }
       fs.writeFileSync(main, out);
-      return execFileSync(BOND_APP, ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
+      return execFileSync(BOND_APP, ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
     };
     const GH = `[{ url: "https://github.com/org/repo/issues/42", number: 42, owner: "org", repo: "repo", title: "Preparar el informe", ready: true, labels: ["ready"], body: "Cuerpo" }, { url: "https://github.com/other/x/issues/7", number: 7, owner: "other", repo: "x", title: "Pulir borde", ready: false, labels: [] }]`;
 
@@ -881,7 +881,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         out = out.replace(a, b);
       }
       fs.writeFileSync(main, out);
-      return execFileSync(BOND_APP, ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
+      return execFileSync(BOND_APP, ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
     };
 
     // 1. Selector visible al principio: De cero (por defecto) | Desde una PR.
@@ -937,7 +937,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
   it('Ajustes P1 (2026-11-24): diálogo modal con secciones y marcas; el asistente recorre las mismas secciones (Agentes → GitHub → Imagen)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const checkSpec = (dir: string) =>
       execFileSync(BOND_APP, ['check', dir, '--print-spec'], {
-        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' },
         encoding: 'utf8',
         stdio: 'pipe',
         timeout: 60_000,
@@ -1171,7 +1171,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
   it('wizard W-P3: constructor de providers de pi — formulario de cuatro campos, modo avanzado JSON y validación (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const checkSpec = (dir: string) =>
       execFileSync(BOND_APP, ['check', dir, '--print-spec'], {
-        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' },
         encoding: 'utf8',
         stdio: 'pipe',
         timeout: 60_000,
@@ -1253,7 +1253,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       }
       fs.writeFileSync(main, src);
       return execFileSync(BOND_APP, ['check', dir, '--print-spec'], {
-        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' },
         encoding: 'utf8',
         stdio: 'pipe',
         timeout: 60_000,
@@ -1292,7 +1292,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         src = src.replace(find, replace);
       }
       fs.writeFileSync(main, src);
-      return execFileSync(BOND_APP, ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
+      return execFileSync(BOND_APP, ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
     };
     const codex = dialog('codex-login', 'codex', [['this.startAgyLogin(cx);\n      cx.timer', 'this.agyStatus = "waiting_code"; this.agyUrl = "https://auth.openai.com/oauth/authorize?state=x";\n      cx.timer']]);
     assert.match(codex, /check passed/);
@@ -1314,7 +1314,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
   it('wizard W-P4: multiselector de modelos cargado del provider y modelo de sugerencias (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const checkSpec = (dir: string) =>
       execFileSync(BOND_APP, ['check', dir, '--print-spec'], {
-        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' },
         encoding: 'utf8',
         stdio: 'pipe',
         timeout: 60_000,
@@ -1601,7 +1601,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
   it('P2: menu de tarjeta accesible (⋯) en cada tarjeta y borrado de tickets', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const checkSpec = (dir: string) =>
       execFileSync(BOND_APP, ['check', dir, '--print-spec'], {
-        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home'), BOND_LANGUAGE: 'en' },
         encoding: 'utf8',
         stdio: 'pipe',
         timeout: 60_000,

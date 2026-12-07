@@ -1,0 +1,6 @@
+{
+  "test.hello": "Hello, {name}",
+  "test.runs_one": "{count} run",
+  "test.runs_other": "{count} runs",
+  "test.only_english": "Only in English"
+}

@@ -435,6 +435,16 @@ export function sendFeedback(body: import("gpui-kit").HostValue, images?: string
  *  Bond is using WSL. The field is omitted otherwise. */
 export function settings(): Record<string, unknown>;
 
+/** The language Bond shows: "en" or "es" (settings.json's `language`, else the system's). It
+ *  changes live; a view that shows texts repaints when it does. */
+export function language(): "en" | "es";
+
+/** A text in Bond's language: `t("bond-board.launch.title", { title })`. Keys are
+ *  `<namespace>.<key>` from defaults/i18n/<language>/<namespace>.json; `{name}` takes
+ *  `vars.name`, and a number `vars.count` picks `<key>_one` or `<key>_other` when they exist.
+ *  A text missing in the language falls back to English, then to the key. */
+export function t(key: string, vars?: Record<string, string | number | boolean | null>): string;
+
 /** Every key binding: { section, keys, action }. */
 export function keys(): { section: string; keys: string; action: string }[];
 
