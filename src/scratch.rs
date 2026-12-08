@@ -344,7 +344,9 @@ impl Render for ScratchWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Axis, Node};
+    use crate::terminal::TerminalView;
+    use gpui::{AppContext, Entity, EntityId};
 
     #[gpui::test]
     fn splits_go_beside_the_pane_and_closing_one_collapses_its_split(cx: &mut gpui::TestAppContext) {
