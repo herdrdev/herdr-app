@@ -795,7 +795,9 @@ The main ones:
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
-- New spaces and tabs are shown at once. `focus: false` on `space.new` or
+- New spaces and tabs are shown at once, unless the person moved to another
+  space, tab, or pane while the launch started (use the returned ids rather than
+  assuming focus). `focus: false` on `space.new` or
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
