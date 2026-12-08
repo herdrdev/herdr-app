@@ -1915,7 +1915,12 @@ impl Vt {
                 color: if colors.cursor_has_value { colors.cursor.into() } else { fg_default },
             });
 
-            self.drawn = self.drawable();
+            let mut drawn = self.drawable();
+            if self.shared.held_since.is_some() {
+                // Kitty images still show the last painted generation.
+                drawn.1 = self.drawn.1;
+            }
+            self.drawn = drawn;
             self.rendered_alt = self.shared.captured_alt;
             ghostty_render_state_clean(state);
             let cursor_cell = cur.viewport_has_value.then_some((cur.viewport_x, cur.viewport_y));
@@ -2851,7 +2856,7 @@ mod tests {
     fn synchronized_output_keeps_drawn_kitty_placements_until_replacement() {
         let mut vt = Vt::new(20, 5);
         vt.resize(20, 5, 8, 16);
-        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1;/wAA/w==\x1b\\");
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1,C=1;/wAA/w==\x1b\\");
         vt.frame();
         let before = vt.placements_for_paint().to_vec();
         assert_eq!(before.len(), 1);
@@ -2861,7 +2866,12 @@ mod tests {
         assert!(vt.placements().is_empty());
         assert_eq!(vt.placements_for_paint(), before.as_slice());
 
-        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1;AP8A/w==\x1b\\\x1b[?2026l");
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1,C=1;AP8A/w==\x1b\\");
+        vt.frame();
+        assert_eq!(vt.placements_for_paint(), before.as_slice());
+
+        vt.write(b"\x1b[?2026l");
+        assert!(vt.shows_change(), "releasing a graphics-only update needs a repaint");
         vt.frame();
         let after = vt.placements_for_paint();
         assert_eq!(after.len(), 1);
