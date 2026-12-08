@@ -874,7 +874,7 @@ impl Platform for MacPlatform {
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (done_tx, done_rx) = oneshot::channel();
         let app = NSApplication::sharedApplication(self.1);
-        // AppKit can report no main window while the application is inactive.
+        // HERDR: AppKit can report no main window while the application is inactive.
         let parent = app.mainWindow().or_else(|| {
             app.orderedWindows()
                 .iter()
@@ -925,7 +925,7 @@ impl Platform for MacPlatform {
                     panel.setPrompt(Some(&NSString::from_str(prompt.as_str())));
                 }
 
-                // Keep the picker with the window that opened it when focus moves away.
+                // HERDR: keep the picker with the window that opened it when focus moves away.
                 if let Some(parent) = parent {
                     panel.beginSheetModalForWindow_completionHandler(&parent, &handler);
                 } else {
