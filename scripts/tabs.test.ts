@@ -178,7 +178,12 @@ test("a shell's title never replaces its tab's name", () => {
 
 const sheetSource = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
 
-function sheetTabs(tabIds: string[], hidden?: string[]) {
+function sheetTabs(tabIds: string[], hidden?: string[], options: {
+  active?: string;
+  panes?: Record<string, unknown>[];
+  theme?: Record<string, string>;
+  rowWidth?: number;
+} = {}) {
   let ids = tabIds;
   const viewport = { width: 0, x: 0 };
   const scrolledTo: number[] = [];
@@ -192,7 +197,9 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
   const path = { move_to: () => path, line_to: () => path, close: () => path, build() {} };
   const globals = {
     ...values, v_flex: element,
-    spaces: () => ids.length ? [{ active: true, tabs: ids.map(id => ({ id, named: true, name: id })) }] : [],
+    spaces: () => ids.length ? [{ active: true, tabs: ids.map(id => ({ id, named: true, name: id, active: id === options.active })) }] : [],
+    panes: () => options.panes ?? [],
+    theme: () => ({ background: "sheet", hover: "hover", ...options.theme }),
     props: () => ({ hidden }), closeOverlay() {},
     run: (_command: string, { id }: { id: string }) => picked.push(id),
     openOverlay: ({ props }: { props: { hidden: string[] } }) => overlays.push(props.hidden),
@@ -214,6 +221,7 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     } },
   };
   view.init(undefined, cx);
+  view.rowWidth = options.rowWidth;
   return {
     render: (tabs = ids): Element => { ids = tabs; return view.render(cx); },
     measureOnce: () => { for (const fire of [...pending]) fire(); },
@@ -292,4 +300,104 @@ test("a long overflow menu scrolls to the keyboard selection in both directions"
   for (const key of ["up", "down", "down", "up", "up", "enter"]) press({ key }, sheet.cx);
   expect(sheet.scrolledTo).toEqual([11, 0, 1, 0, 11]);
   expect(sheet.picked).toEqual(["tab-11"]);
+});
+
+function hoverTab(root: Element, id: string, hovered: boolean, cx: unknown) {
+  const handler = root.findById(`tab-${id}`)!.calls.on_hover[0] as (hovered: boolean, cx: unknown) => void;
+  handler(hovered, cx);
+}
+
+function expectFeet(root: Element, id: string, color?: string) {
+  const feet = root.findById(`tab-slot-${id}`)!.nodes.filter(node => node.calls.absolute);
+  expect(feet).toHaveLength(color === undefined ? 0 : 2);
+  for (const foot of feet) expect(foot.calls.text_color).toEqual([color]);
+}
+
+test("both active tab feet follow hover entry and exit in light and dark themes", () => {
+  for (const theme of [
+    { background: "#ffffff", hover: "#e5e5e5", foreground: "#222222" },
+    { background: "#18191b", hover: "#222325", foreground: "#eeeeee" },
+  ]) {
+    const sheet = sheetTabs(["a", "b"], undefined, { active: "a", theme });
+    const root = sheet.render();
+    expectFeet(root, "a", theme.background);
+    expectFeet(root, "b");
+    let notifications = 0;
+    const hoverCx = { notify: () => notifications++ };
+    hoverTab(root, "a", true, hoverCx);
+    expect(notifications).toBe(1);
+    // Repeated entry events from a rebuilt snapshot must not trigger a render loop.
+    hoverTab(root, "a", true, hoverCx);
+    expect(notifications).toBe(1);
+    const hovered = sheet.render();
+    expectFeet(hovered, "a", theme.hover);
+    // The existing native hover background and text color remain unchanged.
+    const tab = hovered.findById("tab-a")!;
+    const style = element();
+    (tab.calls.hover[0] as (style: Element) => void)(style);
+    expect(style.calls.bg).toEqual([theme.hover]);
+    expect(tab.calls.text_color).toEqual([theme.foreground]);
+    hoverTab(hovered, "a", false, hoverCx);
+    expect(notifications).toBe(2);
+    expectFeet(sheet.render(), "a", theme.background);
+  }
+});
+
+test("selection changes use the hovered tab's ID, even when the pointer does not move", () => {
+  const options = { active: "a" };
+  const sheet = sheetTabs(["a", "b"], undefined, options);
+  hoverTab(sheet.render(), "a", true, sheet.cx);
+  options.active = "b";
+  const switched = sheet.render(["b", "a"]);
+  expectFeet(switched, "a");
+  expectFeet(switched, "b", "sheet");
+  options.active = "a";
+  expectFeet(sheet.render(), "a", "hover");
+
+  // Hover an inactive tab, then select it without another entry event.
+  hoverTab(sheet.render(), "b", true, sheet.cx);
+  // A late exit from the previous tab must not clear the new hover.
+  hoverTab(sheet.render(), "a", false, sheet.cx);
+  expectFeet(sheet.render(), "a", "sheet");
+  options.active = "b";
+  expectFeet(sheet.render(), "b", "hover");
+});
+
+test("closing a hovered tab does not transfer hover to the next active tab", () => {
+  const options = { active: "a" };
+  const sheet = sheetTabs(["a", "b"], undefined, options);
+  hoverTab(sheet.render(), "a", true, sheet.cx);
+  options.active = "b";
+  expectFeet(sheet.render(["b"]), "b", "sheet");
+  // Removing every tab also clears hover without needing an exit callback.
+  hoverTab(sheet.render(), "b", true, sheet.cx);
+  sheet.render([]);
+  expectFeet(sheet.render(["b"]), "b", "sheet");
+});
+
+test("a program background keeps both feet and the active tab out of hover styling", () => {
+  for (const panes of [
+    [{ tab: "a", program_background: "#123456" }],
+    [{ tab: "a" }, { tab: "a", zoomed: true, program_background: "#123456" }],
+  ]) {
+    const options = { active: "a", panes };
+    const sheet = sheetTabs(["a", "b"], undefined, options);
+    expectFeet(sheet.render(), "a", "#123456");
+    hoverTab(sheet.render(), "a", true, sheet.cx);
+    const root = sheet.render();
+    expectFeet(root, "a", "#123456");
+    expect(root.findById("tab-a")!.calls.bg).toEqual(["#123456"]);
+    expect(root.findById("tab-a")!.calls.hover).toBeUndefined();
+    // A background change while hovered must use the current program state.
+    options.panes = [];
+    expectFeet(sheet.render(), "a", "hover");
+    hoverTab(sheet.render(), "a", false, sheet.cx);
+    expectFeet(sheet.render(), "a", "sheet");
+  }
+});
+
+test("compact tabs still omit the feet while tracking hover", () => {
+  const sheet = sheetTabs(["a"], undefined, { active: "a", rowWidth: 60 });
+  hoverTab(sheet.render(), "a", true, sheet.cx);
+  expectFeet(sheet.render(), "a");
 });
