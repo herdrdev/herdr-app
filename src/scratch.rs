@@ -456,6 +456,9 @@ impl ScratchWindow {
                 let panel = scratch.panel;
                 cx.foreground_executor().spawn(async move { panel.hide(false) }).detach();
             }
+            // Hidden with Cmd-H, activating alone would leave it hidden.
+            #[cfg(target_os = "macos")]
+            gpui_macos::unhide_app();
             cx.activate(true);
             if let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::window::AppWindow>()) {
                 let _ = main.update(cx, |_, window, _| window.activate_window());

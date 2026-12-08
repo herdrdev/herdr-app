@@ -296,6 +296,7 @@ impl QuickPanel {
         unsafe {
             let app: Id = msg_send![class!(NSApplication), sharedApplication];
             let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: self.window, selector: sel!(orderOut:), object: NIL];
+            let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: self.window, selector: sel!(makeKeyAndOrderFront:), object: NIL];
             let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: app, selector: sel!(hide:), object: NIL];
             let can_hide: Bool = msg_send![self.window, canHide];
             if can_hide.as_bool() {
@@ -317,10 +318,14 @@ impl QuickPanel {
                 let above = NSRect::new(NSPoint::new(to.origin.x, to.origin.y + h - 1.0), to.size);
                 let () = msg_send![self.window, setFrame: above, display: Bool::NO];
             }
-            let () = msg_send![self.window, makeKeyAndOrderFront: NIL];
             let _: Bool = msg_send![self.window, makeFirstResponder: self.view];
             if animate {
+                // Sliding before it's on screen, then ordered in on the next turn of the
+                // run loop (as Ghostty does): its first frame is the slide's, not the end's.
                 slide(self.window, to, Some(settled));
+                let () = msg_send![self.window, performSelector: sel!(makeKeyAndOrderFront:), withObject: NIL, afterDelay: 0.0f64];
+            } else {
+                let () = msg_send![self.window, makeKeyAndOrderFront: NIL];
             }
         }
     }
@@ -398,6 +403,7 @@ impl QuickPanel {
     /// app that was in front has the keys again.
     pub fn hide(self, animate: bool) {
         unsafe {
+            let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: self.window, selector: sel!(makeKeyAndOrderFront:), object: NIL];
             let visible: Bool = msg_send![self.window, isVisible];
             if !visible.as_bool() {
                 return;
@@ -434,6 +440,14 @@ impl QuickPanel {
                 window != self.window && visible.as_bool()
             })
         }
+    }
+}
+
+/// Shows Herdr's hidden windows again (after Cmd-H), without activating it.
+pub fn unhide_app() {
+    unsafe {
+        let app: Id = msg_send![class!(NSApplication), sharedApplication];
+        let () = msg_send![app, unhideWithoutActivation];
     }
 }
 

@@ -44,7 +44,7 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use events::{OptionAsAlt, key_code_for, option_as_alt, set_option_as_alt};
-pub use quick::{Input, QuickPanel, listen, set_hotkey, set_slide_duration};
+pub use quick::{Input, QuickPanel, listen, set_hotkey, set_slide_duration, unhide_app};
 pub use platform::MacPlatform;
 
 trait BoolExt {
