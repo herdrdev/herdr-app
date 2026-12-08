@@ -208,6 +208,15 @@ export class SpaceList {
         if (known) {
           this.machines = known;
           this.machinesLoaded = true;
+          // Another version may have re-paired the machine while this store was inactive.
+          let repaired = false;
+          for (const machine of known) {
+            if (machine.state !== "connected" || !Object.hasOwn(this.reconnecting, machine.name)) continue;
+            if (this.reconnecting[machine.name].busy) continue;
+            delete this.reconnecting[machine.name];
+            repaired = true;
+          }
+          if (repaired) this.save("machines.reconnecting", this.reconnecting);
         }
       } catch {}
       cx.notify();
