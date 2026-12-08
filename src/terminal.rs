@@ -4549,6 +4549,8 @@ mod tests {
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
             let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx);
             terminal.grid.borrow_mut().vt.write(b"old alpha\r\nbetween\r\nnew alpha");
+            // On screen, as a window's shown_terminal marks it.
+            terminal.mark_shown();
             terminal
         })));
         cx.run_until_parked();
