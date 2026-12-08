@@ -224,6 +224,39 @@ mod tests {
         pty.exit();
     }
 
+    /// An agent started the way the person would type it, through a shell
+    /// function: Ctrl+Z (here it stops itself) leaves it a job of their shell, and
+    /// `fg` brings it back.
+    fn function_agent_comes_back_with_fg(shell: &str) {
+        let home = Home::new();
+        let task = "a 'quoted' task; $(not-a-command)";
+        let (argv, line) = crate::window::unix_agent_argv(shell.into(), vec!["fixture_stopper".into(), task.into(), "".into()], false);
+        let mut pty = Pty::spawn(&home, &argv, shell);
+        pty.wait_for("rc greeting");
+        pty.type_line(r#"fixture_stopper() { command sh -c 'printf "<%s>" "$@"; echo; kill -TSTP $$; printf "resumed: "; read a; echo "got $a"' sh "$@"; }"#);
+        pty.type_line(&line.unwrap());
+        pty.wait_for(&format!("<{task}><>"));
+        pty.type_line("fg");
+        pty.wait_for("resumed: ");
+        pty.type_line("hi");
+        pty.wait_for("got hi");
+        pty.type_line("jobs; echo no-$((40+2))-jobs");
+        pty.wait_for("no-42-jobs");
+        pty.exit();
+    }
+
+    #[test]
+    fn bash_function_agent_comes_back_with_fg() {
+        function_agent_comes_back_with_fg("/bin/bash");
+    }
+
+    #[test]
+    fn zsh_function_agent_comes_back_with_fg() {
+        if std::path::Path::new("/bin/zsh").exists() {
+            function_agent_comes_back_with_fg("/bin/zsh");
+        }
+    }
+
     #[test]
     fn bash_resumes_a_stopped_agent_after_its_shell_exits() {
         resumes_a_stopped_agent("/bin/bash");

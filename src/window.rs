@@ -114,10 +114,13 @@ pub fn shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
 }
 
-fn unix_agent_argv(sh: String, cmd: Vec<String>, login: bool) -> Vec<String> {
+/// An agent here: the person's own shell, then (`.1`) the command to type into it, so
+/// the agent is one of that shell's jobs. Started through a function or an alias too,
+/// Ctrl+Z, `fg` and `jobs` then work as when the person types it.
+pub(crate) fn unix_agent_argv(sh: String, cmd: Vec<String>, login: bool) -> (Vec<String>, Option<String>) {
     let name = std::path::Path::new(&sh).file_name().and_then(|s| s.to_str());
     if !matches!(name, Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "fish")) {
-        // Other shells cannot parse our wrapper: sh uses the same runtime PATH as the
+        // Other shells cannot parse our quoting: sh uses the same runtime PATH as the
         // installed check (`programs::installed_here`), then the person's shell takes over.
         // Under WSL, keep the inherited guest PATH instead of exporting the Windows PATH.
         let path = if crate::wsl::active().is_some() {
@@ -127,14 +130,24 @@ fn unix_agent_argv(sh: String, cmd: Vec<String>, login: bool) -> Vec<String> {
         };
         let mut run = vec!["/bin/sh".into(), "-c".into(), format!("{path}\"$@\"; exec \"$0\" -i"), sh];
         run.extend(cmd);
-        return run;
+        return (run, None);
     }
     let fish = name == Some("fish");
-    let flags = if login { "-li" } else { "-i" };
-    let script = if fish { crate::remote_shell::fish_agent(flags) } else { crate::remote_shell::posix_agent(flags) };
-    let mut run = vec![sh.clone(), if login { "-lic" } else { "-ic" }.into(), script, sh];
-    run.extend(cmd);
-    run
+    let line = cmd.iter().map(|w| shell_word(w, fish)).collect::<Vec<_>>().join(" ");
+    (vec![sh, if login { "-li" } else { "-i" }.into()], Some(line))
+}
+
+/// A word as the shell reads it back. Plain words stay bare, so the shell still
+/// looks up aliases for the command.
+fn shell_word(word: &str, fish: bool) -> String {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:,+".contains(c)) {
+        word.to_owned()
+    } else if fish {
+        // fish reads `\\` and `\'` inside single quotes too.
+        format!("'{}'", word.replace('\\', "\\\\").replace('\'', "\\'"))
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
 }
 
 fn launch_failure(record: &Value, output: &str) -> Option<String> {
@@ -2896,21 +2909,35 @@ impl AppWindow {
 
     /// An agent with its first message, in a shell that stays when the agent exits
     /// (on another machine: that machine's shell).
-    fn agent_argv(argv: Option<Vec<String>>, task: Option<&str>, on: Option<&str>) -> Option<Vec<String>> {
+    /// `.1`: a line to type into that shell once it is quiet (`type_line`).
+    fn agent_argv(argv: Option<Vec<String>>, task: Option<&str>, on: Option<&str>) -> Option<(Vec<String>, Option<String>)> {
         let task = task.map(str::trim).filter(|t| !t.is_empty());
         argv.filter(|a| !a.is_empty()).map(|mut cmd| {
             cmd.extend(task.map(str::to_owned));
             if on.is_some() {
-                return crate::remote_shell::launch(cmd);
+                return (crate::remote_shell::launch(cmd), None);
             }
             let sh = shell();
             if cfg!(windows) && crate::wsl::active().is_none() {
                 // PowerShell has no `-ic`: run it, then stay. `&` finds npm's `.cmd` shims too.
-                return vec![sh, "-NoExit".into(), "-Command".into(), crate::programs::powershell_line(&cmd)];
+                return (vec![sh, "-NoExit".into(), "-Command".into(), crate::programs::powershell_line(&cmd)], None);
             }
             // macOS and WSL terminal sessions load login profiles, including their PATH.
             unix_agent_argv(sh, cmd, cfg!(target_os = "macos") || crate::wsl::active().is_some())
         })
+    }
+
+    /// Types an agent's command into the shell it starts in (`agent_argv`): the core
+    /// presses Enter once that shell is quiet, as the person would.
+    fn type_line(&self, addr: &str, line: Option<String>) {
+        let Some(line) = line else { return };
+        let (core, addr) = (self.core.clone(), addr.to_owned());
+        std::thread::spawn(move || {
+            // The core waits up to a minute for a draft the person is typing there.
+            if let Err(e) = core.call_timeout("terminal.send", json!({ "terminal": addr, "text": line }), Duration::from_secs(90)) {
+                tracing::warn!("typing the agent's command into {addr}: {e:#}");
+            }
+        });
     }
 
     /// A space with its first tab and terminal, shown at once unless focus is false.
@@ -2926,7 +2953,9 @@ impl AppWindow {
         let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, window)?;
+        let (run, line) = Self::agent_argv(argv.clone(), task, on).map_or((argv, None), |(run, line)| (Some(run), line));
+        let (addr, folder) = self.spawn(run, folder, follow, &space, &ctx, on, size, window)?;
+        self.type_line(&addr, line);
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -2947,7 +2976,9 @@ impl AppWindow {
         let on = self.machine_of(&space);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, _) = self.spawn(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let (run, line) = Self::agent_argv(argv.clone(), task, on.as_deref()).map_or((argv, None), |(run, line)| (Some(run), line));
+        let (addr, _) = self.spawn(run, folder, follow, &space, &ctx, on.as_deref(), size, window)?;
+        self.type_line(&addr, line);
         self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
@@ -6809,22 +6840,20 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn agent_commands_keep_arguments_out_of_shell_source() {
-        let cmd = vec!["agent".to_owned(), "a 'quoted' task; $(not-a-command)\nnext line".to_owned(), "".to_owned()];
-        for login in [false, true] {
-            for sh in ["/bin/bash", "/bin/zsh", "/bin/sh", "/bin/dash", "/bin/fish"] {
-                let run = super::unix_agent_argv(sh.into(), cmd.clone(), login);
-                assert_eq!(run[0], sh);
-                assert_eq!(run[1], if login { "-lic" } else { "-ic" });
-                assert_eq!(run[3], sh);
-                assert_eq!(run[4..], cmd);
-                let flags = if login { "-li" } else { "-i" };
-                let expected = if sh.ends_with("/fish") { crate::remote_shell::fish_agent(flags) } else { crate::remote_shell::posix_agent(flags) };
-                assert_eq!(run[2], expected);
-                // Whatever the wrapper, a pane shows the agent it runs, not the shell.
-                let agent = super::unix_agent_argv(sh.into(), vec!["cursor-agent".into()], login);
-                assert_eq!(crate::programs::of(None, &agent)["key"], "cursor", "{agent:?}");
+        let task = "a 'quoted' task; $(not-a-command) \\ \\' \"x\" !! ~\nnext line";
+        let cmd = vec!["printf".to_owned(), "<%s>\\n".to_owned(), task.to_owned(), "".to_owned()];
+        let fish = ["/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish"].into_iter().find(|f| std::path::Path::new(f).exists());
+        for sh in ["/bin/bash", "/bin/zsh", "/bin/sh", "/bin/dash"].into_iter().chain(fish).filter(|s| std::path::Path::new(s).exists()) {
+            for login in [false, true] {
+                let (run, line) = super::unix_agent_argv(sh.into(), cmd.clone(), login);
+                assert_eq!(run, [sh, if login { "-li" } else { "-i" }]);
+                let line = line.unwrap();
+                assert!(line.starts_with("printf "), "the command stays bare for aliases: {line}");
+                let out = std::process::Command::new(sh).args(["-c", &line]).output().unwrap();
+                assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("<{task}>\n<>\n"), "{sh}: {line}");
             }
         }
     }
@@ -6844,7 +6873,8 @@ mod tests {
         // `env` is found only on this PATH, not on the PATH the terminal starts with.
         let cmd = vec!["env".to_owned(), "printf".to_owned(), "[%s]\n".to_owned(), task.to_owned(), "".to_owned()];
         for login in [false, true] {
-            let run = super::unix_agent_argv(nu.to_string_lossy().into(), cmd.clone(), login);
+            let (run, line) = super::unix_agent_argv(nu.to_string_lossy().into(), cmd.clone(), login);
+            assert!(line.is_none());
             let out = std::process::Command::new(&run[0]).args(&run[1..]).env("PATH", "/nonexistent").output().unwrap();
             assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("[{task}]\n[]\nshell:-i\n"));
         }
