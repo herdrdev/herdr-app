@@ -3098,10 +3098,10 @@ impl AppWindow {
     fn keep_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let space = self.model.active_space().filter(|p| p.machine.is_none()).map(|p| p.id.clone()).ok_or("no space on this machine to keep it in")?;
         self.require_document(None)?;
-        let terminals = crate::scratch::take(cx);
+        let terminals: Vec<String> = crate::scratch::take(cx).into_iter().filter(|a| self.live.contains_key(a) && !self.changing_terminals.contains(a)).collect();
         if terminals.is_empty() { return Err("the scratch space is empty".into()); }
         let tab = self.model.fresh_id_on("tb", None);
-        for address in terminals.into_iter().filter(|a| self.live.contains_key(a) && !self.changing_terminals.contains(a)) {
+        for address in terminals {
             let pane = self.model.fresh_id_on("p", None);
             self.start_terminal_change(address, TerminalChange::Keep {
                 space: space.clone(), tab: tab.clone(), pane, name: String::new(), target: None, axis: Axis::Row,

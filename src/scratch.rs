@@ -259,14 +259,16 @@ impl ScratchWindow {
                 cx.notify();
             }
         }));
-        match (self.root.as_mut(), beside) {
-            (Some(root), Some(at)) if root.split(at, axis, view.clone()) => {}
-            (Some(root), _) => {
-                let old = std::mem::replace(root, Node::Split(axis, Vec::new()));
-                *root = Node::Split(axis, vec![old, Node::Leaf(view.clone())]);
+        self.root = Some(match self.root.take() {
+            None => Node::Leaf(view.clone()),
+            Some(mut root) => {
+                if beside.is_some_and(|at| root.split(at, axis, view.clone())) {
+                    root
+                } else {
+                    Node::Split(axis, vec![root, Node::Leaf(view.clone())])
+                }
             }
-            (None, _) => self.root = Some(Node::Leaf(view.clone())),
-        }
+        });
         view.read(cx).focus_handle().clone().focus(window, cx);
         cx.notify();
     }
