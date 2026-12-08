@@ -359,13 +359,23 @@ impl ScratchWindow {
         true
     }
 
-    /// The main window runs the app-wide keys the scratch space doesn't; the
-    /// rest act on the main window, which may be hidden behind it.
-    fn forward(name: String, args: serde_json::Value) {
+    /// The main window runs the keys the scratch space doesn't. App-wide ones
+    /// (zoom, quit, `scratch.keep`) leave it down; the rest put it away and
+    /// bring the main window to the front, where what they open shows.
+    fn forward(name: String, args: serde_json::Value, cx: &mut App) {
         let current = crate::keys::current(name.split(':').next().unwrap_or(&name));
-        if matches!(current.as_str(), "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" | "app.quit" | "scratch.keep") {
-            crate::mods::request(crate::mods::Request::Run { name, args });
+        if !matches!(current.as_str(), "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" | "app.quit" | "scratch.keep") {
+            #[cfg(target_os = "macos")]
+            if let Some(scratch) = SCRATCH.with(|s| s.borrow().clone()) {
+                let panel = scratch.panel;
+                cx.foreground_executor().spawn(async move { panel.hide(false) }).detach();
+            }
+            cx.activate(true);
+            if let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::window::AppWindow>()) {
+                let _ = main.update(cx, |_, window, _| window.activate_window());
+            }
         }
+        crate::mods::request(crate::mods::Request::Run { name, args });
     }
 }
 
@@ -381,14 +391,14 @@ impl Render for ScratchWindow {
             .bg(crate::settings::color_or_literal("background"))
             .on_action(cx.listener(|this, a: &ShellAction, window, cx| {
                 if !this.action(a.id(), window, cx) {
-                    Self::forward(a.id().to_string(), serde_json::Value::Null);
+                    Self::forward(a.id().to_string(), serde_json::Value::Null, cx);
                 }
             }))
             .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, window, cx| {
                 if let Ok((name, args)) = a.command() {
                     let value = ["direction", "value"].iter().find_map(|k| args.get(*k).and_then(serde_json::Value::as_str)).unwrap_or("");
                     if !this.action(&format!("{name}:{value}"), window, cx) {
-                        Self::forward(name, args);
+                        Self::forward(name, args, cx);
                     }
                 }
             }))
