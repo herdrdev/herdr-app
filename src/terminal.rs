@@ -147,6 +147,43 @@ struct ProgramPadding {
     background: Option<Rgb>,
 }
 
+/// Text an input method is still composing ("nihao" before "\u{4f60}\u{597d}"),
+/// drawn at the cursor; the program sees only the finished text.
+#[derive(Clone)]
+struct Composition {
+    text: String,
+    /// What the input method has selected in `text`, in UTF-16 units: a caret
+    /// when empty. Bopomofo and other input methods move it to fix a character
+    /// before committing; the end unless the input method says otherwise.
+    selected: std::ops::Range<usize>,
+}
+
+impl Composition {
+    fn new(text: &str, selected: Option<std::ops::Range<usize>>) -> Self {
+        let len = text.encode_utf16().count();
+        let selected = selected.map_or(len..len, |r| {
+            let start = r.start.min(len);
+            start..r.end.clamp(start, len)
+        });
+        Self { text: text.to_owned(), selected }
+    }
+
+    /// The byte offset in `text` of the caret, if the selection is one.
+    fn caret_byte(&self) -> Option<usize> {
+        if !self.selected.is_empty() {
+            return None;
+        }
+        let mut units = 0;
+        for (i, c) in self.text.char_indices() {
+            if units >= self.selected.start {
+                return Some(i);
+            }
+            units += c.len_utf16();
+        }
+        Some(self.text.len())
+    }
+}
+
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
     padding: Option<ProgramPadding>,
@@ -175,9 +212,8 @@ struct Grid {
     hover: Option<Point<Pixels>>,
     /// The link under the pointer to underline: (row, first column, last column).
     link_spans: vt::Spans,
-    /// Text an input method is still composing ("nihao" before "\u{4f60}\u{597d}"),
-    /// drawn at the cursor; the program sees only the finished text.
-    marked: Option<String>,
+    /// What an input method is composing, drawn at the cursor.
+    marked: Option<Composition>,
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
@@ -3142,23 +3178,29 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
     // What an input method is composing, at the cursor (hidden or not):
     // underlined, on the terminal's background so the cells under it don't
-    // show through.
-    if let (Some((cx_, cy_)), Some(text)) = (frame.cursor_cell, marked.filter(|t| !t.is_empty())) {
+    // show through. It covers the terminal's cursor, so it draws the input
+    // method's own caret, which arrow keys move inside the composition.
+    if let (Some((cx_, cy_)), Some(composition)) = (frame.cursor_cell, marked.filter(|m| !m.text.is_empty())) {
         let p = at(visual_column(cx_, cy_), cy_ as usize);
         let fg = hsla(vt::theme().fg);
         let run = TextRun {
-            len: text.len(),
+            len: composition.text.len(),
             font: cell_font(false, false),
             color: fg,
             background_color: None,
             underline: None,
             strikethrough: None,
         };
-        let line = window.text_system().shape_line(text.into(), px(crate::settings::font_size()), &[run], None);
+        let caret = composition.caret_byte();
+        let line = window.text_system().shape_line(composition.text.into(), px(crate::settings::font_size()), &[run], None);
         window.paint_quad(fill(snap_box(Bounds::new(p, size(line.width, cell.height))), hsla(frame.bg)));
         paint_cell_text(&line, p, metrics, window, cx);
         let underline = Bounds::new(p + point(px(0.0), metrics.underline), size(line.width, metrics.underline_thickness));
         window.paint_quad(fill(snap_box(underline), fg));
+        if let (true, Some(byte)) = (focused, caret) {
+            let x = metrics.glyph_x + line.x_for_index(byte);
+            window.paint_quad(fill(snap_box(Bounds::new(p + point(x, px(0.0)), size(px(2.0), cell.height))), fg));
+        }
     }
     {
         let mut g = grid.borrow_mut();
@@ -3192,7 +3234,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
 /// `key_bytes`. The program gets the finished text as it is.
 impl EntityInputHandler for TerminalView {
     fn text_for_range(&mut self, range: std::ops::Range<usize>, adjusted: &mut Option<std::ops::Range<usize>>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<String> {
-        let marked = self.grid.borrow().marked.clone().unwrap_or_default();
+        let marked = self.grid.borrow().marked.as_ref().map(|m| m.text.clone()).unwrap_or_default();
         let units: Vec<u16> = marked.encode_utf16().collect();
         let range = range.start.min(units.len())..range.end.min(units.len());
         *adjusted = Some(range.clone());
@@ -3200,12 +3242,12 @@ impl EntityInputHandler for TerminalView {
     }
 
     fn selected_text_range(&mut self, _ignore_disabled: bool, _w: &mut Window, _cx: &mut Context<Self>) -> Option<UTF16Selection> {
-        let len = self.grid.borrow().marked.as_ref().map_or(0, |m| m.encode_utf16().count());
-        Some(UTF16Selection { range: len..len, reversed: false })
+        let range = self.grid.borrow().marked.as_ref().map_or(0..0, |m| m.selected.clone());
+        Some(UTF16Selection { range, reversed: false })
     }
 
     fn marked_text_range(&self, _w: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
-        self.grid.borrow().marked.as_ref().filter(|m| !m.is_empty()).map(|m| 0..m.encode_utf16().count())
+        self.grid.borrow().marked.as_ref().filter(|m| !m.text.is_empty()).map(|m| 0..m.text.encode_utf16().count())
     }
 
     fn unmark_text(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
@@ -3228,7 +3270,7 @@ impl EntityInputHandler for TerminalView {
         &mut self,
         _range: Option<std::ops::Range<usize>>,
         text: &str,
-        _selected: Option<std::ops::Range<usize>>,
+        selected: Option<std::ops::Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3237,7 +3279,7 @@ impl EntityInputHandler for TerminalView {
         if self.find_field_focused(window, cx) {
             return;
         }
-        self.grid.borrow_mut().marked = (!text.is_empty()).then(|| text.to_owned());
+        self.grid.borrow_mut().marked = (!text.is_empty()).then(|| Composition::new(text, selected));
         cx.notify();
     }
 
@@ -4577,6 +4619,62 @@ mod tests {
             let terminal = root.0.read(cx);
             assert!(terminal.search_open);
             assert!(terminal.typed_at.get().is_some(), "text did not reach the program once the terminal held the keys");
+        });
+    }
+
+    #[gpui::test]
+    fn input_methods_keep_their_caret_inside_a_composition(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+            super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)
+        })));
+        cx.run_until_parked();
+
+        // Each step: what the input method composes and where it puts its caret,
+        // then the selection the terminal reports back and the caret's byte.
+        let steps: [(&str, Option<std::ops::Range<usize>>, std::ops::Range<usize>, Option<usize>); 4] = [
+            // Bopomofo: "\u{4f60}\u{597d}\u{55ce}" composed, Left twice to fix the second character.
+            ("\u{4f60}\u{597d}\u{55ce}", Some(1..1), 1..1, Some(3)),
+            // No caret given: at the end, where typing goes.
+            ("\u{4f60}\u{597d}\u{55ce}", None, 3..3, Some(9)),
+            // A caret past the text stays at its end.
+            ("ni", Some(5..9), 2..2, Some(2)),
+            // A selected clause (conversion) is a range, not a caret.
+            ("\u{4f60}\u{597d}", Some(0..1), 0..1, None),
+        ];
+        for (text, given, reported, caret) in steps {
+            cx.update(|window, app| {
+                root.update(app, |root, app| {
+                    root.0.update(app, |terminal, cx| {
+                        terminal.focus.focus(window, cx);
+                        EntityInputHandler::replace_and_mark_text_in_range(terminal, None, text, given.clone(), window, cx);
+                        let selection = EntityInputHandler::selected_text_range(terminal, false, window, cx).unwrap();
+                        assert_eq!(selection.range, reported, "{text:?} with {given:?}");
+                        let marked = EntityInputHandler::marked_text_range(terminal, window, cx);
+                        assert_eq!(marked, Some(0..text.encode_utf16().count()));
+                        assert_eq!(terminal.grid.borrow().marked.as_ref().unwrap().caret_byte(), caret, "{text:?} with {given:?}");
+                    });
+                });
+            });
+        }
+
+        // Committing ends the composition: nothing selected inside it any more.
+        cx.update(|window, app| {
+            root.update(app, |root, app| {
+                root.0.update(app, |terminal, cx| {
+                    EntityInputHandler::unmark_text(terminal, window, cx);
+                    assert_eq!(EntityInputHandler::selected_text_range(terminal, false, window, cx).unwrap().range, 0..0);
+                });
+            });
         });
     }
 
