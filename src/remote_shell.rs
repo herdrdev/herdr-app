@@ -129,77 +129,99 @@ mod tests {
         assert!(stdout.contains("<loaded>\n<a 'quoted' task; $(not-a-command)\nnext line>\n<>\n"), "{stdout:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
-    /// Ctrl+Z on the agent (here it stops itself), then exit the shell that
-    /// opens: the agent comes back, and once it ends the pane keeps a shell.
-    fn resumes_a_stopped_agent(shell: &str) {
-        use std::io::{Read, Write};
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        let home = Home::new();
-        let (mut master, mut slave) = (0, 0);
-        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
-        let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-        let agent = "kill -TSTP $$; printf 'resumed: '; read a; echo \"got $a\"";
-        let argv = launch(vec!["sh".into(), "-c".into(), agent.into()]);
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..])
-            .env_clear()
-            .env("HOME", &home.0)
-            .env("ZDOTDIR", &home.0)
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env("TERM", "dumb")
-            .env("SHELL", shell)
-            .stdin(Stdio::from(slave.try_clone().unwrap()))
-            .stdout(Stdio::from(slave.try_clone().unwrap()))
-            .stderr(Stdio::from(slave));
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+    /// A program on a pty of its own, as a pane runs it.
+    struct Pty {
+        child: std::process::Child,
+        io: std::fs::File,
+        seen: String,
+    }
+
+    impl Pty {
+        fn spawn(home: &Home, argv: &[String], shell: &str) -> Self {
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            use std::os::unix::process::CommandExt;
+            let (mut master, mut slave) = (0, 0);
+            assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+            let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+            let mut cmd = Command::new(&argv[0]);
+            cmd.args(&argv[1..])
+                .env_clear()
+                .env("HOME", &home.0)
+                .env("ZDOTDIR", &home.0)
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .env("TERM", "dumb")
+                .env("SHELL", shell)
+                .stdin(Stdio::from(slave.try_clone().unwrap()))
+                .stdout(Stdio::from(slave.try_clone().unwrap()))
+                .stderr(Stdio::from(slave));
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let child = cmd.spawn().unwrap();
+            let fd = master.as_raw_fd();
+            unsafe { libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK) };
+            Self { child, io: std::fs::File::from(master), seen: String::new() }
         }
-        let mut child = cmd.spawn().unwrap();
-        drop(cmd);
-        let fd = master.as_raw_fd();
-        unsafe { libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK) };
-        let mut pty = std::fs::File::from(master);
-        let mut seen = String::new();
-        let wait_for = |pty: &mut std::fs::File, want: &str, seen: &mut String| {
+
+        fn wait_for(&mut self, want: &str) {
+            use std::io::Read;
             let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !seen.contains(want) {
-                assert!(std::time::Instant::now() < end, "no {want:?} in {seen:?}");
+            while !self.seen.contains(want) {
+                assert!(std::time::Instant::now() < end, "no {want:?} in {:?}", self.seen);
                 let mut buf = [0u8; 4096];
-                match pty.read(&mut buf) {
-                    Ok(n) if n > 0 => seen.push_str(&String::from_utf8_lossy(&buf[..n])),
+                match self.io.read(&mut buf) {
+                    Ok(n) if n > 0 => self.seen.push_str(&String::from_utf8_lossy(&buf[..n])),
                     Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => panic!("{e}"),
                     _ => std::thread::sleep(std::time::Duration::from_millis(20)),
                 }
             }
-            *seen = seen.split_once(want).unwrap().1.to_owned();
-        };
-        wait_for(&mut pty, "sh is stopped: exit this shell to resume it.", &mut seen);
-        wait_for(&mut pty, "rc greeting", &mut seen);
-        pty.write_all(b"exit\n").unwrap();
-        wait_for(&mut pty, "resumed: ", &mut seen);
-        pty.write_all(b"hi\n").unwrap();
-        wait_for(&mut pty, "got hi", &mut seen);
-        wait_for(&mut pty, "rc greeting", &mut seen);
-        pty.write_all(b"echo still-$((40+2))\n").unwrap();
-        wait_for(&mut pty, "still-42", &mut seen);
-        pty.write_all(b"exit\n").unwrap();
-        // Keep reading: a shell whose output nobody reads blocks before it exits.
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            assert!(std::time::Instant::now() < end, "the shell didn't exit");
-            let _ = pty.read(&mut [0u8; 4096]);
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        assert!(status.success());
+            self.seen = self.seen.split_once(want).unwrap().1.to_owned();
+        }
+
+        fn type_line(&mut self, line: &str) {
+            use std::io::Write;
+            self.io.write_all(format!("{line}\n").as_bytes()).unwrap();
+        }
+
+        /// `exit`, then the shell must end well.
+        fn exit(mut self) {
+            use std::io::Read;
+            self.type_line("exit");
+            // Keep reading: a shell whose output nobody reads blocks before it exits.
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let status = loop {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(std::time::Instant::now() < end, "the shell didn't exit");
+                let _ = self.io.read(&mut [0u8; 4096]);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            assert!(status.success());
+        }
+    }
+
+    /// Ctrl+Z on the agent (here it stops itself), then exit the shell that
+    /// opens: the agent comes back, and once it ends the pane keeps a shell.
+    fn resumes_a_stopped_agent(shell: &str) {
+        let home = Home::new();
+        let agent = "kill -TSTP $$; printf 'resumed: '; read a; echo \"got $a\"";
+        let mut pty = Pty::spawn(&home, &launch(vec!["sh".into(), "-c".into(), agent.into()]), shell);
+        pty.wait_for("sh is stopped: exit this shell to resume it.");
+        pty.wait_for("rc greeting");
+        pty.type_line("exit");
+        pty.wait_for("resumed: ");
+        pty.type_line("hi");
+        pty.wait_for("got hi");
+        pty.wait_for("rc greeting");
+        pty.type_line("echo still-$((40+2))");
+        pty.wait_for("still-42");
+        pty.exit();
     }
 
     #[test]
