@@ -1017,7 +1017,7 @@ What's about the user, never a look:
   window: `{ "key": "ctrl-alt-space", "height": 0.5, "fullscreen": false, "slide": true, "auto_hide": false, "opacity": 1, "blur": 50 }`.
   `key` (keys.json's form) runs `app.toggle` from any app, in every layout, and
   is taken from all of them: Herdr comes to the front, or hides when it's there.
-  It needs Command, Control or Option, unless it's Esc or an F key, so it can't take a typed character.
+  It needs Command, Control or Option, unless it's Esc, § or an F key, so it can't take a typed character.
   A modifier named twice (`"shift-shift"`, `"cmd-cmd"`) is that modifier tapped twice quickly with nothing between, like iTerm2's double-tap hotkey; seeing it from other apps takes the Input Monitoring permission.
   Ignored off macOS.
   In a layout with `"dropdown": true` (the shipped `dropdown` one) the window
