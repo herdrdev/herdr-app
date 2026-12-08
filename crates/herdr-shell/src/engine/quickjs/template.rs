@@ -104,7 +104,10 @@ impl ShellRuntime {
         owner: Option<std::rc::Rc<ApplicationGeneration>>,
     ) -> JsResult<()> {
         if owner.as_ref().is_some_and(|owner| !owner.is_active()) {
-            return Err(Exception::throw_type(ctx, "this template belongs to an application that has been unloaded"));
+            return Err(Exception::throw_type(
+                ctx,
+                "this template belongs to an application that has been unloaded",
+            ));
         }
         if self.discovery.borrow().is_some() {
             return Err(Exception::throw_type(
@@ -546,8 +549,13 @@ export default class Board extends View {
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let view_type = context.update(|window, cx| {
             let (_owner, _) = crate::scope::enter_with_application(
-                &runtime, window, cx, crate::scope::ScopePhase::Event,
-                None, crate::policy::default(), Some(application.clone()),
+                &runtime,
+                window,
+                cx,
+                crate::scope::ScopePhase::Event,
+                None,
+                crate::policy::default(),
+                Some(application.clone()),
             );
             let mut view_type = runtime.load_source("templates.js", SOURCE).expect("load");
             view_type.application = Some(Rc::clone(&application));

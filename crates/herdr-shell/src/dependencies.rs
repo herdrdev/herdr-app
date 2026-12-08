@@ -660,7 +660,10 @@ mod tests {
 
         assert_eq!(
             store.root,
-            profile.join(".gpui-shell").join("cache").join("dependencies")
+            profile
+                .join(".gpui-shell")
+                .join("cache")
+                .join("dependencies")
         );
     }
 
@@ -676,7 +679,10 @@ mod tests {
 
         assert_eq!(
             store.root,
-            profile.join(".gpui-shell").join("cache").join("dependencies")
+            profile
+                .join(".gpui-shell")
+                .join("cache")
+                .join("dependencies")
         );
     }
 

@@ -386,10 +386,27 @@ impl QuickPanel {
             let () = msg_send![self.window, performSelector: sel!(orderOut:) withObject: nil afterDelay: delay];
             // Herdr came to the front (the Dock, Cmd-Tab): hiding the app hands
             // the keys to the app before it, not to a Herdr with no window.
-            if frontmost() {
+            // With another Herdr window on screen, that window takes them.
+            if frontmost() && !self.others_shown() {
                 let app: id = msg_send![class!(NSApplication), sharedApplication];
                 let () = msg_send![app, performSelector: sel!(hide:) withObject: nil afterDelay: delay];
             }
+        }
+    }
+}
+
+impl QuickPanel {
+    /// Whether another of Herdr's windows is on screen.
+    unsafe fn others_shown(self) -> bool {
+        unsafe {
+            let app: id = msg_send![class!(NSApplication), sharedApplication];
+            let windows: id = msg_send![app, windows];
+            let count: usize = msg_send![windows, count];
+            (0..count).any(|i| {
+                let window: id = msg_send![windows, objectAtIndex: i];
+                let visible: BOOL = msg_send![window, isVisible];
+                window != self.window && visible == YES
+            })
         }
     }
 }

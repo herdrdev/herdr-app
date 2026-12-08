@@ -101,7 +101,10 @@ impl AppWindow {
         let mut out = serde_json::Map::new();
         for n in self.chrome.walk() {
             for f in &n.floating {
-                let drag = self.float_drag.as_ref().filter(|d| d.id == f.id && d.moving);
+                let drag = self
+                    .float_drag
+                    .as_ref()
+                    .filter(|d| d.id == f.id && d.moving);
                 let (edge, align) = drag.map_or((f.edge, f.align), |d| d.target);
                 let hovered = drag.is_some() || self.float_hover.contains(&f.id);
                 out.insert(f.id.clone(), json!({ "edge": edge, "align": align, "vertical": edge.vertical(), "dragging": drag.is_some(), "hovered": hovered }));
@@ -117,7 +120,12 @@ impl AppWindow {
         if let Some(map) = v.as_object_mut() {
             for (id, info) in map.iter_mut() {
                 if let Some(b) = bounds.get(&slot(id)) {
-                    info["bounds"] = json!([f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)]);
+                    info["bounds"] = json!([
+                        f32::from(b.origin.x),
+                        f32::from(b.origin.y),
+                        f32::from(b.size.width),
+                        f32::from(b.size.height)
+                    ]);
                 }
             }
         }
@@ -125,19 +133,44 @@ impl AppWindow {
     }
 
     pub(super) fn render_floats(&self, n: &Node, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        n.floating.iter().filter(|f| !f.hidden).map(|f| self.render_float(n, f, cx)).collect()
+        n.floating
+            .iter()
+            .filter(|f| !f.hidden)
+            .map(|f| self.render_float(n, f, cx))
+            .collect()
     }
 
     fn render_float(&self, owner: &Node, f: &Float, cx: &mut Context<Self>) -> AnyElement {
         let slot = slot(&f.id);
         let content = match (&f.content, self.copies.get(&slot), self.terms.get(&slot)) {
-            (Content::Terminal { .. }, _, Some(t)) => {
-                div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(10.0)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
-            }
-            (_, Some(Copy { root: Some(root), inst, .. }), _) => {
-                div().key_context(super::key_context("Mod", "mod", &inst.name)).child(root.clone()).into_any_element()
-            }
-            (_, Some(Copy { error: Some(e), inst, .. }), _) => div()
+            (Content::Terminal { .. }, _, Some(t)) => div()
+                .w(settings::z(560.0))
+                .h(settings::z(320.0))
+                .rounded(settings::z(10.0))
+                .overflow_hidden()
+                .child(super::shown_terminal(&t.view, cx))
+                .into_any_element(),
+            (
+                _,
+                Some(Copy {
+                    root: Some(root),
+                    inst,
+                    ..
+                }),
+                _,
+            ) => div()
+                .key_context(super::key_context("Mod", "mod", &inst.name))
+                .child(root.clone())
+                .into_any_element(),
+            (
+                _,
+                Some(Copy {
+                    error: Some(e),
+                    inst,
+                    ..
+                }),
+                _,
+            ) => div()
                 .max_w(settings::z(360.0))
                 .p_2()
                 .rounded(settings::z(8.0))
@@ -150,14 +183,28 @@ impl AppWindow {
         };
         let measure = |key: String| {
             let bounds_map = self.bounds.clone();
-            canvas(move |b, _, _| { bounds_map.borrow_mut().insert(key, b); }, |_, _, _, _| {}).absolute().size_full()
+            canvas(
+                move |b, _, _| {
+                    bounds_map.borrow_mut().insert(key, b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
         };
-        let drag = self.float_drag.as_ref().filter(|d| d.id == f.id && d.moving);
+        let drag = self
+            .float_drag
+            .as_ref()
+            .filter(|d| d.id == f.id && d.moving);
         let (edge, _) = drag.map_or((f.edge, f.align), |d| d.target);
 
         // A drawer: the content keeps its full size; the box shows `peek` px of
         // it next to the edge, more as it opens.
-        let natural = self.bounds.borrow().get(&content_slot(&f.id)).map(|b| b.size);
+        let natural = self
+            .bounds
+            .borrow()
+            .get(&content_slot(&f.id))
+            .map(|b| b.size);
         let peek = f.peek.filter(|_| edge.vertical()).map(|p| settings::z(p));
         let open = self.float_reveal.get(&f.id).map_or(0.0, Reveal::now);
         let cut = match (peek, natural) {
@@ -170,7 +217,10 @@ impl AppWindow {
             let (bounds_map, key) = (self.bounds.clone(), content_slot(&f.id));
             canvas(
                 move |b, window, _| {
-                    if natural.is_none_or(|n| (n.width - b.size.width).abs() > px(0.5) || (n.height - b.size.height).abs() > px(0.5)) {
+                    if natural.is_none_or(|n| {
+                        (n.width - b.size.width).abs() > px(0.5)
+                            || (n.height - b.size.height).abs() > px(0.5)
+                    }) {
                         window.request_animation_frame();
                     }
                     bounds_map.borrow_mut().insert(key, b);
@@ -188,7 +238,11 @@ impl AppWindow {
         let mut inner = div().child(content_measure).child(content);
         if let (Some(c), Some(n)) = (cut, natural) {
             // Held to the edge: the side away from it is what the cut hides.
-            let x = if edge == Edge::Right { c.width - n.width } else { px(0.0) };
+            let x = if edge == Edge::Right {
+                c.width - n.width
+            } else {
+                px(0.0)
+            };
             inner = inner.absolute().left(x).top(pad);
         }
         let (id, owner_id, hover_id) = (f.id.clone(), owner.id.clone(), f.id.clone());
@@ -204,18 +258,31 @@ impl AppWindow {
                     .shadow_lg()
             })
             .when_some(cut.zip(natural), |b, (c, n)| {
-                b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()
+                b.w(c.width + border * 2.0)
+                    .h(n.height + pad * 2.0 + border * 2.0)
+                    .overflow_hidden()
             })
             .occlude()
-            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.float_hovered(&hover_id, *hovered, window, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)))
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                this.float_hovered(&hover_id, *hovered, window, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                    this.float_press(&id, &owner_id, ev.position)
+                }),
+            )
             .child(inner);
         if let Some(a) = self.float_anims.get(&f.id) {
             let left = 1.0 - spring(a.start.elapsed().as_secs_f32() * 1000.0 / SNAP_MS);
             body = body.left(a.from.x * left).top(a.from.y * left);
         }
         // The outer box is what's measured and placed: the spring offset doesn't move it.
-        let mut outer = div().relative().flex_none().child(measure(slot.clone())).child(body);
+        let mut outer = div()
+            .relative()
+            .flex_none()
+            .child(measure(slot.clone()))
+            .child(body);
         if natural.is_none() {
             // Measured once before it shows, so it never flashes open.
             outer = outer.opacity(0.0);
@@ -226,10 +293,18 @@ impl AppWindow {
             let size = bounds.get(&slot).map(|b| b.size).unwrap_or_default();
             let x = d.pointer.x - ob.origin.x - size.width * d.grab.0;
             let y = d.pointer.y - ob.origin.y - size.height * d.grab.1;
-            return div().absolute().inset_0().child(outer.absolute().left(x).top(y).opacity(0.92)).into_any_element();
+            return div()
+                .absolute()
+                .inset_0()
+                .child(outer.absolute().left(x).top(y).opacity(0.92))
+                .into_any_element();
         }
         let mut layer = div().absolute().inset_0().p(settings::z(MARGIN)).flex();
-        layer = if f.edge.vertical() { layer.flex_row() } else { layer.flex_col() };
+        layer = if f.edge.vertical() {
+            layer.flex_row()
+        } else {
+            layer.flex_col()
+        };
         layer = match f.edge {
             Edge::Left | Edge::Top => layer.justify_start(),
             Edge::Right | Edge::Bottom => layer.justify_end(),
@@ -244,14 +319,42 @@ impl AppWindow {
 
     pub(super) fn float_press(&mut self, id: &str, owner: &str, at: Point<Pixels>) {
         let b = self.bounds.borrow().get(&slot(id)).copied();
-        let share = |v: Pixels, start: Pixels, len: Pixels| if len > px(0.0) { f32::from(v - start) / f32::from(len) } else { 0.5 };
-        let grab = b.map_or((0.5, 0.5), |b| (share(at.x, b.origin.x, b.size.width), share(at.y, b.origin.y, b.size.height)));
-        let target = self.chrome.walk().iter().flat_map(|n| &n.floating).find(|f| f.id == id).map(|f| (f.edge, f.align)).unwrap_or_default();
-        self.float_drag = Some(FloatDrag { id: id.to_owned(), owner: owner.to_owned(), down: at, pointer: at, grab, moving: false, target });
+        let share = |v: Pixels, start: Pixels, len: Pixels| {
+            if len > px(0.0) {
+                f32::from(v - start) / f32::from(len)
+            } else {
+                0.5
+            }
+        };
+        let grab = b.map_or((0.5, 0.5), |b| {
+            (
+                share(at.x, b.origin.x, b.size.width),
+                share(at.y, b.origin.y, b.size.height),
+            )
+        });
+        let target = self
+            .chrome
+            .walk()
+            .iter()
+            .flat_map(|n| &n.floating)
+            .find(|f| f.id == id)
+            .map(|f| (f.edge, f.align))
+            .unwrap_or_default();
+        self.float_drag = Some(FloatDrag {
+            id: id.to_owned(),
+            owner: owner.to_owned(),
+            down: at,
+            pointer: at,
+            grab,
+            moving: false,
+            target,
+        });
     }
 
     pub(super) fn float_move(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
-        let Some(d) = &mut self.float_drag else { return };
+        let Some(d) = &mut self.float_drag else {
+            return;
+        };
         if !pressed {
             self.float_drag = None;
             cx.notify();
@@ -267,7 +370,12 @@ impl AppWindow {
         if let (Some(ob), Some(b)) = (bounds.get(&d.owner), bounds.get(&slot(&d.id))) {
             let cx_ = at.x - b.size.width * d.grab.0 + b.size.width / 2.0 - ob.origin.x;
             let cy_ = at.y - b.size.height * d.grab.1 + b.size.height / 2.0 - ob.origin.y;
-            d.target = snap(f32::from(cx_), f32::from(cy_), f32::from(ob.size.width), f32::from(ob.size.height));
+            d.target = snap(
+                f32::from(cx_),
+                f32::from(cy_),
+                f32::from(ob.size.width),
+                f32::from(ob.size.height),
+            );
         }
         drop(bounds);
         if mods::publish_floats(self.float_placements()) {
@@ -278,8 +386,15 @@ impl AppWindow {
 
     /// Ends a press. A drag drops and springs into place (returns true so the
     /// release doesn't also click what's under it); a plain press was a click.
-    pub(super) fn float_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(d) = self.float_drag.take() else { return false };
+    pub(super) fn float_release(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(d) = self.float_drag.take() else {
+            return false;
+        };
         cx.defer_in(window, |this, window, cx| this.refocus(window, cx));
         if !d.moving {
             return false;
@@ -287,9 +402,15 @@ impl AppWindow {
         let bounds = self.bounds.borrow();
         let anim = match (bounds.get(&d.owner), bounds.get(&slot(&d.id))) {
             (Some(ob), Some(b)) => {
-                let from = point(at.x - b.size.width * d.grab.0, at.y - b.size.height * d.grab.1);
+                let from = point(
+                    at.x - b.size.width * d.grab.0,
+                    at.y - b.size.height * d.grab.1,
+                );
                 let to = home(*ob, b.size, d.target);
-                Some(FloatAnim { from: point(from.x - to.x, from.y - to.y), start: Instant::now() })
+                Some(FloatAnim {
+                    from: point(from.x - to.x, from.y - to.y),
+                    start: Instant::now(),
+                })
             }
             _ => None,
         };
@@ -326,18 +447,39 @@ impl AppWindow {
     /// Starts easing any floating block whose content changed size, drops
     /// finished springs, and asks for frames while anything moves.
     pub(super) fn tick_floats(&mut self, window: &mut Window) {
-        let ids: Vec<String> = self.chrome.walk().iter().flat_map(|n| &n.floating).map(|f| f.id.clone()).collect();
+        let ids: Vec<String> = self
+            .chrome
+            .walk()
+            .iter()
+            .flat_map(|n| &n.floating)
+            .map(|f| f.id.clone())
+            .collect();
         self.float_reveal.retain(|id, _| ids.contains(id));
         for id in ids {
             // Open while hovered or carried.
-            let dragged = self.float_drag.as_ref().is_some_and(|d| d.id == id && d.moving);
-            let want = if dragged || self.float_hover.contains(&id) { 1.0 } else { 0.0 };
+            let dragged = self
+                .float_drag
+                .as_ref()
+                .is_some_and(|d| d.id == id && d.moving);
+            let want = if dragged || self.float_hover.contains(&id) {
+                1.0
+            } else {
+                0.0
+            };
             let now = self.float_reveal.get(&id).map_or(0.0, Reveal::now);
             if self.float_reveal.get(&id).is_none_or(|r| r.to != want) {
-                self.float_reveal.insert(id, Reveal { from: now, to: want, start: Instant::now() });
+                self.float_reveal.insert(
+                    id,
+                    Reveal {
+                        from: now,
+                        to: want,
+                        start: Instant::now(),
+                    },
+                );
             }
         }
-        self.float_anims.retain(|_, a| a.start.elapsed().as_secs_f32() * 1000.0 < SNAP_MS);
+        self.float_anims
+            .retain(|_, a| a.start.elapsed().as_secs_f32() * 1000.0 < SNAP_MS);
         if !self.float_anims.is_empty() || self.float_reveal.values().any(Reveal::running) {
             window.request_animation_frame();
         }
@@ -345,11 +487,19 @@ impl AppWindow {
 
     /// Hover tells the mod (`placement().hovered`) at once; leaving waits a
     /// moment, so crossing a gap or the edge doesn't make it flicker.
-    fn float_hovered(&mut self, id: &str, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn float_hovered(
+        &mut self,
+        id: &str,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let seq = self.float_leave.entry(id.to_owned()).or_default();
         *seq += 1;
         if hovered {
-            if self.float_hover.insert(id.to_owned()) && mods::publish_floats(self.float_placements()) {
+            if self.float_hover.insert(id.to_owned())
+                && mods::publish_floats(self.float_placements())
+            {
                 self.refresh_mods(cx);
             }
             cx.notify();
@@ -357,7 +507,9 @@ impl AppWindow {
         }
         let (id, mine) = (id.to_owned(), *seq);
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(LEAVE_MS)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(LEAVE_MS))
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.float_leave.get(&id) == Some(&mine) && this.float_hover.remove(&id) {
                     if mods::publish_floats(this.float_placements()) {
@@ -381,13 +533,21 @@ impl AppWindow {
                     let t = this.clone();
                     window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
-                            let _ = t.update(cx, |this, cx| this.float_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx));
+                            let _ = t.update(cx, |this, cx| {
+                                this.float_move(
+                                    ev.position,
+                                    ev.pressed_button == Some(MouseButton::Left),
+                                    cx,
+                                )
+                            });
                         }
                     });
                     let t = this.clone();
                     window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                            let dropped = t.update(cx, |this, cx| this.float_release(ev.position, window, cx)).unwrap_or(false);
+                            let dropped = t
+                                .update(cx, |this, cx| this.float_release(ev.position, window, cx))
+                                .unwrap_or(false);
                             if dropped {
                                 cx.stop_propagation();
                             }
@@ -418,8 +578,17 @@ mod tests {
     fn home_respects_edges_and_thirds() {
         let owner = Bounds::new(point(px(0.0), px(0.0)), size(px(1000.0), px(600.0)));
         let s = size(px(40.0), px(200.0));
-        assert_eq!(home(owner, s, (Edge::Left, Align::Center)), point(px(12.0), px(200.0)));
-        assert_eq!(home(owner, s, (Edge::Right, Align::End)), point(px(948.0), px(388.0)));
-        assert_eq!(home(owner, s, (Edge::Top, Align::Start)), point(px(12.0), px(12.0)));
+        assert_eq!(
+            home(owner, s, (Edge::Left, Align::Center)),
+            point(px(12.0), px(200.0))
+        );
+        assert_eq!(
+            home(owner, s, (Edge::Right, Align::End)),
+            point(px(948.0), px(388.0))
+        );
+        assert_eq!(
+            home(owner, s, (Edge::Top, Align::Start)),
+            point(px(12.0), px(12.0))
+        );
     }
 }

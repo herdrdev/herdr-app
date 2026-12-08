@@ -107,7 +107,9 @@ pub(in crate::materialize) fn scrollbar(
 ///
 /// Called from `flex_element` for every `overflow_*_scroll` element, which is
 /// what turns `id("watchlist")` into a name a bar elsewhere can address.
-pub(in crate::materialize) fn track_scroll_position<E: StatefulInteractiveElement + ParentElement>(
+pub(in crate::materialize) fn track_scroll_position<
+    E: StatefulInteractiveElement + ParentElement,
+>(
     element: E,
     identity: &ElementId,
     owned: Option<crate::entities::PlainScrollHandle>,

@@ -58,7 +58,13 @@ pub fn install(window: &Window, cx: &App) {
 /// `app.toggle`: up when it's down and has the keys, else down.
 pub fn toggle(cx: &App) {
     #[cfg(target_os = "macos")]
-    later(cx, |panel| if panel.shown_and_key() { panel.hide(wanted().slide) } else { down(panel) });
+    later(cx, |panel| {
+        if panel.shown_and_key() {
+            panel.hide(wanted().slide)
+        } else {
+            down(panel)
+        }
+    });
     let _ = cx;
 }
 
@@ -92,7 +98,12 @@ fn apply_blur(panel: gpui_macos::QuickPanel) {
 
 /// The window lost or got the keys: `auto_hide` puts it away.
 pub fn focus_changed(active: bool, cx: &App) {
-    if !active && crate::settings::get().quick_terminal.as_ref().is_some_and(|q| q.auto_hide) {
+    if !active
+        && crate::settings::get()
+            .quick_terminal
+            .as_ref()
+            .is_some_and(|q| q.auto_hide)
+    {
         hide(cx);
     }
 }
@@ -102,7 +113,9 @@ pub fn focus_changed(active: bool, cx: &App) {
 #[cfg(target_os = "macos")]
 fn later(cx: &App, f: fn(gpui_macos::QuickPanel)) {
     if let Some(panel) = PANEL.get() {
-        cx.foreground_executor().spawn(async move { f(panel) }).detach();
+        cx.foreground_executor()
+            .spawn(async move { f(panel) })
+            .detach();
     }
 }
 
@@ -158,7 +171,10 @@ fn height_to_save(share: f64, saved: f64, fullscreen: bool) -> Option<f64> {
 }
 
 pub fn wanted() -> crate::settings::QuickTerminal {
-    crate::settings::get().quick_terminal.clone().unwrap_or_default()
+    crate::settings::get()
+        .quick_terminal
+        .clone()
+        .unwrap_or_default()
 }
 
 /// Makes `key` the system-wide key that runs `app.toggle` (none: no key).
@@ -180,7 +196,10 @@ pub fn set_key(key: Option<&str>) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn toggle_from_anywhere() {
-    crate::mods::request(crate::mods::Request::Run { name: "app.toggle".into(), args: serde_json::Value::Null });
+    crate::mods::request(crate::mods::Request::Run {
+        name: "app.toggle".into(),
+        args: serde_json::Value::Null,
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -189,7 +208,9 @@ fn register(key: Option<&str>) -> Result<(), String> {
     TAPS.with(|t| t.set(Taps::new(tap.unwrap_or(0))));
     let listening = gpui_macos::listen(tap.map(|_| heard as fn(gpui_macos::Input)));
     let hot_key = gpui_macos::set_hotkey(key.and_then(keycode), toggle_from_anywhere);
-    listening.and(hot_key).map_err(|e| format!("quick_terminal.key: {e}"))
+    listening
+        .and(hot_key)
+        .map_err(|e| format!("quick_terminal.key: {e}"))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -220,12 +241,20 @@ fn heard(input: gpui_macos::Input) {
 }
 
 /// CGEventFlags' bits for the four modifiers, by keys.json's names.
-const MODIFIER_FLAGS: &[(&str, u64)] = &[("shift", 1 << 17), ("ctrl", 1 << 18), ("alt", 1 << 19), ("cmd", 1 << 20)];
+const MODIFIER_FLAGS: &[(&str, u64)] = &[
+    ("shift", 1 << 17),
+    ("ctrl", 1 << 18),
+    ("alt", 1 << 19),
+    ("cmd", 1 << 20),
+];
 
 /// A modifier tapped twice (`shift-shift`), as the CGEventFlags bit it sets.
 pub fn double_tap(key: &str) -> Option<u64> {
     let (a, b) = key.split_once('-')?;
-    MODIFIER_FLAGS.iter().find(|(name, _)| *name == a && a == b).map(|(_, flag)| *flag)
+    MODIFIER_FLAGS
+        .iter()
+        .find(|(name, _)| *name == a && a == b)
+        .map(|(_, flag)| *flag)
 }
 
 /// Watches for one modifier pressed and let go twice in quick succession with nothing else in between, the way iTerm2's double-tap hotkey does.
@@ -247,25 +276,39 @@ impl Taps {
     const QUICK: std::time::Duration = std::time::Duration::from_millis(300);
 
     const fn new(want: u64) -> Self {
-        Taps { want, down: None, first: None, spoiled: false }
+        Taps {
+            want,
+            down: None,
+            first: None,
+            spoiled: false,
+        }
     }
 
     /// One modifier change (its flags) or key press (`None`); whether that completed a double tap.
     fn step(&mut self, input: Option<u64>, now: std::time::Instant) -> bool {
         let all: u64 = MODIFIER_FLAGS.iter().map(|(_, flag)| flag).sum();
         let Some(flags) = input else {
-            *self = Taps { spoiled: self.down.is_some(), ..Taps::new(self.want) };
+            *self = Taps {
+                spoiled: self.down.is_some(),
+                ..Taps::new(self.want)
+            };
             return false;
         };
         let held = flags & all;
         if held == 0 {
-            let tap = self.down.take().filter(|at| !self.spoiled && now - *at <= Self::QUICK);
+            let tap = self
+                .down
+                .take()
+                .filter(|at| !self.spoiled && now - *at <= Self::QUICK);
             self.first = tap.map(|_| now);
             self.spoiled = false;
             return false;
         }
         if held != self.want || self.spoiled || self.down.is_some() {
-            *self = Taps { spoiled: true, ..Taps::new(self.want) };
+            *self = Taps {
+                spoiled: true,
+                ..Taps::new(self.want)
+            };
             return false;
         }
         if self.first.take().is_some_and(|at| now - at <= Self::QUICK) {
@@ -292,37 +335,140 @@ pub fn keycode(key: &str) -> Option<(u32, u32)> {
         None => (k.key.as_str(), m.shift),
     };
     // Every app loses this key: one that types (shift-a, ?) would toggle Herdr while typing, and ctrl-alt-shift-escape is Herdr's own reset.
-    let f_key = name.strip_prefix('f').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let f_key = name
+        .strip_prefix('f')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     // § sits top left on ISO keyboards and types nothing people use, so it works alone as it does in Ghostty.
     let types = !(m.platform || m.control || m.alt) && !matches!(name, "escape" | "§") && !f_key;
     if types || (name == "escape" && m.control && m.alt && shift && !m.platform) {
         return None;
     }
     let code = KEYS.iter().find(|(key, _)| *key == name)?.1;
-    let bits = [(m.platform, 1 << 8), (shift, 1 << 9), (m.alt, 1 << 11), (m.control, 1 << 12)];
-    Some((code, bits.iter().filter(|(held, _)| *held).map(|(_, bit)| bit).sum()))
+    let bits = [
+        (m.platform, 1 << 8),
+        (shift, 1 << 9),
+        (m.alt, 1 << 11),
+        (m.control, 1 << 12),
+    ];
+    Some((
+        code,
+        bits.iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, bit)| bit)
+            .sum(),
+    ))
 }
 
 /// What shift types on a US keyboard's symbol keys, and the key underneath.
 const SHIFTED: &[(&str, &str)] = &[
-    ("!", "1"), ("@", "2"), ("#", "3"), ("$", "4"), ("%", "5"), ("^", "6"), ("&", "7"), ("*", "8"), ("(", "9"), (")", "0"),
-    ("_", "-"), ("+", "="), ("{", "["), ("}", "]"), ("|", "\\"), (":", ";"), ("\"", "'"), ("<", ","), (">", "."), ("?", "/"), ("~", "`"), ("±", "§"),
+    ("!", "1"),
+    ("@", "2"),
+    ("#", "3"),
+    ("$", "4"),
+    ("%", "5"),
+    ("^", "6"),
+    ("&", "7"),
+    ("*", "8"),
+    ("(", "9"),
+    (")", "0"),
+    ("_", "-"),
+    ("+", "="),
+    ("{", "["),
+    ("}", "]"),
+    ("|", "\\"),
+    (":", ";"),
+    ("\"", "'"),
+    ("<", ","),
+    (">", "."),
+    ("?", "/"),
+    ("~", "`"),
+    ("±", "§"),
 ];
 
 /// Key names to macOS virtual key codes (where the key sits on a US keyboard).
 const KEYS: &[(&str, u32)] = &[
-    ("a", 0x00), ("s", 0x01), ("d", 0x02), ("f", 0x03), ("h", 0x04), ("g", 0x05), ("z", 0x06), ("x", 0x07),
-    ("c", 0x08), ("v", 0x09), ("b", 0x0b), ("q", 0x0c), ("w", 0x0d), ("e", 0x0e), ("r", 0x0f), ("y", 0x10),
-    ("t", 0x11), ("1", 0x12), ("2", 0x13), ("3", 0x14), ("4", 0x15), ("6", 0x16), ("5", 0x17), ("=", 0x18),
-    ("9", 0x19), ("7", 0x1a), ("-", 0x1b), ("8", 0x1c), ("0", 0x1d), ("]", 0x1e), ("o", 0x1f), ("u", 0x20),
-    ("[", 0x21), ("i", 0x22), ("p", 0x23), ("enter", 0x24), ("l", 0x25), ("j", 0x26), ("'", 0x27), ("k", 0x28),
-    (";", 0x29), ("\\", 0x2a), (",", 0x2b), ("/", 0x2c), ("n", 0x2d), ("m", 0x2e), (".", 0x2f), ("tab", 0x30),
-    ("space", 0x31), ("`", 0x32), ("§", 0x0a), ("backspace", 0x33), ("escape", 0x35),
-    ("f1", 0x7a), ("f2", 0x78), ("f3", 0x63), ("f4", 0x76), ("f5", 0x60), ("f6", 0x61), ("f7", 0x62), ("f8", 0x64),
-    ("f9", 0x65), ("f10", 0x6d), ("f11", 0x67), ("f12", 0x6f), ("f13", 0x69), ("f14", 0x6b), ("f15", 0x71),
-    ("f16", 0x6a), ("f17", 0x40), ("f18", 0x4f), ("f19", 0x50), ("f20", 0x5a),
-    ("home", 0x73), ("pageup", 0x74), ("delete", 0x75), ("end", 0x77), ("pagedown", 0x79),
-    ("left", 0x7b), ("right", 0x7c), ("down", 0x7d), ("up", 0x7e),
+    ("a", 0x00),
+    ("s", 0x01),
+    ("d", 0x02),
+    ("f", 0x03),
+    ("h", 0x04),
+    ("g", 0x05),
+    ("z", 0x06),
+    ("x", 0x07),
+    ("c", 0x08),
+    ("v", 0x09),
+    ("b", 0x0b),
+    ("q", 0x0c),
+    ("w", 0x0d),
+    ("e", 0x0e),
+    ("r", 0x0f),
+    ("y", 0x10),
+    ("t", 0x11),
+    ("1", 0x12),
+    ("2", 0x13),
+    ("3", 0x14),
+    ("4", 0x15),
+    ("6", 0x16),
+    ("5", 0x17),
+    ("=", 0x18),
+    ("9", 0x19),
+    ("7", 0x1a),
+    ("-", 0x1b),
+    ("8", 0x1c),
+    ("0", 0x1d),
+    ("]", 0x1e),
+    ("o", 0x1f),
+    ("u", 0x20),
+    ("[", 0x21),
+    ("i", 0x22),
+    ("p", 0x23),
+    ("enter", 0x24),
+    ("l", 0x25),
+    ("j", 0x26),
+    ("'", 0x27),
+    ("k", 0x28),
+    (";", 0x29),
+    ("\\", 0x2a),
+    (",", 0x2b),
+    ("/", 0x2c),
+    ("n", 0x2d),
+    ("m", 0x2e),
+    (".", 0x2f),
+    ("tab", 0x30),
+    ("space", 0x31),
+    ("`", 0x32),
+    ("§", 0x0a),
+    ("backspace", 0x33),
+    ("escape", 0x35),
+    ("f1", 0x7a),
+    ("f2", 0x78),
+    ("f3", 0x63),
+    ("f4", 0x76),
+    ("f5", 0x60),
+    ("f6", 0x61),
+    ("f7", 0x62),
+    ("f8", 0x64),
+    ("f9", 0x65),
+    ("f10", 0x6d),
+    ("f11", 0x67),
+    ("f12", 0x6f),
+    ("f13", 0x69),
+    ("f14", 0x6b),
+    ("f15", 0x71),
+    ("f16", 0x6a),
+    ("f17", 0x40),
+    ("f18", 0x4f),
+    ("f19", 0x50),
+    ("f20", 0x5a),
+    ("home", 0x73),
+    ("pageup", 0x74),
+    ("delete", 0x75),
+    ("end", 0x77),
+    ("pagedown", 0x79),
+    ("left", 0x7b),
+    ("right", 0x7c),
+    ("down", 0x7d),
+    ("up", 0x7e),
 ];
 
 #[cfg(test)]
@@ -339,21 +485,59 @@ mod tests {
         let run = |steps: &[(u64, Option<u64>, bool)]| {
             let mut taps = Taps::new(shift);
             for (i, (ms, input, fires)) in steps.iter().enumerate() {
-                assert_eq!(taps.step(*input, start + Duration::from_millis(*ms)), *fires, "step {i}");
+                assert_eq!(
+                    taps.step(*input, start + Duration::from_millis(*ms)),
+                    *fires,
+                    "step {i}"
+                );
             }
         };
-        run(&[(0, Some(shift), false), (80, Some(0), false), (200, Some(shift), true), (260, Some(0), false), (330, Some(shift), false)]);
+        run(&[
+            (0, Some(shift), false),
+            (80, Some(0), false),
+            (200, Some(shift), true),
+            (260, Some(0), false),
+            (330, Some(shift), false),
+        ]);
         // Typing capitals: a key between the taps.
-        run(&[(0, Some(shift), false), (40, None, false), (80, Some(0), false), (150, Some(shift), false)]);
+        run(&[
+            (0, Some(shift), false),
+            (40, None, false),
+            (80, Some(0), false),
+            (150, Some(shift), false),
+        ]);
         // Too slow: held too long, or too long a gap.
-        run(&[(0, Some(shift), false), (400, Some(0), false), (450, Some(shift), false)]);
-        run(&[(0, Some(shift), false), (50, Some(0), false), (500, Some(shift), false)]);
+        run(&[
+            (0, Some(shift), false),
+            (400, Some(0), false),
+            (450, Some(shift), false),
+        ]);
+        run(&[
+            (0, Some(shift), false),
+            (50, Some(0), false),
+            (500, Some(shift), false),
+        ]);
         // Shift with Command is a chord, not a tap.
-        run(&[(0, Some(shift), false), (20, Some(shift | cmd), false), (40, Some(0), false), (100, Some(shift), false), (150, Some(0), false), (200, Some(shift), true)]);
+        run(&[
+            (0, Some(shift), false),
+            (20, Some(shift | cmd), false),
+            (40, Some(0), false),
+            (100, Some(shift), false),
+            (150, Some(0), false),
+            (200, Some(shift), true),
+        ]);
         // Some other modifier tapped first.
-        run(&[(0, Some(cmd), false), (50, Some(0), false), (100, Some(shift), false)]);
+        run(&[
+            (0, Some(cmd), false),
+            (50, Some(0), false),
+            (100, Some(shift), false),
+        ]);
         // Device bits (left or right shift) beside the modifier bit don't matter.
-        run(&[(0, Some(shift | 0x102), false), (50, Some(0x100), false), (100, Some(shift | 0x104), true)]);
+        run(&[
+            (0, Some(shift | 0x102), false),
+            (50, Some(0x100), false),
+            (100, Some(shift | 0x104), true),
+        ]);
         assert_eq!(double_tap("shift-shift"), Some(shift));
         assert_eq!(double_tap("cmd-cmd"), Some(cmd));
         assert_eq!(double_tap("shift-cmd"), None);
@@ -412,6 +596,10 @@ mod tests {
         codes.sort();
         codes.dedup();
         assert_eq!(codes.len(), KEYS.len());
-        assert!(SHIFTED.iter().all(|(_, base)| KEYS.iter().any(|(key, _)| key == base)));
+        assert!(
+            SHIFTED
+                .iter()
+                .all(|(_, base)| KEYS.iter().any(|(key, _)| key == base))
+        );
     }
 }

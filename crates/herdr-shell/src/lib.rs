@@ -99,7 +99,6 @@ pub(crate) mod watch;
 pub use watch::application_file_counts;
 
 pub use anyhow;
-pub use value::set_pixel_scale;
 pub use assets::AppAssets;
 pub use capability::{Capabilities, ExecuteGrant, HttpRequestGrant, NetworkGrant};
 pub use component::ComponentArgs;
@@ -128,6 +127,7 @@ pub use runtime::{
 };
 pub use scope::{ScopePhase, with_current, with_current_app};
 pub use snapshot::RenderSnapshot;
+pub use value::set_pixel_scale;
 pub use view::ScriptView;
 pub use watch::Watcher;
 

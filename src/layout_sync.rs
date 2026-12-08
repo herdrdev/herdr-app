@@ -1,6 +1,8 @@
 //! Layout clicks live apart from the layout file in layouts/.state/.
 
-use crate::layout::{Align, Background, Content, Edge, Kind, Line, Node, PaneFrame, Size, ThemeChoice};
+use crate::layout::{
+    Align, Background, Content, Edge, Kind, Line, Node, PaneFrame, Size, ThemeChoice,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -55,7 +57,9 @@ fn pane(n: &Node) -> Option<&PaneFrame> {
 
 fn pane_mut(n: &mut Node) -> Option<&mut PaneFrame> {
     match &mut n.kind {
-        Kind::Block { content: Content::Context { pane, .. } } => pane.as_mut(),
+        Kind::Block {
+            content: Content::Context { pane, .. },
+        } => pane.as_mut(),
         _ => None,
     }
 }
@@ -63,7 +67,11 @@ fn pane_mut(n: &mut Node) -> Option<&mut PaneFrame> {
 impl PaneClick {
     fn of(n: &Node) -> Option<Self> {
         let p = pane(n)?;
-        Some(Self { header_height: p.header.as_ref().and_then(|h| h.height), border: p.border.clone(), focus: p.focus.clone() })
+        Some(Self {
+            header_height: p.header.as_ref().and_then(|h| h.height),
+            border: p.border.clone(),
+            focus: p.focus.clone(),
+        })
     }
 
     fn apply(&self, n: &mut Node) {
@@ -89,7 +97,12 @@ pub struct FloatState {
 
 impl NodeState {
     fn is_empty(&self) -> bool {
-        self.size.is_none() && self.hidden.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none()
+        self.size.is_none()
+            && self.hidden.is_none()
+            && self.active.is_none()
+            && self.background.is_none()
+            && self.font_size.is_none()
+            && self.pane.is_none()
     }
 }
 
@@ -119,7 +132,11 @@ impl State {
 
     /// Drops the clicks on fields `file` changed since they were saved.
     pub fn forget_since_saved(&mut self, file: &Node) {
-        if let Some(then) = self.file.take().and_then(|v| serde_json::from_value::<Node>(v).ok()) {
+        if let Some(then) = self
+            .file
+            .take()
+            .and_then(|v| serde_json::from_value::<Node>(v).ok())
+        {
             self.forget_edited(&then, file);
         }
     }
@@ -152,7 +169,9 @@ impl State {
                 s.nodes.insert(n.id.clone(), ns);
             }
             for fl in &n.floating {
-                let Some(ff) = f.floating.iter().find(|x| x.id == fl.id) else { continue };
+                let Some(ff) = f.floating.iter().find(|x| x.id == fl.id) else {
+                    continue;
+                };
                 let fs = FloatState {
                     edge: (fl.edge != ff.edge).then_some(fl.edge),
                     align: (fl.align != ff.align).then_some(fl.align),
@@ -195,7 +214,9 @@ impl State {
             }
         }
         for (id, fs) in &self.floats {
-            let Some(f) = root.find_float_mut(id) else { continue };
+            let Some(f) = root.find_float_mut(id) else {
+                continue;
+            };
             if let Some(e) = fs.edge {
                 f.edge = e;
             }
@@ -215,7 +236,9 @@ impl State {
     /// wins over the click on that field.
     pub fn forget_edited(&mut self, old: &Node, new: &Node) {
         for (id, ns) in self.nodes.iter_mut() {
-            let (Some(o), Some(n)) = (old.find(id), new.find(id)) else { continue };
+            let (Some(o), Some(n)) = (old.find(id), new.find(id)) else {
+                continue;
+            };
             if o.size != n.size {
                 ns.size = None;
             }
@@ -236,10 +259,20 @@ impl State {
             }
         }
         self.nodes.retain(|_, ns| !ns.is_empty());
-        let floats = |root: &Node| root.walk().into_iter().flat_map(|n| n.floating.clone()).collect::<Vec<_>>();
+        let floats = |root: &Node| {
+            root.walk()
+                .into_iter()
+                .flat_map(|n| n.floating.clone())
+                .collect::<Vec<_>>()
+        };
         let (of, nf) = (floats(old), floats(new));
         for (id, fs) in self.floats.iter_mut() {
-            let (Some(o), Some(n)) = (of.iter().find(|f| &f.id == id), nf.iter().find(|f| &f.id == id)) else { continue };
+            let (Some(o), Some(n)) = (
+                of.iter().find(|f| &f.id == id),
+                nf.iter().find(|f| &f.id == id),
+            ) else {
+                continue;
+            };
             if o.edge != n.edge {
                 fs.edge = None;
             }
@@ -263,7 +296,9 @@ pub fn without_clicks(file: &Node, now: &Node) -> Node {
     let mut out = now.clone();
     let ids: Vec<String> = out.walk().iter().map(|n| n.id.clone()).collect();
     for id in ids {
-        let (Some(f), Some(n)) = (file.find(&id), out.find_mut(&id)) else { continue };
+        let (Some(f), Some(n)) = (file.find(&id), out.find_mut(&id)) else {
+            continue;
+        };
         n.size = f.size;
         n.hidden = f.hidden;
         n.background = f.background.clone();
@@ -342,7 +377,12 @@ mod tests {
         let mut shown = file.clone();
         state.apply(&mut shown);
         assert_eq!(shown, now);
-        shown.find_mut("main").unwrap().kind = Kind::Block { content: Content::Mod { name: "other".into(), props: Value::Null } };
+        shown.find_mut("main").unwrap().kind = Kind::Block {
+            content: Content::Mod {
+                name: "other".into(),
+                props: Value::Null,
+            },
+        };
         assert_ne!(without_clicks(&file, &shown), file);
     }
 
@@ -388,18 +428,35 @@ mod tests {
         s.forget_since_saved(&edited);
         let mut shown = edited.clone();
         s.apply(&mut shown);
-        assert_eq!(shown.find("side").unwrap().size, Some(Size::Px { px: 200.0 }));
-        assert_eq!(shown.find("main").unwrap().size, Some(Size::Px { px: 600.0 }));
+        assert_eq!(
+            shown.find("side").unwrap().size,
+            Some(Size::Px { px: 200.0 })
+        );
+        assert_eq!(
+            shown.find("main").unwrap().size,
+            Some(Size::Px { px: 600.0 })
+        );
     }
 
     #[test]
     fn shipped_layouts_name_every_node() {
         fn missing(v: &Value, at: &str, out: &mut Vec<String>) {
-            if v.get("id").and_then(Value::as_str).is_none_or(str::is_empty) {
+            if v.get("id")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+            {
                 out.push(at.to_owned());
             }
-            for (k, list) in [("children", v.get("children")), ("floating", v.get("floating"))] {
-                for (i, c) in list.and_then(Value::as_array).into_iter().flatten().enumerate() {
+            for (k, list) in [
+                ("children", v.get("children")),
+                ("floating", v.get("floating")),
+            ] {
+                for (i, c) in list
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
                     missing(c, &format!("{at}/{k}[{i}]"), out);
                 }
             }
@@ -413,8 +470,11 @@ mod tests {
             let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let mut out = vec![];
             missing(&v, "root", &mut out);
-            assert!(out.is_empty(), "{}: nodes without an id: {out:?}", path.display());
+            assert!(
+                out.is_empty(),
+                "{}: nodes without an id: {out:?}",
+                path.display()
+            );
         }
     }
-
 }

@@ -10,7 +10,6 @@ use std::{
     time::Instant,
 };
 
-
 #[gpui::test]
 fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
     use gpui::*;
@@ -23,9 +22,20 @@ fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
     }
     impl Render for Column {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().flex().flex_col().size_full().gap(px(20.))
-                .children(self.texts.iter().map(|text| TextView::new(text).scrollable(false).selectable(true)))
-                .child(SelectableText::new("plain", format!("{} plain text", self.label)).document_order(u64::MAX))
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .gap(px(20.))
+                .children(
+                    self.texts
+                        .iter()
+                        .map(|text| TextView::new(text).scrollable(false).selectable(true)),
+                )
+                .child(
+                    SelectableText::new("plain", format!("{} plain text", self.label))
+                        .document_order(u64::MAX),
+                )
         }
     }
     struct Columns {
@@ -33,22 +43,35 @@ fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
     }
     impl Render for Columns {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().flex().size_full().children(self.roots.iter().map(|root| {
-                div().w(px(240.)).h_full().child(root.clone())
-            }))
+            div().flex().size_full().children(
+                self.roots
+                    .iter()
+                    .map(|root| div().w(px(240.)).h_full().child(root.clone())),
+            )
         }
     }
     cx.update(herdr_shell::init);
     let mut texts = Vec::new();
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let roots = ["LEFT", "CENTER", "RIGHT"].into_iter().map(|label| {
-            let blocks = ["first", "middle", "second"].into_iter().map(|block| {
-                cx.new(|cx| TextViewState::markdown(&format!("{label} {block} block"), cx))
-            }).collect::<Vec<_>>();
-            texts.push(blocks.clone());
-            let content = cx.new(|_| Column { texts: blocks, label }).into();
-            cx.new(|cx| ShellRoot::new(content, window, cx))
-        }).collect();
+        let roots = ["LEFT", "CENTER", "RIGHT"]
+            .into_iter()
+            .map(|label| {
+                let blocks = ["first", "middle", "second"]
+                    .into_iter()
+                    .map(|block| {
+                        cx.new(|cx| TextViewState::markdown(&format!("{label} {block} block"), cx))
+                    })
+                    .collect::<Vec<_>>();
+                texts.push(blocks.clone());
+                let content = cx
+                    .new(|_| Column {
+                        texts: blocks,
+                        label,
+                    })
+                    .into();
+                cx.new(|cx| ShellRoot::new(content, window, cx))
+            })
+            .collect();
         Columns { roots }
     });
     cx.run_until_parked();
@@ -70,14 +93,26 @@ fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
         cx.run_until_parked();
         let copied = cx.update(|window, cx| TextSelection::selected_text(window, cx));
         assert!(copied.contains("CENTER first block"), "{copied:?}");
-        assert!(copied.contains("CENTER middle block"), "end {end:?}: {copied:?}");
-        assert!(copied.contains("CENTER second block"), "end {end:?}: {copied:?}");
-        assert!(!copied.contains("LEFT") && !copied.contains("RIGHT"), "{copied:?}");
+        assert!(
+            copied.contains("CENTER middle block"),
+            "end {end:?}: {copied:?}"
+        );
+        assert!(
+            copied.contains("CENTER second block"),
+            "end {end:?}: {copied:?}"
+        );
+        assert!(
+            !copied.contains("LEFT") && !copied.contains("RIGHT"),
+            "{copied:?}"
+        );
         if end.y == px(400.) {
             assert!(copied.contains("CENTER plain text"), "{copied:?}");
         }
         cx.simulate_mouse_move(neighbor.center(), None, Modifiers::default());
-        assert_eq!(cx.update(|window, cx| TextSelection::selected_text(window, cx)), copied);
+        assert_eq!(
+            cx.update(|window, cx| TextSelection::selected_text(window, cx)),
+            copied
+        );
     }
 }
 
@@ -106,7 +141,11 @@ impl Staged {
         for folder in ["mods", "frame"] {
             for entry in std::fs::read_dir(self.0.join(folder)).unwrap() {
                 let entry = entry.unwrap();
-                assert!(entry.path().join("main.js").is_file(), "missing main.js: {:?}", entry.path());
+                assert!(
+                    entry.path().join("main.js").is_file(),
+                    "missing main.js: {:?}",
+                    entry.path()
+                );
                 entries.push(format!("{folder}/{}", entry.file_name().to_str().unwrap()));
             }
         }
@@ -143,8 +182,7 @@ fn updates(app: &str, core: &str) -> Value {
 }
 
 fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Value> {
-    let program =
-        json!({"key":"pi", "name":"Pi", "icon":null, "tint":true, "tile":"#334455", "color":"#aabbcc", "shell":false, "agent":true});
+    let program = json!({"key":"pi", "name":"Pi", "icon":null, "tint":true, "tile":"#334455", "color":"#aabbcc", "shell":false, "agent":true});
     let mut values = BTreeMap::from([
         ("props".into(), props),
         ("checking".into(), json!(false)),
@@ -193,26 +231,45 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     });
     let shared = calls.clone();
     module = module.function("shared", move |a| {
-        Ok(shared.borrow().shared.get(a.string(0)?).map(to_host).unwrap_or(HostValue::Null))
+        Ok(shared
+            .borrow()
+            .shared
+            .get(a.string(0)?)
+            .map(to_host)
+            .unwrap_or(HostValue::Null))
     });
     let shared = calls.clone();
     module = module.function("setShared", move |a| {
-        shared.borrow_mut().shared.insert(a.string(0)?.into(), from_host(a.value(1)?));
+        shared
+            .borrow_mut()
+            .shared
+            .insert(a.string(0)?.into(), from_host(a.value(1)?));
         Ok(HostValue::Null)
     });
-    for name in ["run", "playSound", "setAgentOrder", "setWindowTitle", "setBadge", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
+    for name in [
+        "run",
+        "playSound",
+        "setAgentOrder",
+        "setWindowTitle",
+        "setBadge",
+        "openOverlay",
+        "closeOverlay",
+        "notify",
+        "presentUpdateNotes",
+    ] {
         let calls = calls.clone();
         module = module.function(name, move |a| {
             if name == "run" {
                 let command = a.string(0)?;
-                let command = crate::commands::find(command).unwrap_or_else(|| panic!("unknown shipped mod command {command}"));
+                let command = crate::commands::find(command)
+                    .unwrap_or_else(|| panic!("unknown shipped mod command {command}"));
                 let args = a.get(1).map(from_host).unwrap_or(Value::Null);
                 crate::commands::validate_args(command, &args).unwrap();
             }
-            calls
-                .borrow_mut()
-                .effects
-                .push((name.into(), (0..2).filter_map(|i| a.get(i).map(from_host)).collect()));
+            calls.borrow_mut().effects.push((
+                name.into(),
+                (0..2).filter_map(|i| a.get(i).map(from_host)).collect(),
+            ));
             Ok(if name == "openOverlay" || name == "notify" {
                 "fixture-overlay".into()
             } else {
@@ -220,16 +277,34 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             })
         });
     }
-    for name in ["feedbackPasteImage", "feedbackClearImages", "feedbackAttachImages"] {
+    for name in [
+        "feedbackPasteImage",
+        "feedbackClearImages",
+        "feedbackAttachImages",
+    ] {
         module = module.function(name, |_| Ok(HostValue::Null));
     }
-    module = module.async_function("feedbackPickImages", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
-    module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
+    module = module.async_function("feedbackPickImages", |_| {
+        Ok(async { Ok(HostValue::Array(vec![])) })
+    });
+    module = module.async_function("knownAgents", |_| {
+        Ok(async { Ok(HostValue::Array(vec![])) })
+    });
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
-    module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
-    module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
-    for name in ["exec", "hc", "readTextFile", "writeTextFile", "sendFeedback"] {
+    module = module.async_function("nextCommand", |_| {
+        Ok(std::future::pending::<herdr_shell::HostResult>())
+    });
+    module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| {
+        Ok(std::future::pending::<herdr_shell::HostResult>())
+    });
+    for name in [
+        "exec",
+        "hc",
+        "readTextFile",
+        "writeTextFile",
+        "sendFeedback",
+    ] {
         let calls = calls.clone();
         module = module.async_function(name, move |a| {
             let first = a.get(0).map(from_host).unwrap_or(Value::Null);
@@ -290,7 +365,9 @@ fn mod_copies_share_code_without_sharing_props_state_or_lifetime(cx: &mut TestAp
     let staged = Staged::new();
     let root = staged.0.join("cache");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("main.js"), r#"
+    std::fs::write(
+        root.join("main.js"),
+        r#"
 import { View, div } from 'gpui-kit';
 import { props, mark, next } from 'copy';
 const evaluation = mark();
@@ -305,46 +382,74 @@ export default class Panel extends View {
   }
   render() { return row(props() + ':' + this.count + ':' + evaluation + ':' + this.async); }
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let marks = Rc::new(Cell::new(0));
     let policy = |name: &'static str| {
         let marks = marks.clone();
-        Policy::new().with_host_module(HostModule::new("copy")
-            .function("props", move |_| Ok(name.into()))
-            .function("mark", move |_| { marks.set(marks.get() + 1); Ok((marks.get() as f64).into()) })
-            .async_function("next", |_| Ok(std::future::ready(Ok(HostValue::Null))))
-        ).unwrap()
+        Policy::new()
+            .with_host_module(
+                HostModule::new("copy")
+                    .function("props", move |_| Ok(name.into()))
+                    .function("mark", move |_| {
+                        marks.set(marks.get() + 1);
+                        Ok((marks.get() as f64).into())
+                    })
+                    .async_function("next", |_| Ok(std::future::ready(Ok(HostValue::Null)))),
+            )
+            .unwrap()
     };
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
-    let (first, mut second) = window.update(cx, |_, window, cx| {
-        let mut first = DescriptionSession::load(runtime.clone(), &root, policy("A"), window, cx).unwrap();
-        let mut second = DescriptionSession::load(runtime.clone(), &root, policy("B"), window, cx).unwrap();
-        assert!(first.describe(window, cx).unwrap().contains("A:1:1"));
-        assert!(second.describe(window, cx).unwrap().contains("B:1:1"));
-        assert!(DescriptionSession::load(runtime.clone(), &root, policy("bad"), window, cx).is_err());
-        (first, second)
-    }).unwrap();
+    let (first, mut second) = window
+        .update(cx, |_, window, cx| {
+            let mut first =
+                DescriptionSession::load(runtime.clone(), &root, policy("A"), window, cx).unwrap();
+            let mut second =
+                DescriptionSession::load(runtime.clone(), &root, policy("B"), window, cx).unwrap();
+            assert!(first.describe(window, cx).unwrap().contains("A:1:1"));
+            assert!(second.describe(window, cx).unwrap().contains("B:1:1"));
+            assert!(
+                DescriptionSession::load(runtime.clone(), &root, policy("bad"), window, cx)
+                    .is_err()
+            );
+            (first, second)
+        })
+        .unwrap();
     cx.run_until_parked();
     drop(first);
     cx.run_until_parked();
-    window.update(cx, |_, window, cx| {
-        let tree = second.describe(window, cx).unwrap();
-        assert!(tree.contains("B:1:1:B"), "{tree}");
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let tree = second.describe(window, cx).unwrap();
+            assert!(tree.contains("B:1:1:B"), "{tree}");
+        })
+        .unwrap();
     drop(second);
     cx.run_until_parked();
-    window.update(cx, |_, window, cx| {
-        let mut reopened = DescriptionSession::load(runtime.clone(), &root, policy("C"), window, cx).unwrap();
-        assert!(reopened.describe(window, cx).unwrap().contains("C:1:1"));
-    }).unwrap();
-    assert_eq!(marks.get(), 1, "reopening and failed init must reuse evaluated code");
-    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let mut reopened =
+                DescriptionSession::load(runtime.clone(), &root, policy("C"), window, cx).unwrap();
+            assert!(reopened.describe(window, cx).unwrap().contains("C:1:1"));
+        })
+        .unwrap();
+    assert_eq!(
+        marks.get(),
+        1,
+        "reopening and failed init must reuse evaluated code"
+    );
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
     cx.run_until_parked();
 }
 
 #[gpui::test]
-fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx: &mut TestAppContext) {
+fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(
+    cx: &mut TestAppContext,
+) {
     use std::time::Duration;
 
     cx.update(herdr_shell::init);
@@ -359,7 +464,8 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
             std::fs::write(
                 &files_entry,
                 format!("import {{ now }} from 'test-clock'; Date.now = now;\n{files_source}"),
-            ).unwrap();
+            )
+            .unwrap();
             let revision = Rc::new(Cell::new(0));
             let source_revision = revision.clone();
             runtime.set_source_revision_provider(move |_| Some(source_revision.get()));
@@ -400,19 +506,26 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
                 Ok((executor.now().duration_since(epoch).as_millis() as f64).into())
             });
             let policy = Policy::new()
-                .with_host_module(herdr).unwrap()
-                .with_host_module(clock).unwrap();
+                .with_host_module(herdr)
+                .unwrap()
+                .with_host_module(clock)
+                .unwrap();
             herdr_shell::policy::set_default(policy);
 
             let window = cx.add_window(|_, _| Empty);
             let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
             let files = visual.update(|window, cx| {
-                runtime.try_load(staged.0.join("mods/files"), window, cx).unwrap()
+                runtime
+                    .try_load(staged.0.join("mods/files"), window, cx)
+                    .unwrap()
             });
             visual.run_until_parked();
             let changes = visual.update(|window, cx| {
-                let root = runtime.try_load(staged.0.join("mods/changes"), window, cx).unwrap();
-                let view: gpui::Entity<herdr_shell::ScriptView> = root.read(cx).content().clone().downcast().unwrap();
+                let root = runtime
+                    .try_load(staged.0.join("mods/changes"), window, cx)
+                    .unwrap();
+                let view: gpui::Entity<herdr_shell::ScriptView> =
+                    root.read(cx).content().clone().downcast().unwrap();
                 window.replace_root(cx, |_, _| RootedView(root));
                 view
             });
@@ -425,14 +538,23 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
 
             visual.update(|window, cx| {
                 if reload {
-                    std::fs::write(&files_entry, r#"
+                    std::fs::write(
+                        &files_entry,
+                        r#"
                         import { View, div } from "gpui-kit";
                         export default class extends View { render() { return div(); } }
-                    "#).unwrap();
+                    "#,
+                    )
+                    .unwrap();
                     revision.set(1);
                     runtime.reload_now(&files, window, cx).unwrap();
                 } else {
-                    runtime.close_now(&files, Instant::now() + Duration::from_millis(250), window, cx);
+                    runtime.close_now(
+                        &files,
+                        Instant::now() + Duration::from_millis(250),
+                        window,
+                        cx,
+                    );
                 }
             });
             drop(files);
@@ -441,7 +563,11 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
                 visual.executor().advance_clock(Duration::from_millis(50));
                 visual.run_until_parked();
             }
-            assert_eq!(git_calls.get(), 1 + usize::from(started), "started={started}, reload={reload}");
+            assert_eq!(
+                git_calls.get(),
+                1 + usize::from(started),
+                "started={started}, reload={reload}"
+            );
             let tree = visual.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 changes.read(cx).snapshot().unwrap().debug_tree()
@@ -454,23 +580,36 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
 }
 
 #[gpui::test]
-fn mod_code_revisions_share_successes_and_failures_without_poisoning_old_copies(cx: &mut TestAppContext) {
+fn mod_code_revisions_share_successes_and_failures_without_poisoning_old_copies(
+    cx: &mut TestAppContext,
+) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let root = staged.0.join("cache");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("main.js"), r#"
+    std::fs::write(
+        root.join("main.js"),
+        r#"
 import { View, div } from 'gpui-kit';
 import { version } from './part.js';
 export default class Panel extends View { render() { return div().child('version:' + version); } }
-"#).unwrap();
-    std::fs::write(root.join("part.js"), "import { mark } from 'copy'; mark(); export const version = 1;").unwrap();
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("part.js"),
+        "import { mark } from 'copy'; mark(); export const version = 1;",
+    )
+    .unwrap();
     let marks = Rc::new(Cell::new(0));
     let policy = || {
         let marks = marks.clone();
-        Policy::new().with_host_module(HostModule::new("copy").function("mark", move |_| {
-            marks.set(marks.get() + 1); Ok(HostValue::Null)
-        })).unwrap()
+        Policy::new()
+            .with_host_module(HostModule::new("copy").function("mark", move |_| {
+                marks.set(marks.get() + 1);
+                Ok(HostValue::Null)
+            }))
+            .unwrap()
     };
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
@@ -497,7 +636,9 @@ export default class Panel extends View { render() { return div().child('version
         assert!(DescriptionSession::load(runtime.clone(), &root, Policy::new(), window, cx).is_err(),
             "an ungranted host module must not reuse another policy's linked class");
     }).unwrap();
-    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
     cx.run_until_parked();
 }
 
@@ -507,34 +648,70 @@ fn mod_host_imports_keep_sync_async_and_missing_export_surfaces_distinct(cx: &mu
     let staged = Staged::new();
     let root = staged.0.join("cache");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("main.js"), r#"
+    std::fs::write(
+        root.join("main.js"),
+        r#"
 import { View, div } from 'gpui-kit';
 import { value } from 'copy';
 export default class Panel extends View {
   init() { this.kind = typeof value(); }
   render() { return div().child('kind:' + this.kind); }
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
-    window.update(cx, |_, window, cx| {
-        let sync = HostModule::new("copy").function("value", |_| Ok(HostValue::Number(1.0)));
-        let mut a = DescriptionSession::load(runtime.clone(), &root, Policy::new().with_host_module(sync).unwrap(), window, cx).unwrap();
-        assert!(a.describe(window, cx).unwrap().contains("kind:number"));
-        let asynchronous = HostModule::new("copy").async_function("value", |_| Ok(std::future::ready(Ok(HostValue::Null))));
-        let mut b = DescriptionSession::load(runtime.clone(), &root, Policy::new().with_host_module(asynchronous).unwrap(), window, cx).unwrap();
-        assert!(b.describe(window, cx).unwrap().contains("kind:object"));
-        let missing = HostModule::new("copy").function("other", |_| Ok(HostValue::Null));
-        assert!(DescriptionSession::load(runtime.clone(), &root, Policy::new().with_host_module(missing).unwrap(), window, cx).is_err());
-        assert!(a.describe(window, cx).unwrap().contains("kind:number"));
-    }).unwrap();
-    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let sync = HostModule::new("copy").function("value", |_| Ok(HostValue::Number(1.0)));
+            let mut a = DescriptionSession::load(
+                runtime.clone(),
+                &root,
+                Policy::new().with_host_module(sync).unwrap(),
+                window,
+                cx,
+            )
+            .unwrap();
+            assert!(a.describe(window, cx).unwrap().contains("kind:number"));
+            let asynchronous = HostModule::new("copy")
+                .async_function("value", |_| Ok(std::future::ready(Ok(HostValue::Null))));
+            let mut b = DescriptionSession::load(
+                runtime.clone(),
+                &root,
+                Policy::new().with_host_module(asynchronous).unwrap(),
+                window,
+                cx,
+            )
+            .unwrap();
+            assert!(b.describe(window, cx).unwrap().contains("kind:object"));
+            let missing = HostModule::new("copy").function("other", |_| Ok(HostValue::Null));
+            assert!(
+                DescriptionSession::load(
+                    runtime.clone(),
+                    &root,
+                    Policy::new().with_host_module(missing).unwrap(),
+                    window,
+                    cx
+                )
+                .is_err()
+            );
+            assert!(a.describe(window, cx).unwrap().contains("kind:number"));
+        })
+        .unwrap();
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
     cx.run_until_parked();
 }
 
 struct Empty;
 impl gpui::Render for Empty {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
         gpui::div()
     }
 }
@@ -564,24 +741,40 @@ fn describe_with_values(
     let calls = Rc::new(RefCell::new(Calls::default()));
     static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
     let policy = Policy::new()
-        .with_storage_path(staged.0.join(format!("store-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
-        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_storage_path(staged.0.join(format!(
+            "store-{}.json",
+            NEXT_STORE.fetch_add(1, Ordering::Relaxed)
+        )))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
         .with_host_module(module(values, calls.clone()))?;
     let runtime = ShellRuntime::new_isolated()?;
-    let root = setup.map(|s| staged.wrapper(entry, s)).unwrap_or_else(|| staged.0.join(entry));
+    let root = setup
+        .map(|s| staged.wrapper(entry, s))
+        .unwrap_or_else(|| staged.0.join(entry));
     let window = cx.add_window(|_, _| Empty);
     let result = window.update(cx, |_, window, cx| {
         let mut session = DescriptionSession::load(runtime, root, policy, window, cx)?;
         let first = session.describe(window, cx)?;
         let second = session.describe(window, cx)?;
-        assert!(!first.is_empty() && !second.is_empty(), "empty description: {entry}");
+        assert!(
+            !first.is_empty() && !second.is_empty(),
+            "empty description: {entry}"
+        );
         Ok(second)
     })?;
     window.update(cx, |_, window, _| window.remove_window())?;
     // localStorage writes land on the executor: let them finish while the
     // staged folder is still there, or they recreate it after its drop.
     cx.run_until_parked();
-    assert!(calls.borrow().unexpected.is_empty(), "{entry}: {:?}", calls.borrow().unexpected);
+    assert!(
+        calls.borrow().unexpected.is_empty(),
+        "{entry}: {:?}",
+        calls.borrow().unexpected
+    );
     result
 }
 
@@ -598,8 +791,21 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
     let mut count = 0;
     for entry in &entries {
         for populated in [false, true] {
-            describe(cx, &staged, entry, populated, props(), updates("current", "current"), None)
-                .unwrap_or_else(|e| panic!("{entry}/{}: {e:#}", if populated { "populated" } else { "empty" }));
+            describe(
+                cx,
+                &staged,
+                entry,
+                populated,
+                props(),
+                updates("current", "current"),
+                None,
+            )
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{entry}/{}: {e:#}",
+                    if populated { "populated" } else { "empty" }
+                )
+            });
             count += 1;
         }
     }
@@ -617,10 +823,23 @@ fn a_described_mod_leaves_no_folder_behind(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let path = staged.0.clone();
-    describe(cx, &staged, "mods/agents", true, props(), updates("current", "current"), None).unwrap();
+    describe(
+        cx,
+        &staged,
+        "mods/agents",
+        true,
+        props(),
+        updates("current", "current"),
+        None,
+    )
+    .unwrap();
     drop(staged);
     cx.run_until_parked();
-    assert!(!path.exists(), "left behind: {:?}", std::fs::read_dir(&path).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
+    assert!(
+        !path.exists(),
+        "left behind: {:?}",
+        std::fs::read_dir(&path).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
+    );
 }
 
 #[gpui::test]
@@ -629,10 +848,18 @@ fn brand_leaves_room_for_macos_traffic_lights_only_outside_full_screen(cx: &mut 
     let staged = Staged::new();
     for (fullscreen, inset) in [(false, true), (true, false)] {
         let mut values = fixture(true, props(), updates("current", "current"));
-        values.insert("window".into(), json!({"platform":"macos","titlebar":"none","fullscreen":fullscreen,"buttons":false}));
-        let tree = describe_with_values(cx, &staged, "mods/workspace-chrome", values, None).unwrap();
+        values.insert(
+            "window".into(),
+            json!({"platform":"macos","titlebar":"none","fullscreen":fullscreen,"buttons":false}),
+        );
+        let tree =
+            describe_with_values(cx, &staged, "mods/workspace-chrome", values, None).unwrap();
         let root = tree.lines().next().unwrap();
-        assert_eq!(root.contains(".pl[Number(76.0)]"), inset, "fullscreen={fullscreen}: {tree}");
+        assert_eq!(
+            root.contains(".pl[Number(76.0)]"),
+            inset,
+            "fullscreen={fullscreen}: {tree}"
+        );
     }
 }
 
@@ -663,8 +890,14 @@ fn tabs_leave_room_for_macos_traffic_lights(cx: &mut TestAppContext) {
         }
         let tree = describe_with_values(cx, &staged, "mods/tabs", values, None).unwrap();
         let root = tree.lines().next().unwrap();
-        assert!(root.contains(&format!(".pl[Number({expected}.0)]")), "{platform}/{titlebar}/{fullscreen}/{width}/{lights}: {tree}");
-        assert!(tree.contains("tab-tab1"), "first tab must remain visible: {tree}");
+        assert!(
+            root.contains(&format!(".pl[Number({expected}.0)]")),
+            "{platform}/{titlebar}/{fullscreen}/{width}/{lights}: {tree}"
+        );
+        assert!(
+            tree.contains("tab-tab1"),
+            "first tab must remain visible: {tree}"
+        );
     }
 }
 
@@ -675,10 +908,21 @@ fn windows_tab_buttons_use_matching_vector_icons(cx: &mut TestAppContext) {
     for platform in ["windows", "linux"] {
         for maximized in [false, true] {
             let mut values = fixture(true, props(), updates("current", "current"));
-            values.insert("window".into(), json!({"platform":platform,"buttons":true,"maximized":maximized}));
+            values.insert(
+                "window".into(),
+                json!({"platform":platform,"buttons":true,"maximized":maximized}),
+            );
             let tree = describe_with_values(cx, &staged, "mods/tabs", values, None).unwrap();
             if platform == "windows" {
-                for icon in ["win-min.svg", if maximized { "win-restore.svg" } else { "win-max.svg" }, "win-close.svg"] {
+                for icon in [
+                    "win-min.svg",
+                    if maximized {
+                        "win-restore.svg"
+                    } else {
+                        "win-max.svg"
+                    },
+                    "win-close.svg",
+                ] {
                     assert!(tree.contains(icon), "missing {icon}: {tree}");
                 }
             } else {
@@ -697,19 +941,39 @@ fn font_pickers_contain_scroll_on_the_wrapper(cx: &mut TestAppContext) {
         let mut p = props();
         p["section"] = json!("look");
         let tree = describe(
-            cx, &staged, "frame/settings", true, p, updates("current", "current"),
+            cx,
+            &staged,
+            "frame/settings",
+            true,
+            p,
+            updates("current", "current"),
             Some(&format!("this.picking = '{which}';")),
-        ).unwrap();
-        let scroll = tree.lines().find(|line| line.contains(&format!("st-fl-{which}"))).unwrap();
+        )
+        .unwrap();
+        let scroll = tree
+            .lines()
+            .find(|line| line.contains(&format!("st-fl-{which}")))
+            .unwrap();
         assert!(scroll.contains("overflow_y_scrollbar"), "{tree}");
-        assert!(!scroll.contains("on_scroll_wheel"), "the native scroller must receive the event: {tree}");
-        assert_eq!(tree.matches("on_scroll_wheel").count(), 1, "the wrapper must stop scroll chaining: {tree}");
+        assert!(
+            !scroll.contains("on_scroll_wheel"),
+            "the native scroller must receive the event: {tree}"
+        );
+        assert_eq!(
+            tree.matches("on_scroll_wheel").count(),
+            1,
+            "the wrapper must stop scroll chaining: {tree}"
+        );
     }
 }
 
 struct RootedView(gpui::Entity<herdr_shell::ShellRoot>);
 impl gpui::Render for RootedView {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
         self.0.clone()
     }
 }
@@ -736,20 +1000,24 @@ export default class Demo extends View {
 }
 "#).unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window =
+        cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
     let view: gpui::Entity<herdr_shell::ScriptView> = window
         .root(&mut context)
         .unwrap()
-        .read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+        .read_with(&context, |root, cx| {
+            root.0.read(cx).content().clone().downcast().unwrap()
+        });
 
     let pinch = |x: f32, delta: f32, phase: TouchPhase, platform: bool| PinchEvent {
         position: point(px(x), px(20.)),
         delta,
-        modifiers: Modifiers { platform, ..Modifiers::default() },
+        modifiers: Modifiers {
+            platform,
+            ..Modifiers::default()
+        },
         phase,
     };
     // A hitbox counts as hovered only once the last input is the pointer.
@@ -762,9 +1030,15 @@ export default class Demo extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let tree = context.update(|_, cx| {
-        view.read(cx).snapshot().map(herdr_shell::RenderSnapshot::debug_tree).unwrap_or_default()
+        view.read(cx)
+            .snapshot()
+            .map(herdr_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
     });
-    assert!(tree.contains("log=0.5:moved:20:true -0.25:ended:30:false"), "{tree}");
+    assert!(
+        tree.contains("log=0.5:moved:20:true -0.25:ended:30:false"),
+        "{tree}"
+    );
 }
 
 #[gpui::test]
@@ -773,7 +1047,9 @@ fn a_mod_hears_mouse_back_and_forward_buttons(cx: &mut TestAppContext) {
 
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    std::fs::write(staged.0.join("main.js"), r#"
+    std::fs::write(
+        staged.0.join("main.js"),
+        r#"
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 export default class Demo extends View {
@@ -819,17 +1095,20 @@ export default class Demo extends View {
       .child(div().child(`log=${this.log.join(" ")}`));
   }
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window =
+        cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
     let view: gpui::Entity<herdr_shell::ScriptView> = window
         .root(&mut context)
         .unwrap()
-        .read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+        .read_with(&context, |root, cx| {
+            root.0.read(cx).content().clone().downcast().unwrap()
+        });
 
     let inside = point(px(20.), px(20.));
     let pop_trigger = point(px(140.), px(20.));
@@ -857,7 +1136,10 @@ export default class Demo extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let tree = context.update(|_, cx| {
-        view.read(cx).snapshot().map(herdr_shell::RenderSnapshot::debug_tree).unwrap_or_default()
+        view.read(cx)
+            .snapshot()
+            .map(herdr_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
     });
     assert!(
         tree.contains(
@@ -895,15 +1177,16 @@ export default class Demo extends View {
 }
 "#).unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window =
+        cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
     let view: gpui::Entity<herdr_shell::ScriptView> = window
         .root(&mut context)
         .unwrap()
-        .read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+        .read_with(&context, |root, cx| {
+            root.0.read(cx).content().clone().downcast().unwrap()
+        });
     let settle = |context: &mut VisualTestContext| {
         context.run_until_parked();
         context.update(|window, cx| window.draw(cx).clear(cx));
@@ -912,24 +1195,49 @@ export default class Demo extends View {
     let press = |context: &mut VisualTestContext, x: f32, y: f32, click_count: usize| {
         let position = point(px(x), px(y));
         let modifiers = Modifiers::default();
-        context.simulate_event(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count, first_mouse: false });
-        context.simulate_event(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count });
+        context.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        });
+        context.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers,
+            click_count,
+        });
         settle(context);
     };
 
     let snapshot = |context: &VisualTestContext| {
         view.read_with(context, |view, _| {
-            view.snapshot().map(herdr_shell::RenderSnapshot::debug_tree).unwrap_or_default()
+            view.snapshot()
+                .map(herdr_shell::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
         })
     };
 
     // A drag reports on release, with offsets into the Markdown it came from.
-    context.simulate_mouse_down(point(px(1.), px(8.)), MouseButton::Left, Modifiers::default());
-    context.simulate_mouse_move(point(px(290.), px(8.)), MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_down(
+        point(px(1.), px(8.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    context.simulate_mouse_move(
+        point(px(290.), px(8.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
     settle(&mut context);
     let tree = snapshot(&context);
     assert!(tree.contains("log=\""), "{tree}");
-    context.simulate_mouse_up(point(px(290.), px(8.)), MouseButton::Left, Modifiers::default());
+    context.simulate_mouse_up(
+        point(px(290.), px(8.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
     settle(&mut context);
     let (copy, select_all) = if cfg!(target_os = "macos") {
         ("cmd-c", "cmd-a")
@@ -985,16 +1293,19 @@ export default class Demo extends View {
 }
 "#).unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window =
+        cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let click = |context: &mut VisualTestContext, y| {
         let position = point(px(8.), px(y));
         context.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
         context.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
     };
-    let select_all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
 
     for literal in [true, false, false, true] {
         context.run_until_parked();
@@ -1003,7 +1314,10 @@ export default class Demo extends View {
         context.simulate_keystrokes(select_all);
         let text = context.update(|window, cx| TextSelection::selected_text(window, cx));
         if literal {
-            assert!(text.contains(r#"hello <b>bold</b> <span title="*a* &amp;">text</span>"#), "{text:?}");
+            assert!(
+                text.contains(r#"hello <b>bold</b> <span title="*a* &amp;">text</span>"#),
+                "{text:?}"
+            );
             assert!(text.contains("<div>\n*b* &amp;\n</div>"), "{text:?}");
         } else {
             assert!(text.contains("hello bold text"), "{text:?}");
@@ -1019,7 +1333,9 @@ fn a_mod_highlights_a_markdown_source_range(cx: &mut TestAppContext) {
 
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    std::fs::write(staged.0.join("main.js"), r##"
+    std::fs::write(
+        staged.0.join("main.js"),
+        r##"
 import { View, div } from "gpui-kit";
 import { TextView, v_flex } from "gpui-base";
 export default class Demo extends View {
@@ -1038,18 +1354,21 @@ export default class Demo extends View {
       }));
   }
 }
-"##).unwrap();
+"##,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window =
+        cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let painted = |context: &mut VisualTestContext| {
         context.run_until_parked();
         context.update(|window, cx| {
             window.draw(cx).clear(cx);
             let color: gpui::Background = gpui::rgb(0xbe3784).into();
-            window.painted_quads().into_iter()
+            window
+                .painted_quads()
+                .into_iter()
                 .filter_map(|quad| (quad.background == color).then_some(quad.bounds))
                 .collect::<Vec<_>>()
         })
@@ -1071,7 +1390,10 @@ export default class Demo extends View {
     };
     assert!(moved.left() > initial.left());
     let width_delta = (moved.size.width - initial.size.width).as_f32().abs();
-    assert!(width_delta <= 1.0, "highlight width changed: {initial:?} → {moved:?}");
+    assert!(
+        width_delta <= 1.0,
+        "highlight width changed: {initial:?} → {moved:?}"
+    );
     next(&mut context);
     assert!(painted(&mut context).is_empty());
 }
@@ -1085,13 +1407,22 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
     p["section"] = json!("look");
     let mut values = fixture(true, p, updates("current", "current"));
     let theme = values["theme"].clone();
-    values.insert("themes".into(), json!([{ "name": long, "light": false, "colors": theme }]));
+    values.insert(
+        "themes".into(),
+        json!([{ "name": long, "light": false, "colors": theme }]),
+    );
     let mut settings = values["settings"].clone();
     settings["theme_dark"] = json!(long);
     values.insert("settings".into(), settings);
     let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
-    let tile = tree.lines().find(|l| l.contains(&format!("st-t-{long}"))).unwrap();
-    assert!(tile.contains(":tooltip[Str(\"Catppuccin Macchiato\")]"), "the tooltip should show the full title-cased theme name: {tile}");
+    let tile = tree
+        .lines()
+        .find(|l| l.contains(&format!("st-t-{long}")))
+        .unwrap();
+    assert!(
+        tile.contains(":tooltip[Str(\"Catppuccin Macchiato\")]"),
+        "the tooltip should show the full title-cased theme name: {tile}"
+    );
 }
 
 #[gpui::test]
@@ -1101,16 +1432,37 @@ fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) 
     let mut p = props();
     p["title"] = json!("Close space?");
     p["command"] = json!({"name": "space.close", "args": {"id": "s1"}});
-    let tree = describe(cx, &staged, "mods/confirm", true, p, updates("current", "current"), None).unwrap();
-    let root = tree.lines().find(|l| l.contains(":id[Str(\"confirm\")]")).unwrap();
-    assert!(root.contains(".rounded[Number(8.0)]"), "the dialog background must follow the frame's corners: {root}");
+    let tree = describe(
+        cx,
+        &staged,
+        "mods/confirm",
+        true,
+        p,
+        updates("current", "current"),
+        None,
+    )
+    .unwrap();
+    let root = tree
+        .lines()
+        .find(|l| l.contains(":id[Str(\"confirm\")]"))
+        .unwrap();
+    assert!(
+        root.contains(".rounded[Number(8.0)]"),
+        "the dialog background must follow the frame's corners: {root}"
+    );
 }
 
 #[gpui::test]
 fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
-    for (position, reveal) in [("bottom", "always"), ("top", "always"), ("", "always"), ("bottom", "hover"), ("top", "hover")] {
+    for (position, reveal) in [
+        ("bottom", "always"),
+        ("top", "always"),
+        ("", "always"),
+        ("bottom", "hover"),
+        ("top", "hover"),
+    ] {
         let mut values = fixture(true, props(), updates("current", "current"));
         values.insert("layout".into(), json!({
             "id": "root", "type": "column", "children": [
@@ -1129,9 +1481,19 @@ fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
         }
         let tree = describe_with_values(cx, &staged, "mods/pane", values, None).unwrap();
         let head = tree.lines().find(|l| l.contains("pane-head-")).unwrap();
-        let (edge, outside) = if position == "bottom" { ("t", "b") } else { ("b", "t") };
-        assert!(head.contains(&format!(".border_{edge}[Number(1.0)]")), "{position}: {head}");
-        assert!(!head.contains(&format!(".border_{outside}[")), "{position}: {head}");
+        let (edge, outside) = if position == "bottom" {
+            ("t", "b")
+        } else {
+            ("b", "t")
+        };
+        assert!(
+            head.contains(&format!(".border_{edge}[Number(1.0)]")),
+            "{position}: {head}"
+        );
+        assert!(
+            !head.contains(&format!(".border_{outside}[")),
+            "{position}: {head}"
+        );
     }
 }
 
@@ -1152,9 +1514,14 @@ fn check_materializes_retained_elements_in_a_rendered_view(cx: &mut TestAppConte
         )).unwrap();
         let runtime = ShellRuntime::new_isolated().unwrap();
         let window = cx.add_window(|_, _| Empty);
-        let description = window.update(cx, |_, window, cx| runtime.check(&staged.0, window, cx)).unwrap().unwrap();
+        let description = window
+            .update(cx, |_, window, cx| runtime.check(&staged.0, window, cx))
+            .unwrap()
+            .unwrap();
         assert!(!description.is_empty(), "{body}");
-        gpui::AnyWindowHandle::from(window).update(cx, |_, window, _| window.remove_window()).unwrap();
+        gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
     }
 }
 
@@ -1174,19 +1541,55 @@ fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
         this.git[JSON.stringify(['remote', '/remote/project'])] = { name: 'remote', branch: 'main', ahead: 0, behind: 0, repo: JSON.stringify(['remote', '/remote/project/.git']), linked: false };";
     let tree = describe_with_values(cx, &staged, "mods/spaces", values, Some(git)).unwrap();
     let lines: Vec<&str> = tree.lines().collect();
-    let text = lines.iter().position(|l| l.contains(&format!("text {name:?}"))).unwrap();
+    let text = lines
+        .iter()
+        .position(|l| l.contains(&format!("text {name:?}")))
+        .unwrap();
     let label = lines[text - 1];
-    assert!(!label.contains(".max_w"), "a wider sidebar must show more of the name: {label}");
-    assert!(!label.contains(".flex_shrink[Number(0.0)]"), "the name must give way when the row is full: {label}");
-    assert!(label.contains(".min_w[Number(48.0)]"), "the name shrinks, but a short one stays readable: {label}");
-    let tail = lines[text + 1..].iter().find(|l| l.contains(".justify_end")).unwrap();
-    assert!(tail.contains(".flex_auto") && !tail.contains(".flex_1"), "the git tail must start from its text's width, so both sides give way in proportion: {tail}");
-    assert!(tail.contains(".min_w[Number(48.0)]"), "the git tail shrinks, but a short one stays readable: {tail}");
-    let remote = lines.iter().position(|l| l.contains("text \"Remote\"")).unwrap();
-    let empty = lines[remote + 1..].iter().find(|l| l.contains(".justify_end")).unwrap();
-    assert!(empty.contains(".min_w[Number(0.0)]"), "an empty git tail must not take room from the name: {empty}");
-    let icon = lines.iter().find(|l| l.contains("branch.svg")).expect("the worktree space is nested");
-    assert!(icon.contains(".flex_none"), "a worktree's icon keeps its size while the name gives way: {icon}");
+    assert!(
+        !label.contains(".max_w"),
+        "a wider sidebar must show more of the name: {label}"
+    );
+    assert!(
+        !label.contains(".flex_shrink[Number(0.0)]"),
+        "the name must give way when the row is full: {label}"
+    );
+    assert!(
+        label.contains(".min_w[Number(48.0)]"),
+        "the name shrinks, but a short one stays readable: {label}"
+    );
+    let tail = lines[text + 1..]
+        .iter()
+        .find(|l| l.contains(".justify_end"))
+        .unwrap();
+    assert!(
+        tail.contains(".flex_auto") && !tail.contains(".flex_1"),
+        "the git tail must start from its text's width, so both sides give way in proportion: {tail}"
+    );
+    assert!(
+        tail.contains(".min_w[Number(48.0)]"),
+        "the git tail shrinks, but a short one stays readable: {tail}"
+    );
+    let remote = lines
+        .iter()
+        .position(|l| l.contains("text \"Remote\""))
+        .unwrap();
+    let empty = lines[remote + 1..]
+        .iter()
+        .find(|l| l.contains(".justify_end"))
+        .unwrap();
+    assert!(
+        empty.contains(".min_w[Number(0.0)]"),
+        "an empty git tail must not take room from the name: {empty}"
+    );
+    let icon = lines
+        .iter()
+        .find(|l| l.contains("branch.svg"))
+        .expect("the worktree space is nested");
+    assert!(
+        icon.contains(".flex_none"),
+        "a worktree's icon keeps its size while the name gives way: {icon}"
+    );
 }
 
 #[gpui::test]
@@ -1194,20 +1597,49 @@ fn rebuilt_machine_offers_connect_only_for_identity_mismatch(cx: &mut TestAppCon
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for (state, why, offered) in [
-        ("unreachable", "a different core answers there (\"new-id\")", true),
+        (
+            "unreachable",
+            "a different core answers there (\"new-id\")",
+            true,
+        ),
         ("unreachable", "connection refused", false),
         ("unreachable", "a different core answers there", false),
-        ("connected", "a different core answers there (\"new-id\")", false),
+        (
+            "connected",
+            "a different core answers there (\"new-id\")",
+            false,
+        ),
     ] {
         let setup = format!(
             "this.machines = [{{name:'cloud', state:{}, why:{}, target:'host'}}]; this.folded.add('cloud');",
-            json!(state), json!(why)
+            json!(state),
+            json!(why)
         );
-        let tree = describe(cx, &staged, "mods/spaces", false, props(), updates("current", "current"), Some(&setup)).unwrap();
-        assert_eq!(tree.contains("machine-connect-cloud"), offered, "{state}/{why}: {tree}");
+        let tree = describe(
+            cx,
+            &staged,
+            "mods/spaces",
+            false,
+            props(),
+            updates("current", "current"),
+            Some(&setup),
+        )
+        .unwrap();
+        assert_eq!(
+            tree.contains("machine-connect-cloud"),
+            offered,
+            "{state}/{why}: {tree}"
+        );
         assert_eq!(tree.contains("rebuilt ·"), offered, "{tree}");
-        assert_eq!(tree.contains("This machine was rebuilt or replaced. Click to connect to the new one."), offered, "{tree}");
-        assert!(!tree.contains("machine-reconnect-"), "reconnect belongs in the machine row: {tree}");
+        assert_eq!(
+            tree.contains("This machine was rebuilt or replaced. Click to connect to the new one."),
+            offered,
+            "{tree}"
+        );
+        assert!(
+            !tree.contains("machine-reconnect-"),
+            "reconnect belongs in the machine row: {tree}"
+        );
     }
 }
 
@@ -1216,14 +1648,53 @@ fn machine_logout_warning_tracks_current_remote_state(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for state in ["false", "true", "null", "undefined"] {
-        let setup = format!("this.hosts = []; this.added = [{{name:'cloud', target:'host', keeps_running_after_logout:{state}, logout_linger_user:'-alice'}}];");
-        let tree = describe(cx, &staged, "mods/machine-add", false, props(), updates("current", "current"), Some(&setup)).unwrap();
-        assert_eq!(tree.contains("Agents on cloud stop when you disconnect"), state == "false", "{tree}");
-        assert_eq!(tree.contains("ma-logout-copy-cloud"), state == "false", "{tree}");
-        if state == "false" { assert!(tree.contains("sudo loginctl enable-linger -- -alice"), "{tree}"); }
-        let setup = format!("this.machines = [{{name:'cloud', target:'host', state:'connected', keeps_running_after_logout:{state}}}];");
-        let tree = describe(cx, &staged, "mods/spaces", false, props(), updates("current", "current"), Some(&setup)).unwrap();
-        assert_eq!(tree.contains("machine-logout-cloud"), state == "false", "{tree}");
+        let setup = format!(
+            "this.hosts = []; this.added = [{{name:'cloud', target:'host', keeps_running_after_logout:{state}, logout_linger_user:'-alice'}}];"
+        );
+        let tree = describe(
+            cx,
+            &staged,
+            "mods/machine-add",
+            false,
+            props(),
+            updates("current", "current"),
+            Some(&setup),
+        )
+        .unwrap();
+        assert_eq!(
+            tree.contains("Agents on cloud stop when you disconnect"),
+            state == "false",
+            "{tree}"
+        );
+        assert_eq!(
+            tree.contains("ma-logout-copy-cloud"),
+            state == "false",
+            "{tree}"
+        );
+        if state == "false" {
+            assert!(
+                tree.contains("sudo loginctl enable-linger -- -alice"),
+                "{tree}"
+            );
+        }
+        let setup = format!(
+            "this.machines = [{{name:'cloud', target:'host', state:'connected', keeps_running_after_logout:{state}}}];"
+        );
+        let tree = describe(
+            cx,
+            &staged,
+            "mods/spaces",
+            false,
+            props(),
+            updates("current", "current"),
+            Some(&setup),
+        )
+        .unwrap();
+        assert_eq!(
+            tree.contains("machine-logout-cloud"),
+            state == "false",
+            "{tree}"
+        );
     }
 }
 
@@ -1232,14 +1703,29 @@ fn machine_picker_keeps_long_lists_scrollable(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let tree = describe(
-        cx, &staged, "mods/machine-add", false, props(), updates("current", "current"),
-        Some("this.hosts = Array.from({length: 30}, (_, i) => ({alias: `host-${i}`, aliases: []}));"),
-    ).unwrap();
+        cx,
+        &staged,
+        "mods/machine-add",
+        false,
+        props(),
+        updates("current", "current"),
+        Some(
+            "this.hosts = Array.from({length: 30}, (_, i) => ({alias: `host-${i}`, aliases: []}));",
+        ),
+    )
+    .unwrap();
     let scroll = tree.lines().find(|line| line.contains("ma-hosts")).unwrap();
-    assert!(scroll.contains("overflow_y_scroll") && !scroll.contains("overflow_y_scrollbar"), "{tree}");
+    assert!(
+        scroll.contains("overflow_y_scroll") && !scroll.contains("overflow_y_scrollbar"),
+        "{tree}"
+    );
     assert!(scroll.contains(".min_h[Number(0.0)]"), "{tree}");
     assert!(tree.contains("ma-row-host-29"), "{tree}");
-    assert_eq!(tree.matches(".flex_none").count(), 60, "rows must not shrink into the viewport: {tree}");
+    assert_eq!(
+        tree.matches(".flex_none").count(),
+        60,
+        "rows must not shrink into the viewport: {tree}"
+    );
 }
 
 #[gpui::test]
@@ -1247,23 +1733,48 @@ fn machine_add_needing_input_keeps_the_picker_and_shows_instructions(cx: &mut Te
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let calls = Rc::new(RefCell::new(Calls::default()));
-    let policy = Policy::new().with_host_module(module(fixture(false, props(), updates("current", "current")), calls.clone())).unwrap();
-    let root = staged.wrapper("mods/machine-add", "this.typed = 'host'; this.add('host', cx);");
+    let policy = Policy::new()
+        .with_host_module(module(
+            fixture(false, props(), updates("current", "current")),
+            calls.clone(),
+        ))
+        .unwrap();
+    let root = staged.wrapper(
+        "mods/machine-add",
+        "this.typed = 'host'; this.add('host', cx);",
+    );
     let window = cx.add_window(|_, _| Empty);
-    let mut session = window.update(cx, |_, window, cx| {
-        DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap()
-    }).unwrap();
+    let mut session = window
+        .update(cx, |_, window, cx| {
+            DescriptionSession::load(
+                ShellRuntime::new_isolated().unwrap(),
+                root,
+                policy,
+                window,
+                cx,
+            )
+            .unwrap()
+        })
+        .unwrap();
     cx.run_until_parked();
-    window.update(cx, |_, window, cx| {
-        let tree = session.describe(window, cx).unwrap();
-        assert!(tree.contains("machine-add"), "{tree}");
-        assert!(tree.contains("ma-message-host"), "{tree}");
-        assert!(tree.contains("hc machine add host"), "{tree}");
-        window.remove_window();
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let tree = session.describe(window, cx).unwrap();
+            assert!(tree.contains("machine-add"), "{tree}");
+            assert!(tree.contains("ma-message-host"), "{tree}");
+            assert!(tree.contains("hc machine add host"), "{tree}");
+            window.remove_window();
+        })
+        .unwrap();
     let calls = calls.borrow();
     assert!(calls.unexpected.is_empty(), "{:?}", calls.unexpected);
-    assert!(!calls.effects.iter().any(|(name, _)| name == "openOverlay" || name == "closeOverlay"), "the picker stays open without a setup dialog");
+    assert!(
+        !calls
+            .effects
+            .iter()
+            .any(|(name, _)| name == "openOverlay" || name == "closeOverlay"),
+        "the picker stays open without a setup dialog"
+    );
 }
 
 #[gpui::test]
@@ -1282,20 +1793,36 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
     let policy = Policy::new()
         .with_storage_path(staged.0.join("store-palette.json"))
         .with_capabilities(capabilities_at(home, staged.0.clone(), true))
-        .with_host_module(module(values, calls.clone())).unwrap();
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
     let root = staged.wrapper("frame/palette", "this.query = 'zebra';");
     let window = cx.add_window(|_, _| Empty);
-    let mut session = window.update(cx, |_, window, cx| {
-        DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap()
-    }).unwrap();
+    let mut session = window
+        .update(cx, |_, window, cx| {
+            DescriptionSession::load(
+                ShellRuntime::new_isolated().unwrap(),
+                root,
+                policy,
+                window,
+                cx,
+            )
+            .unwrap()
+        })
+        .unwrap();
     cx.run_until_parked();
-    window.update(cx, |_, window, cx| {
-        let tree = session.describe(window, cx).unwrap();
-        assert!(tree.contains("Probe entry"), "{tree}");
-        window.remove_window();
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let tree = session.describe(window, cx).unwrap();
+            assert!(tree.contains("Probe entry"), "{tree}");
+            window.remove_window();
+        })
+        .unwrap();
     cx.run_until_parked();
-    assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
+    assert!(
+        calls.borrow().unexpected.is_empty(),
+        "{:?}",
+        calls.borrow().unexpected
+    );
 }
 
 #[gpui::test]
@@ -1309,9 +1836,17 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
         values.insert("window".into(), json!({"platform":platform}));
         let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
         for value in ["auto", "on", "off", "left", "right"] {
-            assert_eq!(tree.contains(&format!("st-option-{value}")), platform == "macos", "{platform}: {tree}");
+            assert_eq!(
+                tree.contains(&format!("st-option-{value}")),
+                platform == "macos",
+                "{platform}: {tree}"
+            );
         }
-        assert_eq!(tree.contains("st-s-keyboard"), platform == "macos", "{platform}: {tree}");
+        assert_eq!(
+            tree.contains("st-s-keyboard"),
+            platform == "macos",
+            "{platform}: {tree}"
+        );
     }
 }
 
@@ -1323,14 +1858,31 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
     for section in ["look", "alerts", "privacy", "updates"] {
         let mut p = props();
         p["section"] = json!(section);
-        describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();
+        describe(
+            cx,
+            &staged,
+            "frame/settings",
+            true,
+            p,
+            updates("current", "current"),
+            None,
+        )
+        .unwrap();
     }
     for app in ["source", "current", "ready"] {
         for core in ["current", "ready", "error", "managed", "updating"] {
             let mut p = props();
             p["section"] = json!("updates");
-            let tree = describe(cx, &staged, "frame/settings", true, p, updates(app, core), None)
-                .unwrap_or_else(|e| panic!("updates/{app}/{core}: {e:#}"));
+            let tree = describe(
+                cx,
+                &staged,
+                "frame/settings",
+                true,
+                p,
+                updates(app, core),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("updates/{app}/{core}: {e:#}"));
             if app == "current" && core == "current" {
                 assert!(
                     tree.contains("check-app") && tree.contains("check-core"),
@@ -1340,10 +1892,14 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
         }
     }
     for (checking, checked, asked) in [
-        (false, None, false), (false, None, true),
-        (true, None, false), (true, None, true),
-        (true, Some(1700000000u64), false), (true, Some(1700000000), true),
-        (false, Some(1700000000), false), (false, Some(1700000000), true),
+        (false, None, false),
+        (false, None, true),
+        (true, None, false),
+        (true, None, true),
+        (true, Some(1700000000u64), false),
+        (true, Some(1700000000), true),
+        (false, Some(1700000000), false),
+        (false, Some(1700000000), true),
     ] {
         let mut p = props();
         p["section"] = json!("updates");
@@ -1353,18 +1909,37 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
         let setup = asked.then_some("this.asked = Date.now();");
         let tree = describe(cx, &staged, "frame/settings", true, p, u, setup).unwrap();
         let succeeded = !checking && checked.is_some();
-        assert_eq!(tree.contains("Up to date"), succeeded, "success requires a completed, successful check: {tree}");
+        assert_eq!(
+            tree.contains("Up to date"),
+            succeeded,
+            "success requires a completed, successful check: {tree}"
+        );
         if !checking && checked.is_none() {
-            assert!(tree.contains("check-app") && tree.contains("check-core"), "failed checks must remain retryable: {tree}");
+            assert!(
+                tree.contains("check-app") && tree.contains("check-core"),
+                "failed checks must remain retryable: {tree}"
+            );
         }
-        assert!(tree.contains(if checking { "Checking" } else if succeeded { "Up to date" } else { "Check your connection" }), "check status missing: {tree}");
+        assert!(
+            tree.contains(if checking {
+                "Checking"
+            } else if succeeded {
+                "Up to date"
+            } else {
+                "Check your connection"
+            }),
+            "check status missing: {tree}"
+        );
     }
     eprintln!("27 settings cases, each twice: {:?}", start.elapsed());
 }
 
 #[gpui::test]
 fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContext) {
-    use gpui::{Styled as _, http_client::{AsyncBody, FakeHttpClient, Response}};
+    use gpui::{
+        Styled as _,
+        http_client::{AsyncBody, FakeHttpClient, Response},
+    };
     use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
     use std::{sync::Arc, time::Duration};
 
@@ -1373,7 +1948,14 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
     {
         let mut encoder = GifEncoder::new(&mut bytes);
         for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
-            encoder.encode_frame(Frame::from_parts(RgbaImage::from_pixel(2, 2, Rgba(color)), 0, 0, Delay::from_numer_denom_ms(20, 1))).unwrap();
+            encoder
+                .encode_frame(Frame::from_parts(
+                    RgbaImage::from_pixel(2, 2, Rgba(color)),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(20, 1),
+                ))
+                .unwrap();
         }
     }
     let (ready, waiting) = async_channel::unbounded::<()>();
@@ -1382,7 +1964,10 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
         let waiting = waiting.clone();
         async move {
             waiting.recv().await.unwrap();
-            Ok(Response::builder().status(200).body(AsyncBody::from(bytes)).unwrap())
+            Ok(Response::builder()
+                .status(200)
+                .body(AsyncBody::from(bytes))
+                .unwrap())
         }
     });
     cx.update(|cx| cx.set_http_client(client));
@@ -1390,7 +1975,10 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
     for explicit in [false, true] {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let url = format!("https://images.example/animation-{explicit}.gif");
-        let source = format!("import {{ View, image }} from 'gpui-kit'; export default class Demo extends View {{ render() {{ return image('{url}'){}.size(20); }} }}", if explicit { ".id('clip')" } else { "" });
+        let source = format!(
+            "import {{ View, image }} from 'gpui-kit'; export default class Demo extends View {{ render() {{ return image('{url}'){}.size(20); }} }}",
+            if explicit { ".id('clip')" } else { "" }
+        );
         std::fs::write(staged.0.join("main.js"), source).unwrap();
         let context = cx.add_empty_window();
         let view = context.update(|window, cx| {
@@ -1399,13 +1987,20 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
         });
         struct AnimationRoot(gpui::AnyView);
         impl gpui::Render for AnimationRoot {
-            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-                self.0.clone().cached(gpui::StyleRefinement::default().size_full())
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                self.0
+                    .clone()
+                    .cached(gpui::StyleRefinement::default().size_full())
             }
         }
         // Load while inactive, then tick frames explicitly so the executor can park.
         context.deactivate_window();
-        let root = context.update(|window, cx| window.replace_root(cx, |_, _| AnimationRoot(view.clone())));
+        let root = context
+            .update(|window, cx| window.replace_root(cx, |_, _| AnimationRoot(view.clone())));
         context.run_until_parked();
         // A cached subtree must keep its pending load across an unrelated parent draw.
         context.update(|_, cx| root.update(cx, |_, cx| cx.notify()));
@@ -1413,16 +2008,32 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
         ready.try_send(()).unwrap();
         context.run_until_parked();
         let resource = gpui::Resource::Uri(url.into());
-        let still: Arc<gpui::RenderImage> = context.update(|_, cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource).unwrap().unwrap());
+        let still: Arc<gpui::RenderImage> = context.update(|_, cx| {
+            cx.fetch_asset::<gpui::ImgResourceLoader>(&resource)
+                .unwrap()
+                .unwrap()
+        });
         assert_eq!(still.frame_count(), 1);
-        let data = context.update(|window, _| window.displayed_images().into_iter().find(|image| image.frame_count() == 2)).unwrap();
-        assert_eq!(data.as_bytes(0).unwrap().as_ptr(), still.as_bytes(0).unwrap().as_ptr());
+        let data = context
+            .update(|window, _| {
+                window
+                    .displayed_images()
+                    .into_iter()
+                    .find(|image| image.frame_count() == 2)
+            })
+            .unwrap();
+        assert_eq!(
+            data.as_bytes(0).unwrap().as_ptr(),
+            still.as_bytes(0).unwrap().as_ptr()
+        );
         context.update(|window, cx| {
             window.replace_root(cx, |_, _| Empty);
             window.activate_window();
         });
         context.run_until_parked();
-        context.update(|window, cx| { window.replace_root(cx, |_, _| AnimationRoot(view.clone())); });
+        context.update(|window, cx| {
+            window.replace_root(cx, |_, _| AnimationRoot(view.clone()));
+        });
         let draw = |context: &mut gpui::VisualTestContext| {
             context.update(|window, cx| {
                 window.simulate_next_frame(cx);
@@ -1437,13 +2048,18 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
         // GPUI's image clock is wall time, not the test executor's clock.
         std::thread::sleep(Duration::from_millis(25));
         draw(context);
-        assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)), "the next animation frame must paint (explicit id: {explicit})");
+        assert!(
+            context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)),
+            "the next animation frame must paint (explicit id: {explicit})"
+        );
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 0)));
         std::thread::sleep(Duration::from_millis(25));
         draw(context);
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 0)));
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)));
-        context.update(|window, cx| { window.replace_root(cx, |_, _| Empty); });
+        context.update(|window, cx| {
+            window.replace_root(cx, |_, _| Empty);
+        });
         context.deactivate_window();
     }
 }
@@ -1461,7 +2077,11 @@ fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
     let mut p = props();
     p["section"] = json!("updates");
     let tree = describe(cx, &staged, "frame/settings", true, p, update.clone(), None).unwrap();
-    assert!(tree.contains("st-whats-new") && tree.contains("st-app-update") && tree.contains("st-check-core"));
+    assert!(
+        tree.contains("st-whats-new")
+            && tree.contains("st-app-update")
+            && tree.contains("st-check-core")
+    );
     assert!(!tree.contains("Newest details") && !tree.contains("Older headline"));
     let mut p = props();
     p["notes"] = notes;
@@ -1487,7 +2107,12 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             Some(&format!("this.page = {page};")),
         )
         .unwrap();
-        let expected = ["Herdr runs your terminals in the background", "Add your other machines", "Choose your panels", "Make it yours"][page - 1];
+        let expected = [
+            "Herdr runs your terminals in the background",
+            "Add your other machines",
+            "Choose your panels",
+            "Make it yours",
+        ][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
     for setup in ["", "this.sent = true;", "this.error = 'Fixture error';"] {
@@ -1504,12 +2129,18 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         assert!(tree.contains("feedback"), "{tree}");
         if setup.is_empty() {
             assert!(
-                tree.contains("Input #") && tree.contains("Textarea #") && tree.contains("A prefilled message"),
+                tree.contains("Input #")
+                    && tree.contains("Textarea #")
+                    && tree.contains("A prefilled message"),
                 "{tree}"
             );
         } else {
             assert!(
-                tree.contains(if setup.contains("sent") { "Sent. Thanks" } else { "Fixture error" }),
+                tree.contains(if setup.contains("sent") {
+                    "Sent. Thanks"
+                } else {
+                    "Fixture error"
+                }),
                 "{tree}"
             );
         }
@@ -1526,13 +2157,23 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         )
         .unwrap();
         // The query sits in a native text field; what the list shows tells it apart.
-        let expected = if query == "settings" { "Settings" } else { "Nothing matches" };
+        let expected = if query == "settings" {
+            "Settings"
+        } else {
+            "Nothing matches"
+        };
         assert!(tree.contains(expected), "palette query {query}: {tree}");
     }
     // Reviewed overlay contract table, not extracted from arbitrary JS call sites.
     let scenarios = [
-        ("mods/menu", json!({"tab":"pane","target":{"pane":"p1","terminal":"t1"}})),
-        ("mods/menu", json!({"tab":"tab","target":{"id":"tab1","space":"s1"}})),
+        (
+            "mods/menu",
+            json!({"tab":"pane","target":{"pane":"p1","terminal":"t1"}}),
+        ),
+        (
+            "mods/menu",
+            json!({"tab":"tab","target":{"id":"tab1","space":"s1"}}),
+        ),
         ("mods/menu", json!({"tab":"space","target":{"id":"s1"}})),
         ("mods/prompt", json!({"machines":true})),
         (
@@ -1550,16 +2191,39 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     ];
     let entries = staged.entries();
     for (entry, patch) in scenarios {
-        assert!(entries.iter().any(|e| e == entry), "orphan scenario: {entry}");
+        assert!(
+            entries.iter().any(|e| e == entry),
+            "orphan scenario: {entry}"
+        );
         let mut p = props();
-        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
-        let tree = describe(cx, &staged, entry, true, p, updates("current", "current"), None).unwrap();
+        p.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let tree = describe(
+            cx,
+            &staged,
+            entry,
+            true,
+            p,
+            updates("current", "current"),
+            None,
+        )
+        .unwrap();
         if patch["tab"] == "pane" {
-            let at = |label: &str| tree.find(label).unwrap_or_else(|| panic!("{label} missing: {tree}"));
-            assert!(at("Rename") < at("Split right"), "Rename leads the pane menu: {tree}");
+            let at = |label: &str| {
+                tree.find(label)
+                    .unwrap_or_else(|| panic!("{label} missing: {tree}"))
+            };
+            assert!(
+                at("Rename") < at("Split right"),
+                "Rename leads the pane menu: {tree}"
+            );
         }
     }
-    eprintln!("18 local-state/overlay cases, each twice: {:?}", start.elapsed());
+    eprintln!(
+        "18 local-state/overlay cases, each twice: {:?}",
+        start.elapsed()
+    );
 }
 
 #[gpui::test]
@@ -1569,8 +2233,20 @@ fn duplicate_element_negative_control(cx: &mut TestAppContext) {
     let dir = staged.0.join("negative");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("main.js"), "import { View, div } from 'gpui-kit'; export default class Bad extends View { render() { const child = div().child('reused'); return div().child(div().child(child)).child(div().child(child)); } }").unwrap();
-    let error = describe(cx, &staged, "negative", false, props(), updates("current", "current"), None).unwrap_err();
-    assert!(format!("{error:#}").contains("already added to a parent"), "{error:#}");
+    let error = describe(
+        cx,
+        &staged,
+        "negative",
+        false,
+        props(),
+        updates("current", "current"),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("already added to a parent"),
+        "{error:#}"
+    );
 }
 
 #[test]
@@ -1611,33 +2287,47 @@ fn shipped_layouts_and_keys() {
         references(&serde_json::from_str::<Value>(&text).unwrap(), &mods);
         layouts.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
     }
-    assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
+    assert_eq!(
+        layouts,
+        crate::window::shipped_layouts()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    );
     let mod_commands = ["ribbon.next"];
     for text in [
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),
     ] {
         crate::keys::parse(text).unwrap();
-        let sections: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_str(text).unwrap();
+        let sections: BTreeMap<String, BTreeMap<String, String>> =
+            serde_json::from_str(text).unwrap();
         for bindings in sections.values() {
             for action in bindings.values() {
                 let name = action.split(':').next().unwrap();
                 if let Some(command) = crate::commands::find(name) {
                     let args = match action.split_once(':') {
                         Some((_, value)) => {
-                            assert!(!command.args.is_empty(), "unexpected shipped key argument {action}");
+                            assert!(
+                                !command.args.is_empty(),
+                                "unexpected shipped key argument {action}"
+                            );
                             crate::commands::shorthand(command, value)
                         }
                         None => Value::Null,
                     };
                     crate::commands::validate_args(command, &args).unwrap();
-                    assert!(crate::commands::missing(command, &args).is_none(), "missing shipped key argument {action}");
+                    assert!(
+                        crate::commands::missing(command, &args).is_none(),
+                        "missing shipped key argument {action}"
+                    );
                 }
                 assert!(
                     action == "terminal"
                         || action.starts_with("send:")
                         || crate::commands::COMMANDS.iter().any(|c| c.name == name)
-                        || (mod_commands.contains(&name) && mods.contains(name.split('.').next().unwrap())),
+                        || (mod_commands.contains(&name)
+                            && mods.contains(name.split('.').next().unwrap())),
                     "unknown shipped key action {action}"
                 );
             }
@@ -1657,12 +2347,31 @@ fn picker_scrolls_the_selection_into_view(cx: &mut TestAppContext) {
         {"id":"s1","index":1,"name":"Local","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"working","tabs":tabs}
     ]));
     // Selecting the last row (with the arrows) must scroll it into the visible 320px.
-    let tree = describe_with_values(cx, &staged, "mods/picker", values, Some("this.at = 999; cx.notify();")).unwrap();
-    let top = tree.lines()
+    let tree = describe_with_values(
+        cx,
+        &staged,
+        "mods/picker",
+        values,
+        Some("this.at = 999; cx.notify();"),
+    )
+    .unwrap();
+    let top = tree
+        .lines()
         .find(|l| l.contains("pk-space-here"))
         .unwrap_or_else(|| panic!("selected row missing: {tree}"));
-    let px: f64 = top.split(".top[Number(").nth(1).unwrap_or_else(|| panic!("selected row must be placed inside the scrolled list: {tree}")).split(")").next().unwrap().parse().unwrap();
-    assert!(px <= 320.0 - 32.0, "selected row at {px}px is below the visible list: {tree}");
+    let px: f64 = top
+        .split(".top[Number(")
+        .nth(1)
+        .unwrap_or_else(|| panic!("selected row must be placed inside the scrolled list: {tree}"))
+        .split(")")
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        px <= 320.0 - 32.0,
+        "selected row at {px}px is below the visible list: {tree}"
+    );
 }
 
 #[gpui::test]
@@ -1670,16 +2379,31 @@ fn status_bar_shows_the_real_palette_key(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let mut bound = fixture(true, props(), updates("current", "current"));
-    bound.insert("keys".into(), json!([{"section":"global","keys":"ctrl-p","action":"app.palette"}]));
+    bound.insert(
+        "keys".into(),
+        json!([{"section":"global","keys":"ctrl-p","action":"app.palette"}]),
+    );
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", bound, None).unwrap();
-    assert!(tree.contains("Ctrl+P"), "hint must show the real binding: {tree}");
+    assert!(
+        tree.contains("Ctrl+P"),
+        "hint must show the real binding: {tree}"
+    );
     assert!(!tree.contains("Shift P"), "stale hardcoded hint: {tree}");
 
     let mut unbound = fixture(true, props(), updates("current", "current"));
-    unbound.insert("keys".into(), json!([{"section":"global","keys":"ctrl-k","action":"app.help"}]));
+    unbound.insert(
+        "keys".into(),
+        json!([{"section":"global","keys":"ctrl-k","action":"app.help"}]),
+    );
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", unbound, None).unwrap();
-    assert!(tree.contains("commands"), "unbound hint still offers commands: {tree}");
-    assert!(!tree.contains("Shift P"), "unbound hint must not invent a key: {tree}");
+    assert!(
+        tree.contains("commands"),
+        "unbound hint still offers commands: {tree}"
+    );
+    assert!(
+        !tree.contains("Shift P"),
+        "unbound hint must not invent a key: {tree}"
+    );
 }
 
 #[gpui::test]
@@ -1691,12 +2415,21 @@ fn status_bar_counts_agents_in_the_singular_and_the_plural(cx: &mut TestAppConte
     let mut one = fixture(true, props(), updates("current", "current"));
     one.insert("agents".into(), json!([agent(1)]));
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", one, None).unwrap();
-    assert!(tree.contains("1 agent") && !tree.contains("1 agents"), "one agent is singular: {tree}");
-    assert!(tree.contains("1 needs you"), "one blocked agent needs you: {tree}");
+    assert!(
+        tree.contains("1 agent") && !tree.contains("1 agents"),
+        "one agent is singular: {tree}"
+    );
+    assert!(
+        tree.contains("1 needs you"),
+        "one blocked agent needs you: {tree}"
+    );
 
     let mut two = fixture(true, props(), updates("current", "current"));
     two.insert("agents".into(), json!([agent(1), agent(2)]));
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", two, None).unwrap();
     assert!(tree.contains("2 agents"), "two agents are plural: {tree}");
-    assert!(tree.contains("2 need you") && !tree.contains("2 needs you"), "two blocked agents need you: {tree}");
+    assert!(
+        tree.contains("2 need you") && !tree.contains("2 needs you"),
+        "two blocked agents need you: {tree}"
+    );
 }

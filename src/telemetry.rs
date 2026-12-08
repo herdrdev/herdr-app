@@ -90,16 +90,32 @@ fn read_env_off() -> Option<&'static str> {
     if set("DO_NOT_TRACK").is_some_and(truthy) {
         return Some("DO_NOT_TRACK");
     }
-    if set("HERDR_TELEMETRY").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")) {
+    if set("HERDR_TELEMETRY").is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        )
+    }) {
         return Some("HERDR_TELEMETRY");
     }
-    const CI: &[&str] = &["CI", "GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION"];
+    const CI: &[&str] = &[
+        "CI",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "CIRCLECI",
+        "BUILDKITE",
+        "JENKINS_URL",
+        "TEAMCITY_VERSION",
+    ];
     CI.iter().any(|k| set(k).is_some()).then_some("CI")
 }
 
 /// Where reports go, if this build sends at all.
 fn endpoint() -> Option<String> {
-    match std::env::var("HERDR_TELEMETRY_URL").ok().filter(|u| !u.is_empty()) {
+    match std::env::var("HERDR_TELEMETRY_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    {
         Some(url) => Some(url),
         None => option_env!("HERDR_APP_RELEASE").map(|_| ENDPOINT.to_owned()),
     }
@@ -156,7 +172,11 @@ pub fn set_setting(on: bool) {
 
 /// What the settings screen shows.
 pub fn status() -> Value {
-    STATUS.lock().ok().and_then(|s| s.clone()).unwrap_or(Value::Null)
+    STATUS
+        .lock()
+        .ok()
+        .and_then(|s| s.clone())
+        .unwrap_or(Value::Null)
 }
 
 /// A clean quit, handed to the worker (never waited for).
@@ -179,7 +199,9 @@ pub fn start(setting: bool) {
     }
     SETTING.store(setting, Ordering::Relaxed);
     ON.store(setting && env_off().is_none(), Ordering::Relaxed);
-    let _ = std::thread::Builder::new().name("telemetry".into()).spawn(move || Worker::new().run(rx));
+    let _ = std::thread::Builder::new()
+        .name("telemetry".into())
+        .spawn(move || Worker::new().run(rx));
 }
 
 // ---- the day ----------------------------------------------------------------
@@ -211,24 +233,35 @@ struct Day {
 
 impl Day {
     fn new(day: String) -> Day {
-        Day { day, ..Day::default() }
+        Day {
+            day,
+            ..Day::default()
+        }
     }
 
     fn observe(&mut self, o: Observation, layouts: &[&str]) {
         for a in &o.agents {
-            self.agents.insert(crate::programs::agent_name(a.as_deref()));
+            self.agents
+                .insert(crate::programs::agent_name(a.as_deref()));
         }
         self.agents_open = self.agents_open.max(o.agents.len());
         self.agents_working = self.agents_working.max(o.agents_working);
         self.spaces = self.spaces.max(o.spaces);
         self.tabs = self.tabs.max(o.tabs);
         self.terminals = self.terminals.max(o.terminals);
-        self.layouts.insert(if layouts.contains(&o.layout.as_str()) { o.layout } else { "custom".into() });
-        self.mods.extend(o.mods.into_iter().filter(|m| !m.starts_with("frame-")));
+        self.layouts
+            .insert(if layouts.contains(&o.layout.as_str()) {
+                o.layout
+            } else {
+                "custom".into()
+            });
+        self.mods
+            .extend(o.mods.into_iter().filter(|m| !m.starts_with("frame-")));
         if let Some(w) = o.welcome.filter(|w| w == "finished" || w == "skipped") {
             self.welcome = Some(w);
         }
-        self.theme_custom |= !crate::settings::PRESETS.contains(&o.theme.as_str()) && !crate::settings::SHIPPED_THEMES.contains(&o.theme.as_str());
+        self.theme_custom |= !crate::settings::PRESETS.contains(&o.theme.as_str())
+            && !crate::settings::SHIPPED_THEMES.contains(&o.theme.as_str());
     }
 
     /// The report for this day: exactly what gets sent.
@@ -311,7 +344,11 @@ pub(crate) fn version(v: &str) -> String {
         let (label, n) = p.split_once('.').map_or((p, None), |(l, n)| (l, Some(n)));
         matches!(label, "alpha" | "beta" | "rc" | "preview") && n.is_none_or(number)
     });
-    if parts.len() == 3 && parts.iter().all(|p| number(p)) && pre_ok { v.to_owned() } else { "other".into() }
+    if parts.len() == 3 && parts.iter().all(|p| number(p)) && pre_ok {
+        v.to_owned()
+    } else {
+        "other".into()
+    }
 }
 
 /// Whether keys.json differs from the shipped one.
@@ -326,7 +363,10 @@ fn keys_custom() -> bool {
 // ---- dates (UTC, no calendar crate) ------------------------------------------
 
 fn unix_now() -> u64 {
-    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// `YYYY-MM-DD` for days since 1970-01-01 (Howard Hinnant's civil_from_days).
@@ -424,7 +464,11 @@ impl Worker {
         let on = self.on();
         if on != self.was_on {
             self.was_on = on;
-            if on { self.begin() } else { self.wipe() }
+            if on {
+                self.begin()
+            } else {
+                self.wipe()
+            }
             changed = true;
         }
         let setting = SETTING.load(Ordering::Relaxed);
@@ -448,7 +492,10 @@ impl Worker {
         let d = dir();
         let _ = std::fs::create_dir_all(d.join("queue"));
         self.install = Some(install_id());
-        if let Some(saved) = std::fs::read_to_string(d.join("today.json")).ok().and_then(|s| serde_json::from_str::<Day>(&s).ok()) {
+        if let Some(saved) = std::fs::read_to_string(d.join("today.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Day>(&s).ok())
+        {
             if saved.day == self.day.day {
                 self.day = saved;
             } else {
@@ -551,7 +598,10 @@ impl Worker {
             return;
         }
         if write_atomic(&marker, &day.day).is_ok() {
-            let _ = write_atomic(&dir().join("queue").join(format!("{}.json", day.day)), &day.report(install).to_string());
+            let _ = write_atomic(
+                &dir().join("queue").join(format!("{}.json", day.day)),
+                &day.report(install).to_string(),
+            );
         }
     }
 
@@ -585,7 +635,9 @@ impl Worker {
             if !self.on() {
                 return;
             }
-            let Ok(body) = std::fs::read_to_string(&path) else { continue };
+            let Ok(body) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             match post(&url, &body) {
                 Some(code) if (200..300).contains(&code) => {
                     let sent = json!({ "at": unix_now(), "report": serde_json::from_str::<Value>(&body).unwrap_or(Value::Null) });
@@ -600,7 +652,8 @@ impl Worker {
                 _ => {
                     self.failures += 1;
                     let hours = 1u64 << self.failures.min(5);
-                    self.next_send = Instant::now() + Duration::from_secs(hours.min(24) * 3600 + random_u64() % 600);
+                    self.next_send = Instant::now()
+                        + Duration::from_secs(hours.min(24) * 3600 + random_u64() % 600);
                     return;
                 }
             }
@@ -611,11 +664,20 @@ impl Worker {
     fn publish(&self) {
         let on = self.on();
         let queued: Vec<Value> = if on {
-            self.queued().into_iter().filter_map(|(p, _)| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()).collect()
+            self.queued()
+                .into_iter()
+                .filter_map(|(p, _)| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok())
+                .collect()
         } else {
             Vec::new()
         };
-        let last = on.then(|| std::fs::read_to_string(dir().join("last-sent.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())).flatten();
+        let last = on
+            .then(|| {
+                std::fs::read_to_string(dir().join("last-sent.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            })
+            .flatten();
         let status = json!({
             "enabled": on,
             "setting": SETTING.load(Ordering::Relaxed),
@@ -657,7 +719,12 @@ fn install_id() -> String {
 fn random_u64() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    h.write_u128(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
     h.finish()
 }
 
@@ -674,7 +741,22 @@ fn post(url: &str, body: &str) -> Option<u16> {
     use std::process::Stdio;
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut child = crate::spawn::command(crate::update::system("curl"))
-        .args(["-sS", "--max-time", "20", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-", "-o", null, "-w", "%{http_code}", url])
+        .args([
+            "-sS",
+            "--max-time",
+            "20",
+            "-X",
+            "POST",
+            "-H",
+            "content-type: application/json",
+            "--data-binary",
+            "@-",
+            "-o",
+            null,
+            "-w",
+            "%{http_code}",
+            url,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -693,7 +775,11 @@ fn post(url: &str, body: &str) -> Option<u16> {
         }
     }
     let out = child.wait_with_output().ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok().filter(|c| *c > 0)
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .ok()
+        .filter(|c| *c > 0)
 }
 
 #[cfg(test)]
@@ -723,9 +809,17 @@ mod tests {
     fn a_report_holds_no_free_text() {
         let mut day = Day::new("2026-10-19".into());
         let o = Observation {
-            agents: vec![Some("claude-code".into()), Some("/home/me/secret-tool".into()), None],
+            agents: vec![
+                Some("claude-code".into()),
+                Some("/home/me/secret-tool".into()),
+                None,
+            ],
             layout: "my-private-layout".into(),
-            mods: vec!["agents".into(), "my-secret-mod".into(), "frame-settings".into()],
+            mods: vec![
+                "agents".into(),
+                "my-secret-mod".into(),
+                "frame-settings".into(),
+            ],
             theme: "my-theme".into(),
             ..Observation::default()
         };
@@ -735,7 +829,10 @@ mod tests {
         for leak in ["secret", "private", "/home", "my-theme", "frame-"] {
             assert!(!text.contains(leak), "{leak} leaked: {text}");
         }
-        assert!(text.contains("\"claude\""), "known agents are named: {text}");
+        assert!(
+            text.contains("\"claude\""),
+            "known agents are named: {text}"
+        );
         assert!(text.contains("\"other\""), "{text}");
         assert!(text.contains("\"custom\""), "{text}");
     }

@@ -22,11 +22,14 @@ pub fn frame_start() {
 
 /// Put last in the window: painted last, it ends the frame's clock.
 pub fn frame_end() -> impl gpui::IntoElement {
-    gpui::canvas(|_, _, _| {}, |_, _, _, _| {
-        if let Some(t) = FRAME_START.lock().unwrap().take() {
-            FRAME_US.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
-        }
-    })
+    gpui::canvas(
+        |_, _, _| {},
+        |_, _, _, _| {
+            if let Some(t) = FRAME_START.lock().unwrap().take() {
+                FRAME_US.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+            }
+        },
+    )
 }
 
 /// The mods runtime's totals so far (scripts run, native rebuilds), copied
@@ -52,7 +55,8 @@ pub fn timed(c: &'static AtomicU64) -> Timed {
 
 impl Drop for Timed {
     fn drop(&mut self) {
-        self.0.fetch_add(self.1.elapsed().as_micros() as u64, Relaxed);
+        self.0
+            .fetch_add(self.1.elapsed().as_micros() as u64, Relaxed);
     }
 }
 
@@ -61,16 +65,36 @@ pub fn count(c: &AtomicU64) {
 }
 
 pub fn start() {
-    let Some(path) = std::env::var_os("HERDR_APP_BENCH") else { return };
+    let Some(path) = std::env::var_os("HERDR_APP_BENCH") else {
+        return;
+    };
     std::thread::spawn(move || {
         use std::io::Write;
-        let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
+        let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        else {
+            return;
+        };
         let mut last = [0u64; 4];
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let now = [SCRIPT_RENDERS.load(Relaxed), SCRIPT_US.load(Relaxed), MATERIALIZE.load(Relaxed), MATERIALIZE_US.load(Relaxed)];
-            let d: Vec<u64> = now.iter().zip(last).map(|(n, l)| n.saturating_sub(l)).collect();
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let now = [
+                SCRIPT_RENDERS.load(Relaxed),
+                SCRIPT_US.load(Relaxed),
+                MATERIALIZE.load(Relaxed),
+                MATERIALIZE_US.load(Relaxed),
+            ];
+            let d: Vec<u64> = now
+                .iter()
+                .zip(last)
+                .map(|(n, l)| n.saturating_sub(l))
+                .collect();
             last = now;
             let _ = writeln!(
                 f,

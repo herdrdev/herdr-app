@@ -121,9 +121,9 @@ fn materialize_factory_subtree(
 use smallvec::SmallVec;
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, AppContext, Bounds, DefiniteLength, InteractiveElement, IntoElement,
-    Length, MouseButton, NavigationDirection, ParentElement, Pixels, Refineable as _, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    AbsoluteLength, AnyElement, App, AppContext, Bounds, DefiniteLength, InteractiveElement,
+    IntoElement, Length, MouseButton, NavigationDirection, ParentElement, Pixels, Refineable as _,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 use gpui_base::{
     Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView,
@@ -821,9 +821,7 @@ fn materialize_node(
     // [`ChildSpecs`].
     let children: Children = if let Some((current, list)) = frame_text {
         smallvec::smallvec![SharedString::from(list[current].clone()).into_any_element()]
-    } else if takes_typed_children(&component)
-        || matches!(component, Component::Registered(_))
-    {
+    } else if takes_typed_children(&component) || matches!(component, Component::Registered(_)) {
         Children::new()
     } else {
         node.children()
@@ -1120,9 +1118,9 @@ fn materialize_component(
         | Component::TableHead(..)
         | Component::TableCell(..)
         | Component::TableCaption(_) => materialize_table_component(runtime, component, parts),
-        Component::Resizable(..) | Component::ResizablePanel => {
-            materialize_resizable_component(runtime, snapshot, arena, node, component, inherited, parts, window, cx)
-        }
+        Component::Resizable(..) | Component::ResizablePanel => materialize_resizable_component(
+            runtime, snapshot, arena, node, component, inherited, parts, window, cx,
+        ),
         Component::Slider(_)
         | Component::SliderTrack(_)
         | Component::SliderIndicator(_)
@@ -1183,7 +1181,9 @@ fn materialize_flex_component(
         Component::VFlex => v_flex(),
         _ => unreachable!(),
     };
-    flex_element(runtime, base, id, refinement, behavior, states, children, window, cx)
+    flex_element(
+        runtime, base, id, refinement, behavior, states, children, window, cx,
+    )
 }
 
 #[inline(never)]
@@ -1253,10 +1253,8 @@ fn materialize_text_view(
         }
     }
     if let Some(callback) = behavior.on_selection_change {
-        let route = crate::script_callback::ScriptCallbackRoute::new(
-            Rc::downgrade(runtime),
-            callback,
-        );
+        let route =
+            crate::script_callback::ScriptCallbackRoute::new(Rc::downgrade(runtime), callback);
         view = view.on_selection_change(move |selection, window, cx| {
             let value = selection.map_or(crate::HostValue::Null, |selection| {
                 selection_value(&source_text, selection)
@@ -1265,10 +1263,8 @@ fn materialize_text_view(
         });
     }
     if let Some(callback) = behavior.on_link_click {
-        let route = crate::script_callback::ScriptCallbackRoute::new(
-            Rc::downgrade(runtime),
-            callback,
-        );
+        let route =
+            crate::script_callback::ScriptCallbackRoute::new(Rc::downgrade(runtime), callback);
         view = view.on_link_click(move |url, _event, window, cx| {
             route.emit(crate::HostValue::from(url.to_string()), window, cx);
         });
@@ -1520,9 +1516,7 @@ fn materialize_switch(
     // state style on the switch root has nowhere to land. Saying so is
     // better than dropping it without a word.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
-            "state styles on a Switch are ignored; style the row around it instead"
-        );
+        tracing::warn!("state styles on a Switch are ignored; style the row around it instead");
     }
     let switch = with_input_handlers(switch, &behavior, runtime);
     finish(switch, refinement, children)
@@ -1789,7 +1783,9 @@ fn materialize_media_component(
             image.style().text.color = Some(inherited);
             if let Some(ms) = behavior.spin {
                 let turn = (loop_clock_ms() % ms) / ms;
-                image = image.with_transformation(gpui::Transformation::rotate(gpui::radians((turn * std::f64::consts::TAU) as f32)));
+                image = image.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                    (turn * std::f64::consts::TAU) as f32,
+                )));
                 // ~10 fps: a small spinner looks the same, and each step redraws its whole view.
                 wake_view_after(Duration::from_millis(100), window, cx);
             }
@@ -1980,9 +1976,7 @@ fn materialize_input(
                 input.on_token_click(move |event, window, cx| listen(event, window, cx))
             },
         ),
-        |input, listen| {
-            input.on_token_hover(move |event, window, cx| listen(event, window, cx))
-        },
+        |input, listen| input.on_token_hover(move |event, window, cx| listen(event, window, cx)),
     );
     frame.child(input).into_any_element()
 }
@@ -2208,7 +2202,10 @@ where
     if let Some(paths) = &behavior.drag_paths {
         element = element.on_drag(paths.clone(), |paths, cursor_offset, _, cx| {
             cx.stop_propagation();
-            cx.new(|_| crate::drag_paths::DraggedPathsPreview { paths: paths.clone(), cursor_offset })
+            cx.new(|_| crate::drag_paths::DraggedPathsPreview {
+                paths: paths.clone(),
+                cursor_offset,
+            })
         });
     }
     if let Some(callback) = behavior.on_drop {
@@ -2371,7 +2368,11 @@ where
     element
 }
 
-fn with_window_mouse(element: gpui::Div, behavior: &Behavior, runtime: &Rc<ShellRuntime>) -> gpui::Div {
+fn with_window_mouse(
+    element: gpui::Div,
+    behavior: &Behavior,
+    runtime: &Rc<ShellRuntime>,
+) -> gpui::Div {
     let moves = behavior.on_window_mouse_move;
     let ups = &behavior.on_window_mouse_up;
     if moves.is_none() && ups.is_empty() {
@@ -2675,14 +2676,17 @@ fn flex_element(
         });
     }
     let stateful = components::tooltip::with_tooltip(stateful, &behavior, window);
-    let scroll_handle = behavior.virtual_scroll.filter(|_| scroll_x || scroll_y).and_then(|handle| {
-        let entities = runtime.entities();
-        let scroll = entities.scroll(handle)?;
-        if !checking() {
-            entities.record_scroll_layout(handle);
-        }
-        Some(scroll)
-    });
+    let scroll_handle = behavior
+        .virtual_scroll
+        .filter(|_| scroll_x || scroll_y)
+        .and_then(|handle| {
+            let entities = runtime.entities();
+            let scroll = entities.scroll(handle)?;
+            if !checking() {
+                entities.record_scroll_layout(handle);
+            }
+            Some(scroll)
+        });
     if behavior.scrollbar {
         let mut stateful = stateful;
         stateful.style().refine(&refinement);
@@ -2705,7 +2709,14 @@ fn flex_element(
                 .into_any_element(),
             (false, false) => stateful.into_any_element(),
         };
-        return observe_size(element, identity, behavior.on_size_change, runtime, window, cx);
+        return observe_size(
+            element,
+            identity,
+            behavior.on_size_change,
+            runtime,
+            window,
+            cx,
+        );
     }
     // The scroll position lives in window element state under this element's
     // own identity, which is the slot an explicit `Scrollbar` elsewhere in the
@@ -2713,36 +2724,67 @@ fn flex_element(
     // `overflow_*_scrollbar` path above is deliberately left out of this: its
     // `Scrollable` owns a position of its own, on the inner area it builds.
     let stateful = match (scroll_x, scroll_y) {
-        (true, true) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_scroll()
-        }
-        (true, false) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_x_scroll()
-        }
-        (false, true) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_y_scroll()
-        }
+        (true, true) => components::scrollbar::track_scroll_position(
+            stateful,
+            &identity,
+            scroll_handle.clone(),
+            window,
+            cx,
+        )
+        .overflow_scroll(),
+        (true, false) => components::scrollbar::track_scroll_position(
+            stateful,
+            &identity,
+            scroll_handle.clone(),
+            window,
+            cx,
+        )
+        .overflow_x_scroll(),
+        (false, true) => components::scrollbar::track_scroll_position(
+            stateful,
+            &identity,
+            scroll_handle.clone(),
+            window,
+            cx,
+        )
+        .overflow_y_scroll(),
         (false, false) => stateful,
     };
-    observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
+    observe_size(
+        finish(stateful, refinement, children),
+        identity,
+        behavior.on_size_change,
+        runtime,
+        window,
+        cx,
+    )
 }
 
 fn observe_size(
-    element: AnyElement, identity: gpui::ElementId, callback: Option<CallbackId>,
-    runtime: &Rc<ShellRuntime>, window: &mut Window, cx: &mut App,
+    element: AnyElement,
+    identity: gpui::ElementId,
+    callback: Option<CallbackId>,
+    runtime: &Rc<ShellRuntime>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
-    let Some(callback) = callback.filter(|_| !checking()) else { return element };
-    let last = window.use_keyed_state((identity, "size-change"), cx, |_, _| {
-        Rc::new(Cell::new(None::<(Option<u64>, gpui::Size<Pixels>)>))
-    }).read(cx).clone();
+    let Some(callback) = callback.filter(|_| !checking()) else {
+        return element;
+    };
+    let last = window
+        .use_keyed_state((identity, "size-change"), cx, |_, _| {
+            Rc::new(Cell::new(None::<(Option<u64>, gpui::Size<Pixels>)>))
+        })
+        .read(cx)
+        .clone();
     SizeObserver {
-        element, last, callback,
+        element,
+        last,
+        callback,
         application: runtime.callback_application_id(callback),
         runtime: Rc::downgrade(runtime),
-    }.into_any_element()
+    }
+    .into_any_element()
 }
 
 // Reuse the element's layout node: a full-size canvas child excludes its borders.
@@ -2756,26 +2798,40 @@ struct SizeObserver {
 
 impl IntoElement for SizeObserver {
     type Element = Self;
-    fn into_element(self) -> Self { self }
+    fn into_element(self) -> Self {
+        self
+    }
 }
 
 impl gpui::Element for SizeObserver {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
-    fn id(&self) -> Option<gpui::ElementId> { None }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
 
     fn request_layout(
-        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
-        window: &mut Window, cx: &mut App,
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
     ) -> (gpui::LayoutId, ()) {
         (self.element.request_layout(window, cx), ())
     }
 
     fn prepaint(
-        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App,
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
     ) {
         self.element.prepaint(window, cx);
         let current = (self.application, bounds.size);
@@ -2791,8 +2847,14 @@ impl gpui::Element for SizeObserver {
     }
 
     fn paint(
-        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App,
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
     ) {
         self.element.paint(window, cx);
     }
@@ -3217,10 +3279,18 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_mouse_up_right" => behavior.on_mouse_up.push((MouseButton::Right, *id)),
                 "on_mouse_up_middle" => behavior.on_mouse_up.push((MouseButton::Middle, *id)),
                 // HERDR: the mouse's side buttons.
-                "on_mouse_down_back" => behavior.on_mouse_down.push((MouseButton::Navigate(NavigationDirection::Back), *id)),
-                "on_mouse_down_forward" => behavior.on_mouse_down.push((MouseButton::Navigate(NavigationDirection::Forward), *id)),
-                "on_mouse_up_back" => behavior.on_mouse_up.push((MouseButton::Navigate(NavigationDirection::Back), *id)),
-                "on_mouse_up_forward" => behavior.on_mouse_up.push((MouseButton::Navigate(NavigationDirection::Forward), *id)),
+                "on_mouse_down_back" => behavior
+                    .on_mouse_down
+                    .push((MouseButton::Navigate(NavigationDirection::Back), *id)),
+                "on_mouse_down_forward" => behavior
+                    .on_mouse_down
+                    .push((MouseButton::Navigate(NavigationDirection::Forward), *id)),
+                "on_mouse_up_back" => behavior
+                    .on_mouse_up
+                    .push((MouseButton::Navigate(NavigationDirection::Back), *id)),
+                "on_mouse_up_forward" => behavior
+                    .on_mouse_up
+                    .push((MouseButton::Navigate(NavigationDirection::Forward), *id)),
                 "on_mouse_down_out" => behavior.on_mouse_down_out = Some(*id),
                 "on_drop" => behavior.on_drop = Some(*id),
                 "on_scroll_wheel" => behavior.on_scroll_wheel = Some(*id),
@@ -3275,7 +3345,11 @@ struct Loop {
 /// One clock for every view, so spinners in different mods turn together.
 fn loop_clock_ms() -> f64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+    EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+        * 1000.0
 }
 
 thread_local! {
@@ -3332,7 +3406,11 @@ pub(crate) fn forget_spins(view: gpui::EntityId) {
 /// Materializes `view`; `may_host`: its spinners may be left to its ShellRoot's
 /// [`spin_layer`]. True when it must be built again at once: something that
 /// may cover a spinner appeared, so they go back inline.
-pub(crate) fn build_view<T>(view: gpui::EntityId, may_host: bool, build: impl FnOnce() -> T) -> (T, bool) {
+pub(crate) fn build_view<T>(
+    view: gpui::EntityId,
+    may_host: bool,
+    build: impl FnOnce() -> T,
+) -> (T, bool) {
     let hosted = may_host
         && SHOWN.with(|s| s.borrow().contains(&view))
         && !INLINE.with(|s| s.borrow().contains(&view));
@@ -3342,7 +3420,13 @@ pub(crate) fn build_view<T>(view: gpui::EntityId, may_host: bool, build: impl Fn
     let built = build();
     HOSTED.with(|h| h.set(false));
     let inline = KEEP_INLINE.with(|o| o.get());
-    INLINE.with(|s| if inline { s.borrow_mut().insert(view) } else { s.borrow_mut().remove(&view) });
+    INLINE.with(|s| {
+        if inline {
+            s.borrow_mut().insert(view)
+        } else {
+            s.borrow_mut().remove(&view)
+        }
+    });
     (built, hosted && inline)
 }
 
@@ -3356,12 +3440,19 @@ struct Fade(f32);
 
 impl Fade {
     fn enter(refinement: &StyleRefinement, states: &StateStyles) -> Self {
-        let changes = |s: &Option<StyleRefinement>| s.as_ref().is_some_and(|s| s.opacity.is_some() || s.visibility.is_some());
+        let changes = |s: &Option<StyleRefinement>| {
+            s.as_ref()
+                .is_some_and(|s| s.opacity.is_some() || s.visibility.is_some())
+        };
         if changes(&states.hover) || changes(&states.active) || changes(&states.focus) {
             KEEP_INLINE.with(|o| o.set(true));
         }
         let hidden = refinement.visibility == Some(gpui::Visibility::Hidden);
-        let own = if hidden { 0.0 } else { refinement.opacity.unwrap_or(1.0) };
+        let own = if hidden {
+            0.0
+        } else {
+            refinement.opacity.unwrap_or(1.0)
+        };
         Fade(FADE.with(|f| f.replace(f.get() * own)))
     }
 }
@@ -3382,7 +3473,13 @@ fn spin_slot(
     let color = color.opacity(FADE.with(|f| f.get()));
     let mut slot = gpui::canvas(
         move |bounds, window, _| {
-            let spin = Spin { bounds, mask: window.content_mask(), path, color, ms };
+            let spin = Spin {
+                bounds,
+                mask: window.content_mask(),
+                path,
+                color,
+                ms,
+            };
             SPINS.with(|s| s.borrow_mut().entry(view).or_default().push(spin));
         },
         |_, _, _, _| {},
@@ -3397,7 +3494,9 @@ pub(crate) fn spin_layer(view: gpui::EntityId) -> AnyElement {
     gpui::canvas(
         |_, _, _| {},
         move |_, _, window, cx| {
-            let spins = SPINS.with(|s| s.borrow().get(&view).cloned()).unwrap_or_default();
+            let spins = SPINS
+                .with(|s| s.borrow().get(&view).cloned())
+                .unwrap_or_default();
             if spins.is_empty() || INLINE.with(|s| s.borrow().contains(&view)) {
                 return;
             }
@@ -3458,7 +3557,12 @@ fn wake_view_after(delay: Duration, window: &Window, cx: &mut App) {
 
 /// Applies `loop`s to the refinement; with `frames`, returns the frames and
 /// which one shows now.
-fn apply_loops<'a>(behavior: &'a Behavior, refinement: &mut StyleRefinement, window: &Window, cx: &mut App) -> Option<(usize, &'a [String])> {
+fn apply_loops<'a>(
+    behavior: &'a Behavior,
+    refinement: &mut StyleRefinement,
+    window: &Window,
+    cx: &mut App,
+) -> Option<(usize, &'a [String])> {
     if behavior.frames.is_none() && behavior.loops.is_empty() {
         return None;
     }
@@ -3471,7 +3575,11 @@ fn apply_loops<'a>(behavior: &'a Behavior, refinement: &mut StyleRefinement, win
     });
     for l in &behavior.loops {
         let phase = (now % l.period) / l.period;
-        let x = if phase < 0.5 { phase * 2.0 } else { 2.0 - phase * 2.0 } as f32;
+        let x = if phase < 0.5 {
+            phase * 2.0
+        } else {
+            2.0 - phase * 2.0
+        } as f32;
         let eased = match l.easing.as_str() {
             "linear" => x,
             "ease-in" => ease_in_cubic(x),
@@ -3923,7 +4031,9 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                 .map(SharedString::from);
         }
         "drag_paths" => {
-            behavior.drag_paths = args.first().and_then(|v| v.as_str().ok())
+            behavior.drag_paths = args
+                .first()
+                .and_then(|v| v.as_str().ok())
                 .and_then(|v| serde_json::from_str(v).ok());
         }
         "href" => {
@@ -3939,9 +4049,11 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                 if *start >= 0.0 && start <= end =>
             {
                 match color.as_color() {
-                    Ok(color) => behavior
-                        .text_highlights
-                        .push((*start as usize, *end as usize, color)),
+                    Ok(color) => {
+                        behavior
+                            .text_highlights
+                            .push((*start as usize, *end as usize, color))
+                    }
                     Err(error) => tracing::warn!("highlight_range ignored: {error}"),
                 }
             }
@@ -4411,7 +4523,10 @@ fn dispatch_click(
 /// HERDR: `range`, UTF-16 offsets into `text`, as byte offsets; `None` when
 /// it runs past the end. An offset inside a surrogate pair moves to the end
 /// of its character.
-fn utf16_range_to_bytes(text: &str, range: std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+fn utf16_range_to_bytes(
+    text: &str,
+    range: std::ops::Range<usize>,
+) -> Option<std::ops::Range<usize>> {
     let mut start = None;
     let mut units = 0;
     for (byte, ch) in text.char_indices() {
@@ -4429,7 +4544,8 @@ fn utf16_range_to_bytes(text: &str, range: std::ops::Range<usize>) -> Option<std
 /// HERDR: what `on_selection_change` hands a script.
 fn selection_value(source: &str, selection: &TextViewSelection) -> crate::HostValue {
     use crate::HostValue::{Number, Object, Str};
-    let utf16 = |byte: usize| Number(source.get(..byte).map_or(0, |s| s.encode_utf16().count()) as f64);
+    let utf16 =
+        |byte: usize| Number(source.get(..byte).map_or(0, |s| s.encode_utf16().count()) as f64);
     let mut fields = vec![("text".to_string(), Str(selection.text.clone()))];
     if let Some(range) = &selection.source_range {
         fields.push((

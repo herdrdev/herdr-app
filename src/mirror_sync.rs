@@ -24,9 +24,13 @@ pub struct Slot {
 
 impl Slot {
     pub fn layout(&self) -> &'static str {
-        if self.available { "ready" }
-        else if self.connected && !self.read_attempted { "loading" }
-        else { "unavailable" }
+        if self.available {
+            "ready"
+        } else if self.connected && !self.read_attempted {
+            "loading"
+        } else {
+            "unavailable"
+        }
     }
 
     pub fn ready(&self) -> bool {
@@ -74,13 +78,18 @@ fn rpc_error(error: anyhow::Error) -> Outcome {
 
 fn read(core: &Core, machine: &str, timeout: Duration) -> Result<(Document, u64), Outcome> {
     let on = (!machine.is_empty()).then_some(machine);
-    let result = core.call_timeout("doc.get", json!({"name":"herdr-app", "on":on}), timeout).map_err(rpc_error)?;
+    let result = core
+        .call_timeout("doc.get", json!({"name":"herdr-app", "on":on}), timeout)
+        .map_err(rpc_error)?;
     let document = if result["value"].is_null() {
         Document::default()
     } else {
-        serde_json::from_value(result["value"].clone()).map_err(|e| Outcome::Undecodable(format!("Cannot read this machine's layout: {e}")))?
+        serde_json::from_value(result["value"].clone())
+            .map_err(|e| Outcome::Undecodable(format!("Cannot read this machine's layout: {e}")))?
     };
-    let version = result["version"].as_u64().ok_or_else(|| Outcome::Undecodable("Layout document has no version".into()))?;
+    let version = result["version"]
+        .as_u64()
+        .ok_or_else(|| Outcome::Undecodable("Layout document has no version".into()))?;
     Ok((document, version))
 }
 
@@ -92,12 +101,20 @@ pub fn round_timeout(core: &Core, work: Work, timeout: Duration) -> (String, Out
     let on = (!work.machine.is_empty()).then_some(work.machine.as_str());
     let deadline = std::time::Instant::now() + timeout;
     let result = match work.write {
-        Some(document) => match core.call_timeout("doc.set", json!({"name":"herdr-app", "on":on, "version":work.version, "value":document}), timeout) {
+        Some(document) => match core.call_timeout(
+            "doc.set",
+            json!({"name":"herdr-app", "on":on, "version":work.version, "value":document}),
+            timeout,
+        ) {
             Ok(v) => match v["version"].as_u64() {
                 Some(version) => Outcome::Written(document, version),
                 None => Outcome::Undecodable("Layout write returned no version".into()),
             },
-            Err(e) if hc::error_kind(&e) == Some("conflict") => match read(core, &work.machine, deadline.saturating_duration_since(std::time::Instant::now())) {
+            Err(e) if hc::error_kind(&e) == Some("conflict") => match read(
+                core,
+                &work.machine,
+                deadline.saturating_duration_since(std::time::Instant::now()),
+            ) {
                 Ok((d, v)) => Outcome::Conflict(d, v),
                 Err(e) => e,
             },
@@ -135,7 +152,11 @@ mod tests {
 
     #[test]
     fn blocked_reads_wait_for_an_event_or_reconnect() {
-        let mut slot = Slot { blocked: true, connected: true, ..Default::default() };
+        let mut slot = Slot {
+            blocked: true,
+            connected: true,
+            ..Default::default()
+        };
         assert!(!slot.ready());
         slot.dirty = true;
         assert!(slot.ready());
@@ -183,8 +204,12 @@ mod tests {
     #[test]
     fn login_and_update_errors_keep_the_real_reason_and_hint() {
         for kind in ["needs_login", "needs_update"] {
-            let error = anyhow::Error::new(hc::RpcError(json!({"message":"cannot use machine", "data":{"kind":kind,"hint":"run hc machine login"}})));
-            let Outcome::Blocked(reason) = rpc_error(error) else { panic!("must not retry this error on a timer") };
+            let error = anyhow::Error::new(hc::RpcError(
+                json!({"message":"cannot use machine", "data":{"kind":kind,"hint":"run hc machine login"}}),
+            ));
+            let Outcome::Blocked(reason) = rpc_error(error) else {
+                panic!("must not retry this error on a timer")
+            };
             assert!(reason.contains("cannot use machine"));
             assert!(reason.contains("run hc machine login"));
         }

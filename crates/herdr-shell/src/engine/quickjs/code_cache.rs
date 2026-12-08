@@ -83,7 +83,10 @@ mod tests {
                 .prefix("shell-code-cache-")
                 .tempdir_in(scratch)
                 .unwrap();
-            Self { path: directory.path().to_path_buf(), _directory: directory }
+            Self {
+                path: directory.path().to_path_buf(),
+                _directory: directory,
+            }
         }
         fn write(&self, name: &str, source: impl AsRef<[u8]>) {
             let path = self.path.join(name);
@@ -194,11 +197,16 @@ mod tests {
         for oversized in [false, true] {
             let runtime = ShellRuntime::new_isolated().unwrap();
             let tree = Tree::new();
-            tree.write("main.js", "import './part.js'; export default class { static value = 'ok'; }");
+            tree.write(
+                "main.js",
+                "import './part.js'; export default class { static value = 'ok'; }",
+            );
             tree.write("part.js", [0xff, 0xfe]);
             if oversized {
-                std::fs::File::create(tree.path.join("part.js")).unwrap()
-                    .set_len(MAX_MODULE_BYTES + 1).unwrap();
+                std::fs::File::create(tree.path.join("part.js"))
+                    .unwrap()
+                    .set_len(MAX_MODULE_BYTES + 1)
+                    .unwrap();
             }
             for _ in 0..20 {
                 assert!(runtime.load_app(&tree.path, "main.js").is_err());
@@ -215,7 +223,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let runtime = ShellRuntime::new_isolated().unwrap();
         let tree = Tree::new();
-        tree.write("main.js", "import './part.js'; export default class { static value = 'ok'; }");
+        tree.write(
+            "main.js",
+            "import './part.js'; export default class { static value = 'ok'; }",
+        );
         tree.write("part.js", "// valid source");
         let path = tree.path.join("part.js");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
@@ -230,15 +241,31 @@ mod tests {
     #[test]
     fn source_io_caches_only_known_deterministic_kinds() {
         use std::io::{Error, ErrorKind};
-        for kind in [ErrorKind::Interrupted, ErrorKind::WouldBlock, ErrorKind::TimedOut, ErrorKind::OutOfMemory, ErrorKind::ResourceBusy, ErrorKind::Other, ErrorKind::Unsupported, ErrorKind::UnexpectedEof] {
+        for kind in [
+            ErrorKind::Interrupted,
+            ErrorKind::WouldBlock,
+            ErrorKind::TimedOut,
+            ErrorKind::OutOfMemory,
+            ErrorKind::ResourceBusy,
+            ErrorKind::Other,
+            ErrorKind::Unsupported,
+            ErrorKind::UnexpectedEof,
+        ] {
             assert!(transient_source_io(&Error::from(kind)), "{kind:?}");
         }
-        for kind in [ErrorKind::InvalidData, ErrorKind::PermissionDenied, ErrorKind::NotFound] {
+        for kind in [
+            ErrorKind::InvalidData,
+            ErrorKind::PermissionDenied,
+            ErrorKind::NotFound,
+        ] {
             assert!(!transient_source_io(&Error::from(kind)), "{kind:?}");
         }
         #[cfg(unix)]
         for code in [libc::EMFILE, libc::ENFILE, libc::EIO] {
-            assert!(transient_source_io(&Error::from_raw_os_error(code)), "{code}");
+            assert!(
+                transient_source_io(&Error::from_raw_os_error(code)),
+                "{code}"
+            );
         }
         #[cfg(windows)]
         for code in [32, 33] {
@@ -250,22 +277,30 @@ mod tests {
     fn source_io_failures_recover_without_source_or_revision_changes() {
         let mut errors = vec![std::io::Error::from(std::io::ErrorKind::Other)];
         #[cfg(unix)]
-        errors.extend([libc::EMFILE, libc::ENFILE, libc::EIO].map(std::io::Error::from_raw_os_error));
+        errors
+            .extend([libc::EMFILE, libc::ENFILE, libc::EIO].map(std::io::Error::from_raw_os_error));
         for error in errors {
             let runtime = ShellRuntime::new_isolated().unwrap();
             runtime.set_source_revision_provider(|_| Some(0));
             let tree = Tree::new();
-            tree.write("main.js", "import './part.js'; export default class { static value = 'ok'; }");
+            tree.write(
+                "main.js",
+                "import './part.js'; export default class { static value = 'ok'; }",
+            );
             tree.write("part.js", "// unchanged dependency");
             let sources = SourceFiles::default();
             sources.record(&tree.path.join("main.js"));
             sources.record(&tree.path.join("part.js"));
             SOURCE_READ_FAILURE.with(|failure| {
-                *failure.borrow_mut() = Some((tree.path.join("part.js").canonicalize().unwrap(), error));
+                *failure.borrow_mut() =
+                    Some((tree.path.join("part.js").canonicalize().unwrap(), error));
             });
             assert!(runtime.load_app(&tree.path, "main.js").is_err());
             assert!(SOURCE_READ_FAILURE.with(|failure| failure.borrow().is_none()));
-            assert!(runtime.code_cache.borrow().is_empty(), "unknown IO must not poison the revision");
+            assert!(
+                runtime.code_cache.borrow().is_empty(),
+                "unknown IO must not poison the revision"
+            );
             assert!(sources.current(), "source stamps did not change");
             assert_eq!(value(&runtime, &tree), "ok");
             assert!(sources.current(), "recovery needed no edit");

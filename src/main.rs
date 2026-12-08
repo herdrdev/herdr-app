@@ -6,24 +6,25 @@ mod bench;
 mod commands;
 mod control;
 mod core_bin;
+mod feedback;
 mod files;
 mod hc;
 mod keys;
 mod layout;
 mod layout_sync;
 mod links;
-mod model;
-mod mirror;
-mod mirror_sync;
-mod place;
-mod persist;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
-mod mods;
+mod mirror;
+mod mirror_sync;
 mod mod_files;
+mod model;
+mod mods;
+mod persist;
+mod place;
 mod process_cwd;
 mod programs;
 mod quick;
@@ -35,7 +36,6 @@ mod sound;
 mod spawn;
 mod sprites;
 mod telemetry;
-mod feedback;
 mod terminal;
 mod update;
 mod update_notes;
@@ -78,7 +78,9 @@ fn test_tmp() -> std::path::PathBuf {
 /// scripts) keeps its pipes.
 #[cfg(windows)]
 fn attach_console() {
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
     // Attaching would point the output at the console instead of the pipe or file.
     let out = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
     if out.is_null() || out == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
@@ -87,7 +89,9 @@ fn attach_console() {
 }
 
 fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
-    let mut paths = args.iter().filter(|arg| !matches!(arg.as_str(), "--print-spec" | "--watch" | "--dev"));
+    let mut paths = args
+        .iter()
+        .filter(|arg| !matches!(arg.as_str(), "--print-spec" | "--watch" | "--dev"));
     let path = paths.next()?;
     (!path.starts_with('-') && paths.next().is_none()).then(|| std::path::Path::new(path))
 }
@@ -103,8 +107,14 @@ fn main() {
     // `herdr-app check <mod>` / `herdr-app types <mod>`: gpui-shell's own checker, with Herdr's module installed.
     if matches!(args.get(1).map(String::as_str), Some("check" | "types")) {
         mods::install_check_policy();
-        if args[1] == "check" && let Some(path) = link_check_path(&args[2..]) {
-            let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+        if args[1] == "check"
+            && let Some(path) = link_check_path(&args[2..])
+        {
+            let dir = if path.is_file() {
+                path.parent().unwrap_or(path)
+            } else {
+                path
+            };
             match mods::check_link_mod(dir) {
                 Ok(true) if dir.join("link.js").is_file() && !dir.join("main.js").is_file() => {
                     println!("check passed: {}", dir.display());
@@ -120,7 +130,10 @@ fn main() {
         herdr_shell::host::main_with_components(herdr_shell::FrozenComponentRegistry::default());
         return;
     }
-    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")) {
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")
+    ) {
         std::process::exit(control::client(&args[1..]));
     }
     // Anything else from a shell answers in the shell; only a bare launch opens the window.
@@ -130,7 +143,9 @@ fn main() {
         None => {}
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
         Some("--skill") => return print!("{}", include_str!("SKILL.md")),
-        Some("-V" | "--version" | "version") => return println!("herdr-app {}", env!("CARGO_PKG_VERSION")),
+        Some("-V" | "--version" | "version") => {
+            return println!("herdr-app {}", env!("CARGO_PKG_VERSION"));
+        }
         Some(other) => {
             eprint!("herdr-app: unknown argument {other:?}\n\n{HELP}");
             std::process::exit(2);
@@ -158,20 +173,23 @@ fn main() {
     // The core people installed; without one, the setup screen installs it.
     let person = settings::load_person();
     let configured = person.as_ref().ok().and_then(|p| p.core.clone());
-    let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(configured.as_deref()) {
-        None => Err(setup::Need::Install),
-        Some(bin) => {
-            core_bin::use_core(bin);
-            match hc::Core::connect() {
-                // One that can't serve this app gets the screen that fixes it.
-                Ok(core) => hc::check(&core.hello).map(|()| core).map_err(setup::Need::Fix),
-                Err(e) => {
-                    eprintln!("herdr-app: {e:#}");
-                    Err(setup::Need::connection(e))
+    let core: Result<std::sync::Arc<hc::Core>, setup::Need> =
+        match core_bin::find(configured.as_deref()) {
+            None => Err(setup::Need::Install),
+            Some(bin) => {
+                core_bin::use_core(bin);
+                match hc::Core::connect() {
+                    // One that can't serve this app gets the screen that fixes it.
+                    Ok(core) => hc::check(&core.hello)
+                        .map(|()| core)
+                        .map_err(setup::Need::Fix),
+                    Err(e) => {
+                        eprintln!("herdr-app: {e:#}");
+                        Err(setup::Need::connection(e))
+                    }
                 }
             }
-        }
-    };
+        };
     #[cfg(target_os = "macos")]
     core_bin::install_cli_link();
     if let Ok(core) = &core {
@@ -194,87 +212,103 @@ fn main() {
             quick::show(cx);
         }
     });
-    app
-        .run(move |cx| {
-            let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
-            if let Err(e) = cx.text_system().add_fonts(fonts) {
-                tracing::warn!("bundled fonts not loaded: {e:#}");
-            }
-            settings::note_fonts(cx.text_system().all_font_names());
-            settings::load_home_fonts(cx);
-            mods::init(cx);
-            // Not restarted for it: the update goes in when the app quits.
-            cx.on_app_quit(|cx| {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-                // Where the window was, for the next start (a quit never asks the window).
-                for w in cx.windows() {
-                    if let Some(w) = w.downcast::<window::AppWindow>() {
-                        let _ = w.update(cx, |this, window, cx| {
-                            this.drain_documents(window, cx);
-                            this.close_mods_now(deadline, window, cx);
-                            place::save(window, cx);
-                        });
-                    }
-                }
-                scratch::quit(cx);
-                mods::finish_shared();
-                telemetry::quit();
-                let _ = update::apply();
-                async {}
-            })
-            .detach();
-            #[cfg(target_os = "macos")]
-            macos::init(cx);
-            if fresh {
-                let width = cx.primary_display().map(|d| f32::from(d.bounds().size.width));
-                let zoom = settings::first_zoom(width);
-                if zoom != 1.0 {
-                    let _ = settings::write_person(&settings::Person { zoom, ..Default::default() });
+    app.run(move |cx| {
+        let fonts = settings::BUNDLED_FONTS
+            .iter()
+            .map(|f| std::borrow::Cow::Borrowed(*f))
+            .collect();
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
+            tracing::warn!("bundled fonts not loaded: {e:#}");
+        }
+        settings::note_fonts(cx.text_system().all_font_names());
+        settings::load_home_fonts(cx);
+        mods::init(cx);
+        // Not restarted for it: the update goes in when the app quits.
+        cx.on_app_quit(|cx| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            // Where the window was, for the next start (a quit never asks the window).
+            for w in cx.windows() {
+                if let Some(w) = w.downcast::<window::AppWindow>() {
+                    let _ = w.update(cx, |this, window, cx| {
+                        this.drain_documents(window, cx);
+                        this.close_mods_now(deadline, window, cx);
+                        place::save(window, cx);
+                    });
                 }
             }
-            let requests = mods::install_policy();
-            if let Some(tx) = mods::request_sender() {
-                control::listen(tx);
+            scratch::quit(cx);
+            mods::finish_shared();
+            telemetry::quit();
+            let _ = update::apply();
+            async {}
+        })
+        .detach();
+        #[cfg(target_os = "macos")]
+        macos::init(cx);
+        if fresh {
+            let width = cx
+                .primary_display()
+                .map(|d| f32::from(d.bounds().size.width));
+            let zoom = settings::first_zoom(width);
+            if zoom != 1.0 {
+                let _ = settings::write_person(&settings::Person {
+                    zoom,
+                    ..Default::default()
+                });
             }
-            match core {
-                Ok(core) => open_main(core, requests, cx),
-                Err(need) => setup::open(need, requests, cx),
-            }
-        });
+        }
+        let requests = mods::install_policy();
+        if let Some(tx) = mods::request_sender() {
+            control::listen(tx);
+        }
+        match core {
+            Ok(core) => open_main(core, requests, cx),
+            Err(need) => setup::open(need, requests, cx),
+        }
+    });
 }
 
 /// The main window, on a connected core.
-pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiver<mods::Request>, cx: &mut App) {
-            // Herdr Dev and other side-by-side builds get their own dock icon.
-            let app_id = std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into());
-            let options = if quick::on() {
-                quick::options(app_id)
-            } else {
-                let (window_bounds, display_id) = place::initial(cx);
-                WindowOptions {
-                    window_bounds: Some(window_bounds),
-                    display_id,
-                    // macOS: always see-through, so a layout can draw its own title bar
-                    // live; the app drags the window (window/titlebar.rs).
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Herdr".into()),
-                        // Windows: hidden for good (it can't change live); the app draws it.
-                        appears_transparent: cfg!(any(target_os = "macos", windows)),
-                        traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(7.0))),
-                    }),
-                    app_owns_titlebar_drag: cfg!(target_os = "macos"),
-                    // Linux: open with the title bar the shipped layouts draw. Turning the
-                    // system's off on the first render, while KWin maps the window, shrinks
-                    // it to 20x20; turning it on later (a "system" layout) is fine.
-                    window_decorations: Some(WindowDecorations::Client),
-                    app_id: Some(app_id),
-                    ..Default::default()
-                }
-            };
-            cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
-                .expect("cannot open the Herdr window");
-            // The quick terminal leaves the app in front frontmost while it's down.
-            if !quick::on() {
-                cx.activate(true);
-            }
+pub fn open_main(
+    core: std::sync::Arc<hc::Core>,
+    requests: async_channel::Receiver<mods::Request>,
+    cx: &mut App,
+) {
+    // Herdr Dev and other side-by-side builds get their own dock icon.
+    let app_id = std::env::var("HERDR_APP_ID")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "herdr-app".into());
+    let options = if quick::on() {
+        quick::options(app_id)
+    } else {
+        let (window_bounds, display_id) = place::initial(cx);
+        WindowOptions {
+            window_bounds: Some(window_bounds),
+            display_id,
+            // macOS: always see-through, so a layout can draw its own title bar
+            // live; the app drags the window (window/titlebar.rs).
+            titlebar: Some(TitlebarOptions {
+                title: Some("Herdr".into()),
+                // Windows: hidden for good (it can't change live); the app draws it.
+                appears_transparent: cfg!(any(target_os = "macos", windows)),
+                traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(7.0))),
+            }),
+            app_owns_titlebar_drag: cfg!(target_os = "macos"),
+            // Linux: open with the title bar the shipped layouts draw. Turning the
+            // system's off on the first render, while KWin maps the window, shrinks
+            // it to 20x20; turning it on later (a "system" layout) is fine.
+            window_decorations: Some(WindowDecorations::Client),
+            app_id: Some(app_id),
+            ..Default::default()
+        }
+    };
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| window::AppWindow::new(core, requests, window, cx))
+    })
+    .expect("cannot open the Herdr window");
+    // The quick terminal leaves the app in front frontmost while it's down.
+    if !quick::on() {
+        cx.activate(true);
+    }
 }

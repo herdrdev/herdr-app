@@ -36,8 +36,8 @@ const GRAPHITE: Palette = Palette {
     cursor: None,
     status: DARK_STATUS,
     ansi: [
-        0x45484f, 0xdc8c95, 0xa6bd91, 0xd8be87, 0x96b2d7, 0xb5a2ce, 0x8cbdc3, 0xd2d4d9, 0x818793, 0xf0a5ad, 0xbad5a2, 0xead2a1, 0xb0cbef,
-        0xcbb7e6, 0xa4d5db, 0xf0f0f2,
+        0x45484f, 0xdc8c95, 0xa6bd91, 0xd8be87, 0x96b2d7, 0xb5a2ce, 0x8cbdc3, 0xd2d4d9, 0x818793,
+        0xf0a5ad, 0xbad5a2, 0xead2a1, 0xb0cbef, 0xcbb7e6, 0xa4d5db, 0xf0f0f2,
     ],
 };
 const INK: Palette = Palette {
@@ -47,8 +47,8 @@ const INK: Palette = Palette {
     cursor: None,
     status: DARK_STATUS,
     ansi: [
-        0x414b5a, 0xe58c9a, 0x89c5aa, 0xd9be82, 0x91b6ee, 0xb9a0e2, 0x85c4d0, 0xcdd6e4, 0x7f91a7, 0xf5a5b2, 0xa5dec3, 0xedd39c, 0xaccbfa,
-        0xd0b7f4, 0xa0dce5, 0xf0f5fc,
+        0x414b5a, 0xe58c9a, 0x89c5aa, 0xd9be82, 0x91b6ee, 0xb9a0e2, 0x85c4d0, 0xcdd6e4, 0x7f91a7,
+        0xf5a5b2, 0xa5dec3, 0xedd39c, 0xaccbfa, 0xd0b7f4, 0xa0dce5, 0xf0f5fc,
     ],
 };
 const MOSS: Palette = Palette {
@@ -58,8 +58,8 @@ const MOSS: Palette = Palette {
     cursor: None,
     status: DARK_STATUS,
     ansi: [
-        0x435248, 0xdf978d, 0xa0c4a2, 0xd4bc8b, 0x99b9cd, 0xbba4c8, 0x8bbdb5, 0xcdd7ce, 0x82968a, 0xf1afa3, 0xb8dab9, 0xe9d2a5, 0xb1d0e2,
-        0xd1bddc, 0xa4d6ca, 0xeff5ee,
+        0x435248, 0xdf978d, 0xa0c4a2, 0xd4bc8b, 0x99b9cd, 0xbba4c8, 0x8bbdb5, 0xcdd7ce, 0x82968a,
+        0xf1afa3, 0xb8dab9, 0xe9d2a5, 0xb1d0e2, 0xd1bddc, 0xa4d6ca, 0xeff5ee,
     ],
 };
 
@@ -72,8 +72,8 @@ const PAPER: Palette = Palette {
     cursor: Some(0x25272c),
     status: Some([0x9a6700, 0xc93c2c, 0x2f6fe4]),
     ansi: [
-        0x25272c, 0xc62a2a, 0x1a7f37, 0x8f5d00, 0x1f62d0, 0x7a45c8, 0x0f6f74, 0x5f6068, 0x7b7e87, 0xd1242f, 0x1f883d, 0x9a6700, 0x0969da,
-        0x8250df, 0x1b7c83, 0x111214,
+        0x25272c, 0xc62a2a, 0x1a7f37, 0x8f5d00, 0x1f62d0, 0x7a45c8, 0x0f6f74, 0x5f6068, 0x7b7e87,
+        0xd1242f, 0x1f883d, 0x9a6700, 0x0969da, 0x8250df, 0x1b7c83, 0x111214,
     ],
 };
 
@@ -95,7 +95,10 @@ fn preset(name: &str) -> Option<&'static Palette> {
 
 /// The shipped theme files (defaults/themes), written to `themes/` when missing.
 const THEMES: &[(&str, &str)] = &[
-    ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
+    (
+        "atom-one-dark",
+        include_str!("../defaults/themes/atom-one-dark.json"),
+    ),
     ("win98", include_str!("../defaults/themes/win98.json")),
 ];
 pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98"];
@@ -114,12 +117,16 @@ struct ThemeFile {
 }
 
 fn theme_path(name: &str) -> std::path::PathBuf {
-    crate::mods::app_dir().join("themes").join(format!("{name}.json"))
+    crate::mods::app_dir()
+        .join("themes")
+        .join(format!("{name}.json"))
 }
 
 // Only these exact shipped versions may be replaced; personal themes stay intact.
 const PREVIOUS_THEMES: &[(&str, &str)] = &[
-    ("atom-one-dark", r##"{
+    (
+        "atom-one-dark",
+        r##"{
   "background": "#21252b",
   "foreground": "#abb2bf",
   "selection": "#323844",
@@ -129,8 +136,11 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
     "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"
   ]
 }
-"##),
-    ("win98", r##"{
+"##,
+    ),
+    (
+        "win98",
+        r##"{
   "background": "#ffffff",
   "foreground": "#c0c0c0",
   "selection": "#000080",
@@ -159,7 +169,8 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
     "unknown": "#808080"
   }
 }
-"##),
+"##,
+    ),
 ];
 
 pub fn install_themes() {
@@ -170,8 +181,16 @@ pub fn install_themes() {
 }
 
 fn install_theme(path: &std::path::Path, name: &str, text: &str) {
-    let previous = PREVIOUS_THEMES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
-    if !path.exists() || std::fs::read_to_string(path).ok().as_deref().is_some_and(|s| Some(s) == previous) {
+    let previous = PREVIOUS_THEMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, s)| *s);
+    if !path.exists()
+        || std::fs::read_to_string(path)
+            .ok()
+            .as_deref()
+            .is_some_and(|s| Some(s) == previous)
+    {
         let _ = crate::persist::write_atomic(path, text.as_bytes());
     }
 }
@@ -182,16 +201,24 @@ fn palette(name: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
         return Ok((p.clone(), BTreeMap::new()));
     }
     let path = theme_path(name);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|_| format!("theme {name:?} is not one of {} and there is no themes/{name}.json", PRESETS.join(", ")))?;
+    let text = std::fs::read_to_string(&path).map_err(|_| {
+        format!(
+            "theme {name:?} is not one of {} and there is no themes/{name}.json",
+            PRESETS.join(", ")
+        )
+    })?;
     parse_theme_file(name, &text)
 }
 
 fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
-    let f: ThemeFile = serde_json::from_str(text).map_err(|e| format!("themes/{name}.json: {e}"))?;
+    let f: ThemeFile =
+        serde_json::from_str(text).map_err(|e| format!("themes/{name}.json: {e}"))?;
     let c = |k: &str, v: &str| {
         let h = v.trim().trim_start_matches('#');
-        (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten().ok_or(format!("themes/{name}.json: {k} {v:?} is not #rrggbb"))
+        (h.len() == 6)
+            .then(|| u32::from_str_radix(h, 16).ok())
+            .flatten()
+            .ok_or(format!("themes/{name}.json: {k} {v:?} is not #rrggbb"))
     };
     let mut ansi = [0; 16];
     for (i, v) in f.ansi.iter().enumerate() {
@@ -199,7 +226,9 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
     }
     for (k, v) in &f.colors {
         if parse_hex(v).is_none() {
-            return Err(format!("themes/{name}.json: colors.{k}: {v:?} is not #rrggbb or #rrggbbaa"));
+            return Err(format!(
+                "themes/{name}.json: colors.{k}: {v:?} is not #rrggbb or #rrggbbaa"
+            ));
         }
     }
     let cursor = f.cursor.as_deref().map(|v| c("cursor", v)).transpose()?;
@@ -226,7 +255,9 @@ fn shipped_theme_upgrades_preserve_personal_edits() {
         std::fs::write(&path, previous).unwrap();
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-        let edited = previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef");
+        let edited = previous
+            .replace("#abb2bf", "#abcdef")
+            .replace("#c0c0c0", "#abcdef");
         std::fs::write(&path, &edited).unwrap();
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
@@ -241,7 +272,9 @@ fn shipped_theme_files() {
     let mut found = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") { continue; }
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
         let name = path.file_stem().unwrap().to_str().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         parse_theme_file(name, &text).unwrap_or_else(|e| panic!("{e}"));
@@ -249,7 +282,10 @@ fn shipped_theme_files() {
         found.insert(name.to_owned());
     }
     assert_eq!(found, THEMES.iter().map(|(n, _)| n.to_string()).collect());
-    assert_eq!(found, SHIPPED_THEMES.iter().map(|n| n.to_string()).collect());
+    assert_eq!(
+        found,
+        SHIPPED_THEMES.iter().map(|n| n.to_string()).collect()
+    );
 }
 
 /// Whether `name` is a theme that can be shown.
@@ -259,7 +295,9 @@ pub fn theme_exists(name: &str) -> bool {
 
 /// Whether a theme is light (by its background), for picking its half of a pair.
 pub fn theme_is_light(name: &str) -> bool {
-    palette(name).map(|(p, _)| is_light(p.background)).unwrap_or(false)
+    palette(name)
+        .map(|(p, _)| is_light(p.background))
+        .unwrap_or(false)
 }
 
 fn is_light(c: u32) -> bool {
@@ -274,7 +312,12 @@ pub fn themes() -> Vec<(String, Theme)> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()?
+                .strip_suffix(".json")
+                .map(str::to_owned)
+        })
         .filter(|n| !PRESETS.contains(&n.as_str()))
         .collect();
     files.sort();
@@ -310,7 +353,16 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     let [working, blocked, done] = p.status.unwrap_or([p.ansi[3], p.ansi[1], p.ansi[4]]);
     let (popover, raised, hover, selected, border, input, canvas, chrome) = if light {
         let warm = 0xe8e8e2;
-        (hex(bg), hex(mix(bg, 0, 0.035)), "#0000000c".into(), "#00000012".into(), "#00000017".into(), "#00000026".into(), mix(bg, warm, 0.2), mix(bg, warm, 0.6))
+        (
+            hex(bg),
+            hex(mix(bg, 0, 0.035)),
+            "#0000000c".into(),
+            "#00000012".into(),
+            "#00000017".into(),
+            "#00000026".into(),
+            mix(bg, warm, 0.2),
+            mix(bg, warm, 0.6),
+        )
     } else {
         (
             hex(mix(bg, 0xffffff, 0.06)),
@@ -341,7 +393,10 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("accent", hex(p.ansi[4])),
         ("accent_foreground", hex(bg)),
         ("solid", hex(fg)),
-        ("solid_foreground", hex(if light { 0xffffff } else { mix(bg, 0, 0.28) })),
+        (
+            "solid_foreground",
+            hex(if light { 0xffffff } else { mix(bg, 0, 0.28) }),
+        ),
         ("ring", hex(mix(bg, fg, 0.7))),
         ("selection", hex(p.selection)),
         ("cursor", hex(p.cursor.unwrap_or(p.foreground))),
@@ -486,7 +541,17 @@ pub struct QuickTerminal {
 
 impl Default for QuickTerminal {
     fn default() -> Self {
-        QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0, scratch: false }
+        QuickTerminal {
+            key: None,
+            height: 0.5,
+            fullscreen: false,
+            slide: true,
+            auto_hide: false,
+            opacity: 1.0,
+            active_opacity: None,
+            blur: 50.0,
+            scratch: false,
+        }
     }
 }
 
@@ -591,7 +656,11 @@ pub struct Sounds {
 
 impl Default for Sounds {
     fn default() -> Self {
-        Sounds { enabled: true, done: None, blocked: None }
+        Sounds {
+            enabled: true,
+            done: None,
+            blocked: None,
+        }
     }
 }
 
@@ -646,18 +715,45 @@ impl Settings {
         };
         Settings {
             // The layout's own, else the person's, else Herdr's.
-            font_family: look.font.clone().or(person.font.clone()).unwrap_or(d.font_family),
+            font_family: look
+                .font
+                .clone()
+                .or(person.font.clone())
+                .unwrap_or(d.font_family),
             font_size: look.font_size.or(person.font_size).unwrap_or(d.font_size),
-            font_weight: look.font_weight.or(person.font_weight).unwrap_or(d.font_weight),
-            font_weight_bold: look.font_weight_bold.or(person.font_weight_bold).unwrap_or(d.font_weight_bold),
+            font_weight: look
+                .font_weight
+                .or(person.font_weight)
+                .unwrap_or(d.font_weight),
+            font_weight_bold: look
+                .font_weight_bold
+                .or(person.font_weight_bold)
+                .unwrap_or(d.font_weight_bold),
             font_ligatures: person.font_ligatures,
-            terminal_line_height: look.terminal_line_height.unwrap_or(person.terminal_line_height).clamp(0.8, 2.0),
-            terminal_cell_width: look.terminal_cell_width.unwrap_or(person.terminal_cell_width).clamp(0.8, 2.0),
-            terminal_scroll_speed: look.terminal_scroll_speed.unwrap_or(person.terminal_scroll_speed).clamp(0.1, 5.0),
-            ui_font_family: look.ui_font.clone().or(person.ui_font.clone()).unwrap_or(d.ui_font_family),
+            terminal_line_height: look
+                .terminal_line_height
+                .unwrap_or(person.terminal_line_height)
+                .clamp(0.8, 2.0),
+            terminal_cell_width: look
+                .terminal_cell_width
+                .unwrap_or(person.terminal_cell_width)
+                .clamp(0.8, 2.0),
+            terminal_scroll_speed: look
+                .terminal_scroll_speed
+                .unwrap_or(person.terminal_scroll_speed)
+                .clamp(0.1, 5.0),
+            ui_font_family: look
+                .ui_font
+                .clone()
+                .or(person.ui_font.clone())
+                .unwrap_or(d.ui_font_family),
             ui_font_size: d.ui_font_size,
             zoom: person.zoom,
-            theme: if dark { theme_dark.clone() } else { theme_light.clone() },
+            theme: if dark {
+                theme_dark.clone()
+            } else {
+                theme_light.clone()
+            },
             theme_light,
             theme_dark,
             dark,
@@ -681,7 +777,9 @@ impl Settings {
     /// when either is below 1, replace the layout's `terminal_opacity` and
     /// turn the glass on.
     pub fn in_quick_terminal(mut self) -> Settings {
-        let Some(q) = &self.quick_terminal else { return self };
+        let Some(q) = &self.quick_terminal else {
+            return self;
+        };
         let active = q.active_opacity.unwrap_or(q.opacity);
         if q.opacity < 1.0 || active < 1.0 {
             self.terminal_opacity = q.opacity.clamp(0.0, 1.0);
@@ -734,9 +832,15 @@ impl Settings {
             }
         }
         if !(1.0..=21.0).contains(&self.minimum_contrast) {
-            out.push(format!("minimum_contrast {} is outside 1..21", self.minimum_contrast));
+            out.push(format!(
+                "minimum_contrast {} is outside 1..21",
+                self.minimum_contrast
+            ));
         }
-        for (key, weight) in [("font_weight", self.font_weight), ("font_weight_bold", self.font_weight_bold)] {
+        for (key, weight) in [
+            ("font_weight", self.font_weight),
+            ("font_weight_bold", self.font_weight_bold),
+        ] {
             if !(100..=900).contains(&weight) {
                 out.push(format!("{key} {weight} is outside 100..900"));
             }
@@ -745,15 +849,27 @@ impl Settings {
             out.push(format!("font_size {} is outside 6..72", self.font_size));
         }
         // Off macOS it's ignored, like option_as_alt: a settings.json shared with a Mac stays quiet here.
-        if let Some(q) = self.quick_terminal.as_ref().filter(|_| cfg!(target_os = "macos")) {
-            if let Some(key) = q.key.as_deref().filter(|k| crate::quick::keycode(k).is_none() && crate::quick::double_tap(k).is_none()) {
+        if let Some(q) = self
+            .quick_terminal
+            .as_ref()
+            .filter(|_| cfg!(target_os = "macos"))
+        {
+            if let Some(key) = q.key.as_deref().filter(|k| {
+                crate::quick::keycode(k).is_none() && crate::quick::double_tap(k).is_none()
+            }) {
                 out.push(format!("quick_terminal.key: {key:?} can't be taken from every app: use Command, Control or Option with a key (\"ctrl-alt-space\"), Esc, an F key, or a modifier tapped twice (\"shift-shift\")"));
             }
             if !(0.1..=1.0).contains(&q.height) {
-                out.push(format!("quick_terminal.height {} is outside 0.1..1", q.height));
+                out.push(format!(
+                    "quick_terminal.height {} is outside 0.1..1",
+                    q.height
+                ));
             }
             if !(0.0..=1.0).contains(&q.opacity) {
-                out.push(format!("quick_terminal.opacity {} is outside 0..1", q.opacity));
+                out.push(format!(
+                    "quick_terminal.opacity {} is outside 0..1",
+                    q.opacity
+                ));
             }
             if let Some(a) = q.active_opacity.filter(|a| !(0.0..=1.0).contains(a)) {
                 out.push(format!("quick_terminal.active_opacity {a} is outside 0..1"));
@@ -791,7 +907,10 @@ const MISSING_COLOR: Hsla = gpui::hsla(0.83, 1.0, 0.5, 1.0);
 
 /// A theme color as GPUI paint (magenta if missing, so mistakes show).
 pub fn color(name: &str) -> Hsla {
-    theme().get(name).and_then(|v| parse_hex(v)).unwrap_or(MISSING_COLOR)
+    theme()
+        .get(name)
+        .and_then(|v| parse_hex(v))
+        .unwrap_or(MISSING_COLOR)
 }
 
 /// A theme color name, or a literal `#rrggbb[aa]`.
@@ -807,7 +926,10 @@ pub(crate) fn try_color(v: &str) -> Option<Hsla> {
 pub fn load_person() -> Result<Person, String> {
     let p = path();
     if !p.exists() {
-        let _ = crate::persist::write_atomic(&p, serde_json::to_string_pretty(&Person::default()).unwrap() + "\n");
+        let _ = crate::persist::write_atomic(
+            &p,
+            serde_json::to_string_pretty(&Person::default()).unwrap() + "\n",
+        );
     }
     let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
     parse_person(&text)
@@ -816,7 +938,10 @@ pub fn load_person() -> Result<Person, String> {
 fn parse_person(text: &str) -> Result<Person, String> {
     let person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
-        return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
+        return Err(format!(
+            "zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}",
+            person.zoom
+        ));
     }
     Ok(person)
 }
@@ -827,14 +952,19 @@ pub fn telemetry_setting(person: &Result<Person, String>) -> bool {
     match person {
         Ok(p) => p.telemetry,
         Err(_) => {
-            let raw = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-            raw.and_then(|v| v.get("telemetry").and_then(serde_json::Value::as_bool)).unwrap_or(true)
+            let raw = std::fs::read_to_string(path())
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+            raw.and_then(|v| v.get("telemetry").and_then(serde_json::Value::as_bool))
+                .unwrap_or(true)
         }
     }
 }
 
 pub fn write_person(person: &Person) -> std::io::Result<()> {
-    edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
+    edit_person_file(&path(), |raw| {
+        person_text(person, raw.unwrap_or("{}")).map(Some)
+    })
 }
 
 fn layout_settings(text: &str) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
@@ -845,13 +975,21 @@ fn layout_settings(text: &str) -> std::io::Result<serde_json::Map<String, serde_
 pub fn saved_layout_names(home: &std::path::Path) -> Option<std::collections::BTreeSet<String>> {
     let text = crate::mod_files::read(&home.join("settings.json")).ok()??;
     let settings = layout_settings(&text).ok()?;
-    Some(settings.get("layouts").and_then(serde_json::Value::as_object)
-        .into_iter().flat_map(|layouts| layouts.keys().cloned()).collect())
+    Some(
+        settings
+            .get("layouts")
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flat_map(|layouts| layouts.keys().cloned())
+            .collect(),
+    )
 }
 
 pub fn layout_options_taken(name: &str) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::AlreadyExists,
-        format!("{name:?} already has layout options in settings.json. Choose another name."))
+    std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("{name:?} already has layout options in settings.json. Choose another name."),
+    )
 }
 
 #[derive(Debug)]
@@ -861,28 +999,48 @@ pub struct CopyLayoutOptionsError {
     pub has_choices: Option<bool>,
 }
 
-pub fn copy_layout_options(home: &std::path::Path, from: &str, to: &str) -> Result<(), CopyLayoutOptionsError> {
+pub fn copy_layout_options(
+    home: &std::path::Path,
+    from: &str,
+    to: &str,
+) -> Result<(), CopyLayoutOptionsError> {
     let mut has_choices = None;
     edit_person_file(&home.join("settings.json"), |previous| {
-        let Some(previous) = previous else { return Ok(None) };
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
         let mut raw = layout_settings(previous)?;
-        let Some(layouts) = raw.get_mut("layouts").and_then(serde_json::Value::as_object_mut) else { return Ok(None) };
+        let Some(layouts) = raw
+            .get_mut("layouts")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            return Ok(None);
+        };
         if layouts.contains_key(to) {
             return Err(layout_options_taken(to));
         }
-        let Some(options) = layouts.get(from).and_then(serde_json::Value::as_object) else { return Ok(None) };
+        let Some(options) = layouts.get(from).and_then(serde_json::Value::as_object) else {
+            return Ok(None);
+        };
         has_choices = Some(!options.is_empty());
         layouts.insert(to.into(), serde_json::Value::Object(options.clone()));
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
-    }).map_err(|error| CopyLayoutOptionsError { error, has_choices })
+    })
+    .map_err(|error| CopyLayoutOptionsError { error, has_choices })
 }
 
-fn edit_person_file(path: &std::path::Path, mut edit: impl FnMut(Option<&str>) -> std::io::Result<Option<String>>) -> std::io::Result<()> {
+fn edit_person_file(
+    path: &std::path::Path,
+    mut edit: impl FnMut(Option<&str>) -> std::io::Result<Option<String>>,
+) -> std::io::Result<()> {
     let mut result = Ok(());
     for _ in 0..3 {
         let previous = crate::mod_files::read(path).map_err(std::io::Error::other)?;
-        let Some(text) = edit(previous.as_deref())? else { return Ok(()) };
-        result = crate::mod_files::write(path, &text, previous.as_deref()).map_err(std::io::Error::other);
+        let Some(text) = edit(previous.as_deref())? else {
+            return Ok(());
+        };
+        result = crate::mod_files::write(path, &text, previous.as_deref())
+            .map_err(std::io::Error::other);
         if result.is_ok() {
             break;
         }
@@ -921,7 +1079,8 @@ pub fn set(s: Settings) -> bool {
     CURRENT.with(|c| {
         // Read the theme even when the settings are the same: its file may
         // have new colors under the same name.
-        let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
+        let (p, mut colors) =
+            palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
         colors.extend(s.colors.clone());
         let theme = resolve(&p, &colors);
         if *c.borrow().0 == s && *c.borrow().1 == theme {
@@ -938,23 +1097,51 @@ pub fn set(s: Settings) -> bool {
 /// (logical px: a scaled screen already draws bigger), in tenths.
 pub fn first_zoom(display_width: Option<f32>) -> f32 {
     let text = system_text_scale().clamp(1.0, 2.0);
-    let screen = if display_width.is_some_and(|w| w >= 2400.0) { 1.15 } else { 1.0 };
+    let screen = if display_width.is_some_and(|w| w >= 2400.0) {
+        1.15
+    } else {
+        1.0
+    };
     ((text * screen * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
 fn system_text_scale() -> f32 {
     let run = |cmd: &str, args: &[&str]| -> Option<String> {
-        let out = crate::spawn::command(cmd).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        let out = crate::spawn::command(cmd)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
     if cfg!(windows) {
         // Percent, 100..225, as REG_DWORD hex.
-        return run("reg", &["query", r"HKCU\Software\Microsoft\Accessibility", "/v", "TextScaleFactor"])
-            .and_then(|o| o.split_whitespace().last().and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()))
-            .map_or(1.0, |p| p as f32 / 100.0);
+        return run(
+            "reg",
+            &[
+                "query",
+                r"HKCU\Software\Microsoft\Accessibility",
+                "/v",
+                "TextScaleFactor",
+            ],
+        )
+        .and_then(|o| {
+            o.split_whitespace()
+                .last()
+                .and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok())
+        })
+        .map_or(1.0, |p| p as f32 / 100.0);
     }
     if cfg!(target_os = "linux") {
-        return run("gsettings", &["get", "org.gnome.desktop.interface", "text-scaling-factor"]).and_then(|o| o.trim().parse().ok()).unwrap_or(1.0);
+        return run(
+            "gsettings",
+            &["get", "org.gnome.desktop.interface", "text-scaling-factor"],
+        )
+        .and_then(|o| o.trim().parse().ok())
+        .unwrap_or(1.0);
     }
     1.0
 }
@@ -998,13 +1185,30 @@ pub fn load_home_fonts(cx: &mut gpui::App) -> bool {
     static LOADED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let home = crate::mods::app_dir();
     let mut dirs = vec![home.join("fonts")];
-    dirs.extend(std::fs::read_dir(home.join("mods")).into_iter().flatten().flatten().map(|e| e.path().join("fonts")));
+    dirs.extend(
+        std::fs::read_dir(home.join("mods"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().join("fonts")),
+    );
     let mut new = Vec::new();
     let mut loaded = LOADED.lock().unwrap();
     for dir in dirs {
-        for path in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
-            let font = path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_lowercase().as_str(), "ttf" | "otf" | "ttc"));
-            if font && !loaded.contains(&path) && let Ok(bytes) = std::fs::read(&path) {
+        for path in std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+        {
+            let font = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e.to_lowercase().as_str(), "ttf" | "otf" | "ttc"));
+            if font
+                && !loaded.contains(&path)
+                && let Ok(bytes) = std::fs::read(&path)
+            {
                 new.push(std::borrow::Cow::Owned(bytes));
                 loaded.push(path);
             }
@@ -1089,10 +1293,15 @@ mod tests {
             }
             settings["zoom"] = serde_json::json!(1.5);
             Ok(Some(settings.to_string()))
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(attempts.get(), 2);
-        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved, serde_json::json!({"zoom":1.5,"keep":"external edit"}));
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::json!({"zoom":1.5,"keep":"external edit"})
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1104,11 +1313,16 @@ mod tests {
         person.font = None;
         person.telemetry = true;
         let mut latest: serde_json::Value = serde_json::from_str(raw).unwrap();
-        latest["layouts"] = serde_json::json!({"example":{"compact":false,"retired":["untouched"]}});
-        let saved: serde_json::Value = serde_json::from_str(&person_text(&person, &latest.to_string()).unwrap()).unwrap();
+        latest["layouts"] =
+            serde_json::json!({"example":{"compact":false,"retired":["untouched"]}});
+        let saved: serde_json::Value =
+            serde_json::from_str(&person_text(&person, &latest.to_string()).unwrap()).unwrap();
         assert_eq!(saved["layouts"], latest["layouts"]);
         assert_eq!(saved["zoom"], 1.5);
-        assert_eq!(saved["worktrees"], serde_json::json!({"directory":"~/Developer/worktrees","future":true}));
+        assert_eq!(
+            saved["worktrees"],
+            serde_json::json!({"directory":"~/Developer/worktrees","future":true})
+        );
         assert_eq!(saved["another_mod"], serde_json::json!({"enabled":true}));
         assert!(saved.get("font").is_none());
         assert!(saved.get("telemetry").is_none());
@@ -1123,54 +1337,122 @@ mod tests {
         let default: Person = serde_json::from_str("{}").unwrap();
         let look = crate::layout::Look::default();
         let s = Settings::compose(&default, &look, true);
-        assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (1.0, 1.0));
-        let person: Person = serde_json::from_str(r#"{"terminal_line_height":1.3,"terminal_scroll_speed":0.5}"#).unwrap();
-        let roundtrip: Person = serde_json::from_value(serde_json::to_value(&person).unwrap()).unwrap();
+        assert_eq!(
+            (s.terminal_line_height, s.terminal_scroll_speed),
+            (1.0, 1.0)
+        );
+        let person: Person =
+            serde_json::from_str(r#"{"terminal_line_height":1.3,"terminal_scroll_speed":0.5}"#)
+                .unwrap();
+        let roundtrip: Person =
+            serde_json::from_value(serde_json::to_value(&person).unwrap()).unwrap();
         let s = Settings::compose(&roundtrip, &look, true);
-        assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (1.3, 0.5));
-        let look: crate::layout::Look = serde_json::from_str(r#"{"terminal_line_height":0.1,"terminal_scroll_speed":10}"#).unwrap();
+        assert_eq!(
+            (s.terminal_line_height, s.terminal_scroll_speed),
+            (1.3, 0.5)
+        );
+        let look: crate::layout::Look =
+            serde_json::from_str(r#"{"terminal_line_height":0.1,"terminal_scroll_speed":10}"#)
+                .unwrap();
         let s = Settings::compose(&person, &look, true);
-        assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (0.8, 5.0));
-        let person = Person { terminal_line_height: 5.0, terminal_scroll_speed: 0.0, ..default };
+        assert_eq!(
+            (s.terminal_line_height, s.terminal_scroll_speed),
+            (0.8, 5.0)
+        );
+        let person = Person {
+            terminal_line_height: 5.0,
+            terminal_scroll_speed: 0.0,
+            ..default
+        };
         let s = Settings::compose(&person, &crate::layout::Look::default(), true);
-        assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (2.0, 0.1));
+        assert_eq!(
+            (s.terminal_line_height, s.terminal_scroll_speed),
+            (2.0, 0.1)
+        );
     }
 
     #[test]
     fn terminal_cell_width_defaults_inherits_overrides_and_clamps() {
         let default: Person = serde_json::from_str("{}").unwrap();
         let none = crate::layout::Look::default();
-        assert_eq!(Settings::compose(&default, &none, true).terminal_cell_width, 1.0);
+        assert_eq!(
+            Settings::compose(&default, &none, true).terminal_cell_width,
+            1.0
+        );
         let person: Person = serde_json::from_str(r#"{"terminal_cell_width":0.95}"#).unwrap();
-        let roundtrip: Person = serde_json::from_value(serde_json::to_value(&person).unwrap()).unwrap();
-        assert_eq!(Settings::compose(&roundtrip, &none, true).terminal_cell_width, 0.95);
-        let look: crate::layout::Look = serde_json::from_str(r#"{"terminal_cell_width":1.1}"#).unwrap();
-        assert_eq!(Settings::compose(&person, &look, true).terminal_cell_width, 1.1);
-        let look: crate::layout::Look = serde_json::from_str(r#"{"terminal_cell_width":0.1}"#).unwrap();
-        assert_eq!(Settings::compose(&person, &look, true).terminal_cell_width, 0.8);
-        let person = Person { terminal_cell_width: 5.0, ..default };
-        assert_eq!(Settings::compose(&person, &none, true).terminal_cell_width, 2.0);
+        let roundtrip: Person =
+            serde_json::from_value(serde_json::to_value(&person).unwrap()).unwrap();
+        assert_eq!(
+            Settings::compose(&roundtrip, &none, true).terminal_cell_width,
+            0.95
+        );
+        let look: crate::layout::Look =
+            serde_json::from_str(r#"{"terminal_cell_width":1.1}"#).unwrap();
+        assert_eq!(
+            Settings::compose(&person, &look, true).terminal_cell_width,
+            1.1
+        );
+        let look: crate::layout::Look =
+            serde_json::from_str(r#"{"terminal_cell_width":0.1}"#).unwrap();
+        assert_eq!(
+            Settings::compose(&person, &look, true).terminal_cell_width,
+            0.8
+        );
+        let person = Person {
+            terminal_cell_width: 5.0,
+            ..default
+        };
+        assert_eq!(
+            Settings::compose(&person, &none, true).terminal_cell_width,
+            2.0
+        );
     }
 
     #[test]
     fn layout_look_wins_and_settings_fill_what_it_leaves_unset() {
         let person = Person {
-            font: Some("person".into()), font_size: Some(19.0), ui_font: Some("person-ui".into()),
+            font: Some("person".into()),
+            font_size: Some(19.0),
+            ui_font: Some("person-ui".into()),
             theme: Some(crate::layout::ThemeChoice::One("paper".into())),
             colors: [("accent".into(), "#123456".into())].into(),
             ..Person::default()
         };
         let look = crate::layout::Look {
-            font: Some("layout".into()), font_size: Some(14.0), ui_font: Some("layout-ui".into()),
+            font: Some("layout".into()),
+            font_size: Some(14.0),
+            ui_font: Some("layout-ui".into()),
             theme: Some(crate::layout::ThemeChoice::One("ink".into())),
-            colors: Some([("accent".into(), "#abcdef".into()), ("text".into(), "#ffffff".into())].into()),
+            colors: Some(
+                [
+                    ("accent".into(), "#abcdef".into()),
+                    ("text".into(), "#ffffff".into()),
+                ]
+                .into(),
+            ),
             ..Default::default()
         };
         let inherited = Settings::compose(&person, &crate::layout::Look::default(), true);
-        assert_eq!((inherited.font_family.as_str(), inherited.font_size, inherited.ui_font_family.as_str(), inherited.theme.as_str()), ("person", 19.0, "person-ui", "paper"));
+        assert_eq!(
+            (
+                inherited.font_family.as_str(),
+                inherited.font_size,
+                inherited.ui_font_family.as_str(),
+                inherited.theme.as_str()
+            ),
+            ("person", 19.0, "person-ui", "paper")
+        );
         assert_eq!(inherited.colors["accent"], "#123456");
         let own = Settings::compose(&person, &look, true);
-        assert_eq!((own.font_family.as_str(), own.font_size, own.ui_font_family.as_str(), own.theme.as_str()), ("layout", 14.0, "layout-ui", "ink"));
+        assert_eq!(
+            (
+                own.font_family.as_str(),
+                own.font_size,
+                own.ui_font_family.as_str(),
+                own.theme.as_str()
+            ),
+            ("layout", 14.0, "layout-ui", "ink")
+        );
         assert_eq!(own.colors["accent"], "#abcdef");
         assert_eq!(own.colors["text"], "#ffffff");
     }
@@ -1179,46 +1461,99 @@ mod tests {
     fn option_as_alt_defaults_to_auto_and_round_trips() {
         let default: Person = serde_json::from_str("{}").unwrap();
         assert_eq!(default.option_as_alt, OptionAsAlt::Auto);
-        for (value, expected) in [("auto", OptionAsAlt::Auto), ("off", OptionAsAlt::Off), ("on", OptionAsAlt::On), ("left", OptionAsAlt::Left), ("right", OptionAsAlt::Right)] {
-            let person: Person = serde_json::from_value(serde_json::json!({"option_as_alt": value})).unwrap();
+        for (value, expected) in [
+            ("auto", OptionAsAlt::Auto),
+            ("off", OptionAsAlt::Off),
+            ("on", OptionAsAlt::On),
+            ("left", OptionAsAlt::Left),
+            ("right", OptionAsAlt::Right),
+        ] {
+            let person: Person =
+                serde_json::from_value(serde_json::json!({"option_as_alt": value})).unwrap();
             let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
             assert_eq!(settings.option_as_alt, expected);
-            assert_eq!(serde_json::to_value(settings).unwrap()["option_as_alt"], value);
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["option_as_alt"],
+                value
+            );
         }
-        assert!(serde_json::from_value::<Person>(serde_json::json!({"option_as_alt": "invalid"})).is_err());
+        assert!(
+            serde_json::from_value::<Person>(serde_json::json!({"option_as_alt": "invalid"}))
+                .is_err()
+        );
     }
 
     #[test]
     fn font_weight_defaults_to_medium_and_validates_the_range() {
         let default: Person = serde_json::from_str("{}").unwrap();
-        assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight, 500);
-        assert!(serde_json::to_value(&default).unwrap().get("font_weight").is_none());
+        assert_eq!(
+            Settings::compose(&default, &crate::layout::Look::default(), true).font_weight,
+            500
+        );
+        assert!(
+            serde_json::to_value(&default)
+                .unwrap()
+                .get("font_weight")
+                .is_none()
+        );
         for weight in [100, 300, 400, 900, 50, 950] {
-            let person: Person = serde_json::from_value(serde_json::json!({"font_weight": weight})).unwrap();
+            let person: Person =
+                serde_json::from_value(serde_json::json!({"font_weight": weight})).unwrap();
             let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
             assert_eq!(settings.font_weight, weight);
-            assert_eq!(settings.problems().is_empty(), (100..=900).contains(&weight));
+            assert_eq!(
+                settings.problems().is_empty(),
+                (100..=900).contains(&weight)
+            );
         }
-        let look = crate::layout::Look { font_weight: Some(300), ..Default::default() };
-        let person = Person { font_weight: Some(400), ..Person::default() };
+        let look = crate::layout::Look {
+            font_weight: Some(300),
+            ..Default::default()
+        };
+        let person = Person {
+            font_weight: Some(400),
+            ..Person::default()
+        };
         assert_eq!(Settings::compose(&person, &look, true).font_weight, 300);
     }
 
     #[test]
     fn bold_weight_defaults_to_bold_and_validates_the_range() {
         let default: Person = serde_json::from_str("{}").unwrap();
-        assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight_bold, 700);
-        assert!(serde_json::to_value(&default).unwrap().get("font_weight_bold").is_none());
+        assert_eq!(
+            Settings::compose(&default, &crate::layout::Look::default(), true).font_weight_bold,
+            700
+        );
+        assert!(
+            serde_json::to_value(&default)
+                .unwrap()
+                .get("font_weight_bold")
+                .is_none()
+        );
         for weight in [100, 600, 900, 50, 950] {
-            let person: Person = serde_json::from_value(serde_json::json!({"font_weight_bold": weight})).unwrap();
+            let person: Person =
+                serde_json::from_value(serde_json::json!({"font_weight_bold": weight})).unwrap();
             let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
             assert_eq!(settings.font_weight_bold, weight);
-            assert_eq!(settings.problems().is_empty(), (100..=900).contains(&weight));
+            assert_eq!(
+                settings.problems().is_empty(),
+                (100..=900).contains(&weight)
+            );
         }
-        let look = crate::layout::Look { font_weight_bold: Some(600), ..Default::default() };
-        let person = Person { font_weight: Some(300), font_weight_bold: Some(500), ..Person::default() };
+        let look = crate::layout::Look {
+            font_weight_bold: Some(600),
+            ..Default::default()
+        };
+        let person = Person {
+            font_weight: Some(300),
+            font_weight_bold: Some(500),
+            ..Person::default()
+        };
         let settings = Settings::compose(&person, &look, true);
-        assert_eq!((settings.font_weight, settings.font_weight_bold), (300, 600));
+        assert_eq!(
+            (settings.font_weight, settings.font_weight_bold),
+            (300, 600)
+        );
     }
 
     #[test]
@@ -1227,11 +1562,18 @@ mod tests {
         assert_eq!(default.minimum_contrast, 1.0);
         assert_eq!(Settings::default().minimum_contrast, 1.0);
         for ratio in [1.0, 1.6, 21.0, 0.0, 21.1] {
-            let person: Person = serde_json::from_value(serde_json::json!({"minimum_contrast": ratio})).unwrap();
+            let person: Person =
+                serde_json::from_value(serde_json::json!({"minimum_contrast": ratio})).unwrap();
             let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
             assert_eq!(settings.minimum_contrast, ratio);
-            assert_eq!(serde_json::to_value(person).unwrap()["minimum_contrast"], serde_json::json!(ratio));
-            assert_eq!(settings.problems().is_empty(), (1.0..=21.0).contains(&ratio));
+            assert_eq!(
+                serde_json::to_value(person).unwrap()["minimum_contrast"],
+                serde_json::json!(ratio)
+            );
+            assert_eq!(
+                settings.problems().is_empty(),
+                (1.0..=21.0).contains(&ratio)
+            );
         }
     }
 
@@ -1258,82 +1600,232 @@ mod tests {
     fn quick_terminal_is_off_by_default_and_validates_its_key_and_height() {
         let default: Person = serde_json::from_str("{}").unwrap();
         assert_eq!(default.quick_terminal, None);
-        assert!(!serde_json::to_value(&default).unwrap().as_object().unwrap().contains_key("quick_terminal"));
+        assert!(
+            !serde_json::to_value(&default)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("quick_terminal")
+        );
         let bare: Person = serde_json::from_str(r#"{"quick_terminal":{}}"#).unwrap();
-        assert_eq!(bare.quick_terminal, Some(QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0, scratch: false }));
+        assert_eq!(
+            bare.quick_terminal,
+            Some(QuickTerminal {
+                key: None,
+                height: 0.5,
+                fullscreen: false,
+                slide: true,
+                auto_hide: false,
+                opacity: 1.0,
+                active_opacity: None,
+                blur: 50.0,
+                scratch: false
+            })
+        );
         let person: Person = serde_json::from_str(r#"{"quick_terminal":{"key":"cmd-.","height":0.4,"fullscreen":true,"slide":false,"auto_hide":true,"opacity":0.8}}"#).unwrap();
         let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
-        assert_eq!(settings.quick_terminal, Some(QuickTerminal { key: Some("cmd-.".into()), height: 0.4, fullscreen: true, slide: false, auto_hide: true, opacity: 0.8, active_opacity: None, blur: 50.0, scratch: false }));
-        assert_eq!(serde_json::to_value(&person).unwrap()["quick_terminal"]["key"], "cmd-.");
+        assert_eq!(
+            settings.quick_terminal,
+            Some(QuickTerminal {
+                key: Some("cmd-.".into()),
+                height: 0.4,
+                fullscreen: true,
+                slide: false,
+                auto_hide: true,
+                opacity: 0.8,
+                active_opacity: None,
+                blur: 50.0,
+                scratch: false
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&person).unwrap()["quick_terminal"]["key"],
+            "cmd-."
+        );
         // Off macOS quick_terminal is ignored, so a settings.json shared with a Mac reports nothing there.
-        let on_mac = |problems: usize| if cfg!(target_os = "macos") { problems } else { 0 };
+        let on_mac = |problems: usize| {
+            if cfg!(target_os = "macos") {
+                problems
+            } else {
+                0
+            }
+        };
         assert_eq!(settings.problems().len(), 0);
-        for (key, height, problems) in [("cmd+.", 0.5, 1), ("ctrl-alt-space", 0.05, 1), ("f13", 1.0, 0), ("fn-q", 2.0, 2), ("shift-shift", 0.5, 0), ("shift-alt", 0.5, 1)] {
-            let q = QuickTerminal { key: Some(key.into()), height, ..QuickTerminal::default() };
-            let settings = Settings { quick_terminal: Some(q), ..Settings::default() };
-            assert_eq!(settings.problems().len(), on_mac(problems), "{key} {height}");
+        for (key, height, problems) in [
+            ("cmd+.", 0.5, 1),
+            ("ctrl-alt-space", 0.05, 1),
+            ("f13", 1.0, 0),
+            ("fn-q", 2.0, 2),
+            ("shift-shift", 0.5, 0),
+            ("shift-alt", 0.5, 1),
+        ] {
+            let q = QuickTerminal {
+                key: Some(key.into()),
+                height,
+                ..QuickTerminal::default()
+            };
+            let settings = Settings {
+                quick_terminal: Some(q),
+                ..Settings::default()
+            };
+            assert_eq!(
+                settings.problems().len(),
+                on_mac(problems),
+                "{key} {height}"
+            );
         }
         for (opacity, problems) in [(0.0, 0), (0.5, 0), (1.0, 0), (-0.1, 1), (1.5, 1)] {
-            let q = QuickTerminal { opacity, ..QuickTerminal::default() };
-            let settings = Settings { quick_terminal: Some(q), ..Settings::default() };
-            assert_eq!(settings.problems().len(), on_mac(problems), "opacity {opacity}");
-            let q = QuickTerminal { active_opacity: Some(opacity), ..QuickTerminal::default() };
-            let settings = Settings { quick_terminal: Some(q), ..Settings::default() };
-            assert_eq!(settings.problems().len(), on_mac(problems), "active_opacity {opacity}");
+            let q = QuickTerminal {
+                opacity,
+                ..QuickTerminal::default()
+            };
+            let settings = Settings {
+                quick_terminal: Some(q),
+                ..Settings::default()
+            };
+            assert_eq!(
+                settings.problems().len(),
+                on_mac(problems),
+                "opacity {opacity}"
+            );
+            let q = QuickTerminal {
+                active_opacity: Some(opacity),
+                ..QuickTerminal::default()
+            };
+            let settings = Settings {
+                quick_terminal: Some(q),
+                ..Settings::default()
+            };
+            assert_eq!(
+                settings.problems().len(),
+                on_mac(problems),
+                "active_opacity {opacity}"
+            );
         }
         for (blur, problems) in [(0.0, 0), (1.0, 0), (100.0, 0), (-1.0, 1), (101.0, 1)] {
-            let q = QuickTerminal { blur, ..QuickTerminal::default() };
-            let settings = Settings { quick_terminal: Some(q), ..Settings::default() };
+            let q = QuickTerminal {
+                blur,
+                ..QuickTerminal::default()
+            };
+            let settings = Settings {
+                quick_terminal: Some(q),
+                ..Settings::default()
+            };
             assert_eq!(settings.problems().len(), on_mac(problems), "blur {blur}");
         }
     }
 
     #[test]
     fn a_see_through_quick_terminal_overrides_the_layouts_terminal_opacity() {
-        let look = crate::layout::Look { terminal_opacity: Some(0.9), ..Default::default() };
-        let quick = |json: &str| Settings::compose(&serde_json::from_str(json).unwrap(), &look, true);
+        let look = crate::layout::Look {
+            terminal_opacity: Some(0.9),
+            ..Default::default()
+        };
+        let quick =
+            |json: &str| Settings::compose(&serde_json::from_str(json).unwrap(), &look, true);
         let opacities = |s: Settings| (s.terminal_opacity, s.active_terminal_opacity, s.glass);
         let s = quick(r#"{"quick_terminal":{"opacity":0.7}}"#);
-        assert_eq!(opacities(s.clone()), (0.9, 0.9, false), "a normal window keeps the layout's look");
-        assert_eq!(opacities(s.in_quick_terminal()), (0.7, 0.7, true), "the active pane follows opacity");
-        let s = quick(r#"{"quick_terminal":{"opacity":0.6,"active_opacity":0.9}}"#).in_quick_terminal();
+        assert_eq!(
+            opacities(s.clone()),
+            (0.9, 0.9, false),
+            "a normal window keeps the layout's look"
+        );
+        assert_eq!(
+            opacities(s.in_quick_terminal()),
+            (0.7, 0.7, true),
+            "the active pane follows opacity"
+        );
+        let s =
+            quick(r#"{"quick_terminal":{"opacity":0.6,"active_opacity":0.9}}"#).in_quick_terminal();
         assert_eq!(opacities(s), (0.6, 0.9, true));
         let s = quick(r#"{"quick_terminal":{"active_opacity":0.8}}"#).in_quick_terminal();
-        assert_eq!(opacities(s), (1.0, 0.8, true), "only the active pane see-through");
+        assert_eq!(
+            opacities(s),
+            (1.0, 0.8, true),
+            "only the active pane see-through"
+        );
         let s = quick(r#"{"quick_terminal":{}}"#).in_quick_terminal();
         assert_eq!(opacities(s), (0.9, 0.9, false), "opacity 1 changes nothing");
-        assert_eq!(quick(r#"{"quick_terminal":{"opacity":0.6}}"#).in_quick_terminal().blur, 50.0, "blurred by default");
-        assert_eq!(quick(r#"{"quick_terminal":{"opacity":0.6,"blur":12}}"#).blur, 0.0, "a normal window keeps the layout's blur");
+        assert_eq!(
+            quick(r#"{"quick_terminal":{"opacity":0.6}}"#)
+                .in_quick_terminal()
+                .blur,
+            50.0,
+            "blurred by default"
+        );
+        assert_eq!(
+            quick(r#"{"quick_terminal":{"opacity":0.6,"blur":12}}"#).blur,
+            0.0,
+            "a normal window keeps the layout's blur"
+        );
         let s = quick(r#"{"quick_terminal":{"opacity":0.6,"blur":12}}"#).in_quick_terminal();
         assert_eq!((s.glass, s.blur), (true, 12.0));
         let s = quick(r#"{"quick_terminal":{"opacity":0.6,"blur":0}}"#).in_quick_terminal();
-        assert_eq!((s.glass, s.blur), (true, 0.0), "see-through without the blur");
+        assert_eq!(
+            (s.glass, s.blur),
+            (true, 0.0),
+            "see-through without the blur"
+        );
     }
 
     #[test]
     fn a_quick_terminal_height_writes_back_as_written() {
-        let person = Person { quick_terminal: Some(QuickTerminal { height: 0.37, ..QuickTerminal::default() }), ..Person::default() };
+        let person = Person {
+            quick_terminal: Some(QuickTerminal {
+                height: 0.37,
+                ..QuickTerminal::default()
+            }),
+            ..Person::default()
+        };
         let text = person_text(&person, "{}").unwrap();
-        assert!(text.contains("\"height\": 0.37\n") || text.contains("\"height\": 0.37,"), "{text}");
+        assert!(
+            text.contains("\"height\": 0.37\n") || text.contains("\"height\": 0.37,"),
+            "{text}"
+        );
     }
 
     #[test]
     fn shipped_looks_and_theme_clicks_have_the_same_precedence() {
         use crate::layout::{Node, ThemeChoice};
-        let person = Person { font_size: Some(19.0), theme: Some(ThemeChoice::One("moss".into())), ..Person::default() };
-        let main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
-        assert!(main.look.theme.is_none() && main.look.colors.is_none() && main.look.font.is_none() && main.look.font_size.is_none() && main.look.ui_font.is_none());
-        assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, 14.0);
+        let person = Person {
+            font_size: Some(19.0),
+            theme: Some(ThemeChoice::One("moss".into())),
+            ..Person::default()
+        };
+        let main: Node =
+            serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        assert!(
+            main.look.theme.is_none()
+                && main.look.colors.is_none()
+                && main.look.font.is_none()
+                && main.look.font_size.is_none()
+                && main.look.ui_font.is_none()
+        );
+        assert_eq!(
+            Settings::compose(&Person::default(), &main.look, true).font_size,
+            14.0
+        );
         assert_eq!(main.look.terminal_padding, Some([14.0, 12.0]));
-        let terminals: Node = serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
-        assert_eq!(Settings::compose(&person, &terminals.look, true).font_size, 15.0);
+        let terminals: Node =
+            serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
+        assert_eq!(
+            Settings::compose(&person, &terminals.look, true).font_size,
+            15.0
+        );
         let main_settings = Settings::compose(&person, &main.look, true);
-        assert_eq!((main_settings.font_size, main_settings.theme.as_str()), (19.0, "moss"));
-        let mut win98: Node = serde_json::from_str(include_str!("../defaults/layouts/win98.json")).unwrap();
+        assert_eq!(
+            (main_settings.font_size, main_settings.theme.as_str()),
+            (19.0, "moss")
+        );
+        let mut win98: Node =
+            serde_json::from_str(include_str!("../defaults/layouts/win98.json")).unwrap();
         let win_settings = Settings::compose(&person, &win98.look, true);
         assert_eq!(win_settings.theme, "win98");
         assert_eq!(win_settings.font_family, "PxPlus IBM VGA 8x16");
-        let clicks = crate::layout_sync::State { theme: Some(ThemeChoice::One("ink".into())), ..Default::default() };
+        let clicks = crate::layout_sync::State {
+            theme: Some(ThemeChoice::One("ink".into())),
+            ..Default::default()
+        };
         clicks.apply(&mut win98);
         assert_eq!(Settings::compose(&person, &win98.look, true).theme, "ink");
     }
@@ -1342,11 +1834,43 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), quick_terminal: Some(QuickTerminal::default()), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
-        let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
+        let all = Person {
+            core: Some(String::new()),
+            font: Some(String::new()),
+            font_size: Some(1.0),
+            font_weight: Some(400),
+            font_weight_bold: Some(700),
+            ui_font: Some(String::new()),
+            telemetry: false,
+            clipboard_write: false,
+            copy_on_select: false,
+            appearance: Appearance::Light,
+            theme: Some(crate::layout::ThemeChoice::One(String::new())),
+            colors: [("text".into(), String::new())].into(),
+            quick_terminal: Some(QuickTerminal::default()),
+            layouts: serde_json::json!({"example":{"compact":true}}),
+            ..Person::default()
+        };
+        let keys: Vec<String> = serde_json::to_value(&all)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
         let guide = include_str!("../defaults/AGENTS.md");
-        let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
-        let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
-        assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+        let section = guide
+            .split("## The person")
+            .nth(1)
+            .and_then(|s| s.split("\n## ").next())
+            .unwrap_or_default();
+        let missing: Vec<&String> = keys
+            .iter()
+            .filter(|k| !section.contains(&format!("`{k}`")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}"
+        );
     }
 }
