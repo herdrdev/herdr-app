@@ -2217,6 +2217,20 @@ impl AppWindow {
                 }
             }
         }
+        // The scratch space's agents: no space, tab or pane; showing one brings it down.
+        for addr in crate::scratch::addresses() {
+            let Some(status) = m.status(&addr) else { continue };
+            let a = m.agents.get(&addr);
+            let title = self.live.get(&addr).and_then(|r| r.get("title")).and_then(Value::as_str).unwrap_or_default();
+            agents.push(json!({
+                "address": addr, "pane": null, "space": null, "space_name": "Scratch",
+                "tab": null, "tab_index": 0, "tab_name": "", "pane_name": null,
+                "status": status, "app": a.and_then(|a| a.app.clone()), "program": self.program(&addr), "title": title,
+                "seq": a.map(|a| a.seq).unwrap_or(0),
+                "since": self.live.get(&addr).and_then(crate::hc::agent_since),
+                "pinned": false, "focused": false,
+            }));
+        }
         let focused = m.active_space().and_then(|p| {
             let ctx = p.active_tab()?;
             if let Some(block) = block {
@@ -3587,6 +3601,9 @@ impl AppWindow {
                     }
                     self.publish(cx);
                     cx.notify();
+                    return;
+                }
+                if Self::arg(a, "pane").is_none() && Self::arg(a, "terminal").is_some_and(|t| crate::scratch::reveal(t, cx)) {
                     return;
                 }
                 let pane = Self::owned(a, "pane").or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t)));

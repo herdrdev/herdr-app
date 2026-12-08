@@ -19,6 +19,8 @@ pub const LABEL: &str = "herdr.scratch";
 
 thread_local! {
     static SCRATCH: RefCell<Option<Scratch>> = const { RefCell::new(None) };
+    /// The scratch terminals' addresses, readable while the panel is being updated.
+    static ADDRESSES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Clone)]
@@ -47,7 +49,22 @@ pub fn toggle(core: Arc<Core>, cx: &mut App) {
             return;
         }
     }
-    show(&scratch, cx);
+    show(&scratch, None, cx);
+}
+
+/// The terminals in the scratch space, for the main window's agent list.
+pub fn addresses() -> Vec<String> {
+    ADDRESSES.with(|a| a.borrow().clone())
+}
+
+/// Brings the scratch space down with `address`'s terminal taking the keys;
+/// false when it isn't one of its terminals.
+pub fn reveal(address: &str, cx: &mut App) -> bool {
+    let Some(scratch) = SCRATCH.with(|s| s.borrow().clone()).filter(|_| ADDRESSES.with(|a| a.borrow().iter().any(|t| t == address))) else {
+        return false;
+    };
+    show(&scratch, Some(address), cx);
+    true
 }
 
 /// The scratch terminals, taken out of the panel for `scratch.keep`, which hides it.
@@ -55,6 +72,7 @@ pub fn take(cx: &mut App) -> Vec<String> {
     let Some(scratch) = SCRATCH.with(|s| s.borrow().clone()) else { return Vec::new() };
     let taken = scratch.window.update(cx, |this, _, cx| {
         let taken = this.root.take().map(|root| root.leaves().iter().map(|v| v.read(cx).address.clone()).collect()).unwrap_or_default();
+        ADDRESSES.with(|a| a.borrow_mut().clear());
         this._subscriptions.clear();
         cx.notify();
         taken
@@ -98,16 +116,21 @@ fn open(core: Arc<Core>, cx: &mut App) {
         let scratch = Scratch { window, panel };
         SCRATCH.with(|s| *s.borrow_mut() = Some(scratch.clone()));
         cx.foreground_executor().spawn(async move { panel.style() }).detach();
-        show(&scratch, cx);
+        show(&scratch, None, cx);
     }
 }
 
-fn show(scratch: &Scratch, cx: &mut App) {
+/// Down, with `address`'s terminal (else the last focused one) taking the keys.
+fn show(scratch: &Scratch, address: Option<&str>, cx: &mut App) {
     let _ = scratch.window.update(cx, |this, window, cx| {
         if this.root.is_none() {
             this.start(Axis::Row, window, cx);
         }
-        this.focus_some(window, cx);
+        let leaf = address.and_then(|address| this.root.as_ref()?.leaves().into_iter().find(|v| v.read(cx).address == address));
+        match leaf {
+            Some(view) => view.read(cx).focus_handle().clone().focus(window, cx),
+            None => this.focus_some(window, cx),
+        }
     });
     #[cfg(target_os = "macos")]
     {
@@ -244,10 +267,13 @@ impl ScratchWindow {
 
     fn add(&mut self, address: String, beside: Option<EntityId>, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
+        ADDRESSES.with(|a| a.borrow_mut().push(address.clone()));
         let view = cx.new(|cx| TerminalView::attach(core, address, (100, 30), cx));
         self._subscriptions.push(cx.subscribe_in(&view, window, |this, view, ev: &TerminalEvent, window, cx| {
             if matches!(ev, TerminalEvent::Ended) {
                 this.root = this.root.take().and_then(|r| r.remove(view.entity_id()));
+                let gone = view.read(cx).address.clone();
+                ADDRESSES.with(|a| a.borrow_mut().retain(|t| *t != gone));
                 if this.root.is_none() {
                     #[cfg(target_os = "macos")]
                     if let Some(scratch) = SCRATCH.with(|s| s.borrow().clone()) {
