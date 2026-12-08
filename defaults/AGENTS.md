@@ -36,7 +36,7 @@ and terminals, open dialogs, popups and floating blocks, show a live
 terminal inside a block, run any app command, run programs (`exec`) and
 fetch URLs, keep state per mod or shared between mods, animate natively.
 
-You can't: use HTML, CSS, a web view, Node APIs or `setTimeout`; draw
+You can't: use HTML, CSS inside a mod, Node APIs or `setTimeout`; draw
 outside your block except through overlays; change how a terminal itself
 draws text; read or change other mods' code at run time.
 
@@ -1514,3 +1514,16 @@ including a small herdr-core skill you can install with the user's permission.
 - One mod per idea. Don't edit `AGENTS.md` or the `.d.ts` files (the app
   rewrites them). Don't touch other mods unless the request
   needs it.
+
+## Embedded web panes (macOS, Fyso build)
+
+`web.open {url, space?, name?, key?, script?}` opens a real WKWebView pane in a tab of an
+existing local space. Only HTTP(S) URLs without embedded credentials are accepted. Give a
+stable key to reuse that pane in the same space. Web panes participate in tab persistence,
+focus and closure; hidden tabs keep their pages alive. Other platforms reject the command.
+
+Optional `script` is trusted mod bootstrap, limited to 64 KiB and injected at document start
+only in the initial origin's main frame. It exposes no native bridge or mod API to the page.
+Never place credentials in the URL, key or script: these are saved as layout data.
+
+The optional `cookieJar` argument imports matching, unexpired Netscape cookies before navigation. Only the file path is stored; cookie values stay in native WebKit storage and never enter mod props.

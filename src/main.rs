@@ -40,6 +40,7 @@ mod update_notes;
 mod vt;
 mod win32_keys;
 mod window;
+mod web;
 mod wsl;
 
 use gpui::*;
