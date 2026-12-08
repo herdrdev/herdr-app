@@ -1,12 +1,59 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, layout } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
+const collapsedRepos = globalThis[Symbol.for("herdr.repoStatus.collapsed.v1")] ??= new Set();
+const LARGE_STATUS_BYTES = 256 * 1024;
+const REMOTE_SIZE_THROTTLE_BYTES = 64 * 1024;
 
-async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, cx, current) {
+// Match the layout visibility rules: hidden subtrees and inactive stack children pause polling.
+function panelShown(root, name) {
+  let listed = false, shown = false;
+  const walk = (node, visible) => {
+    if (!node) return;
+    const here = visible && !node.hidden;
+    if (node.content?.mod === name || node.header?.content?.mod === name) {
+      listed = true;
+      if (here) shown = true;
+    }
+    for (const float of node.floating ?? []) {
+      if (float?.content?.mod === name) {
+        listed = true;
+        if (here && !float.hidden) shown = true;
+      }
+    }
+    const children = node.children ?? [];
+    if (node.type === "stack") {
+      const open = children.filter(child => !child.hidden);
+      const active = open.find(child => child.id === node.active) ?? open[0];
+      for (const child of children) walk(child, here && child === active);
+    } else {
+      for (const child of children) walk(child, here);
+    }
+  };
+  walk(root, true);
+  // Mods mounted outside the layout tree (tab panes, overlays, tests) stay active.
+  return !listed || shown;
+}
+
+function panelActive(name) {
+  const w = window();
+  return w?.active !== false && w?.visible !== false && panelShown(layout(), name);
+}
+
+function hasUntrackedDir(stdout) {
+  return stdout.split("\0").some(entry => entry.startsWith("?? ") && entry.endsWith("/"));
+}
+
+function remoteSizeDelay(bytes, on) {
+  return on && bytes > REMOTE_SIZE_THROTTLE_BYTES ? Math.min(60000, 10000 + Math.round(bytes / 1024) * 100) : 0;
+}
+
+async function repoStatus(root, on, { after, visiting, urgent, allowInactive, isActive }, cx, current) {
   const repo = JSON.stringify([on, root]), now = Date.now();
+  const canScan = () => allowInactive || (isActive ? isActive() : window()?.active !== false && window()?.visible !== false);
   for (const [key, scan] of scans) {
     if (scan.pollAt <= now || (!scan.pollAt && scan.task.is_done())) scans.delete(key);
   }
@@ -16,19 +63,29 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
     const reusable = scan?.status?.code === 0 && Date.now() < scan.pollAt
       && (scan.started >= after || (!urgent && Date.now() < scan.watchAt));
     if (!reusable && (!pending || (visiting && scan.started !== undefined && scan.started < after))) {
-      if (!allowInactive && window()?.active === false) return null;
+      if (!canScan()) return null;
       const next = {};
       next.task = cx.spawn(async cx => {
         await cx.sleep(25); // Let both listeners for a watch batch join before starting Git.
-        if (!allowInactive && window()?.active === false) return;
+        if (!canScan()) return;
+        const collapsed = collapsedRepos.has(repo);
         next.started = Date.now();
         try {
-          next.status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, on });
+          next.status = await exec("git", [
+            "--no-optional-locks", "-c", "core.fsmonitor=false",
+            "status", "--porcelain=v1", "-z", "--no-renames",
+            `--untracked-files=${collapsed ? "normal" : "all"}`,
+          ], { cwd: root, on });
         } catch (error) {
           next.error = error;
         } finally {
           const finished = Date.now(), duration = finished - next.started;
-          const delay = duration < 500 ? 0 : Math.min(60000, 5 * duration);
+          const bytes = next.status?.code === 0 ? next.status.stdout.length : 0;
+          if (next.status?.code === 0) {
+            if (!collapsed && bytes > LARGE_STATUS_BYTES) collapsedRepos.add(repo);
+            else if (collapsed && bytes <= LARGE_STATUS_BYTES && !hasUntrackedDir(next.status.stdout)) collapsedRepos.delete(repo);
+          }
+          const delay = Math.max(duration < 500 ? 0 : Math.min(60000, 5 * duration), remoteSizeDelay(bytes, on));
           next.watchAt = finished + delay;
           next.pollAt = finished + Math.max(10000, delay);
           if (next.status?.code !== 0 && scans.get(repo) === next) scans.delete(repo);
@@ -105,7 +162,7 @@ export default class Changes extends View {
   }
 
   refreshIfDue(cx) {
-    const active = window()?.active !== false, context = this.context;
+    const active = panelActive("changes"), context = this.context;
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
@@ -166,6 +223,7 @@ export default class Changes extends View {
       visiting,
       urgent: force || visiting || context.catchUp,
       allowInactive: force || visiting,
+      isActive: () => panelActive("changes"),
     };
     context.catchUp = false;
     context.pollAt = context.watchAt = now + 10000;
@@ -204,17 +262,19 @@ export default class Changes extends View {
         }
         const files = [];
         for (const entry of shown) {
-          const xy = entry.slice(0, 2), path = entry.slice(3), fresh = xy === "??";
+          const xy = entry.slice(0, 2), rawPath = entry.slice(3), fresh = xy === "??";
+          const dir = fresh && rawPath.endsWith("/");
+          const path = dir ? rawPath.slice(0, -1) : rawPath;
           const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
           const s = conflict ? "U" : xy.includes("D") ? "D" : fresh || xy.includes("A") ? "A" : "M";
           const stat = stats[path] ?? { add: 0, del: 0 };
-          files.push({ path, status: s, fresh, ...stat });
+          files.push({ path, status: s, fresh, dir, ...stat });
         }
         if (!this.current(context)) return;
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = entries.length > 1000; this.error = null;
         if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
         // The first file's diff shows until you pick another.
-        if (!this.open && !this.closed && files.length) this.open = files[0].path;
+        if (!this.open && !this.closed && files.length) this.open = (files.find((f) => !f.dir) ?? files[0]).path;
         if (this.open) {
           try { await this.load(this.open, context); }
           catch { if (this.current(context)) this.setLines(["Cannot preview this diff (too large or unreadable)"]); }
@@ -230,21 +290,29 @@ export default class Changes extends View {
   async load(path, context) {
     const file = this.files.find((f) => f.path === path), root = this.root, on = this.on;
     if (!file) return;
-    let lines;
-    if (file.fresh || (!this.hasHead && file.status === "A")) {
+    let lines, bytes = 0;
+    if (file.dir) {
+      lines = ["Untracked folder · browse individual files in the Files panel"];
+    } else if (file.fresh || (!this.hasHead && file.status === "A")) {
       const text = await readTextFile(`${root}/${path}`, { on }).catch(() => null);
       if (text === null) lines = ["Cannot preview this file (binary, too large, or unreadable)"];
       else if (text.includes("\0")) lines = ["Binary file · no text diff"];
       else {
+        bytes = text.length;
         file.add = countLines(text);
         lines = [`@@ -0,0 +1,${file.add} @@`, ...text.slice(0, 400000).replace(/\n$/, "").split("\n").slice(0, 1500).map(l => `+${l}`)];
       }
+    } else if (file.binary) {
+      lines = ["Binary file changed"];
     } else {
       const r = await exec("git", [...READ, "diff", ...(this.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", path], { cwd: root, on });
       if (r.code !== 0) throw new Error(r.stderr);
+      bytes = r.stdout.length;
       const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
-      lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff available"] : all.slice(first);
+      lines = first < 0 ? ["No text diff available"] : all.slice(first);
     }
+    const sizeDelay = remoteSizeDelay(bytes, on);
+    if (sizeDelay) context.pollAt = Math.max(context.pollAt ?? 0, Date.now() + sizeDelay);
     if (this.current(context) && this.open === path) this.setLines(lines.slice(0, 1500).map(line => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line));
   }
 
@@ -314,7 +382,7 @@ export default class Changes extends View {
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).max_h(this.files.length * 28 + 12).relative().border_b(1).border_color(t.border)
         .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(this.files.map((f) => {
-        const parts = f.path.split("/"), name = parts.pop();
+        const parts = f.path.split("/"), name = parts.pop() + (f.dir ? "/" : "");
         return h_flex().id(`change-${f.path}`).h(28).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer().when(this.open === f.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(f.path, cx))
           .child(div().w(14).text_size(11).text_color(f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked).child(f.status))
           .child(h_flex().flex_1().min_w(0).child(div().text_color(t.dim).truncate().child(parts.length ? parts.join("/") + "/" : "")).child(div().max_w(260).min_w(0).truncate().child(name)))

@@ -1,13 +1,60 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, layout } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
+const collapsedRepos = globalThis[Symbol.for("herdr.repoStatus.collapsed.v1")] ??= new Set();
+const LARGE_STATUS_BYTES = 256 * 1024;
+const REMOTE_SIZE_THROTTLE_BYTES = 64 * 1024;
 
-async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, cx, current) {
+// Match the layout visibility rules: hidden subtrees and inactive stack children pause polling.
+function panelShown(root, name) {
+  let listed = false, shown = false;
+  const walk = (node, visible) => {
+    if (!node) return;
+    const here = visible && !node.hidden;
+    if (node.content?.mod === name || node.header?.content?.mod === name) {
+      listed = true;
+      if (here) shown = true;
+    }
+    for (const float of node.floating ?? []) {
+      if (float?.content?.mod === name) {
+        listed = true;
+        if (here && !float.hidden) shown = true;
+      }
+    }
+    const children = node.children ?? [];
+    if (node.type === "stack") {
+      const open = children.filter(child => !child.hidden);
+      const active = open.find(child => child.id === node.active) ?? open[0];
+      for (const child of children) walk(child, here && child === active);
+    } else {
+      for (const child of children) walk(child, here);
+    }
+  };
+  walk(root, true);
+  // Mods mounted outside the layout tree (tab panes, overlays, tests) stay active.
+  return !listed || shown;
+}
+
+function panelActive(name) {
+  const w = window();
+  return w?.active !== false && w?.visible !== false && panelShown(layout(), name);
+}
+
+function hasUntrackedDir(stdout) {
+  return stdout.split("\0").some(entry => entry.startsWith("?? ") && entry.endsWith("/"));
+}
+
+function remoteSizeDelay(bytes, on) {
+  return on && bytes > REMOTE_SIZE_THROTTLE_BYTES ? Math.min(60000, 10000 + Math.round(bytes / 1024) * 100) : 0;
+}
+
+async function repoStatus(root, on, { after, visiting, urgent, allowInactive, isActive }, cx, current) {
   const repo = JSON.stringify([on, root]), now = Date.now();
+  const canScan = () => allowInactive || (isActive ? isActive() : window()?.active !== false && window()?.visible !== false);
   for (const [key, scan] of scans) {
     if (scan.pollAt <= now || (!scan.pollAt && scan.task.is_done())) scans.delete(key);
   }
@@ -17,19 +64,29 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
     const reusable = scan?.status?.code === 0 && Date.now() < scan.pollAt
       && (scan.started >= after || (!urgent && Date.now() < scan.watchAt));
     if (!reusable && (!pending || (visiting && scan.started !== undefined && scan.started < after))) {
-      if (!allowInactive && window()?.active === false) return null;
+      if (!canScan()) return null;
       const next = {};
       next.task = cx.spawn(async cx => {
         await cx.sleep(25); // Let both listeners for a watch batch join before starting Git.
-        if (!allowInactive && window()?.active === false) return;
+        if (!canScan()) return;
+        const collapsed = collapsedRepos.has(repo);
         next.started = Date.now();
         try {
-          next.status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, on });
+          next.status = await exec("git", [
+            "--no-optional-locks", "-c", "core.fsmonitor=false",
+            "status", "--porcelain=v1", "-z", "--no-renames",
+            `--untracked-files=${collapsed ? "normal" : "all"}`,
+          ], { cwd: root, on });
         } catch (error) {
           next.error = error;
         } finally {
           const finished = Date.now(), duration = finished - next.started;
-          const delay = duration < 500 ? 0 : Math.min(60000, 5 * duration);
+          const bytes = next.status?.code === 0 ? next.status.stdout.length : 0;
+          if (next.status?.code === 0) {
+            if (!collapsed && bytes > LARGE_STATUS_BYTES) collapsedRepos.add(repo);
+            else if (collapsed && bytes <= LARGE_STATUS_BYTES && !hasUntrackedDir(next.status.stdout)) collapsedRepos.delete(repo);
+          }
+          const delay = Math.max(duration < 500 ? 0 : Math.min(60000, 5 * duration), remoteSizeDelay(bytes, on));
           next.watchAt = finished + delay;
           next.pollAt = finished + Math.max(10000, delay);
           if (next.status?.code !== 0 && scans.get(repo) === next) scans.delete(repo);
@@ -86,13 +143,13 @@ async function directory(path, on) {
 export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
-    this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
+    this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {}; this.untrackedDirs = [];
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
   refreshIfDue(cx) {
-    const active = window()?.active !== false, context = this.context;
+    const active = panelActive("files"), context = this.context;
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
@@ -146,7 +203,7 @@ export default class Files extends View {
       }
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
+      this.pending = new Set(); this.marks = {}; this.untrackedDirs = []; this.show(null); this.error = null; this.limited = false;
       this.loading = false;
       if (saved?.file) this.show(saved.file, cx);
     }
@@ -165,6 +222,7 @@ export default class Files extends View {
       visiting,
       urgent: visiting || context.catchUp,
       allowInactive: visiting,
+      isActive: () => panelActive("files"),
     };
     context.catchUp = false;
     context.pollAt = context.watchAt = now + 10000;
@@ -180,7 +238,7 @@ export default class Files extends View {
         }
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
         if (!this.current(context)) return;
-        const marks = {};
+        const marks = {}, untrackedDirs = [];
         let covered = dirtyAtListing;
         if (top?.code === 0) {
           const root = top.stdout.trim();
@@ -193,15 +251,21 @@ export default class Files extends View {
           covered = Math.min(dirtyAtListing, started);
           if (request.urgent && request.after > started) context.catchUp = true;
           if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
-            const xy = entry.slice(0, 2);
-            marks[under(root, entry.slice(3))] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
+            const xy = entry.slice(0, 2), rel = entry.slice(3);
+            if (xy === "??" && rel.endsWith("/")) {
+              const dir = under(root, rel.slice(0, -1));
+              marks[dir] = "A";
+              untrackedDirs.push(dir);
+            } else {
+              marks[under(root, rel)] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
+            }
           }
         } else {
           context.watchAt = Date.now();
         }
         if (!this.current(context)) return;
         if (context.dirtyAt <= covered) context.dirtyAt = 0;
-        this.marks = marks; this.error = null;
+        this.marks = marks; this.untrackedDirs = untrackedDirs; this.error = null;
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
         if (this.context === context) this.loading = false;
@@ -250,11 +314,21 @@ export default class Files extends View {
     });
   }
 
+  markFor(abs) {
+    const direct = this.marks[abs];
+    if (direct) return direct;
+    for (const dir of this.untrackedDirs ?? []) {
+      const prefix = dir.endsWith("/") ? dir : dir + "/";
+      if (abs.startsWith(prefix)) return "A";
+    }
+    return undefined;
+  }
+
   rows(prefix, depth, out, t) {
     if (out.length >= TOTAL || depth > 40) return out;
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.markFor(under(this.root, path));
       out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))
         .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
