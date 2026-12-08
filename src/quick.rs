@@ -281,7 +281,7 @@ impl Taps {
 /// A key as keys.json writes it (`cmd-.`), as macOS registers it: the
 /// virtual key code and Carbon's modifier bits.
 pub fn keycode(key: &str) -> Option<(u32, u32)> {
-    let k = Keystroke::parse(key).ok()?;
+    let k = Keystroke::parse_with_os(key, gpui::OperatingSystem::Mac).ok()?;
     let m = k.modifiers;
     if m.function {
         return None;
