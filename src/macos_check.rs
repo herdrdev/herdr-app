@@ -86,9 +86,9 @@ pub fn startup(args: &[String]) {
             let signal = INTERRUPTED.load(Ordering::Relaxed);
             if signal != 0 { std::process::exit(128 + signal); }
             // The check runs once AppKit finishes launching, which never
-            // happens without a window server session (e.g. a sandboxed shell).
+            // happens without window server access (no session, or a sandbox blocking it).
             if !has_window_server_session() {
-                eprintln!("herdr-app: launchd checker submission failed and this process has no window server session to check in: {error}");
+                eprintln!("herdr-app: launchd checker submission failed and this process cannot reach the window server to check in: {error}");
                 std::process::exit(1);
             }
             eprintln!("herdr-app: launchd checker submission failed; checking in this process (shares the caller's coalition): {error}");
