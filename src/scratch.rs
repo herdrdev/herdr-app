@@ -359,14 +359,13 @@ impl ScratchWindow {
         true
     }
 
-    /// The main window runs what the scratch space doesn't (zoom, settings,
-    /// `scratch.keep`); its tabs, spaces and panes aren't the ones in view.
+    /// The main window runs the app-wide keys the scratch space doesn't; the
+    /// rest act on the main window, which may be hidden behind it.
     fn forward(name: String, args: serde_json::Value) {
         let current = crate::keys::current(name.split(':').next().unwrap_or(&name));
-        if ["tab.", "space.", "pane.", "layout."].iter().any(|p| current.starts_with(p)) {
-            return;
+        if matches!(current.as_str(), "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" | "app.quit" | "scratch.keep") {
+            crate::mods::request(crate::mods::Request::Run { name, args });
         }
-        crate::mods::request(crate::mods::Request::Run { name, args });
     }
 }
 
