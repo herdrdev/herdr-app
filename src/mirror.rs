@@ -274,6 +274,24 @@ mod tests {
         assert!(m.space("mac/s").is_some());
     }
     #[test]
+    fn a_space_with_no_tabs_survives_capture_and_replace_locally_and_remotely() {
+        for machine in [None, Some("mac")] {
+            let mut m = model();
+            m.remove_tab_keeping("t", true);
+            assert!(m.space("s").unwrap().tabs.is_empty());
+            let doc = Document::capture(&m, None);
+            let mut restored = model();
+            doc.replace(&mut restored, machine);
+            let id = if machine.is_some() { "mac/s" } else { "s" };
+            assert!(restored.space(id).is_some_and(|s| s.tabs.is_empty()), "{machine:?}");
+            assert_eq!(doc, Document::capture(&restored, machine));
+            // Selecting it and restoring the view onto it leaves it with no tab, and nothing panics.
+            restored.active = Some(id.into());
+            View::capture(&restored).apply_machine(&mut restored, machine);
+            assert!(restored.active_tab().is_none(), "{machine:?}");
+        }
+    }
+    #[test]
     fn replacement_preserves_valid_view_and_falls_back_when_deleted() {
         let mut m = model();
         m.split("p", Axis::Row, "p2", "t2");
