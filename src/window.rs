@@ -1137,6 +1137,7 @@ impl AppWindow {
             mods::apply_theme(cx);
             self.refresh_mods(cx);
             window.refresh();
+            crate::scratch::restyle(cx);
         }
     }
 

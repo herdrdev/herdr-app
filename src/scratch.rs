@@ -57,6 +57,17 @@ pub fn addresses() -> Vec<String> {
     ADDRESSES.with(|a| a.borrow().clone())
 }
 
+/// Settings changed: its terminals take the new look and size, as the main window's do.
+pub fn restyle(cx: &mut App) {
+    let Some(scratch) = SCRATCH.with(|s| s.borrow().clone()) else { return };
+    let _ = scratch.window.update(cx, |this, window, cx| {
+        for view in this.root.as_ref().map(Node::leaves).unwrap_or_default() {
+            view.read(cx).refresh_theme();
+        }
+        window.refresh();
+    });
+}
+
 /// Brings the scratch space down with `address`'s terminal taking the keys;
 /// false when it isn't one of its terminals.
 pub fn reveal(address: &str, cx: &mut App) -> bool {
