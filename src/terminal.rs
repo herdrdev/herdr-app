@@ -336,7 +336,12 @@ impl Grid {
         let dev = device_cell(cell, scale);
         self.refresh_theme(&vt::theme(), dev, (self.size_control && changed).then_some(self.fitted));
         self.ready_to_attach();
-        if !self.size_control && self.resize_vt(cols, rows) {
+        if self.size_control {
+            if dev != self.vt_cell {
+                self.vt.set_cell_size(dev.0, dev.1);
+                self.vt_cell = dev;
+            }
+        } else if self.resize_vt(cols, rows) {
             self.request_fit();
             if let Some(ch) = self.channel {
                 self.core.automatic_input(ch, &self.vt.take_replies());
@@ -3886,9 +3891,10 @@ mod tests {
 
             terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: false }], cx);
             assert!(terminal.grid.borrow().show_fit());
-            terminal.fit(110, 30, size(px(8.), px(18.)), 1.);
+            terminal.fit(110, 30, size(px(8.), px(18.)), 1.5);
             terminal.grid.borrow().request_fit();
             assert_eq!(terminal.dimensions(), (88, 24));
+            assert_eq!(terminal.grid.borrow().vt_cell, (12, 27));
             assert!(terminal.grid.borrow().show_fit());
 
             terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: true }], cx);

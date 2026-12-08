@@ -1527,6 +1527,13 @@ impl Vt {
         std::mem::take(&mut self.shared.clipboard)
     }
 
+    pub fn set_cell_size(&mut self, cell_w: u32, cell_h: u32) {
+        // Ghostty updates pixel geometry through resize even when the grid is unchanged.
+        let core_reports = std::mem::replace(&mut self.shared.core_size_reports, true);
+        self.resize(self.cols, self.rows, cell_w, cell_h);
+        self.shared.core_size_reports = core_reports;
+    }
+
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
         if cols == 0 || rows == 0 {
             return;
@@ -2859,6 +2866,23 @@ mod tests {
         let p = vt.placements();
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!(p[0].pixel_geometry(4.0, 4.0, 1.0), [11.0, 7.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn changing_cell_size_refreshes_kitty_geometry_on_the_same_grid() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        vt.write(b"\x1b[?2048h\x1b[2;3H\x1b_Ga=T,f=32,s=1,v=1,i=7,c=1,r=1,X=7,Y=5,C=1,q=2;/wAA/w==\x1b\\");
+        assert_eq!(vt.take_replies(), b"\x1b[48;5;20;80;160t");
+        let before = vt.placements();
+        assert_eq!(before[0].pixel_geometry(8.0, 16.0, 1.0), [23.0, 21.0, 1.0, 11.0]);
+
+        vt.set_cell_size(4, 4);
+
+        assert_eq!((vt.cols, vt.rows), (20, 5));
+        assert_eq!((vt.shared.size.cell_width, vt.shared.size.cell_height), (4, 4));
+        assert_eq!(vt.placements()[0].pixel_geometry(4.0, 4.0, 1.0), [11.0, 7.0, 1.0, 1.0]);
+        assert!(vt.take_replies().is_empty());
     }
 
     fn virtual_image(vt: &mut Vt, id: u32, placement: u32) {
