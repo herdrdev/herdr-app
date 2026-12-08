@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -30,7 +30,7 @@ export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
     this.section = SECTIONS.some((s) => s.id === asked) ? asked : "look";
-    this.picking = null; // "font" | "ui_font" while its list is open
+    this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
     this.fontInput.on("change", (_e, cx) => { this.filter = this.fontInput.value(); cx.notify(); });
@@ -55,6 +55,8 @@ export default class Settings extends View {
     this.machineResults = {};
     this.machineEdit = null;
     this.machineNotice = null;
+    this.wslDistros = [];
+    this.wslListError = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
@@ -277,15 +279,15 @@ export default class Settings extends View {
     const lines = (n, c) => col().gap(4).p(5).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
     const frame = (el) => el.size_full().rounded(6).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
     if (name === "main")
-      return frame(row())
-        .child(col().w(42).border_r(1).border_color(t.border).child(lines(4)))
-        .child(
-          col()
-            .flex_1()
-            .min_w(0)
-            .child(row().h(11).gap(2).p(2).overflow_hidden().border_b(1).border_color(t.border).child(div().w(20).rounded(2).bg(t.accent)).child(div().w(16).rounded(2).bg(t.raised)).child(div().w(16).rounded(2).bg(t.raised)))
-            .child(row().flex_1().p(4).gap(3).child(term()).child(term())),
-        );
+      return frame(row()).bg(t.chrome)
+        .child(col().w(36).child(lines(4)))
+        .child(col().flex_1().min_w(0).pr(5).pb(6)
+          .child(row().h(14).items_end().gap(4).pl(8)
+            .child(div().w(24).h(10).rounded_t(3).bg(t.background))
+            .child(line(14).self_center()))
+          .child(row().flex_1().rounded(3).overflow_hidden().bg(t.background)
+            .child(col().flex_1().border_r(1).border_color(t.border).child(lines(2)))
+            .child(col().flex_1().child(lines(2)))));
     if (name === "terminals") {
       const card = () => col().flex_1().rounded(4).border_1().border_color("#2c2f34").bg("#17191c").child(row().h(7).px(3).items_center().border_b(1).border_color("#25282c").child(line(14, "#5d6168")));
       return frame(col())
@@ -439,8 +441,7 @@ export default class Settings extends View {
       );
   }
 
-  appearancePicker(t, cx) {
-    const now = this.person.appearance ?? null;
+  segmented(t, id, options, current, select) {
     return h_flex()
       .p(2)
       .gap(2)
@@ -449,25 +450,29 @@ export default class Settings extends View {
       .border_color(t.border)
       .bg(t.background)
       .children(
-        APPEARANCES.map(([value, label]) =>
+        options.map(([value, label]) =>
           div()
-            .id(`st-ap-${label}`)
+            .id(`${id}-${label}`)
             .px(12)
             .py(4)
             .rounded(6)
             .text_size(13)
             .cursor_pointer()
-            .when(now === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
-            .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
-            .on_click((_e, cx) =>
-              this.change((p) => {
-                if (value === null) delete p.appearance;
-                else p.appearance = value;
-              }, cx),
-            )
+            .when(current === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
+            .when(current !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+            .on_click((_e, cx) => select(value, cx))
             .child(label),
         ),
       );
+  }
+
+  appearancePicker(t) {
+    return this.segmented(t, "st-ap", APPEARANCES, this.person.appearance ?? null, (value, cx) =>
+      this.change((p) => {
+        if (value === null) delete p.appearance;
+        else p.appearance = value;
+      }, cx),
+    );
   }
 
   themePicker(t, light) {
@@ -660,7 +665,7 @@ export default class Settings extends View {
       .gap(26)
       .child(this.layoutPicker(t, cx))
       .child(this.group(t, "Theme", [
-        this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)),
+        this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t)),
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
@@ -700,6 +705,17 @@ export default class Settings extends View {
   async loadMachines() {
     if (this.machineLoading) return;
     this.machineLoading = true;
+    if (window()?.platform === "windows") {
+      try {
+        const w = await exec("wsl.exe", ["--list", "--quiet"]);
+        if (w.code !== 0) throw new Error(w.stderr || w.stdout || `wsl.exe exited with ${w.code}`);
+        this.wslListError = null;
+        this.wslDistros = w.stdout
+          .split(/\r?\n/)
+          .map((s) => s.replace(/\0/g, "").trim())
+          .filter((s, i, all) => s && !["docker-desktop", "docker-desktop-data"].includes(s.toLowerCase()) && all.findIndex((d) => d.toLowerCase() === s.toLowerCase()) === i);
+      } catch (e) { this.wslListError = `Couldn't list WSL distros: ${String(e)}`; }
+    }
     try {
       const r = await hc(["machine", "ls", "--json"]);
       if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Couldn't read machines.");
@@ -824,10 +840,117 @@ export default class Settings extends View {
     return row;
   }
 
+  selectWsl(value, cx) {
+    const now = this.person.wsl ?? null;
+    this.picking = null;
+    this.handle.focus();
+    if (now === value) {
+      cx.notify();
+      return;
+    }
+    // Saved at once: the next start applies it, and Setup installs hc or offers a retry there.
+    this.change((p) => {
+      if (value === null) delete p.wsl;
+      else p.wsl = value;
+    }, cx);
+  }
+
+  wslButton(t) {
+    const open = this.picking === "wsl";
+    const label = this.person.wsl ? `${this.person.wsl} (WSL)` : "Windows";
+    const trigger = h_flex()
+      .id("st-wsl-button")
+      .min_w(140)
+      .px(12)
+      .py(5)
+      .gap(8)
+      .items_center()
+      .justify_between()
+      .rounded(7)
+      .border_1()
+      .border_color(open ? t.accent : t.border)
+      .bg(t.raised)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .child(div().text_size(13).text_color(t.foreground).child(label))
+      .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted));
+    trigger.on_click((_e, cx) => {
+      this.picking = open ? null : "wsl";
+      if (open) this.handle.focus();
+      cx.notify();
+    });
+    return Popup.new("st-wsl-popover", trigger)
+      .when(open, (el) => el.content(this.wslList(t)));
+  }
+
+  wslList(t) {
+    const now = this.person.wsl ?? null;
+    const distros = [...this.wslDistros];
+    if (now && !distros.includes(now)) distros.unshift(now);
+    const choices = [[null, "Windows"], ...distros.map((d) => [d, `${d} (WSL)`])];
+    return v_flex()
+      .id("st-wsl-list")
+      .min_w(140)
+      .mt(4)
+      .p(4)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.popover)
+      .shadow_md()
+      .children(
+        choices.map(([value, label]) => {
+          const on = now === value;
+          return h_flex()
+            .id(`st-wsl-${value ?? "windows"}`)
+            .px(10)
+            .py(6)
+            .gap(12)
+            .items_center()
+            .justify_between()
+            .rounded(6)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => this.selectWsl(value, cx))
+            .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(label))
+            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
+        }),
+      );
+  }
+
   machines(t) {
     const version = updates().core.version;
+    const activeWsl = settings()?.wsl ?? null;
+    const selectedWsl = this.person.wsl ?? null;
+    const hasWsl = window()?.platform === "windows" && (this.wslDistros.length > 0 || Boolean(selectedWsl) || Boolean(activeWsl));
+    const connected = Boolean(version);
+    const pendingRestart = hasWsl && selectedWsl !== activeWsl;
+    const localAbout = `${activeWsl ? `WSL (${activeWsl}) · ` : ""}${connected || !hasWsl ? "Connected · " : ""}${version ? `hc ${version}` : "hc version unknown"}${pendingRestart ? ` · Restart to switch to ${selectedWsl ?? "Windows"}` : ""}`;
+    const restartBtn = div()
+      .id("st-wsl-restart")
+      .px(12)
+      .py(5)
+      .rounded(7)
+      .cursor_pointer()
+      .bg(t.accent)
+      .text_color(t.accent_foreground)
+      .text_size(13)
+      .font_semibold()
+      .hover((s) => s.opacity(0.9))
+      .on_click(() => run("app.restart"))
+      .child("Restart");
+    const statusDot = div().w(7).h(7).rounded(4).bg(t.ansi2);
+    const localControl = hasWsl
+      ? h_flex()
+          .gap(8)
+          .items_center()
+          .child(this.wslButton(t))
+          .when(pendingRestart, (el) => el.child(restartBtn))
+          .when(connected, (el) => el.child(statusDot))
+      : statusDot;
     const rows = [
-      this.row(t, "This computer", `Connected · ${version ? `hc ${version}` : "hc version unknown"}`, div().w(7).h(7).rounded(4).bg(t.ansi2)),
+      this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
+      ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
       ...(this.machineList ?? []).map((m) => this.machineRow(t, m, version)),
     ];
     const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
@@ -872,57 +995,87 @@ export default class Settings extends View {
 
   updates(t) {
     const u = updates();
+    const a = u.app;
+    const c = u.core;
+    const checks = !u.off_because && u.checks !== false;
     const at = (secs) => {
       const d = new Date(secs * 1000);
       return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     };
-    const checked = u.checked ? ` Checked at ${at(u.checked)}.` : "";
-    const result = u.checking ? "Checking\u2026" : u.checked
-      ? `Up to date.${checked}`
-      : "No successful check. Check your connection and try again.";
-    // Pressed: "Checking\u2026" while it looks, then "Up to date" for a moment
-    // (a find changes the row instead). One per row: an element shows once.
     const asked = this.asked && Date.now() - this.asked < 3000;
-    const check = (id) =>
-      !u.checks
-        ? null
-        : u.checking && this.asked
-          ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking\u2026")
-          : asked && u.checked && !u.checking
-            ? div().px(12).py(5).text_size(13).text_color(t.ansi2).child("\u2713 Up to date")
-            : this.button(t, id, "Check now", (_e, cx) => {
-                this.asked = Date.now();
-                run("app.check_updates");
-                cx.notify();
-              });
+    const current = !a.ready && !a.available && !c.ready;
+    const result = u.checking ? null : u.checked
+      ? `${current ? `${asked ? "✓ " : ""}Up to date. ` : ""}Checked at ${at(u.checked)}.`
+      : u.check_failed
+        ? "No successful check. Check your connection and try again."
+        : u.mode === "off" ? "Automatic checks are off." : "Checks for updates every hour.";
+    const check = u.checking
+      ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking…")
+      : this.button(t, "st-check-updates", "Check now", (_e, cx) => {
+          this.asked = Date.now();
+          run("app.check_updates");
+          cx.notify();
+        });
     const primary = (id, label, f) =>
       div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
-    const app = !u.app.updates
-      ? ["A build from source: it updates with git, not here.", null]
-      : u.app.ready
-        ? [`${u.app.ready} is ready. Restart to switch now; it also switches when you quit.`, primary("st-app-update", "Restart to update", () => run("app.update"))]
-        : [result, check("st-check-app")];
-    const c = u.core;
-    const core = c.managed
-      ? [`Managed by ${c.managed}: update it there.${c.ready ? ` ${c.ready} is available.` : ""}`, u.checks ? check("st-check-core") : null]
-      : c.updating
-        ? ["Updating\u2026 your terminals keep running.", null]
-        : c.error
-          ? [`The update failed: ${c.error}`, primary("st-core-retry", "Try again", () => run("app.update_core"))]
-          : c.ready
-            ? [`${c.ready} is ready. Your terminals keep running through it.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
-            : u.checks
-              ? [result, check("st-check-core")]
-              : ["Not checked: a build from source looks for no updates.", null];
+    const disabled = "Updates are turned off by HERDR_APP_NO_UPDATE.";
+    const ready = !u.off_because && a.updates && a.ready;
+    const staged = !ready ? null : u.mode === "auto"
+      ? `${ready} is ready. It installs when you quit or restart.`
+      : `${ready} is ready. Restart to install it.`;
+    let app;
+    if (u.off_because) {
+      app = [disabled, null];
+    } else if (!a.updates) {
+      app = ["This build updates with git.", null];
+    } else if (a.downloading) {
+      app = [a.available ? `Downloading ${a.available}…` : "Downloading…", null];
+    } else if (a.available || a.error) {
+      app = [
+        a.error ? `Download failed. ${a.error}` : `${a.available} is available.`,
+        a.available ? primary("st-app-download", a.error ? "Try again" : "Download", () => run("app.download_update")) : null,
+      ];
+    } else {
+      app = [null, null];
+    }
+    const core = u.off_because
+      ? ["In-app core updates are off.", null]
+      : c.managed
+        ? [`Managed by ${c.managed}.${c.ready ? ` ${c.ready} is available.` : ""}`, null]
+        : c.updating
+          ? ["Updating… your terminals keep running.", null]
+          : c.error
+            ? [`The update failed: ${c.error}`, primary("st-core-retry", "Try again", () => run("app.update_core"))]
+            : c.ready
+              ? [`${c.ready} is available. Your terminals keep running through the update.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
+              : checks
+                ? [null, null]
+                : ["This build does not check for new core releases.", null];
+
+    const descriptions = {
+      auto: "Checks hourly and installs downloaded updates when you quit or restart.",
+      notify: "Checks hourly. You choose when to download and restart.",
+      off: "Checks only when you choose Check now.",
+    };
     return v_flex().w_full().gap(26)
+      .when(checks, (el) => el.child(this.group(t, "Update mode", [
+        this.row(t, "App updates", descriptions[u.mode], this.segmented(t, "st-updates", [
+          ["auto", "Automatic"], ["notify", "Notify only"], ["off", "Off"],
+        ], u.mode, (value, cx) => this.change((p) => {
+          if (value === "auto") delete p.updates;
+          else p.updates = value;
+        }, cx))),
+        this.row(t, "Check for updates", result, check),
+      ])))
       .child(this.group(t, "Herdr", [
-        this.row(t, `Herdr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(8)
+        this.row(t, `Herdr ${a.version}`, [app[0], staged].filter(Boolean).join(" "), h_flex().max_w_full().flex_wrap().gap(8)
           .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
-          .when(Boolean(app[1]), (el) => el.child(app[1]))),
+          .when(Boolean(app[1]), (el) => el.child(app[1]))
+          .when(Boolean(ready), (el) => el.child(primary("st-app-update", "Restart to update", () => run("app.update"))))),
       ]))
       .child(this.group(t, "herdr-core", [
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
-      ], "Herdr looks for both every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."));
+      ]));
   }
 
 
@@ -993,7 +1146,7 @@ export default class Settings extends View {
   render(cx) {
     const t = theme();
     const u = updates();
-    const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
+    const waiting = Boolean(u.app.ready || (u.app.available && !(u.mode === "auto" && u.app.downloading)) || (u.core.ready && !u.core.managed));
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const compact = viewport.width / zoom < 700;

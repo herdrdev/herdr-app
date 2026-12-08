@@ -29,9 +29,13 @@ pub fn frame_dir() -> PathBuf {
     app_dir().join("frame")
 }
 
-pub fn home() -> PathBuf {
+fn os_home() -> PathBuf {
     // HOME, or the profile folder on Windows.
     std::env::home_dir().unwrap_or_else(|| "/".into())
+}
+
+pub fn home() -> PathBuf {
+    crate::wsl::home().unwrap_or_else(os_home)
 }
 
 thread_local! {
@@ -61,7 +65,7 @@ pub fn note_fonts(cx: &gpui::App) {
 /// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
 pub fn app_dir() -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config")).join("herdr-app"))
+    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("herdr-app"))
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -74,6 +78,27 @@ const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
 /// mods. Shipped mods are replaced whole; edits are first moved to a clone.
 pub fn write_workspace() -> std::io::Result<()> {
     let dir = app_dir();
+    for (legacy, destination, keys) in [
+        (
+            "spaces",
+            Instance { name: "sheet-side".into(), props: json!({"part": "spaces"}) },
+            &[("machines.reconnecting", "machines.reconnecting"), ("machines.folded", "machines.folded")][..],
+        ),
+        (
+            "tabs",
+            Instance { name: "sheet-tabs".into(), props: Value::Null },
+            &[("panels", "panels")][..],
+        ),
+        (
+            "agents",
+            Instance { name: "sheet-side".into(), props: json!({"part": "agents"}) },
+            &[("pins", "agents.pendingPins"), ("changed", "agents.changed")][..],
+        ),
+    ] {
+        if let Err(error) = import_shipped_store(&dir, legacy, &destination, keys) {
+            tracing::warn!("cannot import the old {legacy} store: {error}");
+        }
+    }
     std::fs::create_dir_all(mods_dir())?;
     write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;
     // Agents read AGENTS.md now; the pointer file we used to write goes (only ours).
@@ -90,6 +115,55 @@ pub fn write_workspace() -> std::io::Result<()> {
         std::fs::write(&file, bytes)?;
     }
     sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS)
+}
+
+// Seed a shipped replacement before any view can open its store. A store the
+// replacement has already written stays authoritative across downgrades.
+fn import_shipped_store(
+    home: &Path,
+    legacy: &str,
+    destination: &Instance,
+    keys: &[(&str, &str)],
+) -> std::io::Result<()> {
+    let path = mod_store_path(home, destination);
+    if path.try_exists()? {
+        return Ok(());
+    }
+    let source = home.join("data").join(legacy).join("store.json");
+    use std::io::Read as _;
+    // Match herdr-shell's storage limits so the new store can be opened.
+    const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_VALUE_BYTES: usize = 1024 * 1024;
+
+    let file = match std::fs::File::open(source) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let too_large = || std::io::Error::other("store exceeds the 8 MiB limit");
+    if file.metadata()?.len() > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_STORE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    let mut old: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
+    let values: serde_json::Map<String, Value> = keys.iter().filter_map(|&(from, to)| {
+        old.remove(from).filter(Value::is_string).map(|value| (to.into(), value))
+    }).collect();
+    for (key, value) in &values {
+        if serde_json::to_vec(value)?.len() > MAX_VALUE_BYTES {
+            return Err(std::io::Error::other(format!("store value {key} exceeds the 1 MiB limit")));
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&values)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(too_large());
+    }
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    crate::persist::write_atomic(&path, bytes)
 }
 
 static SYNC_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -157,7 +231,7 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
     let dropped: Vec<String> = installed.keys().filter(|k| k.strip_prefix("layout:").is_some_and(|n| !layouts.iter().any(|(name, _)| *name == n))).cloned().collect();
     for key in dropped {
         let path = dir.join(format!("{}.json", &key["layout:".len()..]));
-        if path.exists() && installed[&key].get("json").is_some_and(|hash| std::fs::read_to_string(&path).is_ok_and(|text| layout_fingerprint(&text) == *hash)) {
+        if std::fs::read_to_string(&path).is_ok_and(|text| layout_fingerprint(&text).matches(&installed[&key])) {
             std::fs::remove_file(path)?;
             let _ = std::fs::remove_file(dir.join(".state").join(format!("{}.json", &key["layout:".len()..])));
         }
@@ -169,49 +243,72 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
         let path = dir.join(format!("{name}.json"));
         if path.exists() {
             let current = layout_fingerprint(&std::fs::read_to_string(&path)?);
-            let Some(was) = installed.get(&key).and_then(|f| f.get("json")) else {
-                // From 0.1.x, which recorded no layouts: whether it was edited is
-                // unknowable, so no rescue copy and no toast; kept aside, quietly.
-                if current != hash {
-                    std::fs::rename(&path, dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))))?;
+            if current != hash {
+                match installed.get(&key).filter(|entry| entry.contains_key("json")) {
+                    None => {
+                        // Without an installed fingerprint there is no way to tell
+                        // if the layout was edited. Keep it aside quietly.
+                        std::fs::rename(&path, dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))))?;
+                    }
+                    Some(was) if !current.matches(was) => {
+                        let reserved = crate::settings::saved_layout_names(home);
+                        let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| {
+                            reserved.as_ref().is_some_and(|names| names.contains(name))
+                        });
+                        copy_layout_state(home, name, &clone)?;
+                        std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
+                        if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
+                            tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
+                        }
+                        edited_note(&clone);
+                    }
+                    Some(_) => {}
                 }
-                std::fs::write(&path, text)?;
-                installed.insert(key, [("json".into(), hash)].into());
-                continue;
-            };
-            if current != *was && current != hash {
-                let reserved = crate::settings::saved_layout_names(home);
-                let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| {
-                    reserved.as_ref().is_some_and(|names| names.contains(name))
-                });
-                copy_layout_state(home, name, &clone)?;
-                std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
-                if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
-                    tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
-                }
-                edited_note(&clone);
             }
         }
         std::fs::write(&path, text)?;
-        installed.insert(key, [("json".into(), hash)].into());
+        installed.insert(key, [("json".into(), hash.sorted), ("json_ordered".into(), hash.ordered)].into());
     }
     write_if_changed(&record, serde_json::to_string_pretty(&installed).unwrap() + "\n")
 }
 
-fn layout_fingerprint(text: &str) -> String {
-    let canonical = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok().map(|mut v| {
-        crate::layout_sync::normalize(&mut v);
-        let options = v.get("options").and_then(Value::as_object).cloned();
-        v.sort_all_objects();
-        if let Some(options) = options {
-            v["options"] = Value::Object(options.into_iter().map(|(key, mut option)| {
-                option.sort_all_objects();
-                (key, option)
-            }).collect());
+#[derive(PartialEq, Eq)]
+struct LayoutFingerprint {
+    sorted: String,
+    ordered: String,
+}
+
+impl LayoutFingerprint {
+    fn matches(&self, installed: &Files) -> bool {
+        // 0.1.18 used the sorted hash and preview builds used the ordered
+        // hash. Once both are recorded, reordering options counts as an edit.
+        if let Some(ordered) = installed.get("json_ordered") {
+            ordered == &self.ordered
+        } else {
+            installed.get("json").is_some_and(|hash| hash == &self.sorted || hash == &self.ordered)
         }
-        v.to_string()
-    });
-    fingerprint(canonical.as_deref().unwrap_or(text).as_bytes())
+    }
+}
+
+fn layout_fingerprint(text: &str) -> LayoutFingerprint {
+    let Ok(mut value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+        let sorted = fingerprint(text.as_bytes());
+        return LayoutFingerprint { ordered: sorted.clone(), sorted };
+    };
+    crate::layout_sync::normalize(&mut value);
+    let options = value.get("options").and_then(Value::as_object).cloned();
+    value.sort_all_objects();
+    let sorted = fingerprint(value.to_string().as_bytes());
+    let ordered = if let Some(options) = options {
+        value["options"] = Value::Object(options.into_iter().map(|(key, mut option)| {
+            option.sort_all_objects();
+            (key, option)
+        }).collect());
+        fingerprint(value.to_string().as_bytes())
+    } else {
+        sorted.clone()
+    };
+    LayoutFingerprint { sorted, ordered }
 }
 
 pub fn copy_layout_state(home: &Path, name: &str, to: &str) -> std::io::Result<()> {
@@ -990,26 +1087,53 @@ fn exec_limit(options: Option<&HostValue>) -> Result<Duration, HostError> {
     }
 }
 
+fn wsl_host_command(args: &[String], cwd: Option<&str>) -> Result<std::process::Command, String> {
+    let cwd = match cwd {
+        Some(path) => crate::wsl::host_path_if_active(Path::new(path))?,
+        None => os_home(),
+    };
+    let mut c = crate::wsl::host_command();
+    c.args(args).current_dir(cwd);
+    Ok(c)
+}
+
+fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
+    if wsl_list { crate::wsl::decode_output(bytes) } else { String::from_utf8_lossy(bytes).into_owned() }
+}
+
 pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
     use std::io::Read;
+    let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
     let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
-    let mut child = crate::spawn::detached_command(program)
-        .args(args)
-        .current_dir(cwd.map(PathBuf::from).unwrap_or_else(home))
+    let mut cmd = if wsl_host {
+        wsl_host_command(args, cwd.as_deref())?
+    } else if crate::wsl::active().is_some() {
+        let mut c = crate::wsl::command(program, cwd.as_deref());
+        c.args(args);
+        c
+    } else {
+        let mut c = crate::spawn::detached_command(program);
+        c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home));
+        c
+    };
+    // Only distro listings use wsl.exe's legacy UTF-16 output. Guest programs
+    // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
+    let wsl_list = wsl_host && args.first().is_some_and(|a| a == "--list" || a == "-l");
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {command}: {e}"))?;
     // Bounded: a chatty command can't fill memory; the rest is drained and dropped.
-    let drain = |r: Box<dyn Read + Send>| {
+    let drain = move |r: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let mut r = r;
             let _ = (&mut r).take(EXEC_OUTPUT).read_to_end(&mut buf);
             let _ = std::io::copy(&mut r, &mut std::io::sink());
-            String::from_utf8_lossy(&buf).into_owned()
+            exec_output(&buf, wsl_list)
         })
     };
     let out = drain(Box::new(child.stdout.take().unwrap()));
@@ -1080,6 +1204,11 @@ fn known_agents(on: Option<String>, list: Vec<Value>) -> Result<Value, String> {
             })
             .collect(),
     ))
+}
+
+/// A text file on this machine (or inside the active WSL distribution).
+fn read_local(path: &str) -> Result<Option<String>, String> {
+    crate::mod_files::read(&crate::wsl::host_path_if_active(Path::new(path))?)
 }
 
 /// Only open regular files, and return at most one byte over the preview limit.
@@ -1254,7 +1383,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let on = opt_str(a.get(1), "on");
             let read = crate::mod_files::read_with(on, path, |on, path| match on {
                 Some(m) => read_remote(m, path),
-                None => crate::mod_files::read(Path::new(path)),
+                None => read_local(path),
             });
             Ok(async move {
                 let text = read.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
@@ -1335,7 +1464,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
                 let path = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
-                Ok(path.map(|p| HostValue::Str(p.to_string_lossy().into_owned())).unwrap_or(HostValue::Null))
+                let Some(path) = path else { return Ok(HostValue::Null) };
+                let (tx, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || { let _ = tx.send_blocking(crate::wsl::linux_path_if_active(&path)); });
+                let path = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                Ok(HostValue::Str(path))
             })
         })
         .async_function("pickFiles", |a| {
@@ -1492,7 +1625,20 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .cancellable_async_function("watchFolder", HostValue::Array(vec![]), |a| {
             let path = a.string(0)?.to_owned();
-            Ok(async move { crate::files::next_change(path).await.map(|v| to_host(&json!(v))).map_err(HostError::new) })
+            let executor = if crate::wsl::active().is_some() {
+                Some(herdr_shell::with_current_app(|cx| cx.background_executor().clone())
+                    .ok_or_else(|| HostError::new("no app to watch folders"))?)
+            } else {
+                None
+            };
+            Ok(async move {
+                let watch = crate::files::next_change(path);
+                let result = match executor {
+                    Some(executor) => executor.spawn(watch).await,
+                    None => watch.await,
+                };
+                result.map(|v| to_host(&json!(v))).map_err(HostError::new)
+            })
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
@@ -1551,6 +1697,9 @@ fn capabilities() -> Capabilities {
 
 fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities {
     let mut read_roots = vec![home];
+    if crate::wsl::active().is_some() {
+        read_roots.push(os_home());
+    }
     if read_mods {
         read_roots.push(app.join("mods"));
     }
@@ -1601,8 +1750,19 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         s.set(s.get() + 1);
         s.get()
     });
-    let dir = app_dir().join("data").join(&inst.name);
-    let _ = std::fs::create_dir_all(&dir);
+    let path = mod_store_path(&app_dir(), inst);
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    let policy = herdr_shell::policy::Policy::new()
+        .with_application(inst.key())
+        // The shipped palette reads manifests even when the app home is outside the login home.
+        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
+        .with_shared_storage_path(path)
+        .with_host_module(module(inst.clone(), copy))
+        .expect("herdr module is valid");
+    (copy, policy)
+}
+
+fn mod_store_path(home: &Path, inst: &Instance) -> PathBuf {
     let file = if inst.props.is_null() {
         "store.json".to_owned()
     } else {
@@ -1611,14 +1771,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         inst.props.to_string().hash(&mut h);
         format!("store-{:016x}.json", h.finish())
     };
-    let policy = herdr_shell::policy::Policy::new()
-        .with_application(inst.key())
-        // The shipped palette reads manifests even when the app home is outside the login home.
-        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
-        .with_shared_storage_path(dir.join(file))
-        .with_host_module(module(inst.clone(), copy))
-        .expect("herdr module is valid");
-    (copy, policy)
+    home.join("data").join(&inst.name).join(file)
 }
 
 pub fn handle_link(
@@ -1670,6 +1823,16 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {
+        let cwd = Path::new(r"C:\Users\Alice Smith\repo");
+        let command = wsl_host_command(&["-e".into(), "pwd".into()], Some(cwd.to_str().unwrap())).unwrap();
+        assert_eq!(command.get_current_dir(), Some(cwd));
+        assert_eq!(exec_output(b"a\0b\r\n", false), "a\0b\r\n");
+        let list: Vec<u8> = "Ubuntu\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(exec_output(&list, true), "Ubuntu\n");
+    }
 
     #[test]
     fn link_check_requires_the_named_export_without_running_the_module() {
@@ -2284,6 +2447,48 @@ mod tests {
         assert!(dir.join("main-edited.json").exists());
         assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
         assert_eq!(std::fs::read_to_string(path).unwrap(), oversized_copy);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversized_legacy_stores_do_not_create_a_replacement() {
+        let root = std::env::temp_dir().join(format!("herdr-legacy-store-size-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("data/tabs")).unwrap();
+        let source = root.join("data/tabs/store.json");
+        let destination = Instance { name: "sheet-tabs".into(), props: Value::Null };
+        let path = mod_store_path(&root, &destination);
+        let seed = || import_shipped_store(&root, "tabs", &destination, &[("panels", "panels")]);
+
+        for data in [
+            json!({"panels": "{}", "ignored": "x".repeat(8 * 1024 * 1024)}),
+            json!({"panels": "\"".repeat(512 * 1024)}),
+        ] {
+            std::fs::write(&source, data.to_string()).unwrap();
+            assert!(seed().is_err());
+            assert!(!path.exists());
+        }
+
+        let at_limit = json!({"panels": "x".repeat(1024 * 1024 - 2)});
+        std::fs::write(source, at_limit.to_string()).unwrap();
+        seed().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(), at_limit);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_untouched_preview_layout_is_upgraded_without_a_rescue_copy() {
+        let root = std::env::temp_dir().join(format!("herdr-preview-layout-{}", std::process::id()));
+        let dir = root.join("layouts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let preview = r#"{"id":"root","type":"block","options":{"z":{"kind":"switch","label":"Z","default":false},"a":{"kind":"switch","label":"A","default":false}}}"#;
+        let shipped = r#"{"id":"root","type":"block","padding":8}"#;
+        let hash = layout_fingerprint(preview);
+        assert_ne!(hash.sorted, hash.ordered);
+        std::fs::write(dir.join("main.json"), preview).unwrap();
+        std::fs::write(root.join("installed.json"), json!({"layout:main": {"json": hash.ordered}}).to_string()).unwrap();
+        sync_layouts(&root, &[("main", shipped)]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
+        assert!(!dir.join("main-edited.json").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
