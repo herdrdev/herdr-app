@@ -422,7 +422,7 @@ Show a layout (layouts/<name>.json), or the next one.
 
 ## `layout.clone`
 
-Duplicate a layout as <name>-copy (or as), then show it.
+Duplicate and show a layout, using the requested destination or the next available copy name.
 
 | Argument | Required |
 |---|---|
@@ -548,7 +548,7 @@ No arguments.
 
 ## `app.settings`
 
-Open the settings (section: look, alerts, updates).
+Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
 
 | Argument | Required |
 |---|---|
@@ -556,7 +556,13 @@ Open the settings (section: look, alerts, updates).
 
 ## `app.check_updates`
 
-Look for a newer Herdr and herdr-core now.
+Look for a newer Herdr and herdr-core now, even when automatic checks are off.
+
+No arguments.
+
+## `app.download_update`
+
+Download an available Herdr update and stage it for restart.
 
 No arguments.
 
@@ -601,6 +607,12 @@ No arguments.
 ## `app.update`
 
 Restart into the update Herdr downloaded (your terminals keep running).
+
+No arguments.
+
+## `app.restart`
+
+Restart Herdr without requiring a downloaded update (your terminals keep running).
 
 No arguments.
 

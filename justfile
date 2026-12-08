@@ -23,6 +23,14 @@ notices:
 pre-release: test docs-check
     #!/usr/bin/env bash
     set -euo pipefail
+    if ! cmp -s api/gpui-kit.d.ts api/released/gpui-kit.d.ts || ! cmp -s api/herdr.d.ts api/released/herdr.d.ts; then
+      echo "error: api/released/ is behind api/: run \`just api-bless\` before tagging so shipped API additions become part of the compatibility floor." >&2
+      exit 1
+    fi
+    if ! git diff --quiet HEAD -- api/; then
+      echo "error: api/ has uncommitted changes: commit the updated api/released/ floor before tagging." >&2
+      exit 1
+    fi
     version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
     last=$(git describe --tags --abbrev=0 --match 'v*')
     if grep -q "^## \[$version\]" CHANGELOG.md; then
@@ -42,12 +50,33 @@ pre-release: test docs-check
 build:
     cargo build --locked
 
+# Vendored gpui-base unit tests (Linux only; CI runs this on Linux alongside herdr-shell).
+[linux]
+test-base *args:
+    bash scripts/test-base {{args}}
+
+[linux]
 test:
-    bun test scripts/changes.test.ts scripts/files.test.ts scripts/machine-add.test.ts scripts/picker.test.ts scripts/palette.test.ts scripts/agents.test.ts scripts/spaces.test.ts scripts/mod-storage.test.ts scripts/worktree.test.ts scripts/settings.test.ts scripts/tabs.test.ts
+    bun install --frozen-lockfile
+    bun run test:scripts
+    cargo test --locked -p herdr-app -p herdr-shell
+    bash scripts/test-base
+
+[macos]
+[windows]
+test:
+    bun install --frozen-lockfile
+    bun run test:scripts
     cargo test --locked -p herdr-app -p herdr-shell
 
 docs-generate: build
     bun scripts/docs.ts generate
+
+api-update:
+    cargo test --locked -p herdr-app --test api_lock update_api_baseline -- --ignored --nocapture
+
+api-bless:
+    cargo test --locked -p herdr-app --test api_lock bless_api_baseline -- --ignored --nocapture
 
 docs-check: build
     bun test scripts/docs.test.ts
