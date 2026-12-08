@@ -310,6 +310,9 @@ impl QuickPanel {
                 let () = msg_send![self.window, setLevel: settled];
                 let () = msg_send![self.window, setFrame: to, display: Bool::YES];
             } else if !visible.as_bool() {
+                // Only a pop-up level may sit above the screen's top; at `FLOATING` AppKit
+                // would pull it back on screen, and it would flash there before sliding.
+                let () = msg_send![self.window, setLevel: POP_UP];
                 // A point still on the screen: off every screen, AppKit doesn't animate it.
                 let above = NSRect::new(NSPoint::new(to.origin.x, to.origin.y + h - 1.0), to.size);
                 let () = msg_send![self.window, setFrame: above, display: Bool::NO];
