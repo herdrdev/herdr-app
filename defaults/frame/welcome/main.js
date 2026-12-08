@@ -4,6 +4,13 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window } from "herdr";
 
+// A theme color (#rrggbb or #rrggbbaa) with its alpha scaled by `aa` (two hex digits).
+// The same in every shipped mod and frame that tints a theme color.
+function alpha(color, aa) {
+  const own = parseInt(color.slice(7) || "ff", 16);
+  return color.slice(0, 7) + Math.round(own * parseInt(aa, 16) / 255).toString(16).padStart(2, "0");
+}
+
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
 const PAGES = 4;
@@ -288,7 +295,7 @@ export default class Welcome extends View {
             .cursor_pointer()
             .text_size(12.5)
             .font_medium()
-            .bg(copied ? t.ansi2 + "22" : t.raised)
+            .bg(copied ? alpha(t.ansi2, "22") : t.raised)
             .text_color(copied ? t.ansi2 : t.foreground)
             .border_1()
             .border_color(t.border)
@@ -401,7 +408,7 @@ export default class Welcome extends View {
       .rounded(12)
       .border_1()
       .border_color(on ? t.accent : t.input)
-      .when(on, (el) => el.bg(t.accent + "10"))
+      .when(on, (el) => el.bg(alpha(t.accent, "10")))
       .cursor_pointer()
       .hover((s) => s.border_color(on ? t.accent : t.ring))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -471,7 +478,7 @@ export default class Welcome extends View {
             .rounded(10)
             .border_1()
             .border_color(t.accent)
-            .bg(t.accent + "10")
+            .bg(alpha(t.accent, "10"))
             .child(div().flex_none().px(8).py(3).rounded(6).border_1().border_color(t.border).bg(t.raised).text_size(13).font_semibold().text_color(t.foreground).child(pal))
             .child(
               v_flex()
