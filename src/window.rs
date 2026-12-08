@@ -2126,6 +2126,13 @@ impl AppWindow {
         program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(running_argv))
     }
 
+    /// A terminal pane's title: its view's, else the one the core last reported.
+    fn pane_title(&self, pane: &str, addr: &str, cx: &App) -> Option<String> {
+        self.terms.get(pane).map(|t| t.view.read(cx).title.clone()).or_else(|| {
+            self.live.get(addr).and_then(|r| r.get("title")).and_then(Value::as_str).map(str::to_owned)
+        })
+    }
+
     fn publish_layout_options(&self) -> bool {
         let values = self.chrome.resolve_options(&self.person.layouts[&self.layout_name]);
         let unavailable = self.option_projection.as_ref().map_or_else(|| json!({}), |p| p.unavailable.clone());
@@ -2173,9 +2180,7 @@ impl AppWindow {
                     }
                     let Some(addr) = p.terminal() else { continue };
                     let a = m.agents.get(addr);
-                    let title = self.terms.get(&p.id).map(|t| t.view.read(cx).title.clone()).or_else(|| {
-                        self.live.get(addr).and_then(|r| r.get("title")).and_then(Value::as_str).map(str::to_owned)
-                    });
+                    let title = self.pane_title(&p.id, addr, cx);
                     panes.push(json!({
                         "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title,
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
@@ -3356,39 +3361,54 @@ impl AppWindow {
     }
 
     /// Asks the person for a new name (space.rename, tab.rename, pane.rename), then runs it with it.
-    /// The prompt starts with the name someone gave, empty for an automatic one.
-    fn ask_name(&mut self, name: &str, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        if !args.is_object() {
-            args = json!({});
-        }
-        let (title, hint, current) = match name {
-            "space.rename" => {
-                let id = Self::owned(&args, "id").or_else(|| self.model.active.clone());
-                let current = id.as_deref().and_then(|i| self.model.space(i)).map(|p| p.name.clone());
-                args["id"] = json!(id);
-                ("rename space", "empty: named after its folder", current)
-            }
-            "pane.rename" => {
-                let id = Self::owned(&args, "pane").or_else(|| self.model.focused_pane());
-                let current = id.as_deref().and_then(|i| self.model.tab_of(i)?.root.find(i)?.title.clone());
-                args["pane"] = json!(id);
-                ("rename pane", "empty: unnamed", current)
-            }
-            _ => {
-                let id = Self::owned(&args, "id").or_else(|| self.model.active_tab().map(|c| c.id.clone()));
-                let current = id.as_deref().and_then(|i| self.model.tab(i)).map(|c| c.name.clone());
-                args["id"] = json!(id);
-                ("rename tab", "empty: its number", current)
-            }
-        };
+    fn ask_name(&mut self, name: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
         // Once: a second rename press closes the open prompt instead of stacking another.
         if self.overlays.iter().any(|o| o.id == "rename") {
             self.close_overlay("rename", window, cx);
             return;
         }
-        let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 380,
-            "props": { "title": title, "value": current.as_deref().unwrap_or(""), "hint": hint, "command": { "name": name, "args": args } } });
+        let spec = self.rename_prompt(name, args, cx);
         self.open_overlay("rename".into(), spec, window, cx);
+    }
+
+    /// The prompt `ask_name` opens: it starts with the name the space or tab shows, `automatic` when Herdr gave that name.
+    fn rename_prompt(&self, name: &str, mut args: Value, cx: &App) -> Value {
+        if !args.is_object() {
+            args = json!({});
+        }
+        let (title, hint, current, automatic) = match name {
+            "space.rename" => {
+                let id = Self::owned(&args, "id").or_else(|| self.model.active.clone());
+                let space = id.as_deref().and_then(|i| self.model.space(i));
+                args["id"] = json!(id);
+                let current = space.map(|p| self.model.space_name(p, &home()));
+                ("rename space", "empty: named after its folder", current, space.is_some_and(|p| p.name.is_empty()))
+            }
+            "pane.rename" => {
+                let id = Self::owned(&args, "pane").or_else(|| self.model.focused_pane());
+                let current = id.as_deref().and_then(|i| self.model.tab_of(i)?.root.find(i)?.title.clone());
+                args["pane"] = json!(id);
+                ("rename pane", "empty: unnamed", current, false)
+            }
+            _ => {
+                let id = Self::owned(&args, "id").or_else(|| self.model.active_tab().map(|c| c.id.clone()));
+                let tab = id.as_deref().and_then(|i| self.model.tab(i));
+                args["id"] = json!(id);
+                // The lead pane as the tab bars pick it: the first agent, else the first pane.
+                let current = tab.map(|c| {
+                    let panes: Vec<(&Node, Value)> = c.root.panes().into_iter()
+                        .map(|p| (p, p.terminal().map_or(Value::Null, |a| self.program(a)))).collect();
+                    let lead = panes.iter().find(|(_, program)| program["agent"] == true).or(panes.first());
+                    let addr = lead.and_then(|(p, _)| p.terminal()).unwrap_or_default();
+                    let title = lead.and_then(|(p, _)| self.pane_title(&p.id, p.terminal()?, cx)).unwrap_or_default();
+                    shown_tab_name(&c.name, lead.map_or(&Value::Null, |(_, program)| program), &title, addr)
+                });
+                let automatic = tab.is_some_and(|c| current.as_deref() != Some(c.name.as_str()));
+                ("rename tab", "empty: its number", current, automatic)
+            }
+        };
+        json!({ "mod": "prompt", "kind": "dialog", "width": 380,
+            "props": { "title": title, "value": current.as_deref().unwrap_or(""), "hint": hint, "automatic": automatic, "command": { "name": name, "args": args } } })
     }
 
     fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -6108,6 +6128,24 @@ fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&st
         && labeled_tab == tab.map(|t| crate::mirror::local(t, machine))
 }
 
+/// What the shipped tab bars show for a tab, as `label()` in `defaults/mods/tabs/main.js`:
+/// a name the person gave, else its lead agent's live title when it tells something, else its program.
+fn shown_tab_name(name: &str, program: &Value, title: &str, terminal: &str) -> String {
+    use std::sync::LazyLock;
+    static GLYPH: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[^\p{L}\p{N}\p{Ps}\p{Pi}]+").expect("glyph pattern"));
+    static MARK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^\[ [!.] \] ").expect("mark pattern"));
+    static PATH: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[^\p{L}\p{N}~/]*(?:[~/]|[A-Za-z]:\\)").expect("path pattern"));
+    let prog = program["name"].as_str();
+    let base = if name.is_empty() { prog.unwrap_or("Terminal") } else { name };
+    if program["agent"] != true {
+        return base.to_owned();
+    }
+    let live = MARK.replace(&GLYPH.replace(title, ""), "").trim().to_owned();
+    let telling = !live.is_empty() && live != terminal && Some(live.as_str()) != prog && !PATH.is_match(title)
+        && !live.contains('@') && Some(live.to_lowercase().as_str()) != program["key"].as_str();
+    if (name.is_empty() || Some(name) == prog) && telling { live } else { base.to_owned() }
+}
+
 fn program_of(report: &Value, argv: Option<&Value>) -> Value {
     let app = report.get("app").and_then(Value::as_str);
     let argv: Vec<String> = argv.and_then(Value::as_array).into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
@@ -8211,6 +8249,54 @@ export default class TestSettings extends Settings {
             assert_eq!(prompts(this), 0, "a second press closes the prompt");
             this.run("tab.rename", json!({}), window, cx);
             assert_eq!(prompts(this), 1, "and a third opens it again");
+        }));
+    }
+
+    #[test]
+    fn shown_tab_name_follows_the_tab_bar() {
+        use serde_json::json;
+        let name = super::shown_tab_name;
+        let claude = json!({ "name": "Claude Code", "key": "claude", "agent": true });
+        assert_eq!(name("", &claude, "my-task", "t1"), "my-task");
+        assert_eq!(name("Claude Code", &claude, "my-task", "t1"), "my-task");
+        assert_eq!(name("fix login", &claude, "my-task", "t1"), "fix login");
+        assert_eq!(name("", &claude, "✦ [web] login", "t1"), "[web] login");
+        for title in ["t1", "Claude Code", "claude", "me@build-box", "", "~/src/api", "✦ /tmp"] {
+            assert_eq!(name("", &claude, title, "t1"), "Claude Code", "{title:?}");
+        }
+        let shell = json!({ "name": "zsh", "key": "zsh" });
+        assert_eq!(name("", &shell, "vim notes.md", "t1"), "zsh");
+        assert_eq!(name("notes", &shell, "vim notes.md", "t1"), "notes");
+        assert_eq!(name("", &serde_json::Value::Null, "", ""), "Terminal");
+    }
+
+    #[test]
+    fn rename_prompt_starts_with_the_shown_name() {
+        in_own_process("rename_prompt_shown_name");
+    }
+
+    #[gpui::test]
+    fn rename_prompt_shown_name(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("rename_prompt_shown_name") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+            this.model.add_space("sp2", "api", "/tmp", crate::model::Tab::new("tb2", "review", "p2", "t2"));
+            this.sync(window, cx);
+            let app: &gpui::App = cx;
+            let prompt = |this: &super::AppWindow, name: &str, id: &str| {
+                let props = this.rename_prompt(name, json!({ "id": id }), app)["props"].clone();
+                (props["value"].as_str().unwrap_or_default().to_owned(), props["automatic"] == true)
+            };
+            assert_eq!(prompt(this, "space.rename", "sp1"), ("tmp".into(), true), "an unnamed space: its folder");
+            assert_eq!(prompt(this, "space.rename", "sp2"), ("api".into(), false));
+            assert_eq!(prompt(this, "tab.rename", "tb1"), ("Shell".into(), true), "an unnamed tab: its program");
+            assert_eq!(prompt(this, "tab.rename", "tb2"), ("review".into(), false));
         }));
     }
 
