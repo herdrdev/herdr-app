@@ -333,8 +333,16 @@ impl Model {
         self.split_with(target, axis, pane(new_pane, address))
     }
 
+    pub fn split_terminal_unfocused(&mut self, target: &str, axis: Axis, new_pane: &str, address: &str) -> bool {
+        self.insert_split(target, axis, pane(new_pane, address), false)
+    }
+
     /// Splits a pane with any block: a terminal, or a mod (a viewer beside the shell).
     pub fn split_with(&mut self, target: &str, axis: Axis, block: Node) -> bool {
+        self.insert_split(target, axis, block, true)
+    }
+
+    fn insert_split(&mut self, target: &str, axis: Axis, block: Node, focus: bool) -> bool {
         let machine = self.space_of(target).and_then(|s| s.machine.clone());
         let container = self.fresh_id_on("s", machine.as_deref());
         let new_pane = block.id.clone();
@@ -342,8 +350,10 @@ impl Model {
         if !c.root.split(target, axis, block, container) {
             return false;
         }
-        c.zoomed = None;
-        c.focus(&new_pane);
+        if focus {
+            c.zoomed = None;
+            c.focus(&new_pane);
+        }
         true
     }
 
@@ -403,7 +413,8 @@ impl Model {
     pub fn remove_pane(&mut self, pane_id: &str) -> (bool, bool) {
         let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
         c.root.remove(pane_id);
-        if c.zoomed.as_deref() == Some(pane_id) {
+        // One pane left is all there is to show: the zoom ends with the split.
+        if c.zoomed.as_deref() == Some(pane_id) || c.root.panes().len() < 2 {
             c.zoomed = None;
         }
         if !c.root.panes().is_empty() {
@@ -1113,6 +1124,20 @@ mod tests {
         assert!(!m.toggle_zoom("x1"));
         assert_eq!(m.tab("c1").unwrap().zoomed, None);
         assert_eq!(m.focused_pane().as_deref(), Some("x1"));
+    }
+
+    #[test]
+    fn a_tab_left_with_one_pane_is_not_zoomed() {
+        let mut m = model_with_one();
+        m.split("x1", Axis::Row, "x2", "t2");
+        m.split("x2", Axis::Row, "x3", "t3");
+        // A hidden pane closes (its program exits): two are left, x1 stays zoomed.
+        assert!(m.toggle_zoom("x1"));
+        m.remove_pane("x3");
+        assert_eq!(m.tab("c1").unwrap().zoomed.as_deref(), Some("x1"));
+        // The last hidden pane closes: x1 is the tab's only pane, with nothing to unzoom to.
+        m.remove_pane("x2");
+        assert_eq!(m.tab("c1").unwrap().zoomed, None);
     }
 
     #[test]
