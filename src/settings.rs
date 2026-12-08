@@ -464,6 +464,8 @@ impl OptionAsAlt {
 /// `opacity` below 1 lets the blurred desktop show through its terminals,
 /// `active_opacity` (default `opacity`) through the one with the cursor,
 /// `blur` is how far the desktop behind is blurred, in px (0: not at all).
+/// `scratch` makes the key drop down a scratch space of its own (scratch.rs)
+/// instead of the main window.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickTerminal {
@@ -478,11 +480,13 @@ pub struct QuickTerminal {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_opacity: Option<f32>,
     pub blur: f32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scratch: bool,
 }
 
 impl Default for QuickTerminal {
     fn default() -> Self {
-        QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0 }
+        QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0, scratch: false }
     }
 }
 
@@ -1256,10 +1260,10 @@ mod tests {
         assert_eq!(default.quick_terminal, None);
         assert!(!serde_json::to_value(&default).unwrap().as_object().unwrap().contains_key("quick_terminal"));
         let bare: Person = serde_json::from_str(r#"{"quick_terminal":{}}"#).unwrap();
-        assert_eq!(bare.quick_terminal, Some(QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0 }));
+        assert_eq!(bare.quick_terminal, Some(QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0, scratch: false }));
         let person: Person = serde_json::from_str(r#"{"quick_terminal":{"key":"cmd-.","height":0.4,"fullscreen":true,"slide":false,"auto_hide":true,"opacity":0.8}}"#).unwrap();
         let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
-        assert_eq!(settings.quick_terminal, Some(QuickTerminal { key: Some("cmd-.".into()), height: 0.4, fullscreen: true, slide: false, auto_hide: true, opacity: 0.8, active_opacity: None, blur: 50.0 }));
+        assert_eq!(settings.quick_terminal, Some(QuickTerminal { key: Some("cmd-.".into()), height: 0.4, fullscreen: true, slide: false, auto_hide: true, opacity: 0.8, active_opacity: None, blur: 50.0, scratch: false }));
         assert_eq!(serde_json::to_value(&person).unwrap()["quick_terminal"]["key"], "cmd-.");
         // Off macOS quick_terminal is ignored, so a settings.json shared with a Mac reports nothing there.
         let on_mac = |problems: usize| if cfg!(target_os = "macos") { problems } else { 0 };

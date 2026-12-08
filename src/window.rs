@@ -3094,6 +3094,24 @@ impl AppWindow {
         Ok(reply)
     }
 
+    /// Moves the scratch space's terminals into a new tab in the shown space, and shows it.
+    fn keep_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let space = self.model.active_space().filter(|p| p.machine.is_none()).map(|p| p.id.clone()).ok_or("no space on this machine to keep it in")?;
+        self.require_document(None)?;
+        let terminals = crate::scratch::take(cx);
+        if terminals.is_empty() { return Err("the scratch space is empty".into()); }
+        let tab = self.model.fresh_id_on("tb", None);
+        for address in terminals.into_iter().filter(|a| self.live.contains_key(a) && !self.changing_terminals.contains(a)) {
+            let pane = self.model.fresh_id_on("p", None);
+            self.start_terminal_change(address, TerminalChange::Keep {
+                space: space.clone(), tab: tab.clone(), pane, name: String::new(), target: None, axis: Axis::Row,
+            }, window, cx);
+        }
+        cx.activate(true);
+        window.activate_window();
+        Ok(json!({"pending":true,"tab":tab}))
+    }
+
     /// Parking changes labels/keep in the background; only a successful reply removes the pane.
     fn park_terminal(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         self.require_document(addr.split_once('/').map(|(m, _)| m))?;
@@ -3625,6 +3643,10 @@ impl AppWindow {
                         self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, true, window)
                     }
                 };
+                self.answer(r);
+            }
+            "scratch.keep" => {
+                let r = self.keep_scratch(window, cx);
                 self.answer(r);
             }
             "terminal.keep" => {
@@ -4451,7 +4473,9 @@ impl AppWindow {
     /// `app.toggle`: the quick terminal drops down or goes up; else the app
     /// hides or comes to the front.
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::quick::on() {
+        if crate::scratch::on() {
+            crate::scratch::toggle(self.core.clone(), cx);
+        } else if crate::quick::on() {
             crate::quick::toggle(cx);
         } else if window.is_window_active() {
             // Only macOS hides an app; elsewhere `hide` does nothing.

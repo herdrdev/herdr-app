@@ -157,8 +157,7 @@ fn height_to_save(share: f64, saved: f64, fullscreen: bool) -> Option<f64> {
     (!fullscreen && (height - saved).abs() > 0.005).then_some(height)
 }
 
-#[cfg(target_os = "macos")]
-fn wanted() -> crate::settings::QuickTerminal {
+pub fn wanted() -> crate::settings::QuickTerminal {
     crate::settings::get().quick_terminal.clone().unwrap_or_default()
 }
 

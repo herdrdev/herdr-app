@@ -28,6 +28,7 @@ mod process_cwd;
 mod programs;
 mod quick;
 mod remote_shell;
+mod scratch;
 mod settings;
 mod setup;
 mod sound;
@@ -215,6 +216,7 @@ fn main() {
                         });
                     }
                 }
+                scratch::quit(cx);
                 mods::finish_shared();
                 telemetry::quit();
                 let _ = update::apply();

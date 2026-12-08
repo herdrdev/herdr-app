@@ -106,6 +106,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.zoom_reset", &[], "Back to normal size."),
     cmd("app.update", &[], "Restart into the update Herdr downloaded (your terminals keep running)."),
     cmd("app.toggle", &[], "Show or hide Herdr; in a drop-down layout (macOS, `\"dropdown\": true`) it drops down or goes up."),
+    cmd("scratch.keep", &[], "Move the scratch space's terminals (macOS, `quick_terminal.scratch`) into a new tab in the shown space."),
     cmd("app.quit", &[], "Quit (macOS)."),
     cmd("app.hide", &[], "Hide the app (macOS)."),
     cmd("app.hide_others", &[], "Hide other apps (macOS)."),

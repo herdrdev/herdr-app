@@ -610,6 +610,12 @@ Show or hide Herdr; in a drop-down layout (macOS, `"dropdown": true`) it drops d
 
 No arguments.
 
+## `scratch.keep`
+
+Move the scratch space's terminals (macOS, `quick_terminal.scratch`) into a new tab in the shown space.
+
+No arguments.
+
 ## `app.quit`
 
 Quit (macOS).

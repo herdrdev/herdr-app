@@ -1034,6 +1034,13 @@ What's about the user, never a look:
   and the desktop behind is blurred. `active_opacity` (0 to 1, default
   `opacity`) is the terminal with the cursor's, for example
   `"opacity": 0.6, "active_opacity": 0.9` to keep it easy to read.
+  `scratch: true` (outside a drop-down layout) makes the key drop down a
+  scratch space instead of Herdr: a panel of its own with one shell in the
+  home folder, split and closed with the pane keys, that the main window
+  stays beside. Its terminals are ordinary ones without a space, so agents
+  started there show in the main window's agent lists. `scratch.keep` (bind
+  it in keys.json) moves them into a new tab in the shown space; once the
+  last one ends, the next press starts a fresh shell. They end when Herdr quits.
   `blur` (0 to 100, default 50) is how far the desktop behind is blurred,
   in px; `0` shows it sharp. macOS before 26 has one blur strength, so
   there any value above 0 blurs the same.
