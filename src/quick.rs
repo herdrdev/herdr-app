@@ -294,13 +294,29 @@ pub fn keycode(key: &str) -> Option<(u32, u32)> {
     // Every app loses this key: one that types (shift-a, ?) would toggle Herdr while typing, and ctrl-alt-shift-escape is Herdr's own reset.
     let f_key = name.strip_prefix('f').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     // § sits top left on ISO keyboards and types nothing people use, so it works alone as it does in Ghostty.
-    let types = !(m.platform || m.control || m.alt) && !matches!(name, "escape" | "§") && !f_key;
+    // Esc alone would be taken from every app (vim, dialogs); with shift it's free.
+    let types = !(m.platform || m.control || m.alt) && !(name == "escape" && shift) && name != "§" && !f_key;
     if types || (name == "escape" && m.control && m.alt && shift && !m.platform) {
         return None;
     }
-    let code = KEYS.iter().find(|(key, _)| *key == name)?.1;
+    // A character is the key that types it on the keyboard in use (z is a
+    // different key on QWERTZ); named keys and anything it lacks, US positions.
+    let (code, shift) = match on_layout(&k.key) {
+        Some((code, shifted)) => (code, shift || shifted),
+        None => (KEYS.iter().find(|(key, _)| *key == name)?.1, shift),
+    };
     let bits = [(m.platform, 1 << 8), (shift, 1 << 9), (m.alt, 1 << 11), (m.control, 1 << 12)];
     Some((code, bits.iter().filter(|(held, _)| *held).map(|(_, bit)| bit).sum()))
+}
+
+/// The key that types `key` (one character) on the current keyboard layout, and whether that takes shift.
+fn on_layout(key: &str) -> Option<(u32, bool)> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    if key.chars().count() == 1 {
+        return gpui_macos::key_code_for(key).map(|(code, shifted)| (code as u32, shifted));
+    }
+    let _ = key;
+    None
 }
 
 /// What shift types on a US keyboard's symbol keys, and the key underneath.
@@ -375,6 +391,7 @@ mod tests {
         assert_eq!(keycode("cmd->"), Some((0x2f, 256 + 512)));
         assert_eq!(keycode("cmd-!"), keycode("cmd-shift-1"));
         assert_eq!(keycode("shift-escape"), Some((0x35, 512)));
+        assert_eq!(keycode("escape"), None, "Esc alone would be taken from every app");
         assert_eq!(keycode("?"), None);
         assert_eq!(keycode("shift-a"), None);
         assert_eq!(keycode("a"), None);

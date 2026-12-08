@@ -251,6 +251,14 @@ impl QuickPanel {
         }
     }
 
+    /// Stays out of the app's hiding (Cmd-H), so showing it doesn't unhide
+    /// Herdr's other windows: for a panel beside the main window.
+    pub fn apart_from_app(self) {
+        unsafe {
+            let () = msg_send![self.window, setCanHide: Bool::NO];
+        }
+    }
+
     /// How far, in px, the window server blurs the desktop behind a blurred
     /// window (macOS 26 and later; earlier, the system's blur view stays).
     pub fn blur(self, radius: i64) {
@@ -289,7 +297,10 @@ impl QuickPanel {
             let app: Id = msg_send![class!(NSApplication), sharedApplication];
             let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: self.window, selector: sel!(orderOut:), object: NIL];
             let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: app, selector: sel!(hide:), object: NIL];
-            let () = msg_send![app, unhideWithoutActivation];
+            let can_hide: Bool = msg_send![self.window, canHide];
+            if can_hide.as_bool() {
+                let () = msg_send![app, unhideWithoutActivation];
+            }
             let to = self.fit(screen_under_pointer(full), height, full);
             let h = to.size.height;
             let visible: Bool = msg_send![self.window, isVisible];

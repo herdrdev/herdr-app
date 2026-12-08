@@ -741,7 +741,7 @@ export default class Settings extends View {
     // Every app loses the key, so it can't be one that types (shift-a, or ? which macOS reports without its shift).
     const fKey = /^f([1-9]|1\d|20)$/.test(e.key);
     if (/^f\d+$/.test(e.key) && !fKey) return { error: "macOS takes F keys up to F20." };
-    if (!m.control && !m.alt && !m.platform && e.key !== "escape" && e.key !== "§" && e.key !== "±" && !fKey) return { error: "Hold Command, Control or Option with it, or use Esc, §, or an F key from F1 to F20." };
+    if (!m.control && !m.alt && !m.platform && !(e.key === "escape" && m.shift) && e.key !== "§" && e.key !== "±" && !fKey) return { error: "Hold Command, Control or Option with it, or use Shift+Esc, §, or an F key from F1 to F20." };
     if (e.key === "escape" && m.control && m.alt && m.shift && !m.platform) return { error: "That's Herdr's reset key." };
     return { key: e.keystroke };
   }
@@ -751,7 +751,7 @@ export default class Settings extends View {
     const held = [["shift", "shift"], ["control", "ctrl"], ["alt", "alt"], ["platform", "cmd"]].filter(([m]) => modifiers[m]).map(([, name]) => name);
     const tap = this.tap;
     if (held.length === 0) {
-      this.tap = tap?.down != null && now - tap.down <= 400 ? { name: tap.name, up: now } : null;
+      this.tap = tap?.down != null && now - tap.down <= 300 ? { name: tap.name, up: now } : null;
       return null;
     }
     if (held.length > 1 || !tap || tap.spoiled || tap.down != null) {
@@ -759,7 +759,7 @@ export default class Settings extends View {
       return null;
     }
     this.tap = { spoiled: true };
-    return tap.name === held[0] && now - tap.up <= 400 ? `${tap.name}-${tap.name}` : null;
+    return tap.name === held[0] && now - tap.up <= 300 ? `${tap.name}-${tap.name}` : null;
   }
 
   // While recording, every key press is the new key's (Escape alone stops).
@@ -834,7 +834,8 @@ export default class Settings extends View {
     const resize = (d) => step("height", 0.5, 100, 10, 100, d);
     const opacity = Math.round((q?.opacity ?? 1) * 100);
     const blur = Math.round(q?.blur ?? 50);
-    const inUse = (shared("layout") ?? "main") === "dropdown";
+    // The drop-down's options shape any layout with "dropdown": true, and the scratch space.
+    const inUse = layout()?.dropdown === true || q?.scratch === true;
     return v_flex().w_full().gap(26)
       .child(this.group(t, "Quick terminal", [
         this.row(t, "Shortcut", this.quickKeyAbout(t), this.shortcut(t, q)),

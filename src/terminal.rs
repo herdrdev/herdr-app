@@ -334,7 +334,8 @@ impl Grid {
         padding.choice = frame.alt_screen.then(|| padding_background(&frame, padding.choice)).flatten();
         padding.background = match padding.choice {
             Some(Some(color)) => Some(color),
-            Some(None) if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. => Some(frame.bg),
+            // Solid only where every pane is: the focused one may be painted at active_terminal_opacity.
+            Some(None) if frame.bg != vt::theme().bg && { let s = crate::settings::get(); s.terminal_opacity.min(s.active_terminal_opacity) == 1. } => Some(frame.bg),
             _ => None,
         };
         Some(frame)
@@ -459,7 +460,8 @@ impl TerminalView {
             was_focused: false,
             focus_seen: false,
             pending_focus: false,
-            shown_in: Cell::new((0, 0)),
+            // Never shown: no window has this frame.
+            shown_in: Cell::new((u64::MAX, u64::MAX)),
             typed_at: Cell::new(None),
             scrolled: point(0.0, 0.0),
             search_open: false,

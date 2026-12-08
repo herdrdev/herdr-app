@@ -187,7 +187,7 @@ fn shipped_layout(name: &str) -> &'static str {
 pub fn starts_dropdown() -> bool {
     // The same pick as the window's: a layout whose mods are gone starts on main.
     let Some(name) = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists() && missing_mods(n).is_empty()) else { return false };
-    std::fs::read_to_string(layout_path(&name)).ok().and_then(|text| serde_json::from_str::<Node>(&text).ok()).is_some_and(|n| n.dropdown)
+    drops_down(&name)
 }
 
 /// A layout as shipped (main for names Herdr doesn't ship).
@@ -218,9 +218,16 @@ pub(crate) fn layout_names() -> Vec<String> {
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
         .filter(|n| missing_mods(n).is_empty())
+        // A drop-down is macOS's; elsewhere it would be its layout as a plain window.
+        .filter(|n| cfg!(target_os = "macos") || !drops_down(n))
         .collect();
     names.sort_by_key(|n| (n != "main", n.clone()));
     names
+}
+
+/// Whether the layout `name` in layouts/ is a drop-down (`"dropdown": true` on its root).
+fn drops_down(name: &str) -> bool {
+    std::fs::read_to_string(layout_path(name)).ok().and_then(|text| serde_json::from_str::<Node>(&text).ok()).is_some_and(|n| n.dropdown)
 }
 
 fn state_path(name: &str) -> PathBuf {
@@ -1325,10 +1332,12 @@ impl AppWindow {
                 tracing::warn!("no layout {n:?} in layouts/");
                 return;
             }
+            // The next of the same kind: stepping into or out of a drop-down would reopen Herdr.
             None => {
-                let i = names.iter().position(|n| *n == self.layout_name).map_or(0, |i| i + 1);
+                let names: Vec<&String> = names.iter().filter(|n| drops_down(n) == self.chrome.dropdown).collect();
+                let i = names.iter().position(|n| **n == self.layout_name).map_or(0, |i| i + 1);
                 match names.get(i % names.len().max(1)) {
-                    Some(n) => n.clone(),
+                    Some(n) => (*n).clone(),
                     None => return,
                 }
             }
@@ -2280,7 +2289,8 @@ impl AppWindow {
                 "status": status, "app": a.and_then(|a| a.app.clone()), "program": self.program(&addr), "title": title,
                 "seq": a.map(|a| a.seq).unwrap_or(0),
                 "since": self.live.get(&addr).and_then(crate::hc::agent_since),
-                "pinned": false, "focused": false,
+                "pinned": self.live.get(&addr).and_then(|r| r.pointer("/labels/herdr.pinned")).and_then(Value::as_str).is_some_and(|v| !v.is_empty()),
+                "focused": false,
             }));
         }
         let focused = m.active_space().and_then(|p| {
@@ -2622,6 +2632,7 @@ impl AppWindow {
             obj.remove(crate::hc::AGENT_SINCE);
         }
         self.live = live;
+        crate::scratch::sweep(&self.live, self.core.clone(), cx);
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
@@ -3187,7 +3198,7 @@ impl AppWindow {
     fn keep_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let space = self.model.active_space().filter(|p| p.machine.is_none()).map(|p| p.id.clone()).ok_or("no space on this machine to keep it in")?;
         self.require_document(None)?;
-        let terminals: Vec<String> = crate::scratch::take(cx).into_iter().filter(|a| self.live.contains_key(a) && !self.changing_terminals.contains(a)).collect();
+        let terminals = crate::scratch::take(cx, |a| self.live.contains_key(a) && !self.changing_terminals.contains(a));
         if terminals.is_empty() { return Err("the scratch space is empty".into()); }
         let tab = self.model.fresh_id_on("tb", None);
         for address in terminals {

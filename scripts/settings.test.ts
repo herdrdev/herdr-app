@@ -33,6 +33,7 @@ function delayNextWrite() {
 }
 const shown = {
   name: "example",
+  dropdown: false,
   options: {
     zebra: { kind: "switch", label: "Zebra", default: false },
     apple: { kind: "switch", label: "Apple", default: true },
@@ -416,14 +417,16 @@ test("quick terminal keys read in words, modifiers in macOS's order", () => {
   expect(view.keyLabel("cmd-cmd")).toBe("Double-tap Command");
 });
 
-test("drop-down options only take clicks while the Drop-down layout is in use", () => {
+test("drop-down options only take clicks while a drop-down layout or the scratch space is in use", () => {
   record = true;
   try {
     const view = new Settings();
     view.person = { quick_terminal: { key: "shift-shift" } };
     const ids = ["st-qt-height-minus", "st-qt-height-plus", "st-qt-full", "st-qt-slide", "st-qt-autohide", "st-qt-opacity-minus", "st-qt-opacity-plus", "st-qt-blur-minus", "st-qt-blur-plus"];
-    for (const [layout, live] of [["main", false], ["example", false], ["dropdown", true]] as const) {
+    for (const [layout, live, scratch] of [["main", false, false], ["example", false, false], ["dropdown", true, false], ["mydrop", true, false], ["main", true, true]] as const) {
       shown.name = layout;
+      shown.dropdown = live && !scratch;
+      view.person = { quick_terminal: { key: "shift-shift", scratch } };
       const page = view.quickTerminal({});
       for (const id of ids) expect([id, Boolean(control(page, id)?.click)]).toEqual([id, live]);
       expect(Boolean(control(page, "st-qt-use")?.click)).toBe(!live);
@@ -432,6 +435,7 @@ test("drop-down options only take clicks while the Drop-down layout is in use", 
   } finally {
     record = false;
     shown.name = "example";
+    shown.dropdown = false;
   }
 });
 
@@ -476,9 +480,9 @@ test("recording takes no plain key, waits through a lone modifier, and Escape st
   const plain = await press(before, key("a"));
   expect(plain.saved).toEqual({ quick_terminal: { key: "cmd-." } });
   expect(plain.view.recording).toBe(true);
-  expect(plain.view.keyError).toBe("Hold Command, Control or Option with it, or use Esc, §, or an F key from F1 to F20.");
+  expect(plain.view.keyError).toBe("Hold Command, Control or Option with it, or use Shift+Esc, §, or an F key from F1 to F20.");
   const shiftA = await press(before, key("shift-a", { shift: true }));
-  expect(shiftA.view.keyError).toBe("Hold Command, Control or Option with it, or use Esc, §, or an F key from F1 to F20.");
+  expect(shiftA.view.keyError).toBe("Hold Command, Control or Option with it, or use Shift+Esc, §, or an F key from F1 to F20.");
   const section = await press(before, key("§"));
   expect(section.view.keyError).toBeFalsy();
   const f21 = await press(before, key("f21"));

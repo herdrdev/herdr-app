@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::hc::Core;
 use crate::terminal::{TerminalEvent, TerminalView};
 
-/// The label that marks a scratch terminal in core.
+/// The label that marks a scratch terminal in core; its value is the id of the Herdr process that owns it.
 pub const LABEL: &str = "herdr.scratch";
 
 thread_local! {
@@ -78,23 +78,77 @@ pub fn reveal(address: &str, cx: &mut App) -> bool {
     true
 }
 
-/// The scratch terminals, taken out of the panel for `scratch.keep`, which hides it.
-pub fn take(cx: &mut App) -> Vec<String> {
+/// The scratch terminals `movable` accepts, taken out of the panel for
+/// `scratch.keep`, which then hides it; the rest stay in it.
+pub fn take(cx: &mut App, movable: impl Fn(&str) -> bool) -> Vec<String> {
     let Some(scratch) = SCRATCH.with(|s| s.borrow().clone()) else { return Vec::new() };
-    let taken = scratch.window.update(cx, |this, _, cx| {
-        let taken = this.root.take().map(|root| root.leaves().iter().map(|v| v.read(cx).address.clone()).collect()).unwrap_or_default();
-        ADDRESSES.with(|a| a.borrow_mut().clear());
-        this._subscriptions.clear();
-        cx.notify();
-        taken
-    });
+    let taken: Vec<String> = scratch
+        .window
+        .update(cx, |this, _, cx| {
+            let mut taken = Vec::new();
+            for view in this.root.as_ref().map(Node::leaves).unwrap_or_default() {
+                let address = view.read(cx).address.clone();
+                if !movable(&address) {
+                    continue;
+                }
+                this.root = this.root.take().and_then(|r| r.remove(view.entity_id()));
+                this.subscriptions.remove(&view.entity_id());
+                ADDRESSES.with(|a| a.borrow_mut().retain(|t| *t != address));
+                taken.push(address);
+            }
+            cx.notify();
+            taken
+        })
+        .unwrap_or_default();
     #[cfg(target_os = "macos")]
-    {
+    if !taken.is_empty() {
         let panel = scratch.panel;
         let slide = crate::quick::wanted().slide;
         cx.foreground_executor().spawn(async move { panel.hide(slide) }).detach();
     }
-    taken.unwrap_or_default()
+    taken
+}
+
+/// Ends scratch terminals whose Herdr is gone (it crashed or was force-quit
+/// before `quit` ran); another Herdr's stay. Once, from the first listing.
+pub fn sweep(live: &std::collections::HashMap<String, serde_json::Value>, core: Arc<Core>, cx: &App) {
+    thread_local! {
+        static SWEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if SWEPT.replace(true) {
+        return;
+    }
+    let orphans: Vec<String> = live
+        .iter()
+        // Another machine's (`vps/t7`) process ids aren't this machine's.
+        .filter(|(address, _)| !address.contains('/'))
+        .filter(|(_, t)| {
+            let owner = t.pointer(&format!("/labels/{LABEL}")).and_then(serde_json::Value::as_str).and_then(|p| p.parse::<u32>().ok());
+            owner.is_some_and(|pid| pid != std::process::id() && !alive(pid))
+        })
+        .map(|(address, _)| address.clone())
+        .collect();
+    if orphans.is_empty() {
+        return;
+    }
+    cx.background_executor()
+        .spawn(async move {
+            for address in orphans {
+                let _ = core.call("terminal.kill", json!({ "terminal": address }));
+            }
+        })
+        .detach();
+}
+
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    // Signal 0 checks the process exists; EPERM means it does, under another user.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
+#[cfg(not(unix))]
+fn alive(_: u32) -> bool {
+    true
 }
 
 /// Ends the scratch terminals as the app quits: a scratch space doesn't outlive Herdr.
@@ -109,7 +163,7 @@ pub fn quit(cx: &App) {
 fn open(core: Arc<Core>, cx: &mut App) {
     let app_id = std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into());
     let options = WindowOptions { kind: WindowKind::PopUp, titlebar: None, show: false, focus: false, is_movable: false, app_id: Some(app_id), ..Default::default() };
-    let window = match cx.open_window(options, |_, cx| cx.new(|cx| ScratchWindow { core, root: None, focus: cx.focus_handle(), _subscriptions: Vec::new() })) {
+    let window = match cx.open_window(options, |_, cx| cx.new(|cx| ScratchWindow { core, root: None, focus: cx.focus_handle(), subscriptions: Default::default() })) {
         Ok(window) => window,
         Err(e) => {
             tracing::error!("cannot open the scratch space: {e:#}");
@@ -123,10 +177,19 @@ fn open(core: Arc<Core>, cx: &mut App) {
             cx.observe_window_activation(window, |_, window, cx| focus_changed(window.is_window_active(), cx)).detach();
             Some(panel)
         });
-        let Ok(Some(panel)) = panel else { return };
+        let Ok(Some(panel)) = panel else {
+            tracing::error!("cannot make the scratch space a drop-down panel");
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+            return;
+        };
         let scratch = Scratch { window, panel };
         SCRATCH.with(|s| *s.borrow_mut() = Some(scratch.clone()));
-        cx.foreground_executor().spawn(async move { panel.style() }).detach();
+        cx.foreground_executor()
+            .spawn(async move {
+                panel.style();
+                panel.apart_from_app();
+            })
+            .detach();
         show(&scratch, None, cx);
     }
 }
@@ -243,7 +306,8 @@ pub struct ScratchWindow {
     core: Arc<Core>,
     root: Option<Node>,
     focus: FocusHandle,
-    _subscriptions: Vec<Subscription>,
+    /// Each terminal's end, by its view.
+    subscriptions: std::collections::HashMap<EntityId, Subscription>,
 }
 
 impl ScratchWindow {
@@ -265,7 +329,7 @@ impl ScratchWindow {
         let cwd = beside.as_ref().and_then(|v| v.read(cx).cwd.clone()).unwrap_or_else(crate::mods::home).to_string_lossy().into_owned();
         let core = self.core.clone();
         let display = crate::terminal::initial_display(window);
-        let run = cx.background_executor().spawn(async move { core.run(Vec::new(), Some(cwd), json!({ LABEL: "1" }), None, Some((100, 30)), display) });
+        let run = cx.background_executor().spawn(async move { core.run(Vec::new(), Some(cwd), json!({ LABEL: std::process::id().to_string() }), None, Some((100, 30)), display) });
         cx.spawn_in(window, async move |this, cx| {
             let address = run.await;
             let _ = this.update_in(cx, |this, window, cx| match address {
@@ -280,7 +344,7 @@ impl ScratchWindow {
         let core = self.core.clone();
         ADDRESSES.with(|a| a.borrow_mut().push(address.clone()));
         let view = cx.new(|cx| TerminalView::attach(core, address, (100, 30), cx));
-        self._subscriptions.push(cx.subscribe_in(&view, window, |this, view, ev: &TerminalEvent, window, cx| {
+        let subscription = cx.subscribe_in(&view, window, |this, view, ev: &TerminalEvent, window, cx| {
             if matches!(ev, TerminalEvent::Ended) {
                 this.root = this.root.take().and_then(|r| r.remove(view.entity_id()));
                 let gone = view.read(cx).address.clone();
@@ -295,7 +359,8 @@ impl ScratchWindow {
                 this.focus_some(window, cx);
                 cx.notify();
             }
-        }));
+        });
+        self.subscriptions.insert(view.entity_id(), subscription);
         self.root = Some(match self.root.take() {
             None => Node::Leaf(view.clone()),
             Some(mut root) => {
@@ -330,9 +395,30 @@ impl ScratchWindow {
     }
 
     /// Runs the key's command here; false when it's not the scratch space's to run.
-    fn action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn action(&mut self, id: &str, args: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (name, value) = id.split_once(':').unwrap_or((id, ""));
-        match crate::keys::current(name).as_str() {
+        let name = crate::keys::current(name);
+        // The focused scratch terminal's own commands (select all, search, scroll, ...).
+        if name.starts_with("terminal.") && !matches!(name.as_str(), "terminal.copy" | "terminal.paste" | "terminal.paste_image") {
+            let Some(view) = self.focused(window, cx) else { return true };
+            let result = match name.as_str() {
+                "terminal.select_all" => Ok(view.update(cx, |v, cx| v.select_all(cx))),
+                "terminal.search" => Ok(view.update(cx, |v, cx| v.open_search(window, cx))),
+                "terminal.scroll" => crate::terminal::scroll_target(args).map(|target| view.update(cx, |v, cx| v.scroll_history(target, cx))),
+                "terminal.send_key" => match args.get("keys").and_then(serde_json::Value::as_str) {
+                    Some(keys) => view.update(cx, |v, cx| v.send_key(keys, cx)),
+                    None => Err("terminal.send_key keys must be a string".into()),
+                },
+                "terminal.select" | "terminal.adjust_selection" | "terminal.clear_selection" => view.update(cx, |v, cx| v.selection_command(&name, args, cx)),
+                // Others (peek, keep, pin, ...) name the main window's terminals.
+                _ => Ok(()),
+            };
+            if let Err(error) = result {
+                tracing::warn!("{name} in the scratch space: {error}");
+            }
+            return true;
+        }
+        match name.as_str() {
             "pane.split" => self.start(if value == "down" { Axis::Column } else { Axis::Row }, window, cx),
             "pane.close" | "tab.close" => self.kill_focused(window, cx),
             "pane.go" | "tab.next" => self.go(if matches!(value, "left" | "up") { -1 } else { 1 }, window, cx),
@@ -390,14 +476,14 @@ impl Render for ScratchWindow {
             .flex()
             .bg(crate::settings::color_or_literal("background"))
             .on_action(cx.listener(|this, a: &ShellAction, window, cx| {
-                if !this.action(a.id(), window, cx) {
+                if !this.action(a.id(), &serde_json::Value::Null, window, cx) {
                     Self::forward(a.id().to_string(), serde_json::Value::Null, cx);
                 }
             }))
             .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, window, cx| {
                 if let Ok((name, args)) = a.command() {
                     let value = ["direction", "value"].iter().find_map(|k| args.get(*k).and_then(serde_json::Value::as_str)).unwrap_or("");
-                    if !this.action(&format!("{name}:{value}"), window, cx) {
+                    if !this.action(&format!("{name}:{value}"), &args, window, cx) {
                         Self::forward(name, args, cx);
                     }
                 }
