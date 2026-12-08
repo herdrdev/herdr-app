@@ -259,6 +259,14 @@ impl QuickPanel {
         }
     }
 
+    /// On screen.
+    pub fn shown(self) -> bool {
+        unsafe {
+            let visible: BOOL = msg_send![self.window, isVisible];
+            visible == YES
+        }
+    }
+
     /// On screen and taking the keys.
     pub fn shown_and_key(self) -> bool {
         unsafe {

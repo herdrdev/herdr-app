@@ -37,7 +37,7 @@ pub fn on() -> bool {
             .is_some_and(|q| q.scratch)
 }
 
-/// `app.toggle` while the scratch space is on: down, or away when it's down and has the keys.
+/// `app.toggle` while the scratch space is on: down, or away when it's down.
 pub fn toggle(core: Arc<Core>, cx: &mut App) {
     let Some(scratch) = SCRATCH.with(|s| s.borrow().clone()) else {
         open(core, cx);
@@ -46,7 +46,7 @@ pub fn toggle(core: Arc<Core>, cx: &mut App) {
     #[cfg(target_os = "macos")]
     {
         let panel = scratch.panel;
-        if panel.shown_and_key() {
+        if panel.shown() {
             let slide = crate::quick::wanted().slide;
             cx.foreground_executor()
                 .spawn(async move { panel.hide(slide) })
