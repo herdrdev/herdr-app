@@ -24,10 +24,7 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    div,
-};
+use gpui::{AnyElement, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 
 use crate::{
     engine::{ShellRuntime, ViewObject},
@@ -303,8 +300,7 @@ impl Render for ScriptView {
         // HERDR: the view a ShellRoot shows leaves its spinners to it; not over an
         // error banner, which must cover them.
         let may_host = matches!(self.ownership, ViewOwnership::Root) && self.error.is_none();
-        let (built, again) =
-            crate::materialize::build_view(cx.entity_id(), may_host, || self.draw(window, cx));
+        let (built, again) = crate::materialize::build_view(cx.entity_id(), may_host, || self.draw(window, cx));
         if again {
             crate::materialize::wake_view_now(window, cx);
         }

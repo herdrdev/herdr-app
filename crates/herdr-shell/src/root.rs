@@ -513,7 +513,12 @@ impl ShellRoot {
     /// notification. The `&mut Window` is what makes this operation legal at
     /// all — it can only be reached from an `Event` or `Task` call scope
     /// (`docs/gpui-shell.md` §16.2) — and what the toast clock runs in.
-    pub fn push_toast(&mut self, toast: ToastRequest, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn push_toast(
+        &mut self,
+        toast: ToastRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !overlay_mutation_allowed("push_toast") {
             return;
         }

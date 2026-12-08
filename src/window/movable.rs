@@ -28,11 +28,7 @@ fn path() -> PathBuf {
 }
 
 fn read() -> Value {
-    std::fs::read_to_string(path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+    std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 fn edit(f: impl FnOnce(&mut Value)) {
@@ -45,10 +41,7 @@ fn edit(f: impl FnOnce(&mut Value)) {
 
 pub fn place_of(key: &str) -> Option<Point<Pixels>> {
     let p = read().get("places")?.get(key)?.as_array()?.clone();
-    Some(point(
-        px(p.first()?.as_f64()? as f32),
-        px(p.get(1)?.as_f64()? as f32),
-    ))
+    Some(point(px(p.first()?.as_f64()? as f32), px(p.get(1)?.as_f64()? as f32)))
 }
 
 fn remember(key: &str, at: Point<Pixels>) {
@@ -60,12 +53,7 @@ pub fn keep(layout: &str, key: &str, spec: &Value) {
 }
 
 pub fn forget(layout: &str, key: &str) {
-    if read()
-        .get("kept")
-        .and_then(|k| k.get(layout))
-        .and_then(|l| l.get(key))
-        .is_none()
-    {
+    if read().get("kept").and_then(|k| k.get(layout)).and_then(|l| l.get(key)).is_none() {
         return;
     }
     edit(|v| {
@@ -76,12 +64,7 @@ pub fn forget(layout: &str, key: &str) {
 }
 
 fn kept(layout: &str) -> Vec<Value> {
-    read()
-        .get("kept")
-        .and_then(|k| k.get(layout))
-        .and_then(Value::as_object)
-        .map(|l| l.values().cloned().collect())
-        .unwrap_or_default()
+    read().get("kept").and_then(|k| k.get(layout)).and_then(Value::as_object).map(|l| l.values().cloned().collect()).unwrap_or_default()
 }
 
 impl AppWindow {
@@ -95,12 +78,7 @@ impl AppWindow {
     /// Leaving a layout: its windows close (the kept ones come back with it).
     pub(super) fn close_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The layout's windows go with it; the app's own (What's new) stay.
-        let ids: Vec<String> = self
-            .overlays
-            .iter()
-            .filter(|o| o.kind == OverlayKind::Window && !o.frame)
-            .map(|o| o.id.clone())
-            .collect();
+        let ids: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Window && !o.frame).map(|o| o.id.clone()).collect();
         for id in ids {
             self.remove_overlay(&id, window, cx);
         }
@@ -108,22 +86,13 @@ impl AppWindow {
 
     /// A window at its spot: where it was dropped, else centered once its size
     /// is known (it stays invisible until then), always partly on screen.
-    pub(super) fn render_window(
-        &self,
-        o: &Overlay,
-        body: Stateful<Div>,
-        viewport: Size<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_window(&self, o: &Overlay, body: Stateful<Div>, viewport: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let measured = self.bounds.borrow().get(&o.slot).map(|b| b.size);
         let size = measured.unwrap_or_default();
         let at = match (&self.win_drag, o.place) {
             (Some(d), _) if d.id == o.id && d.moving => d.pointer - d.grab,
             (_, Some(p)) => p,
-            _ => point(
-                (viewport.width - size.width) / 2.0,
-                (viewport.height - size.height) / 2.0,
-            ),
+            _ => point((viewport.width - size.width) / 2.0, (viewport.height - size.height) / 2.0),
         };
         let keep = px(KEEP_SHOWN);
         let x = at.x.min(viewport.width - keep).max(keep - size.width);
@@ -147,9 +116,7 @@ impl AppWindow {
             .relative()
             .child(measure)
             // Pressed anywhere, even on the mod's own controls: to the front.
-            .capture_any_mouse_down(
-                cx.listener(move |this, _, _, cx| this.raise_window(&raise, cx)),
-            )
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.raise_window(&raise, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -157,19 +124,11 @@ impl AppWindow {
                     this.window_press(&press, ev.position, cx);
                 }),
             );
-        div()
-            .absolute()
-            .left(x)
-            .top(y)
-            .when(measured.is_none(), |d| d.opacity(0.0))
-            .child(body)
-            .into_any_element()
+        div().absolute().left(x).top(y).when(measured.is_none(), |d| d.opacity(0.0)).child(body).into_any_element()
     }
 
     fn raise_window(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(i) = self.overlays.iter().position(|o| o.id == id) else {
-            return;
-        };
+        let Some(i) = self.overlays.iter().position(|o| o.id == id) else { return };
         if i + 1 < self.overlays.len() {
             let o = self.overlays.remove(i);
             self.overlays.push(o);
@@ -179,31 +138,15 @@ impl AppWindow {
 
     fn window_press(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
         // A terminal in the window keeps its presses (selecting text).
-        let on_terminal = self
-            .overlays
-            .iter()
-            .find(|o| o.id == id)
-            .and_then(|o| o.layout.as_ref())
-            .is_some_and(|l| {
-                let bounds = self.bounds.borrow();
-                l.visible_blocks().iter().any(|n| {
-                    matches!(n.content(), Some(Content::Terminal { .. }))
-                        && bounds.get(&n.id).is_some_and(|b| b.contains(&at))
-                })
-            });
+        let on_terminal = self.overlays.iter().find(|o| o.id == id).and_then(|o| o.layout.as_ref()).is_some_and(|l| {
+            let bounds = self.bounds.borrow();
+            l.visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Terminal { .. })) && bounds.get(&n.id).is_some_and(|b| b.contains(&at)))
+        });
         if on_terminal {
             return;
         }
-        let Some(b) = self.bounds.borrow().get(&format!("overlay:{id}")).copied() else {
-            return;
-        };
-        self.win_drag = Some(WinDrag {
-            id: id.to_owned(),
-            grab: at - b.origin,
-            down: at,
-            pointer: at,
-            moving: false,
-        });
+        let Some(b) = self.bounds.borrow().get(&format!("overlay:{id}")).copied() else { return };
+        self.win_drag = Some(WinDrag { id: id.to_owned(), grab: at - b.origin, down: at, pointer: at, moving: false });
         cx.notify();
     }
 
@@ -225,9 +168,7 @@ impl AppWindow {
     /// Ends a press: a drag leaves the window there (and remembers it under its
     /// key); returns true so the release doesn't also click what's under it.
     fn window_release(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(d) = self.win_drag.take() else {
-            return false;
-        };
+        let Some(d) = self.win_drag.take() else { return false };
         cx.notify();
         if !d.moving {
             return false;
@@ -253,22 +194,12 @@ impl AppWindow {
                     let t = this.clone();
                     window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
-                            let _ = t.update(cx, |this, cx| {
-                                this.window_move(
-                                    ev.position,
-                                    ev.pressed_button == Some(MouseButton::Left),
-                                    cx,
-                                )
-                            });
+                            let _ = t.update(cx, |this, cx| this.window_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx));
                         }
                     });
                     let t = this.clone();
                     window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture
-                            && ev.button == MouseButton::Left
-                            && t.update(cx, |this, cx| this.window_release(cx))
-                                .unwrap_or(false)
-                        {
+                        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && t.update(cx, |this, cx| this.window_release(cx)).unwrap_or(false) {
                             cx.stop_propagation();
                         }
                     });

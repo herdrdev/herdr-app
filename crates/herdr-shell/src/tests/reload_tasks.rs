@@ -11,11 +11,7 @@ use std::{cell::Cell, ops::Deref as _, path::PathBuf, rc::Rc, time::Duration};
 struct Empty;
 
 impl gpui::Render for Empty {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         gpui::Empty
     }
 }
@@ -35,19 +31,13 @@ impl App {
         let provider = revision.clone();
         runtime.set_source_revision_provider(move |_| Some(provider.get()));
         cx.update(|cx| runtime.set_global(cx));
-        let directory =
-            std::env::temp_dir().join(format!("gpui-shell-{name}-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("gpui-shell-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("application directory");
         std::fs::write(directory.join("main.js"), source).expect("source");
         let window = cx.add_window(|_, _| Empty);
         let context = VisualTestContext::from_window(*window.deref(), cx);
-        Self {
-            runtime,
-            context,
-            directory,
-            revision,
-        }
+        Self { runtime, context, directory, revision }
     }
 
     /// Copies of one loaded application, like one mod shown in several blocks.
@@ -57,9 +47,7 @@ impl App {
             (0..count)
                 .map(|_| {
                     let view_type = runtime.load_app(&directory, "main.js").expect("load");
-                    runtime
-                        .instantiate_view(&view_type, window, cx)
-                        .expect("instantiate")
+                    runtime.instantiate_view(&view_type, window, cx).expect("instantiate")
                 })
                 .collect()
         })
@@ -69,15 +57,12 @@ impl App {
         std::fs::write(self.directory.join("main.js"), source).expect("source");
         self.revision.set(self.revision.get() + 1);
         let (runtime, directory) = (self.runtime.clone(), self.directory.clone());
-        self.context.update(|window, cx| {
-            crate::watch::reload(&runtime, view, &directory, "main.js", window, cx)
-        })
+        self.context
+            .update(|window, cx| crate::watch::reload(&runtime, view, &directory, "main.js", window, cx))
     }
 
     fn settle(&mut self) {
-        self.context
-            .executor()
-            .advance_clock(Duration::from_millis(50));
+        self.context.executor().advance_clock(Duration::from_millis(50));
         self.context.run_until_parked();
     }
 
@@ -89,10 +74,7 @@ impl App {
             move |_, _| drawn.into_any_element(),
         );
         self.context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
+            view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default()
         })
     }
 
@@ -141,14 +123,8 @@ fn a_replaced_builds_loop_stops_at_its_next_cx_call(cx: &mut TestAppContext) {
     app.settle();
 
     let text = app.text(&view);
-    assert!(
-        text.contains("trace:build2"),
-        "the new build's loop must run: {text}"
-    );
-    assert!(
-        !text.contains("build1"),
-        "the replaced build's loop must not run on: {text}"
-    );
+    assert!(text.contains("trace:build2"), "the new build's loop must run: {text}");
+    assert!(!text.contains("build1"), "the replaced build's loop must not run on: {text}");
 }
 
 #[gpui::test]
@@ -173,14 +149,8 @@ fn a_task_redraws_the_copy_that_started_it(cx: &mut TestAppContext) {
 
     app.settle();
 
-    assert!(
-        app.dirty(first),
-        "the copy whose task called cx.notify() must redraw"
-    );
-    assert!(
-        !app.dirty(second),
-        "the copy that happened to wake the task must not"
-    );
+    assert!(app.dirty(first), "the copy whose task called cx.notify() must redraw");
+    assert!(!app.dirty(second), "the copy that happened to wake the task must not");
 }
 
 #[gpui::test]
@@ -197,10 +167,7 @@ fn a_timer_that_stops_itself_still_redraws(cx: &mut TestAppContext) {
     let view = app.copies(1).remove(0);
     app.text(&view);
     app.settle();
-    assert!(
-        app.dirty(&view),
-        "cancelling its own timer must not take the handler's cx.notify() with it"
-    );
+    assert!(app.dirty(&view), "cancelling its own timer must not take the handler's cx.notify() with it");
     assert!(app.text(&view).contains("ticks:1"));
 }
 
@@ -220,8 +187,7 @@ fn owner_this_is_the_view_during_a_reloads_init(cx: &mut TestAppContext) {
     };
     let mut app = App::new(cx, "owner-this", &source("first"));
     let view = app.copies(1).remove(0);
-    app.save(&view, &source("second"))
-        .expect("{ owner: this } must name the view being reloaded");
+    app.save(&view, &source("second")).expect("{ owner: this } must name the view being reloaded");
     assert!(app.text(&view).contains("second"));
 }
 
@@ -230,13 +196,7 @@ fn the_first_command_after_a_reload_reaches_the_new_build(cx: &mut TestAppContex
     let (send, inbox) = async_channel::unbounded::<String>();
     crate::export_module(HostModule::new("inbox").async_function("next", move |_| {
         let inbox = inbox.clone();
-        Ok(async move {
-            inbox
-                .recv()
-                .await
-                .map(HostValue::Str)
-                .map_err(|e| crate::HostError::new(e.to_string()))
-        })
+        Ok(async move { inbox.recv().await.map(HostValue::Str).map_err(|e| crate::HostError::new(e.to_string())) })
     }))
     .expect("`inbox` is free");
 
@@ -264,8 +224,5 @@ fn the_first_command_after_a_reload_reaches_the_new_build(cx: &mut TestAppContex
 
     let text = app.text(&view);
     crate::clear_exported_modules();
-    assert!(
-        text.contains("got:build2:ping"),
-        "the first command was lost: {text}"
-    );
+    assert!(text.contains("got:build2:ping"), "the first command was lost: {text}");
 }

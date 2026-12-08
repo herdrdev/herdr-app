@@ -38,10 +38,7 @@ pub struct AppAssets {
 
 impl AppAssets {
     pub fn new(root: PathBuf) -> Self {
-        Self {
-            root,
-            follow_links: false,
-        }
+        Self { root, follow_links: false }
     }
 
     /// HERDR: also serves a file that a link inside the directory points outside it
@@ -57,11 +54,8 @@ impl AppAssets {
     /// `follow_links`, the plain path, when it is only names (a Windows prefix
     /// like `C:` or `\\server` is refused the same way, and would replace the root).
     fn escaped(&self, error: &std::io::Error, resolved: &std::path::Path) -> Option<PathBuf> {
-        let names = resolved
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
-        (self.follow_links && names && error.kind() == std::io::ErrorKind::PermissionDenied)
-            .then(|| self.root.join(resolved))
+        let names = resolved.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        (self.follow_links && names && error.kind() == std::io::ErrorKind::PermissionDenied).then(|| self.root.join(resolved))
     }
 
     pub fn root(&self) -> &PathBuf {
@@ -167,9 +161,7 @@ impl AssetSource for AppAssets {
 
         let mut names = Vec::new();
         let mut name_bytes = 0;
-        let listing: Box<dyn Iterator<Item = std::io::Result<std::ffi::OsString>>> = match dir
-            .read_dir(&resolved)
-        {
+        let listing: Box<dyn Iterator<Item = std::io::Result<std::ffi::OsString>>> = match dir.read_dir(&resolved) {
             Ok(listing) => Box::new(listing.map(|e| e.map(|e| e.file_name()))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => match self.escaped(&error, &resolved) {
@@ -359,28 +351,15 @@ mod tests {
         std::fs::write(outside.join("check.svg"), b"check").expect("an icon");
         std::fs::write(base.join("secret.svg"), b"secret").expect("a secret");
         std::os::unix::fs::symlink(&outside, root.join("icons")).expect("a linked folder");
-        std::os::unix::fs::symlink(outside.join("check.svg"), root.join("one.svg"))
-            .expect("a linked file");
+        std::os::unix::fs::symlink(outside.join("check.svg"), root.join("one.svg")).expect("a linked file");
 
         let assets = AppAssets::new(root).following_links();
 
-        let read = |path: &str| {
-            assets
-                .load(path)
-                .expect("loads")
-                .expect("its bytes")
-                .into_owned()
-        };
+        let read = |path: &str| assets.load(path).expect("loads").expect("its bytes").into_owned();
         assert_eq!(read("icons/check.svg"), b"check");
         assert_eq!(read("one.svg"), b"check");
-        assert_eq!(
-            assets.list("icons").expect("lists"),
-            vec![SharedString::from("check.svg")]
-        );
-        assert!(
-            assets.load("../secret.svg").is_err(),
-            "`..` still leaves the directory"
-        );
+        assert_eq!(assets.list("icons").expect("lists"), vec![SharedString::from("check.svg")]);
+        assert!(assets.load("../secret.svg").is_err(), "`..` still leaves the directory");
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -391,10 +370,7 @@ mod tests {
         let base = sandbox("following-drive");
         let assets = AppAssets::new(base.join("app")).following_links();
 
-        assert!(
-            assets.load(r"\\?\C:\Windows\win.ini").is_err(),
-            "a drive path leaves the directory"
-        );
+        assert!(assets.load(r"\\?\C:\Windows\win.ini").is_err(), "a drive path leaves the directory");
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -1273,19 +1273,13 @@ impl DescriptionSession {
     ) -> Result<Self> {
         let root = crate::runtime::resolve_app_root(root.as_ref(), "main.js")?;
         let view = load_view_with_policy(&runtime, &root, "main.js", Rc::new(policy), window, cx)?;
-        Ok(Self {
-            runtime,
-            view,
-            snapshot: None,
-        })
+        Ok(Self { runtime, view, snapshot: None })
     }
 
     pub fn describe(&mut self, window: &mut Window, cx: &mut App) -> Result<String> {
         let object = self.view.read(cx).object().clone();
         let policy = self.view.read(cx).policy();
-        let snapshot =
-            self.runtime
-                .build_snapshot(&object, Some(self.view.clone()), policy, window, cx)?;
+        let snapshot = self.runtime.build_snapshot(&object, Some(self.view.clone()), policy, window, cx)?;
         let tree = snapshot.debug_tree();
         self.snapshot = Some(snapshot);
         Ok(tree)
@@ -1386,24 +1380,15 @@ impl ShellRuntime {
         impl Render for CheckView {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 if let Some(snapshot) = self.snapshot.take() {
-                    self.result = Some(
-                        crate::materialize::try_materialize(&self.runtime, &snapshot, window, cx)
-                            .map(drop),
-                    );
+                    self.result = Some(crate::materialize::try_materialize(&self.runtime, &snapshot, window, cx).map(drop));
                 }
                 gpui::Empty
             }
         }
         let description = snapshot.debug_tree();
-        let check = window.replace_root(cx, |_, _| CheckView {
-            runtime: self.clone(),
-            snapshot: Some(snapshot),
-            result: None,
-        });
+        let check = window.replace_root(cx, |_, _| CheckView { runtime: self.clone(), snapshot: Some(snapshot), result: None });
         window.draw(cx).clear(cx);
-        check
-            .update(cx, |check, _| check.result.take())
-            .context("check view was not rendered")??;
+        check.update(cx, |check, _| check.result.take()).context("check view was not rendered")??;
         Ok(description)
     }
 }

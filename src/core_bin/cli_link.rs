@@ -10,9 +10,7 @@ fn herdr_bundle(exe: &Path) -> bool {
 fn installed_bundle(exe: &Path) -> bool {
     herdr_bundle(exe)
         && !exe.starts_with("/Volumes")
-        && !exe
-            .components()
-            .any(|c| c.as_os_str() == "AppTranslocation" || c.as_os_str() == "target")
+        && !exe.components().any(|c| c.as_os_str() == "AppTranslocation" || c.as_os_str() == "target")
 }
 
 pub(super) fn ensure(home: &Path, exe: &Path) -> io::Result<()> {
@@ -26,11 +24,7 @@ pub(super) fn ensure(home: &Path, exe: &Path) -> io::Result<()> {
             if target == exe {
                 return Ok(());
             }
-            let resolved = if target.is_absolute() {
-                target
-            } else {
-                link.parent().unwrap().join(target)
-            };
+            let resolved = if target.is_absolute() { target } else { link.parent().unwrap().join(target) };
             if !herdr_bundle(&resolved) {
                 return Ok(());
             }
@@ -80,10 +74,7 @@ mod tests {
         symlink(&old, &link).unwrap();
         ensure(&home, &exe).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), exe);
-        assert_eq!(
-            std::fs::read_to_string(&old).unwrap(),
-            "previous executable"
-        );
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "previous executable");
 
         std::fs::remove_file(&link).unwrap();
         std::fs::write(&link, "personal CLI").unwrap();

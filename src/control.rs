@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
-use std::time::Duration;
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::time::Duration;
 
 fn socket() -> PathBuf {
     mods::app_dir().join("herdr-app.sock")
@@ -20,10 +20,7 @@ fn socket() -> PathBuf {
 pub fn listen(tx: async_channel::Sender<Request>) {
     let path = socket();
     if UnixStream::connect(&path).is_ok() {
-        tracing::warn!(
-            "another Herdr is serving {}; `herdr-app do` goes there",
-            path.display()
-        );
+        tracing::warn!("another Herdr is serving {}; `herdr-app do` goes there", path.display());
         return;
     }
     let _ = std::fs::remove_file(&path);
@@ -31,14 +28,12 @@ pub fn listen(tx: async_channel::Sender<Request>) {
         Ok(l) => l,
         Err(e) => return tracing::warn!("cannot serve {}: {e}", path.display()),
     };
-    let _ = std::thread::Builder::new()
-        .name("herdr-app-control".into())
-        .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let tx = tx.clone();
-                std::thread::spawn(move || serve(stream, tx));
-            }
-        });
+    let _ = std::thread::Builder::new().name("herdr-app-control".into()).spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let tx = tx.clone();
+            std::thread::spawn(move || serve(stream, tx));
+        }
+    });
 }
 
 fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
@@ -50,13 +45,8 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
         Ok(cmd) => {
             let timeout = Duration::from_secs(if cmd.get("shot").is_some() { 30 } else { 5 });
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-            let _ = tx.send_blocking(Request::Control {
-                cmd,
-                reply: reply_tx,
-            });
-            reply_rx
-                .recv_timeout(timeout)
-                .unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
+            let _ = tx.send_blocking(Request::Control { cmd, reply: reply_tx });
+            reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
         }
         Err(e) => json!({ "error": format!("bad request: {e}") }),
     };
@@ -71,14 +61,9 @@ pub fn raise_running() -> bool {
 }
 
 fn raise_running_at(path: &std::path::Path) -> bool {
-    let Ok(mut stream) = UnixStream::connect(path) else {
-        return false;
-    };
+    let Ok(mut stream) = UnixStream::connect(path) else { return false };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    if stream
-        .write_all(format!("{}\n", json!({ "raise": true })).as_bytes())
-        .is_ok()
-    {
+    if stream.write_all(format!("{}\n", json!({ "raise": true })).as_bytes()).is_ok() {
         let _ = BufReader::new(&stream).read_line(&mut String::new());
     }
     true
@@ -87,10 +72,7 @@ fn raise_running_at(path: &std::path::Path) -> bool {
 /// The client side; returns the process exit code.
 pub fn client(args: &[String]) -> i32 {
     if args == ["commands"] {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&crate::commands::listing()).unwrap()
-        );
+        println!("{}", serde_json::to_string_pretty(&crate::commands::listing()).unwrap());
         return 0;
     }
     let cmd = match args {
@@ -100,49 +82,33 @@ pub fn client(args: &[String]) -> i32 {
                 Ok(path) => path,
                 Err(e) => return fail(&format!("cannot resolve screenshot path: {e}")),
             };
-            if path
-                .extension()
-                .is_none_or(|ext| !ext.eq_ignore_ascii_case("png"))
-            {
+            if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("png")) {
                 return fail("screenshot path must end in .png");
             }
             json!({ "shot": path })
-        }
+        },
         [verb] if verb == "status" => json!({ "status": true }),
         [verb] if verb == "ls" => json!({ "ls": true }),
-        [verb, message] if verb == "feedback" => {
-            json!({ "do": "app.feedback", "args": { "message": message, "from": "agent" } })
-        }
+        [verb, message] if verb == "feedback" => json!({ "do": "app.feedback", "args": { "message": message, "from": "agent" } }),
         [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
             Ok(a) => json!({ "do": command, "args": a }),
             Err(e) => return fail(&e),
         },
-        _ => {
-            return fail(
-                "usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]",
-            );
-        }
+        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]"),
     };
     let mut stream = match UnixStream::connect(socket()) {
         Ok(s) => s,
         Err(_) if args.first().is_some_and(|v| v == "feedback") => {
             let body = crate::feedback::draft(&args[1], "", 0, "agent", "other");
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&body).unwrap_or_default()
-            );
-            eprintln!(
-                "Herdr must be open to review and send this feedback. Nothing was sent; core version and layout will reflect the open window."
-            );
+            println!("{}", serde_json::to_string_pretty(&body).unwrap_or_default());
+            eprintln!("Herdr must be open to review and send this feedback. Nothing was sent; core version and layout will reflect the open window.");
             return 1;
         }
         Err(e) => return fail(&format!("no Herdr window at {}: {e}", socket().display())),
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(35)));
     let mut line = String::new();
-    if stream.write_all(format!("{cmd}\n").as_bytes()).is_err()
-        || BufReader::new(&stream).read_line(&mut line).is_err()
-    {
+    if stream.write_all(format!("{cmd}\n").as_bytes()).is_err() || BufReader::new(&stream).read_line(&mut line).is_err() {
         return fail("the window hung up");
     }
     let reply: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
@@ -155,10 +121,7 @@ pub fn client(args: &[String]) -> i32 {
         };
         println!("{path}");
     } else {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&reply).unwrap_or_default()
-        );
+        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
     }
     if reply.get("error").is_some() { 1 } else { 0 }
 }
@@ -167,21 +130,14 @@ pub fn client(args: &[String]) -> i32 {
 fn parse_args(rest: &[String]) -> Result<Value, String> {
     match rest {
         [] => Ok(Value::Null),
-        [raw] if raw.trim_start().starts_with('{') => {
-            serde_json::from_str(raw).map_err(|e| format!("args are not JSON: {e}"))
-        }
+        [raw] if raw.trim_start().starts_with('{') => serde_json::from_str(raw).map_err(|e| format!("args are not JSON: {e}")),
         _ => {
             let mut out = serde_json::Map::new();
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
-                let key = flag
-                    .strip_prefix("--")
-                    .ok_or_else(|| format!("expected --<arg>, got {flag:?}"))?;
+                let key = flag.strip_prefix("--").ok_or_else(|| format!("expected --<arg>, got {flag:?}"))?;
                 let value = it.next().ok_or_else(|| format!("--{key} needs a value"))?;
-                let v = serde_json::from_str::<Value>(value)
-                    .ok()
-                    .filter(|v| !v.is_string())
-                    .unwrap_or_else(|| Value::String(value.clone()));
+                let v = serde_json::from_str::<Value>(value).ok().filter(|v| !v.is_string()).unwrap_or_else(|| Value::String(value.clone()));
                 out.insert(key.to_owned(), v);
             }
             Ok(Value::Object(out))
@@ -206,10 +162,7 @@ pub fn save_shot<C: gpui::AppContext>(
     }
     // A sibling temporary file keeps publication on the same filesystem.
     let temporary = path.with_file_name(format!(".herdr-shot-{}.png", std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
     let result = (|| -> anyhow::Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -234,20 +187,8 @@ mod tests {
 
     #[test]
     fn flag_values_that_parse_as_json_are_json() {
-        let args: Vec<String> = [
-            "--name",
-            "eng-123",
-            "--focus",
-            "false",
-            "--argv",
-            r#"["claude"]"#,
-        ]
-        .map(String::from)
-        .into();
-        assert_eq!(
-            parse_args(&args).unwrap(),
-            json!({ "name": "eng-123", "focus": false, "argv": ["claude"] })
-        );
+        let args: Vec<String> = ["--name", "eng-123", "--focus", "false", "--argv", r#"["claude"]"#].map(String::from).into();
+        assert_eq!(parse_args(&args).unwrap(), json!({ "name": "eng-123", "focus": false, "argv": ["claude"] }));
     }
 
     #[test]

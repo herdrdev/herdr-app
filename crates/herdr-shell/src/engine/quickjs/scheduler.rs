@@ -404,10 +404,7 @@ pub(crate) fn cancel_application_generation(generation: &Rc<ApplicationGeneratio
     let mut stranded = std::collections::BTreeMap::<&'static str, usize>::new();
     TASKS.with_borrow(|tasks| {
         for task in tasks.values() {
-            if task
-                .application
-                .as_ref()
-                .is_some_and(|candidate| Rc::ptr_eq(candidate, generation))
+            if task.application.as_ref().is_some_and(|candidate| Rc::ptr_eq(candidate, generation))
                 && !task.done.get()
                 && task.callback.borrow().is_some()
             {
@@ -416,14 +413,8 @@ pub(crate) fn cancel_application_generation(generation: &Rc<ApplicationGeneratio
         }
     });
     if !stranded.is_empty() {
-        let summary = stranded
-            .iter()
-            .map(|(api, n)| format!("{n} {api}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        tracing::warn!(
-            "a reload stranded script tasks that will never settle ({summary}); re-register background work from init()"
-        );
+        let summary = stranded.iter().map(|(api, n)| format!("{n} {api}")).collect::<Vec<_>>().join(", ");
+        tracing::warn!("a reload stranded script tasks that will never settle ({summary}); re-register background work from init()");
     }
     cancel_where(|task| {
         task.application
@@ -537,23 +528,17 @@ fn js_sleep<'js>(ctx: Ctx<'js>, ms: Opt<f64>) -> JsResult<Promise<'js>> {
     if SYNCHRONOUS_CLOSE.with_borrow(|pending| pending.is_some()) {
         let due = std::time::Instant::now() + delay;
         SYNCHRONOUS_CLOSE.with_borrow_mut(|pending| {
-            pending
-                .as_mut()
-                .expect("synchronous close scope")
-                .push(Box::new(move |runtime| {
-                    if std::time::Instant::now() < due {
-                        return false;
-                    }
-                    if matches!(task.readiness(), Readiness::Ready(_))
-                        && let Some(resolve) = task.take_callback()
-                        && let Err(error) =
-                            runtime.with_js(|ctx| resolve.restore(ctx)?.call::<_, ()>(()))
-                    {
-                        tracing::warn!("error settling View.close sleep: {error}");
-                    }
-                    finish(&task);
-                    true
-                }));
+            pending.as_mut().expect("synchronous close scope").push(Box::new(move |runtime| {
+                if std::time::Instant::now() < due { return false; }
+                if matches!(task.readiness(), Readiness::Ready(_))
+                    && let Some(resolve) = task.take_callback()
+                    && let Err(error) = runtime.with_js(|ctx| resolve.restore(ctx)?.call::<_, ()>(()))
+                {
+                    tracing::warn!("error settling View.close sleep: {error}");
+                }
+                finish(&task);
+                true
+            }));
         });
         return Ok(promise);
     }
@@ -1284,39 +1269,29 @@ where
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let outcome = smol::block_on(smol::future::or(
-                async move {
-                    let _ = cancelled.recv().await;
-                    None
-                },
+                async move { let _ = cancelled.recv().await; None },
                 async move { Some(work.await) },
             ));
             let _ = sender.send(outcome);
         });
         SYNCHRONOUS_CLOSE.with_borrow_mut(|pending| {
-            pending
-                .as_mut()
-                .expect("synchronous close scope")
-                .push(Box::new(move |runtime| {
-                    let outcome = match receiver.try_recv() {
-                        Ok(Some(outcome)) => outcome,
-                        Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-                        _ => {
-                            finish(&task);
-                            return true;
-                        }
-                    };
-                    if matches!(task.readiness(), Readiness::Ready(_)) {
-                        let resolve = task.take_callback();
-                        let reject = task.take_rejection();
-                        let result =
-                            runtime.with_js(|ctx| settle_awaited(ctx, resolve, reject, outcome));
-                        if let Err(error) = result {
-                            tracing::warn!("error settling View.close host call: {error}");
-                        }
+            pending.as_mut().expect("synchronous close scope").push(Box::new(move |runtime| {
+                let outcome = match receiver.try_recv() {
+                    Ok(Some(outcome)) => outcome,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                    _ => { finish(&task); return true; }
+                };
+                if matches!(task.readiness(), Readiness::Ready(_)) {
+                    let resolve = task.take_callback();
+                    let reject = task.take_rejection();
+                    let result = runtime.with_js(|ctx| settle_awaited(ctx, resolve, reject, outcome));
+                    if let Err(error) = result {
+                        tracing::warn!("error settling View.close host call: {error}");
                     }
-                    finish(&task);
-                    true
-                }));
+                }
+                finish(&task);
+                true
+            }));
         });
         return Ok(promise);
     }
@@ -1368,27 +1343,15 @@ pub(super) fn awaiting_cancellable<'js, T>(
 where
     T: for<'a> IntoJs<'a> + Send + 'static,
 {
-    let Some(value) = cancellation_value else {
-        return awaiting(ctx, api, work);
-    };
+    let Some(value) = cancellation_value else { return awaiting(ctx, api, work) };
     let (stop, stopped) = async_channel::bounded::<()>(1);
-    let promise = awaiting(
-        ctx,
-        api,
-        smol::future::or(
-            async move {
-                let _ = stopped.recv().await;
-                Ok(value)
-            },
-            work,
-        ),
-    )?;
-    promise.as_object().expect("a promise is an object").set(
-        "cancel",
-        Func::from(move || {
-            let _ = stop.try_send(());
-        }),
-    )?;
+    let promise = awaiting(ctx, api, smol::future::or(
+        async move { let _ = stopped.recv().await; Ok(value) },
+        work,
+    ))?;
+    promise.as_object().expect("a promise is an object").set("cancel", Func::from(move || {
+        let _ = stop.try_send(());
+    }))?;
     Ok(promise)
 }
 
@@ -1404,9 +1367,7 @@ fn settle_awaited<'js, T: IntoJs<'js>>(
             None => Ok(()),
         },
         Err(message) => match reject {
-            Some(reject) => reject
-                .restore(ctx)?
-                .call::<_, ()>((Exception::from_message(ctx.clone(), &message)?,)),
+            Some(reject) => reject.restore(ctx)?.call::<_, ()>((Exception::from_message(ctx.clone(), &message)?,)),
             None => Ok(()),
         },
     }
@@ -1580,19 +1541,16 @@ impl SynchronousClose {
 }
 impl Drop for SynchronousClose {
     fn drop(&mut self) {
-        SYNCHRONOUS_CLOSE.with_borrow_mut(|pending| {
-            pending.take();
-        });
+        SYNCHRONOUS_CLOSE.with_borrow_mut(|pending| { pending.take(); });
     }
 }
 pub(super) fn poll_synchronous_close(runtime: &Rc<ShellRuntime>) {
-    let mut pending = SYNCHRONOUS_CLOSE
-        .with_borrow_mut(|slot| slot.as_mut().map(std::mem::take).unwrap_or_default());
+    let mut pending = SYNCHRONOUS_CLOSE.with_borrow_mut(|slot| {
+        slot.as_mut().map(std::mem::take).unwrap_or_default()
+    });
     pending.retain_mut(|poll| !poll(runtime));
     SYNCHRONOUS_CLOSE.with_borrow_mut(|slot| {
-        if let Some(slot) = slot {
-            slot.extend(pending);
-        }
+        if let Some(slot) = slot { slot.extend(pending); }
     });
 }
 

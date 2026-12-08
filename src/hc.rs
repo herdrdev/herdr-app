@@ -33,18 +33,11 @@ pub enum Stream {
 pub const AGENT_SINCE: &str = "agent_since";
 
 pub fn status_word(report: &Value) -> &Value {
-    report.get("state").unwrap_or(if report.is_string() {
-        report
-    } else {
-        &Value::Null
-    })
+    report.get("state").unwrap_or(if report.is_string() { report } else { &Value::Null })
 }
 
 pub fn agent_since(record: &Value) -> Option<u64> {
-    record[AGENT_SINCE]
-        .as_u64()
-        .or_else(|| record["status_ms"].as_u64())
-        .filter(|&ms| ms > 0)
+    record[AGENT_SINCE].as_u64().or_else(|| record["status_ms"].as_u64()).filter(|&ms| ms > 0)
 }
 
 /// Event streams are lines; DATA frame boundaries can fall anywhere in a line.
@@ -74,46 +67,24 @@ pub struct Pushed {
 impl EventLines {
     /// From `events.subscribe`'s reply: its `seq` and `terminals`.
     pub fn new(snapshot: &Value) -> Self {
-        let terminals = snapshot["terminals"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        EventLines {
-            seq: snapshot["seq"].as_u64().unwrap_or(0),
-            terminals,
-            resynced: true,
-            ..Default::default()
-        }
+        let terminals = snapshot["terminals"].as_array().cloned().unwrap_or_default();
+        EventLines { seq: snapshot["seq"].as_u64().unwrap_or(0), terminals, resynced: true, ..Default::default() }
     }
 
     /// The `herdr.seen` values that went by, and whether a snapshot replaced everything.
     pub fn take_seen(&mut self) -> (HashMap<String, u64>, bool) {
-        (
-            std::mem::take(&mut self.seen),
-            std::mem::take(&mut self.resynced),
-        )
+        (std::mem::take(&mut self.seen), std::mem::take(&mut self.resynced))
     }
 
     fn note_seen(&mut self, address: &Value, labels: &Value) {
-        let (Some(address), Some(seen)) = (
-            address.as_str(),
-            labels["herdr.seen"]
-                .as_str()
-                .and_then(|s| s.parse::<u64>().ok()),
-        ) else {
-            return;
-        };
+        let (Some(address), Some(seen)) = (address.as_str(), labels["herdr.seen"].as_str().and_then(|s| s.parse::<u64>().ok())) else { return };
         let high = self.seen.entry(address.to_owned()).or_default();
         *high = (*high).max(seen);
     }
 
     /// The live terminals, as `terminal.list` puts them.
     pub fn live(&self) -> Value {
-        let live: Vec<&Value> = self
-            .terminals
-            .iter()
-            .filter(|t| t["state"] == "live")
-            .collect();
+        let live: Vec<&Value> = self.terminals.iter().filter(|t| t["state"] == "live").collect();
         json!({ "terminals": live })
     }
 
@@ -122,23 +93,16 @@ impl EventLines {
     pub fn live_for(&self, hello: &Value, machines: &Value) -> Value {
         let mut live = self.live();
         for terminal in live["terminals"].as_array_mut().into_iter().flatten() {
-            let Some(parent) = terminal["parent"].as_str() else {
-                continue;
-            };
-            let Some((prefix, id)) = parent.split_once('/') else {
-                continue;
-            };
-            let local = [hello["core"]["id"].as_str(), hello["core"]["name"].as_str()]
-                .contains(&Some(prefix));
+            let Some(parent) = terminal["parent"].as_str() else { continue };
+            let Some((prefix, id)) = parent.split_once('/') else { continue };
+            let local = [hello["core"]["id"].as_str(), hello["core"]["name"].as_str()].contains(&Some(prefix));
             if local {
                 terminal["parent"] = id.into();
                 continue;
             }
             let known = machines["machines"].as_array().into_iter().flatten();
             // Preserve normalized names before considering a core's host name.
-            let machine = known
-                .clone()
-                .find(|m| m["name"] == prefix || m["id"] == prefix)
+            let machine = known.clone().find(|m| m["name"] == prefix || m["id"] == prefix)
                 .or_else(|| {
                     let mut hosts = known.filter(|m| m["host"] == prefix);
                     match (hosts.next(), hosts.next()) {
@@ -146,9 +110,7 @@ impl EventLines {
                         _ => None,
                     }
                 });
-            let Some(name) = machine.and_then(|m| m["name"].as_str()) else {
-                continue;
-            };
+            let Some(name) = machine.and_then(|m| m["name"].as_str()) else { continue };
             terminal["parent"] = format!("{name}/{id}").into();
         }
         live
@@ -164,8 +126,7 @@ impl EventLines {
             .enumerate()
             .filter(|(_, b)| **b == b'\n')
             .map(|(i, _)| {
-                let line =
-                    serde_json::from_slice::<Value>(&self.pending[consumed..i]).unwrap_or_default();
+                let line = serde_json::from_slice::<Value>(&self.pending[consumed..i]).unwrap_or_default();
                 consumed = i + 1;
                 line
             })
@@ -197,11 +158,7 @@ impl EventLines {
 
     /// One event's change to the terminal it names (schema/README.md, Events).
     fn apply(&mut self, p: &Value) -> bool {
-        let (kind, address, data) = (
-            p["type"].as_str().unwrap_or_default(),
-            &p["terminal"],
-            &p["data"],
-        );
+        let (kind, address, data) = (p["type"].as_str().unwrap_or_default(), &p["terminal"], &p["data"]);
         if matches!(kind, "created" | "restarted" | "labels") {
             self.note_seen(address, &data["labels"]);
         }
@@ -251,9 +208,7 @@ impl EventLines {
                 } else if changed {
                     t[AGENT_SINCE] = crate::model::now_ms().into();
                 }
-                for key in ["status", "records", "reported"] {
-                    t[key] = data[key].clone();
-                }
+                for key in ["status", "records", "reported"] { t[key] = data[key].clone(); }
             }
             "turn" => set(&["turn"]),
             "title" => set(&["title"]),
@@ -280,39 +235,18 @@ struct Routes {
 /// The supported core API generation; a generation change requires a matching app update.
 pub const GENERATION: u64 = 1;
 /// What the app calls on the core: a core without one of them can't run it.
-pub const USES: &[&str] = &[
-    "terminal.run",
-    "terminal.list",
-    "terminal.kill",
-    "terminal.label",
-    "terminal.attach",
-    "terminal.keep",
-    "doc.get",
-    "doc.set",
-    "events.subscribe",
-];
+pub const USES: &[&str] = &["terminal.run", "terminal.list", "terminal.kill", "terminal.label", "terminal.attach", "terminal.keep", "doc.get", "doc.set", "events.subscribe"];
 
 #[derive(Debug)]
 pub struct RpcError(pub Value);
 
 impl RpcError {
-    pub fn kind(&self) -> Option<&str> {
-        self.0.pointer("/data/kind").and_then(Value::as_str)
-    }
+    pub fn kind(&self) -> Option<&str> { self.0.pointer("/data/kind").and_then(Value::as_str) }
 }
 impl std::fmt::Display for RpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}",
-            self.0
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("core call failed")
-        )?;
-        if let Some(hint) = self.0.pointer("/data/hint").and_then(Value::as_str) {
-            write!(f, " ({hint})")?;
-        }
+        write!(f, "{}", self.0.get("message").and_then(Value::as_str).unwrap_or("core call failed"))?;
+        if let Some(hint) = self.0.pointer("/data/hint").and_then(Value::as_str) { write!(f, " ({hint})")?; }
         Ok(())
     }
 }
@@ -339,16 +273,8 @@ pub fn core_min() -> &'static str {
 }
 
 fn semver(v: &str) -> (u64, u64, u64) {
-    let mut p = v
-        .trim()
-        .trim_start_matches("hc ")
-        .split(['.', '-'])
-        .map(|n| n.parse::<u64>().unwrap_or(0));
-    (
-        p.next().unwrap_or(0),
-        p.next().unwrap_or(0),
-        p.next().unwrap_or(0),
-    )
+    let mut p = v.trim().trim_start_matches("hc ").split(['.', '-']).map(|n| n.parse::<u64>().unwrap_or(0));
+    (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0))
 }
 
 pub fn legacy_child_lifetime(version: &Value) -> bool {
@@ -361,34 +287,13 @@ pub fn check(hello: &Value) -> Result<(), Mismatch> {
     if generation > GENERATION {
         return Err(Mismatch::Newer { generation });
     }
-    let have = hello
-        .get("version")
-        .and_then(Value::as_str)
-        .unwrap_or("0.0.0")
-        .to_owned();
+    let have = hello.get("version").and_then(Value::as_str).unwrap_or("0.0.0").to_owned();
     if generation < GENERATION || semver(&have) < semver(core_min()) {
-        return Err(Mismatch::TooOld {
-            have,
-            need: core_min().to_owned(),
-        });
+        return Err(Mismatch::TooOld { have, need: core_min().to_owned() });
     }
-    let methods: Vec<&str> = hello
-        .get("methods")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let missing: Vec<String> = USES
-        .iter()
-        .filter(|m| !methods.contains(m))
-        .map(|m| m.to_string())
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(Mismatch::Missing(missing))
-    }
+    let methods: Vec<&str> = hello.get("methods").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let missing: Vec<String> = USES.iter().filter(|m| !methods.contains(m)).map(|m| m.to_string()).collect();
+    if missing.is_empty() { Ok(()) } else { Err(Mismatch::Missing(missing)) }
 }
 
 pub struct Core {
@@ -442,16 +347,10 @@ fn connect_error(stderr: &str) -> Option<ConnectError> {
     let reply: Value = serde_json::from_str(stderr.trim()).ok()?;
     let error = reply.get("error")?;
     let message = error.get("message")?.as_str()?;
-    Some(ConnectError(
-        match error
-            .get("hint")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            Some(hint) => format!("{message}\n\n{hint}"),
-            None => message.to_owned(),
-        },
-    ))
+    Some(ConnectError(match error.get("hint").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        Some(hint) => format!("{message}\n\n{hint}"),
+        None => message.to_owned(),
+    }))
 }
 
 impl Core {
@@ -466,20 +365,16 @@ impl Core {
             .context("cannot run `hc connect`: is herdr-core installed?")?;
         let mut stderr = child.stderr.take().unwrap();
         let (error_tx, errors) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("hc-stderr".into())
-            .spawn(move || {
-                let mut captured = Vec::new();
-                let mut buffer = [0u8; 4096];
-                while let Ok(n) = stderr.read(&mut buffer) {
-                    if n == 0 {
-                        break;
-                    }
-                    let _ = std::io::stderr().write_all(&buffer[..n]);
-                    captured.extend_from_slice(&buffer[..n.min(65536 - captured.len())]);
-                }
-                let _ = error_tx.send(String::from_utf8_lossy(&captured).into_owned());
-            })?;
+        std::thread::Builder::new().name("hc-stderr".into()).spawn(move || {
+            let mut captured = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buffer) {
+                if n == 0 { break; }
+                let _ = std::io::stderr().write_all(&buffer[..n]);
+                captured.extend_from_slice(&buffer[..n.min(65536 - captured.len())]);
+            }
+            let _ = error_tx.send(String::from_utf8_lossy(&captured).into_owned());
+        })?;
         let mut stdin = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
         let hello = (|| -> Result<Value> {
@@ -493,13 +388,7 @@ impl Core {
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                if let Some(error) = connect_error(
-                    &errors
-                        .recv_timeout(Duration::from_secs(1))
-                        .unwrap_or_default(),
-                ) {
-                    return Err(error.into());
-                }
+                if let Some(error) = connect_error(&errors.recv_timeout(Duration::from_secs(1)).unwrap_or_default()) { return Err(error.into()); }
                 return Err(error);
             }
         };
@@ -508,15 +397,13 @@ impl Core {
         }
 
         let (writer, frames) = mpsc::channel::<Vec<u8>>();
-        std::thread::Builder::new()
-            .name("hc-writer".into())
-            .spawn(move || {
-                while let Ok(frame) = frames.recv() {
-                    if stdin.write_all(&frame).is_err() {
-                        break;
-                    }
+        std::thread::Builder::new().name("hc-writer".into()).spawn(move || {
+            while let Ok(frame) = frames.recv() {
+                if stdin.write_all(&frame).is_err() {
+                    break;
                 }
-            })?;
+            }
+        })?;
 
         let routes = Arc::new(Mutex::new(Routes::default()));
         let (lost_tx, lost) = async_channel::bounded::<()>(1);
@@ -528,57 +415,49 @@ impl Core {
             child: Mutex::new(child),
             lost,
         });
-        std::thread::Builder::new()
-            .name("hc-reader".into())
-            .spawn(move || {
-                let _lost_tx = lost_tx;
-                while let Some((channel, kind, payload)) = read_frame(&mut reader) {
-                    let mut r = routes.lock().unwrap();
-                    if channel == 0 {
-                        let Ok(msg) = serde_json::from_slice::<Value>(&payload) else {
-                            continue;
-                        };
-                        let Some(id) = msg.get("id").and_then(Value::as_u64) else {
-                            continue;
-                        };
-                        if let Some(tx) = r.replies.remove(&id) {
-                            let _ = tx.send(match msg.get("error") {
-                                Some(e) => Err(e.clone()),
-                                None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
-                            });
-                        }
-                        continue;
-                    }
-                    let item = match kind {
-                        DATA => Stream::Data(payload),
-                        CLOSE => {
-                            Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null))
-                        }
-                        _ => continue,
-                    };
-                    let closing = matches!(item, Stream::Closed(_));
-                    match r.streams.get(&channel) {
-                        Some(tx) => {
-                            let _ = tx.try_send(item);
-                        }
-                        None => r.early.entry(channel).or_default().push(item),
-                    }
-                    if closing {
-                        r.automatic_input.remove(&channel);
-                        r.streams.remove(&channel);
-                    }
-                }
-                // The core went away: tell every pane, and fail calls still waiting.
+        std::thread::Builder::new().name("hc-reader".into()).spawn(move || {
+            let _lost_tx = lost_tx;
+            while let Some((channel, kind, payload)) = read_frame(&mut reader) {
                 let mut r = routes.lock().unwrap();
-                r.closed = true;
-                r.automatic_input.clear();
-                for (_, tx) in r.streams.drain() {
-                    let _ = tx.try_send(Stream::Lost);
+                if channel == 0 {
+                    let Ok(msg) = serde_json::from_slice::<Value>(&payload) else { continue };
+                    let Some(id) = msg.get("id").and_then(Value::as_u64) else { continue };
+                    if let Some(tx) = r.replies.remove(&id) {
+                        let _ = tx.send(match msg.get("error") {
+                            Some(e) => Err(e.clone()),
+                            None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                        });
+                    }
+                    continue;
                 }
-                for (_, tx) in r.replies.drain() {
-                    let _ = tx.send(Err(json!({"message": "lost the core"})));
+                let item = match kind {
+                    DATA => Stream::Data(payload),
+                    CLOSE => Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
+                    _ => continue,
+                };
+                let closing = matches!(item, Stream::Closed(_));
+                match r.streams.get(&channel) {
+                    Some(tx) => {
+                        let _ = tx.try_send(item);
+                    }
+                    None => r.early.entry(channel).or_default().push(item),
                 }
-            })?;
+                if closing {
+                    r.automatic_input.remove(&channel);
+                    r.streams.remove(&channel);
+                }
+            }
+            // The core went away: tell every pane, and fail calls still waiting.
+            let mut r = routes.lock().unwrap();
+            r.closed = true;
+            r.automatic_input.clear();
+            for (_, tx) in r.streams.drain() {
+                let _ = tx.try_send(Stream::Lost);
+            }
+            for (_, tx) in r.replies.drain() {
+                let _ = tx.send(Err(json!({"message": "lost the core"})));
+            }
+        })?;
         Ok(core)
     }
 
@@ -600,9 +479,7 @@ impl Core {
         let (tx, rx) = mpsc::channel();
         {
             let mut routes = self.routes.lock().unwrap();
-            if routes.closed {
-                bail!("{method}: lost the core");
-            }
+            if routes.closed { bail!("{method}: lost the core"); }
             routes.replies.insert(id, tx);
         }
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -613,23 +490,14 @@ impl Core {
             Err(_) => {
                 self.routes.lock().unwrap().replies.remove(&id);
                 Err(anyhow!("{method}: no reply from core"))
-            }
+            },
         }
     }
 
     /// Starts a program in a new core terminal and returns its address (`tN`).
     /// Starts a terminal, here or on another machine (`on`: its name in `hc machine ls`).
-    pub fn run(
-        &self,
-        argv: Vec<String>,
-        cwd: Option<String>,
-        labels: Value,
-        on: Option<&str>,
-        size: Option<(u16, u16)>,
-        display: Value,
-    ) -> Result<String> {
-        let env =
-            json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
+    pub fn run(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value) -> Result<String> {
+        let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         // Released cores ignore unknown parameters, including when forwarding to another machine.
         if let Some((cols, rows)) = size {
@@ -646,15 +514,10 @@ impl Core {
     /// The event stream, and its snapshot (`seq`, `terminals`) to apply it to.
     pub fn subscribe(&self) -> Result<(u32, async_channel::Receiver<Stream>, Value)> {
         let result = self.call("events.subscribe", json!({}))?;
-        let channel = result["channel"]
-            .as_u64()
-            .ok_or_else(|| anyhow!("subscription returned no channel"))?
-            as u32;
+        let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("subscription returned no channel"))? as u32;
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
-        for item in r.early.remove(&channel).unwrap_or_default() {
-            let _ = tx.try_send(item);
-        }
+        for item in r.early.remove(&channel).unwrap_or_default() { let _ = tx.try_send(item); }
         r.streams.insert(channel, tx);
         drop(r);
         self.credit(channel, 1024 * 1024);
@@ -666,27 +529,17 @@ impl Core {
             "terminal.attach",
             json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display}),
         )?;
-        let channel = result["channel"]
-            .as_u64()
-            .ok_or_else(|| anyhow!("attach returned no channel"))? as u32;
+        let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("attach returned no channel"))? as u32;
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
         for item in r.early.remove(&channel).unwrap_or_default() {
             let _ = tx.try_send(item);
         }
         r.streams.insert(channel, tx);
-        if self.hello["features"]
-            .as_array()
-            .is_some_and(|features| features.iter().any(|f| f == "automatic_input"))
-            && result["automatic_input"] == true
-        {
+        if self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
             r.automatic_input.insert(channel);
         }
-        Ok(Attached {
-            channel,
-            stream: rx,
-            terminal: result["terminal"].clone(),
-        })
+        Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone() })
     }
 
     pub fn input(&self, channel: u32, bytes: &[u8]) {
@@ -698,17 +551,7 @@ impl Core {
     /// Terminal-engine replies are not typing. Older paths require legacy DATA.
     pub fn automatic_input(&self, channel: u32, bytes: &[u8]) {
         if !bytes.is_empty() {
-            let kind = if self
-                .routes
-                .lock()
-                .unwrap()
-                .automatic_input
-                .contains(&channel)
-            {
-                AUTOMATIC_INPUT
-            } else {
-                DATA
-            };
+            let kind = if self.routes.lock().unwrap().automatic_input.contains(&channel) { AUTOMATIC_INPUT } else { DATA };
             self.send(channel, kind, bytes);
         }
     }
@@ -759,19 +602,11 @@ pub fn offline() -> Arc<Core> {
     std::mem::forget(frames);
     let (lost_tx, lost) = async_channel::bounded(1);
     std::mem::forget(lost_tx);
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--help")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     Arc::new(Core {
         hello: Value::Null,
         writer,
-        routes: Arc::new(Mutex::new(Routes {
-            closed: true,
-            ..Default::default()
-        })),
+        routes: Arc::new(Mutex::new(Routes { closed: true, ..Default::default() })),
         next_id: AtomicU64::new(1),
         child: Mutex::new(child),
         lost,
@@ -787,101 +622,38 @@ mod tests {
         let stderr = json!({"error": {
             "kind": "unavailable", "message": "the core pipe cannot be accessed",
             "hint": "stop it with hc server stop in an elevated terminal"
-        }})
-        .to_string();
-        assert_eq!(
-            connect_error(&stderr).unwrap().to_string(),
-            "the core pipe cannot be accessed\n\nstop it with hc server stop in an elevated terminal"
-        );
+        }}).to_string();
+        assert_eq!(connect_error(&stderr).unwrap().to_string(), "the core pipe cannot be accessed\n\nstop it with hc server stop in an elevated terminal");
         assert!(connect_error("not JSON").is_none());
     }
 
     #[test]
     fn the_event_stream_keeps_the_terminals_as_the_core_has_them() {
         let event = |seq: u64, kind: &str, t: &str, data: Value| {
-            format!(
-                "{}\n",
-                json!({"method": "event", "params": {"seq": seq, "type": kind, "terminal": t, "data": data}})
-            )
+            format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": kind, "terminal": t, "data": data}}))
         };
         let rec = |a: &str| json!({"address": a, "state": "live", "title": "", "labels": {}, "status": null});
         let mut lines = EventLines::new(&json!({"seq": 5, "terminals": [rec("t1")]}));
-        let addresses = |l: &EventLines| {
-            l.live()["terminals"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t["address"].as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        };
+        let addresses = |l: &EventLines| l.live()["terminals"].as_array().unwrap().iter().map(|t| t["address"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(addresses(&lines), ["t1"]);
-        assert!(
-            !lines
-                .push(event(5, "title", "t1", json!({"title": "old"})).as_bytes())
-                .terminals,
-            "not newer than the snapshot"
-        );
-        let got = lines.push(
-            format!(
-                "{}{}",
-                event(6, "created", "t2", rec("t2")),
-                event(7, "title", "t1", json!({"title": "hi"}))
-            )
-            .as_bytes(),
-        );
+        assert!(!lines.push(event(5, "title", "t1", json!({"title": "old"})).as_bytes()).terminals, "not newer than the snapshot");
+        let got = lines.push(format!("{}{}", event(6, "created", "t2", rec("t2")), event(7, "title", "t1", json!({"title": "hi"}))).as_bytes());
         assert!(got.terminals && !got.docs);
         assert_eq!(addresses(&lines), ["t1", "t2"]);
         assert_eq!(lines.live()["terminals"][0]["title"], "hi");
-        lines.push(
-            event(
-                8,
-                "status",
-                "t2",
-                json!({"status": {"state": "working"}, "records": {}, "reported": true}),
-            )
-            .as_bytes(),
-        );
-        lines.push(
-            event(
-                9,
-                "foreground",
-                "t2",
-                json!({"pid": 7, "name": "vim", "argv": ["vim"], "cwd": "/src"}),
-            )
-            .as_bytes(),
-        );
+        lines.push(event(8, "status", "t2", json!({"status": {"state": "working"}, "records": {}, "reported": true})).as_bytes());
+        lines.push(event(9, "foreground", "t2", json!({"pid": 7, "name": "vim", "argv": ["vim"], "cwd": "/src"})).as_bytes());
         assert_eq!(lines.live()["terminals"][1]["status"]["state"], "working");
         assert_eq!(lines.live()["terminals"][1]["foreground"]["cwd"], "/src");
-        lines.push(
-            event(
-                10,
-                "finished",
-                "t1",
-                json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 1}),
-            )
-            .as_bytes(),
-        );
+        lines.push(event(10, "finished", "t1", json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 1})).as_bytes());
         assert_eq!(addresses(&lines), ["t2"], "finished: no longer live");
         lines.push(event(11, "removed", "t2", json!({})).as_bytes());
         assert!(addresses(&lines).is_empty());
-        let missed = format!(
-            "{}\n",
-            json!({"method": "missed", "params": {"seq": 20, "terminals": [rec("t9")]}})
-        );
+        let missed = format!("{}\n", json!({"method": "missed", "params": {"seq": 20, "terminals": [rec("t9")]}}));
         let got = lines.push(missed.as_bytes());
         assert!(got.terminals && got.docs, "missed: everything again");
         assert_eq!(addresses(&lines), ["t9"]);
-        assert!(
-            lines
-                .push(
-                    format!(
-                        "{}\n",
-                        json!({"method": "event", "params": {"seq": 21, "type": "doc"}})
-                    )
-                    .as_bytes()
-                )
-                .docs
-        );
+        assert!(lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes()).docs);
     }
 
     #[test]
@@ -896,23 +668,11 @@ mod tests {
         let status = |lines: &mut EventLines, address: &str, data: Value| {
             assert!(lines.apply(&json!({"terminal": address, "type": "status", "data": data})));
         };
-        status(
-            &mut lines,
-            "t1",
-            json!({"status": {"state": "working", "app": "pi"}}),
-        );
+        status(&mut lines, "t1", json!({"status": {"state": "working", "app": "pi"}}));
         assert_eq!(agent_since(&lines.terminals[0]), Some(123));
-        status(
-            &mut lines,
-            "t1",
-            json!({"status": {"state": "idle"}, "status_ms": 456}),
-        );
+        status(&mut lines, "t1", json!({"status": {"state": "idle"}, "status_ms": 456}));
         assert_eq!(agent_since(&lines.terminals[0]), Some(456));
-        status(
-            &mut lines,
-            "remote/t1",
-            json!({"status": {"state": "blocked"}}),
-        );
+        status(&mut lines, "remote/t1", json!({"status": {"state": "blocked"}}));
         let observed = agent_since(&lines.terminals[1]).unwrap();
         assert!(observed > 0);
         assert!(lines.apply(&json!({"terminal": "remote/t1", "type": "labels", "data": {
@@ -928,34 +688,16 @@ mod tests {
     #[test]
     fn a_seen_write_stays_known_under_a_later_lower_one() {
         let labels = |seq: u64, seen: &str| {
-            format!(
-                "{}\n",
-                json!({"method": "event", "params": {"seq": seq, "type": "labels", "terminal": "t1", "data": {"labels": {"herdr.seen": seen}}}})
-            )
+            format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": "labels", "terminal": "t1", "data": {"labels": {"herdr.seen": seen}}}}))
         };
-        let mut lines = EventLines::new(
-            &json!({"seq": 1, "terminals": [{"address": "t1", "state": "live", "labels": {}}]}),
-        );
-        assert_eq!(
-            lines.take_seen(),
-            (HashMap::new(), true),
-            "a snapshot: can't tell"
-        );
+        let mut lines = EventLines::new(&json!({"seq": 1, "terminals": [{"address": "t1", "state": "live", "labels": {}}]}));
+        assert_eq!(lines.take_seen(), (HashMap::new(), true), "a snapshot: can't tell");
         // Ours (5), then another client's mark unread (4), in one drain.
         lines.push(format!("{}{}", labels(2, "5"), labels(3, "4")).as_bytes());
         assert_eq!(lines.live()["terminals"][0]["labels"]["herdr.seen"], "4");
-        assert_eq!(
-            lines.take_seen(),
-            (HashMap::from([("t1".to_owned(), 5)]), false)
-        );
+        assert_eq!(lines.take_seen(), (HashMap::from([("t1".to_owned(), 5)]), false));
         assert_eq!(lines.take_seen(), (HashMap::new(), false));
-        lines.push(
-            format!(
-                "{}\n",
-                json!({"method": "missed", "params": {"seq": 9, "terminals": []}})
-            )
-            .as_bytes(),
-        );
+        lines.push(format!("{}\n", json!({"method": "missed", "params": {"seq": 9, "terminals": []}})).as_bytes());
         assert!(lines.take_seen().1, "missed: can't tell");
     }
 
@@ -981,37 +723,18 @@ mod tests {
             {"name": "delta", "id": "delta-id", "host": "shared-host"},
             {"name": "epsilon", "id": "epsilon-id", "host": "beta"}
         ]});
-        let parents = |machines: &Value| {
-            lines.live_for(&hello, machines)["terminals"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t["parent"].clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            parents(&machines),
-            vec![
-                json!("t1"),
-                json!("alpha/t4"),
-                json!("t7"),
-                json!("alpha/t4"),
-                json!("t1"),
-                json!("alpha/t4"),
-                json!("unknown/t1"),
-                Value::Null,
-                json!("shared-host/t4"),
-                json!("beta/t4"),
-            ]
-        );
+        let parents = |machines: &Value| lines.live_for(&hello, machines)["terminals"].as_array().unwrap()
+            .iter().map(|t| t["parent"].clone()).collect::<Vec<_>>();
+        assert_eq!(parents(&machines), vec![
+            json!("t1"), json!("alpha/t4"), json!("t7"), json!("alpha/t4"),
+            json!("t1"), json!("alpha/t4"), json!("unknown/t1"), Value::Null,
+            json!("shared-host/t4"), json!("beta/t4"),
+        ]);
     }
 
     #[test]
     fn document_and_missed_events_survive_arbitrary_frame_boundaries() {
-        for line in [
-            b"{\"method\":\"event\",\"params\":{\"type\":\"doc\"}}\n".as_slice(),
-            b"{\"method\":\"missed\",\"params\":{\"terminals\":[]}}\n".as_slice(),
-        ] {
+        for line in [b"{\"method\":\"event\",\"params\":{\"type\":\"doc\"}}\n".as_slice(), b"{\"method\":\"missed\",\"params\":{\"terminals\":[]}}\n".as_slice()] {
             for at in 1..line.len() {
                 let mut lines = EventLines::default();
                 assert!(!lines.push(&line[..at]).docs);
@@ -1020,9 +743,7 @@ mod tests {
             }
             let mut lines = EventLines::default();
             let mut refresh = false;
-            for chunk in line.chunks(3) {
-                refresh |= lines.push(chunk).docs;
-            }
+            for chunk in line.chunks(3) { refresh |= lines.push(chunk).docs; }
             assert!(refresh);
         }
         let mut old = EventLines::default();
@@ -1035,30 +756,17 @@ mod tests {
     fn calls_after_disconnect_fail_without_waiting_for_a_reply() {
         let (writer, _frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--help")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let core = Core {
             hello: Value::Null,
             writer,
-            routes: Arc::new(Mutex::new(Routes {
-                closed: true,
-                ..Default::default()
-            })),
+            routes: Arc::new(Mutex::new(Routes { closed: true, ..Default::default() })),
             next_id: AtomicU64::new(1),
             child: Mutex::new(child),
             lost,
         };
         let start = std::time::Instant::now();
-        assert!(
-            core.call("doc.get", json!({"name":"herdr-app"}))
-                .unwrap_err()
-                .to_string()
-                .contains("lost the core")
-        );
+        assert!(core.call("doc.get", json!({"name":"herdr-app"})).unwrap_err().to_string().contains("lost the core"));
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(core.routes.lock().unwrap().replies.is_empty());
     }
@@ -1067,23 +775,13 @@ mod tests {
     fn run_sends_initial_size_and_display_together() {
         let (writer, frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--help")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let core = Core {
-            hello: Value::Null,
-            writer,
-            routes: Arc::new(Mutex::new(Routes::default())),
-            next_id: AtomicU64::new(1),
-            child: Mutex::new(child),
-            lost,
+            hello: Value::Null, writer, routes: Arc::new(Mutex::new(Routes::default())),
+            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
         };
         let routes = core.routes.clone();
-        let display =
-            json!({"fg": "#25272c", "bg": "#ffffff", "cursor": "#25272c", "cell": [9, 18]});
+        let display = json!({"fg": "#25272c", "bg": "#ffffff", "cursor": "#25272c", "cell": [9, 18]});
         let expected = display.clone();
         let peer = std::thread::spawn(move || {
             let frame = frames.recv().unwrap();
@@ -1091,20 +789,10 @@ mod tests {
             assert_eq!(request["method"], "terminal.run");
             assert_eq!(request["params"]["size"], json!({"cols": 80, "rows": 24}));
             assert_eq!(request["params"]["display"], expected);
-            routes
-                .lock()
-                .unwrap()
-                .replies
-                .remove(&request["id"].as_u64().unwrap())
-                .unwrap()
-                .send(Ok(json!({"address": "t1"})))
-                .unwrap();
+            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
+                .send(Ok(json!({"address": "t1"}))).unwrap();
         });
-        assert_eq!(
-            core.run(vec![], None, json!({}), None, Some((80, 24)), display)
-                .unwrap(),
-            "t1"
-        );
+        assert_eq!(core.run(vec![], None, json!({}), None, Some((80, 24)), display).unwrap(), "t1");
         peer.join().unwrap();
     }
 
@@ -1112,19 +800,10 @@ mod tests {
     fn replies_are_tagged_only_on_capable_attach_channels() {
         let (writer, frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--help")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let core = Core {
-            hello: Value::Null,
-            writer,
-            routes: Arc::new(Mutex::new(Routes::default())),
-            next_id: AtomicU64::new(1),
-            child: Mutex::new(child),
-            lost,
+            hello: Value::Null, writer, routes: Arc::new(Mutex::new(Routes::default())),
+            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
         };
         core.routes.lock().unwrap().automatic_input.insert(7);
         core.automatic_input(7, b"\x1b");
@@ -1132,19 +811,13 @@ mod tests {
         core.input(7, b"x");
         core.automatic_input(8, b"old core reply");
         core.automatic_input(7, b"");
-        let sent: Vec<_> = frames
-            .try_iter()
-            .map(|frame| (frame[4], frame[HEADER..].to_vec()))
-            .collect();
-        assert_eq!(
-            sent,
-            vec![
-                (AUTOMATIC_INPUT, b"\x1b".to_vec()),
-                (AUTOMATIC_INPUT, b"[48;24;80t".to_vec()),
-                (DATA, b"x".to_vec()),
-                (DATA, b"old core reply".to_vec()),
-            ]
-        );
+        let sent: Vec<_> = frames.try_iter().map(|frame| (frame[4], frame[HEADER..].to_vec())).collect();
+        assert_eq!(sent, vec![
+            (AUTOMATIC_INPUT, b"\x1b".to_vec()),
+            (AUTOMATIC_INPUT, b"[48;24;80t".to_vec()),
+            (DATA, b"x".to_vec()),
+            (DATA, b"old core reply".to_vec()),
+        ]);
     }
 
     #[test]
@@ -1160,18 +833,11 @@ mod tests {
              printf '\\033[?2048l\\033[?2048h\\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\\033\\\\'; done; wait",
             root.display()
         );
-        let result = core
-            .call("terminal.run", json!({"argv": ["sh", "-c", program]}))
-            .unwrap();
+        let result = core.call("terminal.run", json!({"argv": ["sh", "-c", program]})).unwrap();
         let t = result["address"].as_str().unwrap();
         let idle = core.attach(t, 80, 24, json!({})).unwrap();
         let leader = core.attach(t, 100, 30, json!({})).unwrap();
-        let capable = core
-            .routes
-            .lock()
-            .unwrap()
-            .automatic_input
-            .contains(&idle.channel);
+        let capable = core.routes.lock().unwrap().automatic_input.contains(&idle.channel);
         let mut idle_vt = crate::vt::Vt::new(80, 24);
         let mut leader_vt = crate::vt::Vt::new(100, 30);
         idle_vt.resize(80, 24, 10, 20);
@@ -1185,10 +851,7 @@ mod tests {
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
                 let mut replies = Vec::new();
                 while !replies.windows(3).any(|w| w == b";OK") {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "query never reached {name}"
-                    );
+                    assert!(std::time::Instant::now() < deadline, "query never reached {name}");
                     match viewer.stream.try_recv() {
                         Ok(Stream::Data(bytes)) => {
                             vt.write(&bytes);
@@ -1201,12 +864,7 @@ mod tests {
                 }
                 core.automatic_input(viewer.channel, &replies);
                 let size = core.call("terminal.get", json!({"terminal": t})).unwrap();
-                eprintln!(
-                    "round {round} {name}: {}x{}, replies {:?}",
-                    size["cols"],
-                    size["rows"],
-                    String::from_utf8_lossy(&replies)
-                );
+                eprintln!("round {round} {name}: {}x{}, replies {:?}", size["cols"], size["rows"], String::from_utf8_lossy(&replies));
                 assert_eq!(size["cols"], expected);
             }
         }
@@ -1215,11 +873,7 @@ mod tests {
         loop {
             let received = std::fs::read(root.join("received")).unwrap_or_default();
             if received.ends_with(b"done") {
-                assert_eq!(
-                    received.windows(3).filter(|w| *w == b";OK").count(),
-                    3,
-                    "{received:?}"
-                );
+                assert_eq!(received.windows(3).filter(|w| *w == b";OK").count(), 3, "{received:?}");
                 break;
             }
             assert!(std::time::Instant::now() < deadline);
@@ -1235,23 +889,9 @@ mod tests {
     #[test]
     fn a_core_serves_the_app_by_generation_version_and_methods() {
         assert_eq!(check(&hello(1, "9.9.9", USES)), Ok(()));
-        assert_eq!(
-            check(&hello(1, "0.0.1", USES)),
-            Err(Mismatch::TooOld {
-                have: "0.0.1".into(),
-                need: core_min().into()
-            })
-        );
-        assert_eq!(
-            check(&hello(2, "9.9.9", USES)),
-            Err(Mismatch::Newer { generation: 2 })
-        );
-        assert_eq!(
-            check(&hello(1, "9.9.9", &["terminal.run"])),
-            Err(Mismatch::Missing(
-                USES[1..].iter().map(|m| m.to_string()).collect()
-            ))
-        );
+        assert_eq!(check(&hello(1, "0.0.1", USES)), Err(Mismatch::TooOld { have: "0.0.1".into(), need: core_min().into() }));
+        assert_eq!(check(&hello(2, "9.9.9", USES)), Err(Mismatch::Newer { generation: 2 }));
+        assert_eq!(check(&hello(1, "9.9.9", &["terminal.run"])), Err(Mismatch::Missing(USES[1..].iter().map(|m| m.to_string()).collect())));
         // 0.10 is newer than 0.9 (numbers, not text).
         assert!(semver("0.10.0") > semver("0.9.3"));
     }
@@ -1261,9 +901,6 @@ mod tests {
         for have in ["0.1.11", "0.1.12"] {
             assert_eq!(check(&hello(GENERATION, have, USES)), Ok(()));
         }
-        assert!(matches!(
-            check(&hello(GENERATION, "0.1.10", USES)),
-            Err(Mismatch::TooOld { .. })
-        ));
+        assert!(matches!(check(&hello(GENERATION, "0.1.10", USES)), Err(Mismatch::TooOld { .. })));
     }
 }

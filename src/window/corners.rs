@@ -38,8 +38,7 @@ impl<'a> Scope<'a> {
             || !matching_focus_background(node, cut.outside)
             || style.radius.unwrap_or(0.) != 0.
             || has_shadow(style.shadow.as_deref())
-            || frame_outline(style, opaque_frame_background(style.background.as_ref()))
-                == Outline::Conflict
+            || frame_outline(style, opaque_frame_background(style.background.as_ref())) == Outline::Conflict
         {
             return self;
         }
@@ -47,10 +46,7 @@ impl<'a> Scope<'a> {
         if tab.walk().into_iter().any(|node| {
             node.corners.is_some()
                 || conflicting_look(node)
-                || node
-                    .background
-                    .as_ref()
-                    .is_some_and(|bg| solid_color(Some(bg)) != Some(cut.outside))
+                || node.background.as_ref().is_some_and(|bg| solid_color(Some(bg)) != Some(cut.outside))
                 || !matching_focus_background(node, cut.outside)
         }) {
             return self;
@@ -580,21 +576,13 @@ mod tests {
         let scope = Scope::root(false, c("#101010"));
         let frame = |fields: Value| {
             let mut style = json!({"corners": {"radii": [11, 8, 0, 4], "outside": "#101010"}});
-            style
-                .as_object_mut()
-                .unwrap()
-                .extend(fields.as_object().unwrap().clone());
+            style.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
             serde_json::from_value::<crate::layout::PaneFrame>(style).unwrap()
         };
         let desk = node(json!({"background": "#101010"}));
         let tab = node(json!({"corners": null}));
         let frame_style = frame(json!({}));
-        assert!(
-            scope
-                .for_tab(&desk, &tab, &frame_style)
-                .pane_cover()
-                .is_some()
-        );
+        assert!(scope.for_tab(&desk, &tab, &frame_style).pane_cover().is_some());
         for backdrop in [
             json!({}),
             json!({"background": "#202020"}),
@@ -602,43 +590,21 @@ mod tests {
             json!({"background": {"gradient": ["#101010", "#202020"], "angle": 45}}),
             json!({"background": "#101010", "focus": {"background": "#222222"}}),
         ] {
-            assert!(
-                scope
-                    .for_tab(&node(backdrop), &tab, &frame_style)
-                    .pane_cover()
-                    .is_none()
-            );
+            assert!(scope.for_tab(&node(backdrop), &tab, &frame_style).pane_cover().is_none());
         }
         for look in [
             json!({"radius": 1}),
             json!({"shadow": "sm"}),
             json!({"focus": {"width": 1, "color": "#ffffff80"}}),
         ] {
-            assert!(
-                scope
-                    .for_tab(&desk, &tab, &frame(look))
-                    .pane_cover()
-                    .is_none()
-            );
+            assert!(scope.for_tab(&desk, &tab, &frame(look)).pane_cover().is_none());
         }
-        let styled_split = node(
-            json!({"corners": null, "background": "#202020", "children": [
-                {"type": "block", "content": {"terminal": "t8"}}
-            ]}),
-        );
-        assert!(
-            scope
-                .for_tab(&desk, &styled_split, &frame_style)
-                .pane_cover()
-                .is_none()
-        );
+        let styled_split = node(json!({"corners": null, "background": "#202020", "children": [
+            {"type": "block", "content": {"terminal": "t8"}}
+        ]}));
+        assert!(scope.for_tab(&desk, &styled_split, &frame_style).pane_cover().is_none());
         let container = Cover::new(&node(json!({})), scope).unwrap();
-        assert!(
-            Scope::Active(&container)
-                .for_tab(&desk, &tab, &frame_style)
-                .pane_cover()
-                .is_none()
-        );
+        assert!(Scope::Active(&container).for_tab(&desk, &tab, &frame_style).pane_cover().is_none());
     }
 
     #[test]

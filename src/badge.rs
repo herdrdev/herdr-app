@@ -10,10 +10,7 @@ thread_local! {
 
 /// Shows `text` on the app icon; `None` or blank clears it. Runs on the UI thread.
 pub fn set(text: Option<&str>) {
-    let text = text
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned);
+    let text = text.map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
     let changed = SHOWN.with_borrow_mut(|shown| {
         if *shown == text {
             return false;

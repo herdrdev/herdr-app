@@ -25,6 +25,7 @@ use std::{
 };
 
 use gpui::{App, AppContext as _, Entity, EntityId, FocusHandle, Subscription, Window};
+use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
 use gpui_base::dock::{DockArea, DockEvent};
 use gpui_base::input::{
     EditorState, InputBaseState, InputEditorStyle, InputEvent, InputModeKind, InputState, TabSize,
@@ -32,7 +33,6 @@ use gpui_base::input::{
 };
 use gpui_base::slider::{SliderEvent, SliderScale, SliderState, SliderValue};
 use gpui_base::{CalendarEvent, CalendarState, OtpEvent, OtpState};
-use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
 
 use crate::{
     dock::{DockChromeSlots, DockContexts, ScriptDockSkin},
@@ -848,16 +848,8 @@ impl EntityStore {
         handle: EntityHandle,
     ) -> Option<(&dyn ScrollbarHandle, &Cell<f32>)> {
         match self.record(handle)? {
-            Record::Scroll {
-                handle,
-                layout_scale,
-                ..
-            } => Some((&handle.handle, layout_scale)),
-            Record::VirtualScroll {
-                handle,
-                layout_scale,
-                ..
-            } => Some((handle, layout_scale)),
+            Record::Scroll { handle, layout_scale, .. } => Some((&handle.handle, layout_scale)),
+            Record::VirtualScroll { handle, layout_scale, .. } => Some((handle, layout_scale)),
             _ => None,
         }
     }
@@ -1348,8 +1340,7 @@ impl InputEventName {
         }
     }
 
-    pub const NAMES: &'static [&'static str] =
-        &["change", "submit", "focus", "blur", "paste_other"];
+    pub const NAMES: &'static [&'static str] = &["change", "submit", "focus", "blur", "paste_other"];
 
     fn matches(self, event: &InputEvent) -> bool {
         matches!(

@@ -26,17 +26,10 @@ pub fn write_atomic(path: &Path, body: impl AsRef<[u8]>) -> std::io::Result<()> 
     let path = target.as_path();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut name = path.as_os_str().to_os_string();
-    name.push(format!(
-        ".tmp.{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    name.push(format!(".tmp.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let tmp = std::path::PathBuf::from(name);
     let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         // The replacement keeps the file's permissions: settings.json may be
         // private (0600), and a fresh file would take the umask's (0644).
         match std::fs::metadata(path) {
@@ -81,11 +74,7 @@ mod tests {
             write_atomic(&link, body).unwrap();
             assert_eq!(std::fs::read_to_string(&target).unwrap(), body);
             assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
-            assert!(
-                std::fs::symlink_metadata(&intermediate)
-                    .unwrap()
-                    .is_symlink()
-            );
+            assert!(std::fs::symlink_metadata(&intermediate).unwrap().is_symlink());
         }
         std::fs::remove_dir_all(root).unwrap();
     }

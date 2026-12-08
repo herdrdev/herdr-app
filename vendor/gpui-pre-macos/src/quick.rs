@@ -11,8 +11,6 @@ use objc::{class, msg_send, sel, sel_impl};
 use raw_window_handle as rwh;
 use std::{cell::Cell, ffi::c_void, ptr::null_mut};
 
-/// How long the panel slides, in seconds.
-const SLIDE: f64 = 0.15;
 /// NSWindowStyleMaskNonactivatingPanel alone: no border, and showing it leaves
 /// the frontmost app frontmost, so hiding it gives that app the keys back.
 const NONACTIVATING_BORDERLESS: u64 = 1 << 7;
@@ -30,6 +28,8 @@ const FLOATING: i64 = 3;
 const MOUSE_DOWNS: u64 = (1 << 1) | (1 << 3) | (1 << 25);
 
 thread_local! {
+    /// How long the panel slides, in seconds.
+    static SLIDE: Cell<f64> = const { Cell::new(0.15) };
     /// Bumped by every show and hide, so a slide that ended after the next one began leaves the level alone.
     static MOVES: Cell<u64> = const { Cell::new(0) };
     /// The panel a click in another app puts away, and whether it slides; None: clicks elsewhere leave it.
@@ -387,7 +387,7 @@ impl QuickPanel {
             let delay = if animate {
                 let frame: NSRect = msg_send![self.window, frame];
                 slide(self.window, NSRect::new(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height), frame.size), None);
-                SLIDE
+                SLIDE.with(Cell::get)
             } else {
                 0.0
             };
@@ -419,6 +419,11 @@ impl QuickPanel {
     }
 }
 
+/// How long the panel takes to slide down or up, in seconds.
+pub fn set_slide_duration(seconds: f64) {
+    SLIDE.with(|s| s.set(seconds));
+}
+
 /// Whether Herdr is the app in front (`NSApp.isActive` also says yes while
 /// only the nonactivating panel has the keys).
 unsafe fn frontmost() -> bool {
@@ -443,7 +448,7 @@ unsafe fn slide(window: id, to: NSRect, then_level: Option<i64>) {
         let () = msg_send![window, setLevel: POP_UP];
         let () = msg_send![class!(NSAnimationContext), beginGrouping];
         let context: id = msg_send![class!(NSAnimationContext), currentContext];
-        let () = msg_send![context, setDuration: SLIDE];
+        let () = msg_send![context, setDuration: SLIDE.with(Cell::get)];
         if let Some(level) = then_level {
             let done = block2::RcBlock::new(move || {
                 if MOVES.with(Cell::get) == mv {

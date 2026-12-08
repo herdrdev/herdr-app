@@ -14,9 +14,9 @@ use std::rc::Weak;
 
 use gpui::ScrollStrategy;
 use gpui_base::NumberStep;
+use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
 use gpui_base::input::{InputBaseState, InputModeKind};
 use gpui_base::slider::{SliderScale, SliderValue};
-use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
 use rquickjs::{
     Ctx, Exception, FromJs, Function, Object, Persistent, Result as JsResult, Value, function::Func,
 };
@@ -1289,26 +1289,19 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
     let scroll_to_item = runtime.clone();
     globals.set(
         "__scroll_to_item",
-        Func::from(
-            move |ctx: Ctx<'_>, handle: EntityHandle, index: usize| -> JsResult<()> {
-                let scroll = alive(&ctx, &scroll_to_item)?
-                    .entities()
-                    .scroll(handle)
-                    .ok_or_else(|| {
-                        Exception::throw_type(&ctx, "this scroll handle has been released")
-                    })?;
-                scroll.pending.set(Some(index));
-                Ok(())
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, index: usize| -> JsResult<()> {
+            let scroll = alive(&ctx, &scroll_to_item)?
+                .entities().scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            scroll.pending.set(Some(index));
+            Ok(())
+        }),
     )?;
     let discard_scroll = runtime.clone();
     globals.set(
         "__scroll_release",
         Func::from(move |handle: EntityHandle| {
-            discard_scroll
-                .upgrade()
-                .is_some_and(|runtime| runtime.entities().release(handle))
+            discard_scroll.upgrade().is_some_and(|runtime| runtime.entities().release(handle))
         }),
     )?;
 
@@ -1367,44 +1360,38 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
     let offset = runtime.clone();
     globals.set(
         "__scroll_offset",
-        Func::from(
-            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
-                read_scroll(&ctx, &offset, handle, |scroll, scale| {
-                    let offset = scroll.offset();
-                    vec![scrolled(offset.x, scale), scrolled(offset.y, scale)]
-                })
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
+            read_scroll(&ctx, &offset, handle, |scroll, scale| {
+                let offset = scroll.offset();
+                vec![scrolled(offset.x, scale), scrolled(offset.y, scale)]
+            })
+        }),
     )?;
     let content_size = runtime.clone();
     globals.set(
         "__scroll_content_size",
-        Func::from(
-            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
-                read_scroll(&ctx, &content_size, handle, |scroll, scale| {
-                    let size = scroll.content_size();
-                    vec![
-                        crate::value::script_px(size.width, scale),
-                        crate::value::script_px(size.height, scale),
-                    ]
-                })
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
+            read_scroll(&ctx, &content_size, handle, |scroll, scale| {
+                let size = scroll.content_size();
+                vec![
+                    crate::value::script_px(size.width, scale),
+                    crate::value::script_px(size.height, scale),
+                ]
+            })
+        }),
     )?;
     let viewport_size = runtime.clone();
     globals.set(
         "__scroll_viewport_size",
-        Func::from(
-            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
-                read_scroll(&ctx, &viewport_size, handle, |scroll, scale| {
-                    let size = scroll.viewport_bounds().size;
-                    vec![
-                        crate::value::script_px(size.width, scale),
-                        crate::value::script_px(size.height, scale),
-                    ]
-                })
-            },
-        ),
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
+            read_scroll(&ctx, &viewport_size, handle, |scroll, scale| {
+                let size = scroll.viewport_bounds().size;
+                vec![
+                    crate::value::script_px(size.width, scale),
+                    crate::value::script_px(size.height, scale),
+                ]
+            })
+        }),
     )?;
 
     let discard_virtual_scroll = runtime.clone();
@@ -1882,8 +1869,7 @@ fn read_scroll<R>(
 ) -> JsResult<R> {
     let runtime = alive(ctx, runtime)?;
     let entities = runtime.entities();
-    let (scroll, scale) = entities
-        .scroll_geometry(handle)
+    let (scroll, scale) = entities.scroll_geometry(handle)
         .ok_or_else(|| Exception::throw_type(ctx, "this scroll handle has been released"))?;
     Ok(read(scroll, scale.get()))
 }

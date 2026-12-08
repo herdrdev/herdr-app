@@ -59,13 +59,8 @@ use crate::{
 /// Whether a path relative to an application root is a relevant source/asset
 /// change. Explicitly imported files are tracked separately, even when ignored.
 pub fn application_file_counts(path: &Path) -> bool {
-    let parts: Vec<_> = path
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect();
-    !parts
-        .iter()
-        .any(|part| part.starts_with('.') || part.ends_with('~') || part == "node_modules")
+    let parts: Vec<_> = path.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+    !parts.iter().any(|part| part.starts_with('.') || part.ends_with('~') || part == "node_modules")
         && !(parts.len() == 1 && parts[0] == "jsconfig.json")
         && !parts.last().is_some_and(|part| part == "gpui-kit.d.ts")
 }

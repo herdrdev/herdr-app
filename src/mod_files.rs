@@ -164,11 +164,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_symlink_to_a_fifo_is_rejected_without_waiting_for_a_writer() {
-        use std::{
-            ffi::CString,
-            os::unix::{ffi::OsStrExt, fs::symlink},
-            time::Duration,
-        };
+        use std::{ffi::CString, os::unix::{ffi::OsStrExt, fs::symlink}, time::Duration};
         let root = crate::test_tmp().join(format!("herdr-app-preview-fifo-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let fifo = root.join("pipe");
@@ -177,9 +173,7 @@ mod tests {
         let link = root.join("preview");
         symlink(fifo, &link).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(read(&link));
-        });
+        std::thread::spawn(move || { let _ = tx.send(read(&link)); });
         let result = rx.recv_timeout(Duration::from_secs(2));
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(result.unwrap().unwrap_err(), "Not a regular file");
@@ -194,26 +188,12 @@ mod tests {
             Ok(Some("first".into()))
         });
         let second = read_with(None, path.clone(), |_, _| Ok(Some("duplicate".into())));
-        let remote = read_with(Some("remote".into()), path.clone(), |_, _| {
-            Ok(Some("remote".into()))
-        });
+        let remote = read_with(Some("remote".into()), path.clone(), |_, _| Ok(Some("remote".into())));
         release.send(()).unwrap();
-        assert_eq!(
-            first.recv_blocking().unwrap().unwrap().as_deref(),
-            Some("first")
-        );
-        assert_eq!(
-            second.recv_blocking().unwrap().unwrap().as_deref(),
-            Some("first")
-        );
-        assert_eq!(
-            remote.recv_blocking().unwrap().unwrap().as_deref(),
-            Some("remote")
-        );
+        assert_eq!(first.recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
+        assert_eq!(second.recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
+        assert_eq!(remote.recv_blocking().unwrap().unwrap().as_deref(), Some("remote"));
         let again = read_with(None, path, |_, _| Ok(Some("new".into())));
-        assert_eq!(
-            again.recv_blocking().unwrap().unwrap().as_deref(),
-            Some("new")
-        );
+        assert_eq!(again.recv_blocking().unwrap().unwrap().as_deref(), Some("new"));
     }
 }

@@ -102,8 +102,7 @@ where
 
     // HERDR: embedded mods have an AppWindow root, so use GPUI's window-owned tooltip.
     if window.root::<ShellRoot>().flatten().is_none() {
-        return element
-            .tooltip(move |_, cx| cx.new(|_| TooltipLabel { text: text.clone() }).into());
+        return element.tooltip(move |_, cx| cx.new(|_| TooltipLabel { text: text.clone() }).into());
     }
 
     // The trigger's own box, written during prepaint and read when the pointer

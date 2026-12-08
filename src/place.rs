@@ -42,9 +42,7 @@ fn path() -> PathBuf {
 }
 
 fn load() -> Option<Place> {
-    std::fs::read_to_string(path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+    std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok())
 }
 
 fn uuid(d: &dyn gpui::PlatformDisplay) -> Option<String> {
@@ -57,23 +55,14 @@ fn uuid(d: &dyn gpui::PlatformDisplay) -> Option<String> {
 /// place itself, and X11 window managers shift it by their frame each time).
 pub fn initial(cx: &App) -> (WindowBounds, Option<DisplayId>) {
     let Some(p) = NOW.with(|n| n.borrow().clone()) else {
-        return (
-            WindowBounds::Windowed(Bounds::centered(None, size(px(FIRST.0), px(FIRST.1)), cx)),
-            None,
-        );
+        return (WindowBounds::Windowed(Bounds::centered(None, size(px(FIRST.0), px(FIRST.1)), cx)), None);
     };
     let [x, y, w, h] = p.bounds;
     let (w, h) = (w.max(480.0), h.max(320.0));
-    let display = p.display.as_deref().and_then(|want| {
-        cx.displays()
-            .into_iter()
-            .find(|d| uuid(d.as_ref()).as_deref() == Some(want))
-    });
+    let display = p.display.as_deref().and_then(|want| cx.displays().into_iter().find(|d| uuid(d.as_ref()).as_deref() == Some(want)));
     let at = point(px(x), px(y));
     let bounds = match &display {
-        Some(d) if !cfg!(target_os = "linux") && d.bounds().contains(&at) => {
-            Bounds::new(at, size(px(w), px(h)))
-        }
+        Some(d) if !cfg!(target_os = "linux") && d.bounds().contains(&at) => Bounds::new(at, size(px(w), px(h))),
         _ => Bounds::centered(display.as_ref().map(|d| d.id()), size(px(w), px(h)), cx),
     };
     let wb = match p.state {
@@ -96,19 +85,10 @@ fn note(window: &Window, cx: &App) -> Option<Place> {
         let mut n = n.borrow_mut();
         // Maximized on X11 reports the maximized size: keep the windowed one.
         let bounds = match (state, n.as_ref()) {
-            (State::Windowed, _) | (_, None) => [
-                f32::from(b.origin.x),
-                f32::from(b.origin.y),
-                f32::from(b.size.width),
-                f32::from(b.size.height),
-            ],
+            (State::Windowed, _) | (_, None) => [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)],
             (_, Some(prev)) => prev.bounds,
         };
-        let place = Place {
-            state,
-            bounds,
-            display,
-        };
+        let place = Place { state, bounds, display };
         if n.as_ref() == Some(&place) || b.size.width <= px(0.0) {
             return None;
         }

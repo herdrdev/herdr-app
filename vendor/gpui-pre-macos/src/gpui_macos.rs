@@ -59,7 +59,7 @@ pub(crate) use text_system::*;
 
 pub use platform::MacPlatform;
 pub use events::{OptionAsAlt, option_as_alt, set_option_as_alt};
-pub use quick::{Input, QuickPanel, listen, set_hotkey};
+pub use quick::{Input, QuickPanel, listen, set_hotkey, set_slide_duration};
 
 trait BoolExt {
     fn to_objc(self) -> BOOL;

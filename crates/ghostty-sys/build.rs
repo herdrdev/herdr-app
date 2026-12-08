@@ -36,42 +36,23 @@ fn main() {
         .current_dir(&src)
         // Only the static library is linked. Ghostty builds the xcframework whenever it finds
         // xcodebuild, and with only the Command Line Tools /usr/bin/xcodebuild exists but fails.
-        .args([
-            "build",
-            "-Demit-lib-vt",
-            "-Demit-xcframework=false",
-            "-Doptimize=ReleaseFast",
-        ])
-        .arg(format!(
-            "-Dtarget={}",
-            zig_target(&std::env::var("TARGET").unwrap())
-        ))
+        .args(["build", "-Demit-lib-vt", "-Demit-xcframework=false", "-Doptimize=ReleaseFast"])
+        .arg(format!("-Dtarget={}", zig_target(&std::env::var("TARGET").unwrap())))
         .arg("--prefix")
         .arg(out.join("zig-out"))
         .arg("--cache-dir")
         .arg(out.join("zig-cache"))
         .status()
         .unwrap_or_else(|e| panic!("cannot run {zig:?} (Zig 0.16 required): {e}"));
-    assert!(
-        status.success(),
-        "zig build of libghostty-vt failed: {status}"
-    );
+    assert!(status.success(), "zig build of libghostty-vt failed: {status}");
 
     // Only the static archive in the search path, so the linker can't pick the shared one.
     let lib = out.join("lib");
     std::fs::create_dir_all(&lib).unwrap();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        std::fs::copy(
-            out.join("zig-out/lib/ghostty-vt-static.lib"),
-            lib.join("ghostty-vt.lib"),
-        )
-        .unwrap();
+        std::fs::copy(out.join("zig-out/lib/ghostty-vt-static.lib"), lib.join("ghostty-vt.lib")).unwrap();
     } else {
-        std::fs::copy(
-            out.join("zig-out/lib/libghostty-vt.a"),
-            lib.join("libghostty-vt.a"),
-        )
-        .unwrap();
+        std::fs::copy(out.join("zig-out/lib/libghostty-vt.a"), lib.join("libghostty-vt.a")).unwrap();
     }
     println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static=ghostty-vt");
@@ -93,10 +74,7 @@ fn main() {
         // Apple's libclang has its builtin headers but needs the SDK for the C
         // library (Zig's builtin headers clash with it there).
         if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
-            builder = builder.clang_arg(format!(
-                "-isysroot{}",
-                String::from_utf8_lossy(&sdk.stdout).trim()
-            ));
+            builder = builder.clang_arg(format!("-isysroot{}", String::from_utf8_lossy(&sdk.stdout).trim()));
         }
     } else if Command::new("clang").arg("--version").output().is_err() {
         // With a clang installed, bindgen asks it for its own builtin headers,
