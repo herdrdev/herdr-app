@@ -561,7 +561,7 @@ impl Core {
 
     pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value, resumed: bool) -> Result<Attached> {
         let size_control = self.supports_size_control();
-        let mut params = json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display});
+        let mut params = json!({"terminal": terminal, "cols": cols, "rows": rows, "history": crate::vt::SCROLLBACK_MAX_LINES, "display": display});
         if size_control {
             params["size_control"] = true.into();
             params["resumed"] = resumed.into();
