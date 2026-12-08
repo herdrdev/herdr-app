@@ -451,18 +451,24 @@ impl ScratchWindow {
     fn forward(name: String, args: serde_json::Value, cx: &mut App) {
         let current = crate::keys::current(name.split(':').next().unwrap_or(&name));
         if !matches!(current.as_str(), "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" | "app.quit" | "scratch.keep") {
+            // Put away without `hide`'s hiding of the app (no other Herdr window is up while
+            // it's hidden), then unhidden: after Cmd-H, activating alone would leave it hidden.
             #[cfg(target_os = "macos")]
-            if let Some(scratch) = SCRATCH.with(|s| s.borrow().clone()) {
-                let panel = scratch.panel;
-                cx.foreground_executor().spawn(async move { panel.hide(false) }).detach();
-            }
-            // Hidden with Cmd-H, activating alone would leave it hidden.
-            #[cfg(target_os = "macos")]
-            gpui_macos::unhide_app();
-            cx.activate(true);
-            if let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::window::AppWindow>()) {
-                let _ = main.update(cx, |_, window, _| window.activate_window());
-            }
+            let panel = SCRATCH.with(|s| s.borrow().clone()).map(|s| s.panel);
+            cx.spawn(async move |cx| {
+                #[cfg(target_os = "macos")]
+                if let Some(panel) = panel {
+                    panel.put_away();
+                    gpui_macos::unhide_app();
+                }
+                cx.update(|cx| {
+                    cx.activate(true);
+                    if let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::window::AppWindow>()) {
+                        let _ = main.update(cx, |_, window, _| window.activate_window());
+                    }
+                })
+            })
+            .detach();
         }
         crate::mods::request(crate::mods::Request::Run { name, args });
     }

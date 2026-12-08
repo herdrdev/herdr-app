@@ -308,6 +308,7 @@ impl QuickPanel {
             let settled = if full { POP_UP } else { FLOATING };
             if !animate {
                 MOVES.with(|m| m.set(m.get() + 1));
+                let () = msg_send![self.window, setAlphaValue: 1.0f64];
                 let () = msg_send![self.window, setLevel: settled];
                 let () = msg_send![self.window, setFrame: to, display: Bool::YES];
             } else if !visible.as_bool() {
@@ -317,12 +318,13 @@ impl QuickPanel {
                 // A point still on the screen: off every screen, AppKit doesn't animate it.
                 let above = NSRect::new(NSPoint::new(to.origin.x, to.origin.y + h - 1.0), to.size);
                 let () = msg_send![self.window, setFrame: above, display: Bool::NO];
+                let () = msg_send![self.window, setAlphaValue: 0.0f64];
             }
             let _: Bool = msg_send![self.window, makeFirstResponder: self.view];
             if animate {
                 // Sliding before it's on screen, then ordered in on the next turn of the
                 // run loop (as Ghostty does): its first frame is the slide's, not the end's.
-                slide(self.window, to, Some(settled));
+                slide(self.window, to, 1.0, Some(settled));
                 let () = msg_send![self.window, performSelector: sel!(makeKeyAndOrderFront:), withObject: NIL, afterDelay: 0.0f64];
             } else {
                 let () = msg_send![self.window, makeKeyAndOrderFront: NIL];
@@ -399,6 +401,14 @@ impl QuickPanel {
         }
     }
 
+    /// Goes at once, leaving the app as it is: for handing the keys to another Herdr window.
+    pub fn put_away(self) {
+        unsafe {
+            let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: self.window, selector: sel!(makeKeyAndOrderFront:), object: NIL];
+            let () = msg_send![self.window, orderOut: NIL];
+        }
+    }
+
     /// Slides up and off the screen (or just goes, without `animate`); the
     /// app that was in front has the keys again.
     pub fn hide(self, animate: bool) {
@@ -410,7 +420,7 @@ impl QuickPanel {
             }
             let delay = if animate {
                 let frame: NSRect = msg_send![self.window, frame];
-                slide(self.window, NSRect::new(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height), frame.size), None);
+                slide(self.window, NSRect::new(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height), frame.size), 0.0, None);
                 SLIDE.with(Cell::get)
             } else {
                 0.0
@@ -443,11 +453,11 @@ impl QuickPanel {
     }
 }
 
-/// Shows Herdr's hidden windows again (after Cmd-H), without activating it.
+/// Shows Herdr's hidden windows again (after Cmd-H) and activates it.
 pub fn unhide_app() {
     unsafe {
         let app: Id = msg_send![class!(NSApplication), sharedApplication];
-        let () = msg_send![app, unhideWithoutActivation];
+        let () = msg_send![app, unhide: NIL];
     }
 }
 
@@ -470,8 +480,9 @@ unsafe fn frontmost() -> bool {
     }
 }
 
-/// Slides at `POP_UP`, then takes `then_level` once there, unless another slide began meanwhile.
-unsafe fn slide(window: Id, to: NSRect, then_level: Option<NSInteger>) {
+/// Slides at `POP_UP` to `to`, fading to `alpha`, then takes `then_level` once there, unless another slide began meanwhile.
+/// The fade, as Ghostty's, hides a frame drawn before the window server catches up with the slide.
+unsafe fn slide(window: Id, to: NSRect, alpha: f64, then_level: Option<NSInteger>) {
     unsafe {
         let mv = MOVES.with(|m| {
             m.set(m.get() + 1);
@@ -491,6 +502,7 @@ unsafe fn slide(window: Id, to: NSRect, then_level: Option<NSInteger>) {
         }
         let animator: Id = msg_send![window, animator];
         let () = msg_send![animator, setFrame: to, display: Bool::YES];
+        let () = msg_send![animator, setAlphaValue: alpha];
         let () = msg_send![class!(NSAnimationContext), endGrouping];
     }
 }
