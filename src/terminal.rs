@@ -227,7 +227,7 @@ pub struct TerminalView {
     pending_focus: bool,
     /// The window frame this terminal was last put on screen in (`FRAME`).
     shown_in: Cell<u64>,
-    /// When the person last typed here: output right after is shown at once.
+    /// When the person last typed or sent an active pointer event here.
     typed_at: Cell<Option<Instant>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
     scrolled: Point<f32>,
@@ -336,7 +336,12 @@ impl Grid {
         let dev = device_cell(cell, scale);
         self.refresh_theme(&vt::theme(), dev, (self.size_control && changed).then_some(self.fitted));
         self.ready_to_attach();
-        if !self.size_control && self.resize_vt(cols, rows) {
+        if self.size_control {
+            if dev != self.vt_cell {
+                self.vt.set_cell_size(dev.0, dev.1);
+                self.vt_cell = dev;
+            }
+        } else if self.resize_vt(cols, rows) {
             self.request_fit();
             if let Some(ch) = self.channel {
                 self.core.automatic_input(ch, &self.vt.take_replies());
@@ -762,7 +767,7 @@ impl TerminalView {
     }
 
     /// Output is drawn on a shared clock (~30 a second), so panes printing
-    /// out of step share window frames; right after typing, at once.
+    /// out of step share window frames; right after active input, at once.
     fn redraw_soon(&self, cx: &mut Context<Self>) {
         if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
             cx.notify();
@@ -841,6 +846,17 @@ impl TerminalView {
             && !bytes.is_empty()
         {
             g.vt.scroll_to_bottom();
+            g.core.input(ch, bytes);
+        }
+    }
+
+    fn send_pointer_input(&self, g: &Grid, bytes: &[u8], interactive: bool) {
+        if let Some(ch) = g.channel
+            && !bytes.is_empty()
+        {
+            if interactive {
+                self.typed_at.set(Some(Instant::now()));
+            }
             g.core.input(ch, bytes);
         }
     }
@@ -1247,9 +1263,7 @@ impl TerminalView {
         if g.vt.mouse_tracking() {
             let ((x, y), size) = mouse_at(&g, ev.position);
             let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
-            if let Some(ch) = g.channel {
-                g.core.input(ch, &out);
-            }
+            self.send_pointer_input(&g, &out, true);
         } else if n == 0 {
             return;
         } else if g.vt.alt_screen() {
@@ -1258,9 +1272,7 @@ impl TerminalView {
             for _ in 0..n {
                 out.extend(g.vt.encode_key(key, 0, 0, None, None));
             }
-            if let Some(ch) = g.channel {
-                g.core.input(ch, &out);
-            }
+            self.send_pointer_input(&g, &out, true);
         } else {
             g.vt.scroll_viewport(if up { -(n as isize) } else { n as isize });
         }
@@ -1338,9 +1350,8 @@ impl TerminalView {
         }
         let any = !g.buttons_down.is_empty();
         let bytes = g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
-        if let Some(ch) = g.channel {
-            g.core.input(ch, &bytes);
-        }
+        // Unpressed pointer motion keeps the normal output pacing.
+        self.send_pointer_input(&g, &bytes, action != GHOSTTY_MOUSE_ACTION_MOTION || button.is_some());
         true
     }
 
@@ -2876,13 +2887,15 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
-    let placements = g.vt.placements();
+    let held = g.vt.render_hold_deadline().is_some();
+    let placements = g.vt.placements_for_paint().to_vec();
     let mut images = Vec::new();
     let mut keep = std::collections::HashSet::new();
     for p in &placements {
         let key = (p.image, p.generation, p.source);
         keep.insert(key);
-        if !g.images.contains_key(&key)
+        if !held
+            && !g.images.contains_key(&key)
             && let Some((w, h, bgra)) = g.vt.image_bgra(p.image, p.source)
             && let Some(buf) = image::RgbaImage::from_raw(w, h, bgra)
         {
@@ -3888,9 +3901,10 @@ mod tests {
 
             terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: false }], cx);
             assert!(terminal.grid.borrow().show_fit());
-            terminal.fit(110, 30, size(px(8.), px(18.)), 1.);
+            terminal.fit(110, 30, size(px(8.), px(18.)), 1.5);
             terminal.grid.borrow().request_fit();
             assert_eq!(terminal.dimensions(), (88, 24));
+            assert_eq!(terminal.grid.borrow().vt_cell, (12, 27));
             assert!(terminal.grid.borrow().show_fit());
 
             terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: true }], cx);
@@ -4702,6 +4716,52 @@ mod tests {
         assert!(!cache.request(Some(second)));
         assert!(cache.request(None));
         assert!(cache.resolved.is_none());
+    }
+
+    #[gpui::test]
+    fn terminal_pointer_input_prioritizes_wheel_and_button_responses(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 20), cx));
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.grid.borrow_mut().channel = Some(7);
+            let pos = point(px(27.), px(27.));
+            let wheel = ScrollEvent {
+                position: pos,
+                delta: ScrollDelta::Lines(point(0., 4.)),
+                ..Default::default()
+            };
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.get().is_none(), "scrollback is local to the app");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1049h");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "wheel sent arrow keys to the program");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1003h\x1b[?1006h");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "wheel sent mouse input to the program");
+
+            let mods = Modifiers::default();
+            let left = Some(MouseButton::Left);
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, pos, mods));
+            assert!(terminal.typed_at.get().is_none(), "hover should keep normal output pacing");
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_PRESS, left, pos, mods));
+            assert!(terminal.typed_at.replace(None).is_some());
+            let hover = point(px(36.), px(36.));
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, hover, mods));
+            assert!(terminal.typed_at.get().is_none(), "an earlier press should not turn hover into a drag");
+            let drag = point(px(45.), px(45.));
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, left, drag, mods));
+            assert!(terminal.typed_at.replace(None).is_some());
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, left, drag, mods));
+            assert!(terminal.typed_at.replace(None).is_some());
+
+            terminal.grid.borrow_mut().channel = None;
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.get().is_none(), "a detached pane sends nothing");
+        });
     }
 
     #[test]

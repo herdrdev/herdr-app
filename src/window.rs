@@ -441,6 +441,33 @@ struct Watched {
     programs: Option<SystemTime>,
 }
 
+enum LaunchTarget {
+    Space { name: String, tab_name: String },
+    Tab { name: String },
+    Split { target: String, axis: Axis },
+}
+
+struct TerminalLaunch {
+    target: LaunchTarget,
+    machine: Option<String>,
+    space: String,
+    tab: String,
+    pane: String,
+    focus: bool,
+    argv: Option<Vec<String>>,
+    cwd: String,
+    follow: bool,
+    size: Option<(u16, u16)>,
+}
+
+#[derive(Default, PartialEq)]
+struct LaunchView {
+    space: Option<String>,
+    tab: Option<String>,
+    pane: Option<String>,
+    block: Option<String>,
+}
+
 pub struct AppWindow {
     core: Arc<Core>,
     runtime: Option<Rc<ShellRuntime>>,
@@ -526,6 +553,10 @@ pub struct AppWindow {
     born: RefCell<HashMap<String, Instant>>,
     /// Connection epoch: ignore replies from an old connection.
     core_generation: u64,
+    /// Launch labels keep a terminal list event from placing a pane before its run reply.
+    pending_launches: HashSet<String>,
+    launch_view: LaunchView,
+    navigation_revision: u64,
     checking_closed: bool,
     checking_adoptions: HashSet<String>,
     documents_watching: bool,
@@ -647,6 +678,9 @@ impl AppWindow {
             folders_checked: HashMap::new(),
             born: RefCell::new(HashMap::new()),
             core_generation: 0,
+            pending_launches: HashSet::new(),
+            launch_view: LaunchView::default(),
+            navigation_revision: 0,
             checking_closed: false,
             checking_adoptions: HashSet::new(),
             documents_watching: false,
@@ -1103,6 +1137,9 @@ impl AppWindow {
         if settings_changed {
             let loaded = settings::load_person();
             crate::telemetry::set_setting(settings::telemetry_setting(&loaded));
+            if let Some(mode) = settings::updates_setting(&loaded) {
+                crate::update::set_mode(mode);
+            }
             match loaded {
                 Ok(p) => {
                     self.option_projection_dirty = true;
@@ -2138,6 +2175,9 @@ impl AppWindow {
     }
 
     fn publish_model(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_launches.is_empty() {
+            self.track_launch_view();
+        }
         self.sync_terminal_padding(cx);
         let m = &self.model;
         let home = home();
@@ -2647,6 +2687,7 @@ impl AppWindow {
             let machine = addr.split_once('/').map(|(m, _)| m);
             let key = machine.unwrap_or("");
             if self.checking_adoptions.contains(key)
+                || self.launch_pending(record)
                 || !self.documents.get(key).is_some_and(|s| s.available)
                 || self.model.pane_of(addr).is_some()
                 || self.changing_terminals.contains(addr)
@@ -2700,7 +2741,7 @@ impl AppWindow {
                 if generation != this.core_generation || this.draining || this.require_document(on).is_err() { return; }
                 let verified = checked.into_iter().filter_map(|((addr, space, tab), ready)| {
                     (ready && this.model.pane_of(&addr).is_none()
-                        && this.live.get(&addr).is_some_and(|r| adoptable(r, &space, tab.as_deref(), on)))
+                        && this.live.get(&addr).is_some_and(|r| !this.launch_pending(r) && adoptable(r, &space, tab.as_deref(), on)))
                         .then_some((addr, space, tab))
                 }).collect::<Vec<_>>();
                 if !verified.is_empty() {
@@ -2865,27 +2906,149 @@ impl AppWindow {
         self.model.space(space).and_then(|p| p.machine.clone())
     }
 
-    /// Starts a terminal for `space`, on `on` (another machine) or here. An
-    /// empty `cwd`: the machine's home. With no argv, that machine's core
-    /// picks its own shell.
-    fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
-        let argv = argv.unwrap_or_default();
-        self.require_document(on)?;
-        let labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0" });
-        let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
-            // An agent on a machine without `sh` (Windows): in its PowerShell instead.
-            Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                self.core.run(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window))
+    fn track_launch_view(&mut self) {
+        let view = LaunchView {
+            space: self.model.active.clone(),
+            tab: self.model.active_tab().map(|tab| tab.id.clone()),
+            pane: self.focused_pane.clone(),
+            block: self.focused_block.clone(),
+        };
+        if view != self.launch_view {
+            self.launch_view = view;
+            self.navigation_revision += 1;
+        }
+    }
+
+    fn launch_pending(&self, record: &Value) -> bool {
+        record.pointer("/labels/herdr.launch").and_then(Value::as_str)
+            .is_some_and(|id| self.pending_launches.contains(id))
+    }
+
+    fn start_launch(&mut self, launch: TerminalLaunch, name: &str, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.track_launch_view();
+        if launch.focus {
+            self.navigation_revision += 1;
+        }
+        let revision = self.navigation_revision;
+        let generation = self.core_generation;
+        let core = self.core.clone();
+        let display = crate::terminal::initial_display(window);
+        let name = name.to_owned();
+        self.pending_launches.insert(launch.pane.clone());
+        let job = cx.background_executor().spawn(async move {
+            let on = launch.machine.as_deref();
+            let argv = launch.argv.as_deref().unwrap_or_default();
+            let labels = json!({
+                "herdr.space": crate::mirror::local(&launch.space, on),
+                "herdr.tab": crate::mirror::local(&launch.tab, on),
+                "herdr.seen": "0",
+                "herdr.launch": launch.pane,
+            });
+            let result = run_following_folder(launch.cwd.clone(), launch.follow, on, |cwd| {
+                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone());
+                match run(argv.to_vec(), cwd.clone()) {
+                    // A machine without sh may have PowerShell instead.
+                    Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh")
+                        && crate::hc::error_kind(&e) == Some("spawn_failed")
+                        && format!("{e:#}").contains("not found") =>
+                    {
+                        run(Self::powershell_argv(argv), cwd)
+                    }
+                    result => result,
+                }
+            }).map_err(|e| format!("cannot start a terminal: {e:#}"));
+            (launch, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (launch, result) = job.await;
+            let result = this.update_in(cx, |this, window, cx| {
+                this.pending_launches.remove(&launch.pane);
+                let result = result.and_then(|(address, cwd)| {
+                    let committed = if generation != this.core_generation || this.draining {
+                        Err("the core connection changed during launch".into())
+                    } else {
+                        this.track_launch_view();
+                        this.commit_launch(launch, &address, cwd, revision == this.navigation_revision)
+                    };
+                    match committed {
+                        Ok(value) => {
+                            this.sync(window, cx);
+                            this.flush_documents(false, window, cx);
+                            Ok(value)
+                        }
+                        Err(error) => {
+                            if this.model.pane_of(&address).is_none() {
+                                this.kill(vec![address], cx);
+                            }
+                            Err(error)
+                        }
+                    }
+                });
+                if let Err(error) = &result {
+                    tracing::warn!("{name} failed: {error}");
+                    if reply.is_none() && !this.draining {
+                        this.command_error(&name, error, window, cx);
+                    }
+                }
+                result
+            }).unwrap_or_else(|_| Err("the window closed during launch".into()));
+            if let Some(reply) = reply {
+                let _ = reply.send(result.unwrap_or_else(|error| json!({ "error": error })));
             }
-            r => r,
-        })
-        .map_err(|e| format!("cannot start a terminal: {e:#}"))?;
-        self.born.borrow_mut().insert(addr.clone(), Instant::now());
+        }).detach();
+    }
+
+    fn commit_launch(&mut self, launch: TerminalLaunch, address: &str, cwd: String, same_view: bool) -> Result<Value, String> {
+        let TerminalLaunch { target, machine, space, tab, pane, focus, .. } = launch;
+        self.require_document(machine.as_deref())?;
+        if self.model.pane_of(address).is_some() {
+            return Err("the terminal was already placed during launch".into());
+        }
+        let focus = focus && same_view;
+        let result = match target {
+            LaunchTarget::Space { name, tab_name } => {
+                let first_tab = Tab::new(&tab, &tab_name, &pane, address);
+                if focus { self.model.add_space(&space, &name, &cwd, first_tab) }
+                else { self.model.add_space_unshown(&space, &name, &cwd, first_tab) }
+                if let Some(new_space) = self.model.space_mut(&space) {
+                    new_space.machine = machine;
+                }
+                json!({ "space": space, "tab": tab, "terminal": address })
+            }
+            LaunchTarget::Tab { name } => {
+                if !self.model.space(&space).is_some_and(|s| s.machine == machine) {
+                    return Err("the target space changed during launch".into());
+                }
+                self.add_new_tab(&space, Tab::new(&tab, &name, &pane, address), focus);
+                json!({ "space": space, "tab": tab, "terminal": address })
+            }
+            LaunchTarget::Split { target, axis } => {
+                let Some(target_space) = self.model.space_of(&target).filter(|s| s.id == space) else {
+                    return Err("the target pane changed during launch".into());
+                };
+                self.require_document(target_space.machine.as_deref())?;
+                if !self.model.tab_of(&target).is_some_and(|t| t.id == tab)
+                    || self.split_machine(self.model.address_of(&target).as_deref(), &space) != machine
+                {
+                    return Err("the target pane changed during launch".into());
+                }
+                let split = if focus {
+                    self.model.split(&target, axis, &pane, address)
+                } else {
+                    self.model.split_terminal_unfocused(&target, axis, &pane, address)
+                };
+                if !split {
+                    return Err("the target pane changed during launch".into());
+                }
+                json!({ "pane": pane, "terminal": address })
+            }
+        };
+        self.born.borrow_mut().insert(address.to_owned(), Instant::now());
         // Follow the launch folder until the first live folder report arrives.
         if !cwd.is_empty() {
-            self.cwds.insert(addr.clone(), cwd.clone());
+            self.cwds.insert(address.to_owned(), cwd);
         }
-        Ok((addr, cwd))
+        Ok(result)
     }
 
     /// The PowerShell form of a remote agent start (`agent_argv`): the program,
@@ -2917,7 +3080,7 @@ impl AppWindow {
     /// A space with its first tab and terminal, shown at once unless focus is false.
     /// `machine`: another machine (`hc machine ls`). Without `folder`, it starts in the
     /// focused pane's folder when that pane is on the same machine, else in that machine's home.
-    fn new_space(&mut self, name: &str, folder: Option<String>, ctx_name: Option<&str>, argv: Option<Vec<String>>, task: Option<&str>, machine: Option<String>, focus: bool, window: &Window) -> Result<Value, String> {
+    fn prepare_space(&mut self, name: &str, folder: Option<String>, ctx_name: Option<&str>, argv: Option<Vec<String>>, task: Option<&str>, machine: Option<String>, focus: bool, window: &Window) -> TerminalLaunch {
         let follow = folder.is_none();
         let on = machine.as_deref();
         // The focused pane's folder only means something on its own machine.
@@ -2927,18 +3090,18 @@ impl AppWindow {
         let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, window)?;
-        let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
-        let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
-        if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
-        if let Some(p) = self.model.space_mut(&space) {
-            p.machine = machine;
+        TerminalLaunch {
+            target: LaunchTarget::Space {
+                name: name.trim().to_owned(),
+                tab_name: ctx_name.unwrap_or_default().trim().to_owned(),
+            },
+            argv: Self::agent_argv(argv, task, on),
+            machine, space, tab: ctx, pane, focus, cwd: folder, follow, size,
         }
-        Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
-    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window) -> Result<Value, String> {
+    fn prepare_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window) -> Result<TerminalLaunch, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
@@ -2948,9 +3111,11 @@ impl AppWindow {
         let on = self.machine_of(&space);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, _) = self.spawn(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
-        Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+        Ok(TerminalLaunch {
+            target: LaunchTarget::Tab { name: name.trim().to_owned() },
+            argv: Self::agent_argv(argv, task, on.as_deref()),
+            machine: on, space, tab: ctx, pane, focus, cwd: folder, follow, size,
+        })
     }
 
     /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
@@ -2979,7 +3144,11 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
-    fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<Value, String> {
+    fn split_machine(&self, address: Option<&str>, space: &str) -> Option<String> {
+        address.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(space))
+    }
+
+    fn prepare_split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<TerminalLaunch, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
@@ -2987,15 +3156,16 @@ impl AppWindow {
         let follow = folder.is_none();
         let cwd = folder.unwrap_or_else(|| target_addr.as_ref().and_then(|a| self.cwds.get(a).cloned()).unwrap_or(fallback));
         // A split stays on the machine of the pane it splits (else its space's).
-        let on = target_addr.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space));
+        let on = self.split_machine(target_addr.as_deref(), &space);
         let new = self.model.fresh_id_on("p", on.as_deref());
         let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
         root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
         let size = self.model.active_tab().filter(|tab| tab.id == ctx)
             .and_then(|_| self.initial_size(&root, &new, window));
-        let (addr, _) = self.spawn(argv, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.model.split(&target, axis, &new, &addr);
-        Ok(json!({ "pane": new, "terminal": addr }))
+        Ok(TerminalLaunch {
+            target: LaunchTarget::Split { target, axis },
+            machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size,
+        })
     }
 
     /// A mod as a pane beside the target (a viewer next to the shell).
@@ -3278,7 +3448,11 @@ impl AppWindow {
 
     /// Runs a command and says what it made or why not. Scripts and agents
     /// (`person: false`) never get a dialog: a missing argument is an error.
-    fn run_as(&mut self, name: &str, mut args: Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Value {
+    fn run_as(&mut self, name: &str, args: Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        self.run_command(name, args, person, &mut None, window, cx)
+    }
+
+    fn run_command(&mut self, name: &str, mut args: Value, person: bool, reply: &mut Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) -> Value {
         // A mod someone edited under 0.1.0 still says project.* / context.*.
         let current = crate::keys::current(name);
         let name = current.as_str();
@@ -3297,7 +3471,7 @@ impl AppWindow {
                 s.extend(extra.clone());
             }
             args = short;
-            return self.run_as(n, args, person, window, cx);
+            return self.run_command(n, args, person, reply, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
             // `<mod>.<command>` goes to that mod's nextCommand().
@@ -3346,10 +3520,75 @@ impl AppWindow {
             && let Some(space) = Self::arg(&args, "id").and_then(|id| self.model.space_of(id))
             && let Err(error) = self.require_document(space.machine.as_deref())
         { return json!({"error":error}); }
+        match self.prepare_launch(name, &args, person, window) {
+            Ok(Some(launch)) => {
+                if let Err(error) = self.require_document(launch.machine.as_deref()) {
+                    return json!({"error": error});
+                }
+                self.start_launch(launch, name, reply.take(), window, cx);
+                return json!({"ok": true});
+            }
+            Ok(None) => {}
+            Err(error) => return json!({"error": error}),
+        }
         self.reply = None;
         self.dispatch(name, &args, person, window, cx);
         self.flush_documents(false, window, cx);
         self.reply.take().unwrap_or_else(|| json!({ "ok": true }))
+    }
+
+    fn split_axis(args: &Value) -> Result<Axis, String> {
+        match Self::arg(args, "direction") {
+            Some("right") => Ok(Axis::Row),
+            Some("down") => Ok(Axis::Column),
+            other => Err(format!("pane.split direction is \"right\" or \"down\", not {other:?}")),
+        }
+    }
+
+    fn prepare_launch(&mut self, name: &str, args: &Value, person: bool, window: &Window) -> Result<Option<TerminalLaunch>, String> {
+        let tab_args = || (
+            Self::arg(args, "name").unwrap_or_default(),
+            Self::owned(args, "folder"),
+            Self::argv(args),
+            Self::arg(args, "task"),
+        );
+        let launch = match name {
+            "space.new" => {
+                let (title, folder, argv, task) = tab_args();
+                let focus = Self::focus(args).ok_or("space.new focus is true or false")?;
+                let machine = Self::owned(args, "machine").filter(|m| !m.is_empty());
+                self.prepare_space(title, folder, Self::arg(args, "tab"), argv, task, machine, focus, window)
+            }
+            "tab.new" if Self::arg(args, "mod").is_none() => {
+                let (title, folder, argv, task) = tab_args();
+                let focus = Self::focus(args).ok_or("tab.new focus is true or false")?;
+                // A person's new tab with no space open starts one.
+                if person && args.get("space").is_none() && self.model.active_space().is_none() {
+                    self.prepare_space("", folder, Some(title), argv, task, None, focus, window)
+                } else {
+                    self.prepare_tab(Self::owned(args, "space"), title, folder, argv, task, focus, window)?
+                }
+            }
+            "pane.split" if Self::arg(args, "mod").is_none() => {
+                self.prepare_split(Self::owned(args, "pane"), Self::split_axis(args)?, Self::argv(args), None, window)?
+            }
+            "terminal.open" => {
+                let folder = Self::owned(args, "folder");
+                let argv = Self::argv(args);
+                match Self::arg(args, "place").unwrap_or("tab") {
+                    "right" => self.prepare_split(None, Axis::Row, argv, folder, window)?,
+                    "down" => self.prepare_split(None, Axis::Column, argv, folder, window)?,
+                    _ => {
+                        let title = Self::arg(args, "name")
+                            .or_else(|| argv.as_ref()?.first().map(|p| p.rsplit('/').next().unwrap_or(p)))
+                            .unwrap_or("shell").to_owned();
+                        self.prepare_tab(None, &title, folder, argv, None, true, window)?
+                    }
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(launch))
     }
 
     /// Asks the person for a new name (space.rename, tab.rename, pane.rename), then runs it with it.
@@ -3392,12 +3631,6 @@ impl AppWindow {
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
         match name {
             // ---- spaces
-            "space.new" => {
-                let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
-                let name = Self::arg(a, "name").unwrap_or_default();
-                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), Self::owned(a, "machine").filter(|m| !m.is_empty()), focus, window);
-                self.answer(r);
-            }
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
@@ -3444,14 +3677,8 @@ impl AppWindow {
             "tab.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
-                let r = match Self::owned(a, "mod") {
-                    Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
-                    // A person's new tab with no space open starts one, as space.new does.
-                    None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
-                        self.new_space("", Self::owned(a, "folder"), Some(name), Self::argv(a), Self::arg(a, "task"), None, focus, window)
-                    }
-                    None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window),
-                };
+                let Some(m) = Self::owned(a, "mod") else { return };
+                let r = self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus);
                 self.answer(r);
             }
             "tab.close" => {
@@ -3521,15 +3748,12 @@ impl AppWindow {
             }
             // ---- panes
             "pane.split" => {
-                let axis = match Self::arg(a, "direction") {
-                    Some("right") => Axis::Row,
-                    Some("down") => Axis::Column,
-                    other => return self.fail(format!("pane.split direction is \"right\" or \"down\", not {other:?}")),
+                let axis = match Self::split_axis(a) {
+                    Ok(axis) => axis,
+                    Err(error) => return self.fail(error),
                 };
-                let r = match Self::owned(a, "mod") {
-                    Some(name) => self.split_mod(Self::owned(a, "pane"), axis, name, a.get("props").cloned().unwrap_or(Value::Null)),
-                    None => self.split(Self::owned(a, "pane"), axis, Self::argv(a), None, window),
-                };
+                let Some(name) = Self::owned(a, "mod") else { return };
+                let r = self.split_mod(Self::owned(a, "pane"), axis, name, a.get("props").cloned().unwrap_or(Value::Null));
                 self.answer(r);
             }
             "pane.close" => {
@@ -3611,20 +3835,6 @@ impl AppWindow {
                 }
             }
             // ---- terminals
-            "terminal.open" => {
-                let argv = Self::argv(a);
-                let r = match Self::arg(a, "place").unwrap_or("tab") {
-                    "right" => self.split(None, Axis::Row, argv, Self::owned(a, "folder"), window),
-                    "down" => self.split(None, Axis::Column, argv, Self::owned(a, "folder"), window),
-                    _ => {
-                        let name = Self::owned(a, "name")
-                            .or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()))
-                            .unwrap_or_else(|| "shell".into());
-                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, true, window)
-                    }
-                };
-                self.answer(r);
-            }
             "terminal.keep" => {
                 let r = self.keep_terminal(Self::arg(a, "terminal").unwrap_or_default(), Self::arg(a, "place").unwrap_or("tab"), window, cx);
                 self.answer(r);
@@ -3984,8 +4194,19 @@ impl AppWindow {
                 }
                 return;
             }
-            "app.check_updates" => crate::update::check_now(),
+            "app.check_updates" | "app.download_update" => {
+                if crate::update::disabled_by_env() {
+                    return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
+                }
+                let result = if name == "app.check_updates" { crate::update::check_now() } else { crate::update::download() };
+                if let Err(error) = result {
+                    return self.fail(error);
+                }
+            }
             "app.update_core" => {
+                if crate::update::disabled_by_env() {
+                    return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
+                }
                 if crate::update::core().ready.is_none() && crate::update::core().error.is_none() {
                     return self.fail("herdr-core is up to date");
                 }
@@ -4029,7 +4250,10 @@ impl AppWindow {
             "app.update" | "app.restart" => {
                 let updating = name == "app.update";
                 if updating {
-                    match crate::update::apply() {
+                    if crate::update::disabled_by_env() {
+                        return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
+                    }
+                    match crate::update::apply(crate::update::Apply::Explicit) {
                         Ok(true) => {}
                         Ok(false) => return self.fail("no update is ready yet"),
                         Err(error) => {
@@ -4441,16 +4665,21 @@ impl AppWindow {
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
-                let _ = reply.send(self.control(cmd, window, cx));
+                let mut reply = Some(reply);
+                let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
+                    let args = cmd.get("args").cloned().unwrap_or(Value::Null);
+                    self.run_command(name, args, false, &mut reply, window, cx)
+                } else {
+                    self.control(cmd, window, cx)
+                };
+                if let Some(reply) = reply {
+                    let _ = reply.send(value);
+                }
             }
         }
     }
 
     fn control(&mut self, cmd: Value, window: &mut Window, cx: &mut Context<Self>) -> Value {
-        if let Some(name) = cmd.get("do").and_then(Value::as_str) {
-            let args = cmd.get("args").cloned().unwrap_or(Value::Null);
-            return self.run_as(name, args, false, window, cx);
-        }
         if cmd.get("commands").is_some() {
             return crate::commands::listing();
         }
@@ -5602,11 +5831,15 @@ impl AppWindow {
     fn update_label() -> Option<String> {
         let core = crate::update::core();
         let core = core.ready.filter(|_| !core.updating && core.managed.is_none());
-        match (crate::update::ready(), core) {
-            (Some(a), Some(c)) => Some(format!("Herdr {a} and herdr-core {c} are ready")),
-            (Some(a), None) => Some(format!("Herdr {a} is ready")),
-            (None, Some(c)) => Some(format!("herdr-core {c} is ready")),
-            (None, None) => None,
+        let ready = crate::update::ready();
+        let available = crate::update::available_for_notification();
+        match (ready, available, core) {
+            (Some(a), _, Some(c)) => Some(format!("Herdr {a} is ready · herdr-core {c} is available")),
+            (Some(a), _, None) => Some(format!("Herdr {a} is ready")),
+            (None, Some(a), Some(c)) => Some(format!("Herdr {a} and herdr-core {c} are available")),
+            (None, Some(a), None) => Some(format!("Herdr {a} is available")),
+            (None, None, Some(c)) => Some(format!("herdr-core {c} is available")),
+            (None, None, None) => None,
         }
     }
 
@@ -8420,6 +8653,87 @@ export default class TestSettings extends Settings {
             assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
             assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
         }));
+    }
+
+    #[test]
+    fn terminal_launch_completes_without_holding_up_the_window() {
+        in_own_process("delayed_terminal_launch");
+    }
+
+    #[gpui::test]
+    fn delayed_terminal_launch(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("delayed_terminal_launch") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"test","type":"row","children":[]}));
+        let core = crate::hc::with_test_rpc(|request| {
+            if request["method"] != "terminal.run" { return Some(Ok(json!({}))); }
+            match request.pointer("/params/argv/0").and_then(serde_json::Value::as_str) {
+                Some("split") => Some(Ok(json!({"address":"t-split"}))),
+                Some("stale") => Some(Ok(json!({"address":"t-stale"}))),
+                Some("timeout") => Some(Err(json!({"kind":"unavailable","message":"no reply from core"}))),
+                _ => Some(Err(json!({"kind":"spawn_failed","message":"program refused to start"}))),
+            }
+        });
+        let launch = |this: &mut super::AppWindow, name: &str, args, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+            let (reply, result) = std::sync::mpsc::channel();
+            this.handle(super::Request::Control { cmd: json!({"do":name,"args":args}), reply }, window, cx);
+            assert!(matches!(result.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+            result
+        };
+        let split = view.update_in(cx, |this, window, cx| {
+            this.core = core;
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "", "pa", "ta"));
+            this.model.add_space("s2", "two", "", crate::model::Tab::new("b", "", "pb", "tb"));
+            this.run_as("space.select", json!({"id":"s1"}), false, window, cx);
+            let result = launch(this, "pane.split", json!({"direction":"right","argv":["split"]}), window, cx);
+            let pending = this.pending_launches.iter().next().unwrap();
+            this.live.insert("t-split".into(), json!({
+                "state":"live", "labels":{"herdr.space":"s1","herdr.tab":"a","herdr.launch":pending}
+            }));
+            this.reconcile(window, cx);
+            assert!(!this.checking_adoptions.contains(""), "the new terminal is owned by its pending launch");
+            // Away and back still counts as newer navigation.
+            for id in ["s2", "s1"] {
+                assert_eq!(this.run_as("space.select", json!({"id":id}), false, window, cx), json!({"ok":true}));
+            }
+            result
+        });
+        cx.run_until_parked();
+        let split = split.try_recv().unwrap();
+        assert_eq!(split["terminal"], "t-split");
+        let stale = view.update_in(cx, |this, window, cx| {
+            this.reconcile(window, cx);
+            assert_eq!(this.model.tab("a").unwrap().root.panes().len(), 2);
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+            assert!(this.pending_launches.is_empty());
+            let result = launch(this, "pane.split", json!({"pane":"pa","direction":"down","argv":["stale"]}), window, cx);
+            this.model.remove_pane("pa");
+            result
+        });
+        cx.run_until_parked();
+        assert_eq!(stale.try_recv().unwrap()["error"], "the target pane changed during launch");
+
+        for (program, error) in [("error", "program refused to start"), ("timeout", "no reply from core")] {
+            let reply = view.update_in(cx, |this, window, cx| {
+                launch(this, "pane.split", json!({"direction":"right","argv":[program]}), window, cx)
+            });
+            cx.run_until_parked();
+            let reply = reply.try_recv().unwrap();
+            assert!(reply["error"].as_str().unwrap().contains(error), "{reply}");
+            view.update_in(cx, |this, _, _| {
+                assert!(this.pending_launches.is_empty());
+                assert_eq!(this.model.spaces.len(), 2);
+                assert!(this.model.pane_of("t-stale").is_none());
+            });
+        }
+        view.update_in(cx, |this, window, cx| {
+            this.run("terminal.open", json!({"argv":["error"]}), window, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, _, _| {
+            assert!(this.overlays.iter().any(|overlay| overlay.kind == super::OverlayKind::Toast));
+        });
     }
 
     #[test]
