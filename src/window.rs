@@ -8287,7 +8287,15 @@ export default class TestSettings extends Settings {
         cx.update(|window, cx| view.update(cx, |this, cx| {
             this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
             this.model.add_space("sp2", "api", "/tmp", crate::model::Tab::new("tb2", "review", "p2", "t2"));
+            this.model.add_space("sp3", "", "/tmp", crate::model::Tab::new("tb3", "", "p3", "t3"));
+            this.model.add_space("sp4", "", "/tmp", crate::model::Tab::new("tb4", "Claude Code", "p4", "t4"));
             this.sync(window, cx);
+            for (pane, addr) in [("p3", "t3"), ("p4", "t4")] {
+                this.live.insert(addr.into(), json!({ "report": { "app": "claude-code" }, "title": "my-task" }));
+                if let Some(t) = this.terms.get(pane) {
+                    t.view.update(cx, |v, _| v.title = "my-task".into());
+                }
+            }
             let app: &gpui::App = cx;
             let prompt = |this: &super::AppWindow, name: &str, id: &str| {
                 let props = this.rename_prompt(name, json!({ "id": id }), app)["props"].clone();
@@ -8297,6 +8305,8 @@ export default class TestSettings extends Settings {
             assert_eq!(prompt(this, "space.rename", "sp2"), ("api".into(), false));
             assert_eq!(prompt(this, "tab.rename", "tb1"), ("Shell".into(), true), "an unnamed tab: its program");
             assert_eq!(prompt(this, "tab.rename", "tb2"), ("review".into(), false));
+            assert_eq!(prompt(this, "tab.rename", "tb3"), ("my-task".into(), true), "an unnamed agent tab: its live title");
+            assert_eq!(prompt(this, "tab.rename", "tb4"), ("my-task".into(), true), "a tab named after its agent: its live title");
         }));
     }
 
