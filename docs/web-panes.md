@@ -16,8 +16,9 @@ either. The page receives no native bridge, trusted mod APIs or command executio
 The bootstrap runs at document start, only in the initial origin's main frame. For OMB,
 Fyso's separate mod supplies its existing onChatLink callback with the public bot identifier.
 All OMB-specific behavior stays in that mod; the desktop primitive is a generic browser pane.
-Authentication remains the web site's original sign-in, within the pane. This prototype does
-not import Electron's cookie profile or Herdr's private curl cookie jar.
+Authentication remains the web site's own sign-in. The optional cookieJar argument imports
+matching, unexpired cookies from a trusted mod's Netscape jar before navigation; it does not
+import Electron's cookie profile.
 
 Hidden tabs retain their page; closing a pane releases the NSView. Pop-up links navigate within
 the same pane. File inputs use an AppKit open sheet. The macOS bundle permits HTTP in web
