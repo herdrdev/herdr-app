@@ -339,6 +339,81 @@ fn markdown_selection_pixels(cx: &mut HeadlessAppContext) {
     }).unwrap();
 }
 
+#[cfg(target_os = "macos")]
+async fn macos_path_picker_stays_with_its_window(cx: &mut AsyncApp) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSModalResponseCancel};
+    use std::time::Duration;
+
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let open_window = |title: &str| {
+        cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(title.to_owned().into()),
+                        ..Default::default()
+                    }),
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(100.), px(100.)),
+                        size(px(640.), px(400.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| Scene),
+            )
+            .unwrap();
+        });
+        app.windows()
+            .iter()
+            .find(|window| window.title().to_string() == title)
+            .expect("the GPUI window should exist in AppKit")
+    };
+    let other = open_window("Other window");
+    let parent = open_window("Picker parent");
+    parent.orderFrontRegardless();
+    let front_window_number = || {
+        app.orderedWindows()
+            .iter()
+            .find(|window| window.isVisible() && window.canBecomeMainWindow())
+            .map(|window| window.windowNumber())
+    };
+    assert_eq!(front_window_number(), Some(parent.windowNumber()));
+    let result = cx.update(|cx| {
+        cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        })
+    });
+
+    other.orderFrontRegardless();
+    assert_eq!(front_window_number(), Some(other.windowNumber()));
+    let sheet = {
+        let mut sheet = parent.attachedSheet();
+        for _ in 0..50 {
+            if sheet.is_some() {
+                break;
+            }
+            cx.background_executor().timer(Duration::from_millis(20)).await;
+            sheet = parent.attachedSheet();
+        }
+        sheet.expect("the picker should attach to the window that requested it")
+    };
+    parent.orderFrontRegardless();
+    assert_eq!(front_window_number(), Some(parent.windowNumber()));
+    assert_eq!(
+        parent.attachedSheet().map(|window| window.windowNumber()),
+        Some(sheet.windowNumber()),
+        "returning to the parent should keep the same sheet"
+    );
+    assert!(other.attachedSheet().is_none());
+    parent.endSheet_returnCode(&sheet, NSModalResponseCancel);
+    assert_eq!(result.await.unwrap().unwrap(), None);
+    println!("macOS path picker sheet test passed");
+}
+
 fn native() {
     gpui_platform::application().run(|cx| {
         let window = cx
@@ -383,6 +458,8 @@ fn native() {
             cx.update_window(window.into(), |_, window, cx| check(window, cx))
                 .unwrap();
             check_capture_settles_pending_updates(capture_window, model, cx);
+            #[cfg(target_os = "macos")]
+            macos_path_picker_stays_with_its_window(cx).await;
             cx.update(|cx| cx.quit());
         })
         .detach();
