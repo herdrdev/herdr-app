@@ -1794,7 +1794,7 @@ impl AppWindow {
                 TerminalEvent::Peek(address) => this.peek_terminal(address, window, cx),
                 TerminalEvent::Link(click) => this.handle_link(&block, &addr, click, window, cx),
                 TerminalEvent::TitleChanged => this.publish(cx),
-                TerminalEvent::ScrollChanged => {
+                TerminalEvent::ScrollChanged | TerminalEvent::SearchChanged => {
                     mods::panes_scrolled();
                     this.refresh_snapshot_mods(cx);
                 }
