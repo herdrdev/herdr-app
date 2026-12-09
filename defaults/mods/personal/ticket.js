@@ -157,7 +157,7 @@ export default class Ticket {
       .child(label);
     const fieldRow = (label, body) => h_flex().gap(8).items_start().min_w(0)
       .child(div().w(64).flex_none().pt(3).text_size(11.5).text_color(t.muted).child(label))
-      .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).child(body));
+      .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(body));
     const small = (id, label, tip, onClick) => div().id(id).flex_none().px(6).h(20).flex().items_center().rounded(4)
       .text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip(tip).on_mouse_down("left", stop).on_click(onClick).child(label);
