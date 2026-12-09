@@ -29,7 +29,9 @@ it stays dismissed until the error changes or the update recovers.
 
 ## Show something when asked
 
-New spaces and tabs are shown immediately: only create them when asked.
+New spaces and tabs are shown immediately unless the person moves elsewhere
+while the launch starts (use the returned IDs rather than assuming focus): only
+create them when asked.
 To start one the person will look at later without moving them there, pass
 `--focus false`:
 
