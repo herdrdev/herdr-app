@@ -19,7 +19,7 @@
 // | "create" | "pick", ... } when this mod is opened as a dialog or popup by the board.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
-import { run, spaces, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, t as tr } from "herdr";
+import { run, spaces, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, home, t as tr } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
 import { CONFIG } from "./config.js";
 import {
@@ -28,7 +28,7 @@ import {
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
   searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults, compressApplies, cooldownNotice,
-  setTranslator,
+  setTranslator, tildePath,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 import { hubNewMethods } from "./hub-new.js";
@@ -1220,6 +1220,8 @@ export default class BondBoard extends View {
       .child(h_flex().items_center().gap(4).min_w(0)
         .child(mono(div().flex_none().px(6).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(color)
           .text_size(UI.text.tiny).font_semibold().text_color(color)).child(spanishStateLabel(card.column, card.status)))
+        // Without a container (a host folder or a clone per run): said at a glance, like the state.
+        .when(Boolean(card.host), (el) => el.child(this.dockerlessChip(card, t)))
         .when(Boolean(chip), (el) => el.child(mono(div().id(`card-issue-${card.id}`).flex_none().px(5).py(1).rounded(UI.radius)
           .bg(t.raised).border_1().border_color(t.border).text_size(UI.text.tiny).text_color(markColor(t, chip.host)).cursor_pointer()
           .hover((s) => s.bg(t.hover)).tooltip(tr("bond-board.card.open_issue", { url: chip.url }))
@@ -1245,8 +1247,8 @@ export default class BondBoard extends View {
           .child(div().flex_none().max_w(140).truncate().text_color(t.muted).child(hubLabel))
           .when(hubRepos.length > 0, (sub) => sub.child(div().flex_none().text_color(t.dim).child(tr("bond-board.card.repos", { count: hubRepos.length })))))
         .when(Boolean(card.hostPath), (el) => el
-          .child(div().flex_none().text_color(t.accent).child(tr("bond-board.dockerless.label")))
-          .child(div().flex_1().min_w(0).truncate().tooltip(card.hostPath).text_color(t.muted).child(card.hostPath)))
+          .child(div().id(`card-path-${card.id}`).flex_1().min_w(0).truncate().tooltip(card.hostPath).text_color(t.muted)
+            .child(tildePath(card.hostPath, home()))))
         .when(!card.hub && !card.hostPath && Boolean(card.repo), (el) => el
           .child(div().flex_none().text_size(UI.text.tiny).text_color(markColor(t, azure ? "azure" : "github")).child(azure ? "AZ" : "GH"))
           .child(div().flex_none().max_w(160).truncate().text_color(t.muted).child(String(card.repo))))
@@ -1376,6 +1378,15 @@ export default class BondBoard extends View {
   /** Session header (one line, 2026-11-23): back · state + title + short branch · Shell, the
    *  state's main action and «⋯» (Terminado, PR, copy docker exec, Cancelar, Borrar). The
    *  title's tooltip carries the full title, repo and branch. */
+  /** «Dockerless»: the run has no container and works on this computer (host_path or host). */
+  dockerlessChip(card, t, where = "card") {
+    return div().id(`${where}-dockerless-${card.id}`).flex_none().px(5).py(1).rounded(UI.radius)
+      .bg(t.raised).border_1().border_color(t.accent).font_family("JetBrains Mono")
+      .text_size(UI.text.tiny).font_semibold().text_color(t.accent)
+      .tooltip(tr("bond-board.dockerless.tip"))
+      .child(tr("bond-board.dockerless.label"));
+  }
+
   renderSessionBar(card) {
     const t = theme();
     const colColor = stateColor(t, card.column);
@@ -1407,6 +1418,7 @@ export default class BondBoard extends View {
       .child(h_flex().flex_1().min_w(0).items_center().gap(8)
         .child(div().flex_none().font_family("JetBrains Mono").text_size(UI.text.tiny).font_semibold().text_color(colColor)
           .child(spanishStateLabel(card.column, card.status)))
+        .when(Boolean(card.host), (el) => el.child(this.dockerlessChip(card, t, "session")))
         .child(div().id(`session-title-${card.id}`).flex_1().min_w(0).truncate().tooltip(tip)
           .font_semibold().text_size(UI.text.body).font_family(UI.fontSans).text_color(t.foreground)
           .child(String(card.title || card.id)))
