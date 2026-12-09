@@ -89,6 +89,15 @@ On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do
 on your screen. Never fake input on a real display. Run `scripts/sandbox
 down` when done.
 
+To change Bond and bond-orchestrator together, `scripts/dev up` runs the
+orchestrator from its repo (`../bond-orchestrator`, the code as it is) on
+port 6970 with its own data dir, next to the real service, and a sandbox
+window talking to it (the mods read `~/.bond-app/api-url` from the window's
+home). `scripts/dev orch` restarts the orchestrator with your changes,
+`scripts/dev app` the window, `scripts/dev api <path>` calls its API, and
+`scripts/dev down` cancels its runs and deletes it all. Tickets without a
+container run there with no images. Never point it at the real data dir.
+
 ## Contributing
 
 Work on a branch and open a pull request to `master`. CI must pass and Can
