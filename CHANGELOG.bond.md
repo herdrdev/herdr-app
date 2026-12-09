@@ -1,5 +1,10 @@
 # Bond changelog
 
+## [1.3.0] - 2026-12-09
+
+### New
+- **New Dockerless ticket.** Open the title bar’s «⋯» menu and choose an existing folder on the host. Launching the ticket opens the locally installed agent in that folder without a container. Requires bond-orchestrator 0.7.0.
+
 ## [1.2.1] - 2026-12-07
 
 ### Fixed
