@@ -10,12 +10,12 @@ Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see
 curl -fsSL https://releases.herdr.dev/app/install.sh | sh
 ```
 
-Linux needs a desktop session and a working Vulkan driver. macOS needs a compatible Metal GPU; native Intel packages require macOS 13.0 or newer. Apple Silicon keeps the existing upstream build and installer policy. Linux builds are x86-64 and ARM64.
+Linux needs a desktop session and a working Vulkan driver. macOS needs a compatible Metal GPU; native Intel packaging requires macOS 13.0 or newer. Official Intel installers are not available yet; Intel users can [build from source](#build-from-source). Apple Silicon keeps the existing upstream build and installer policy. Linux builds are x86-64 and ARM64.
 
 The installer adds Herdr to your apps and puts the command in `~/.local/bin`.
 Add that folder to your PATH if the installer asks.
 On macOS the app lives in `~/Applications/Herdr.app`.
-For drag-and-drop installation, download the [Apple Silicon DMG](https://releases.herdr.dev/app/Herdr.dmg) or [Intel DMG](https://releases.herdr.dev/app/Herdr-macos-x86_64.dmg) and drag Herdr to Applications.
+For drag-and-drop installation on Apple Silicon, download [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) and drag Herdr to Applications. This patch proposes an Intel DMG release path; it does not make an official Intel download available before publication and verification.
 
 On macOS (Apple Silicon), you can also install with [Homebrew](https://brew.sh/):
 
@@ -146,9 +146,9 @@ archive and receipt are verified privately before replacing the existing pair;
 replacement failure restores the previous files. If recovery cannot be verified,
 the lock and backups remain for inspection. Wait for a successful command exit
 before consuming the pair; two regular filenames do not provide an atomic read.
-Release CI caches downloaded Cargo sources, not compiled outputs. Native Intel
-local Cargo-cold builds took about 16 minutes; hosted runners and all five targets'
-45-minute/disk budgets still require CI validation before an official release.
+Release CI caches downloaded Cargo sources, not compiled outputs. All five targets'
+45-minute/disk budgets still require hosted CI validation before an official release;
+local build measurements do not establish hosted performance.
 
 ```sh
 git clone --recurse-submodules https://github.com/herdrdev/herdr-app.git
