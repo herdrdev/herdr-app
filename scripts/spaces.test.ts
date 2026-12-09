@@ -69,8 +69,10 @@ test("git grouping reads refs for normal, detached, unborn and bare worktrees", 
     if (result.exitCode) throw new Error(result.stderr.toString());
     return result.stdout.toString().trim();
   };
+  // Git in English: the mod tells «not a repo» by git's English message, and a machine whose
+  // git speaks another language (LANG=es_ES) answered «no es un repositorio git».
   const execGit = async (_command: string, args: string[], { cwd }: { cwd: string }) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd });
+    const result = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, LC_ALL: "C" } });
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
   };
   const h = harness([], new Map(), [], execGit);
