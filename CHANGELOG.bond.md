@@ -1,5 +1,13 @@
 # Bond changelog
 
+## [1.3.2] - 2026-12-09
+
+### New
+- **A «Dockerless» chip on tickets without a container.** Both kinds show it next to their state, on the card and in the session bar: the ticket in a folder you already have, and the one that clones a repo on your computer. A folder ticket shows its folder with `~` (the full path in its tooltip) instead of «Host».
+
+### Fixed
+- **Opening a Dockerless folder ticket shows its agent.** Its session opened empty, and clicking the agent said «pane.focus failed: no such pane». The run now gets a space of its own on this computer with the agent's tab, and never takes one of your own spaces.
+
 ## [1.3.1] - 2026-12-09
 
 ### New
