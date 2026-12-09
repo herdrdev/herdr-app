@@ -8,14 +8,19 @@ const I = (name) => `frame/settings/${name}.svg`;
 
 const SECTIONS = [
   { id: "look", title: "Look", icon: "palette" },
-  ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
+  ...(window()?.platform === "macos"
+    ? [
+        { id: "keyboard", title: "Keyboard", icon: "keyboard" },
+        { id: "quick", title: "Quick terminal", icon: "quick" },
+      ]
+    : []),
   { id: "machines", title: "Machines", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
 ];
 
-const LOOKS = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" };
+const LOOKS = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98", dropdown: "Drop-down" };
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],
@@ -25,6 +30,11 @@ const APPEARANCES = [
 // What the app uses when settings.json names no font (settings.rs).
 const DEFAULT_FONT = "JetBrains Mono";
 const DEFAULT_UI_FONT = "Geist";
+
+
+// keys.json's key names as a Mac keyboard prints them, in the order macOS writes modifiers.
+const MAC_MODIFIERS = [["ctrl", "Control"], ["alt", "Option"], ["shift", "Shift"], ["cmd", "Command"]];
+const MAC_KEYS = { escape: "Esc", space: "Space", enter: "Return", backspace: "Delete", tab: "Tab", delete: "Forward Delete", up: "↑", down: "↓", left: "←", right: "→", pageup: "Page Up", pagedown: "Page Down", home: "Home", end: "End" };
 
 export default class Settings extends View {
   init(_props, cx) {
@@ -55,6 +65,8 @@ export default class Settings extends View {
     this.machineResults = {};
     this.machineEdit = null;
     this.machineNotice = null;
+    this.recording = false; // the next key press is the quick terminal's key
+    this.keyError = null;
     this.wslDistros = [];
     this.wslListError = null;
     this.handle = cx.focus_handle();
@@ -226,7 +238,7 @@ export default class Settings extends View {
   }
 
   // − value +
-  stepper(t, id, value, onMinus, onPlus) {
+  stepper(t, id, value, onMinus, onPlus, enabled = true) {
     const b = (k, label, f) =>
       div()
         .id(`${id}-${k}`)
@@ -235,11 +247,10 @@ export default class Settings extends View {
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
         .text_size(15)
         .text_color(t.muted)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click(f)
+        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(f))
+        .when(!enabled, (el) => el.cursor_not_allowed())
         .child(label);
     return h_flex()
       .items_center()
@@ -253,18 +264,18 @@ export default class Settings extends View {
       .child(b("plus", "+", onPlus));
   }
 
-  toggle(t, id, on, onClick) {
+  toggle(t, id, on, onClick, enabled = true) {
     return div()
       .id(id)
       .w(36)
       .h(20)
       .rounded(10)
       .p(2)
-      .cursor_pointer()
       .bg(on ? t.accent : t.hover)
       .flex()
       .when(on, (el) => el.justify_end())
-      .on_click(onClick)
+      .when(enabled, (el) => el.cursor_pointer().on_click(onClick))
+      .when(!enabled, (el) => el.cursor_not_allowed())
       .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
   }
 
@@ -278,7 +289,7 @@ export default class Settings extends View {
     const line = (w, c = t.dim) => div().h(3).w(w).flex_none().rounded(2).bg(c);
     const lines = (n, c) => col().gap(4).p(5).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
     const frame = (el) => el.size_full().rounded(6).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
-    if (name === "main")
+    if (name === "main" || name === "dropdown")
       return frame(row()).bg(t.chrome)
         .child(col().w(36).child(lines(4)))
         .child(col().flex_1().min_w(0).pr(5).pb(6)
@@ -335,7 +346,8 @@ export default class Settings extends View {
     // Shipped looks in the welcome's order, then the person's own; new files show up by themselves.
     const shipped = Object.keys(LOOKS);
     const rank = (n) => (shipped.includes(n) ? shipped.indexOf(n) : shipped.length);
-    const names = [...layouts()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    // The drop-down is a macOS window kind; elsewhere it would only be Herdr's layout again.
+    const names = [...layouts()].filter((n) => n !== "dropdown" || window()?.platform === "macos").sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
     const details = names.includes(current) ? names : [...names, current];
     if (details.join("\n") !== this.previewsOf) this.loadPreviews(details, cx);
     const others = names.filter((name) => name !== current);
@@ -697,7 +709,153 @@ export default class Settings extends View {
         .child(div().text_color(on ? t.accent : t.muted).child(on ? "◉" : "○"))
         .child(div().text_size(13.5).text_color(t.foreground).child(label));
     });
-    return this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters.");
+    return v_flex().w_full().gap(26)
+      .child(this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters."))
+      .child(this.group(t, "Quick terminal", [this.row(t, "Show and hide", this.quickKeyAbout(t), this.shortcut(t, this.person.quick_terminal ?? null))]));
+  }
+
+  quickKeyAbout(t) {
+    if (this.keyError) return div().text_color(t.blocked).child(this.keyError);
+    if (this.recording) return "Escape stops recording. Tap Shift, Control, Option or Command twice for a double-tap key.";
+    return "From any app: brings Herdr to the front, or drops it down in the Drop-down layout. Other apps no longer get this key.";
+  }
+
+  // Quick terminal -------------------------------------------------------
+
+  // A key in keys.json's spelling ("cmd-shift-.") in words ("Shift + Command + ."): a lone ⇧ sign reads as no modifier at this size.
+  keyLabel(key) {
+    const twice = MAC_MODIFIERS.find(([m]) => key === `${m}-${m}`);
+    if (twice) return `Double-tap ${twice[1]}`;
+    const parts = key.split(/-(?=.)/);
+    const name = parts.pop();
+    const mods = MAC_MODIFIERS.filter(([m]) => parts.includes(m)).map(([, word]) => word);
+    return [...mods, MAC_KEYS[name] ?? name.toUpperCase()].join(" + ");
+  }
+
+  // A key press while recording: its keys.json spelling, why it can't be the key, or null to keep waiting (a modifier alone).
+  // A system-wide key needs a modifier (or is an F key or §), so it can't take a plain key from typing in every app.
+  recordedKey(e) {
+    const m = e.modifiers;
+    if (/^(shift|control|ctrl|alt|cmd|platform|fn|function)$/.test(e.key)) return null;
+    if (m.function) return { error: "The Fn key can't be part of it." };
+    // Every app loses the key, so it can't be one that types (shift-a, or ? which macOS reports without its shift).
+    const fKey = /^f([1-9]|1\d|20)$/.test(e.key);
+    if (/^f\d+$/.test(e.key) && !fKey) return { error: "macOS takes F keys up to F20." };
+    if (!m.control && !m.alt && !m.platform && !(e.key === "escape" && m.shift) && e.key !== "§" && e.key !== "±" && !fKey) return { error: "Hold Command, Control or Option with it, or use Shift+Esc, §, or an F key from F1 to F20." };
+    if (e.key === "escape" && m.control && m.alt && m.shift && !m.platform) return { error: "That's Herdr's reset key." };
+    return { key: e.keystroke };
+  }
+
+  // A modifier change while recording: the double-tap key ("shift-shift") once one modifier went down alone, up, and down again soon after, else null.
+  tapped(modifiers, now = Date.now()) {
+    const held = [["shift", "shift"], ["control", "ctrl"], ["alt", "alt"], ["platform", "cmd"]].filter(([m]) => modifiers[m]).map(([, name]) => name);
+    const tap = this.tap;
+    if (held.length === 0) {
+      this.tap = tap?.down != null && now - tap.down <= 300 ? { name: tap.name, up: now } : null;
+      return null;
+    }
+    if (held.length > 1 || !tap || tap.spoiled || tap.down != null) {
+      this.tap = held.length === 1 && !tap ? { name: held[0], down: now } : { spoiled: true };
+      return null;
+    }
+    this.tap = { spoiled: true };
+    return tap.name === held[0] && now - tap.up <= 300 ? `${tap.name}-${tap.name}` : null;
+  }
+
+  // While recording, every key press is the new key's (Escape alone stops).
+  record(e, cx) {
+    this.tap = { spoiled: true };
+    const m = e.modifiers;
+    if (e.key === "escape" && !m.shift && !m.control && !m.alt && !m.platform) {
+      this.recording = false;
+      this.keyError = null;
+      return;
+    }
+    const got = this.recordedKey(e);
+    if (!got) return;
+    this.keyError = got.error ?? null;
+    if (got.key) {
+      this.recording = false;
+      this.change((p) => { p.quick_terminal = { ...(p.quick_terminal ?? {}), key: got.key }; }, cx);
+    }
+  }
+
+  // The quick terminal's key: what it is, and a click records a new one.
+  shortcut(t, q) {
+    const recording = this.recording;
+    const label = recording ? "Press the keys…" : q?.key ? this.keyLabel(q.key) : "Record shortcut";
+    const recorder = div()
+      .id("st-qt-key")
+      .min_w(140)
+      .px(12)
+      .py(5)
+      .rounded(7)
+      .border_1()
+      .border_color(recording ? t.accent : t.border)
+      .bg(t.raised)
+      .flex()
+      .justify_center()
+      .text_size(13)
+      .text_color(recording || !q?.key ? t.muted : t.foreground)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        this.recording = !recording;
+        this.keyError = null;
+        this.tap = null;
+        this.handle.focus();
+        cx.notify();
+      })
+      .child(label);
+    return h_flex()
+      .gap(8)
+      .items_center()
+      .child(recorder)
+      .when(Boolean(q?.key) && !recording, (el) =>
+        el.child(this.button(t, "st-qt-key-clear", "Clear", (_e, cx) => this.change((p) => { if (p.quick_terminal) delete p.quick_terminal.key; }, cx))),
+      );
+  }
+
+  // One stepper click on a setting counted in whole 1/scale units, so repeated clicks don't drift (0.1 + 0.05 is 0.15000000000000002).
+  stepped(value, scale, lo, hi, d) {
+    // A value outside the stepper's range (written by hand) only moves toward it, never away.
+    const now = Math.round(value * scale);
+    return Math.max(Math.min(lo, now), Math.min(Math.max(hi, now), now + d)) / scale;
+  }
+
+  quickTerminal(t) {
+    const q = this.person.quick_terminal ?? null;
+    const flip = (key, on) => (_e, cx) => this.change((p) => { p.quick_terminal = { ...(p.quick_terminal ?? {}), [key]: !on }; }, cx);
+    const step = (key, fallback, scale, lo, hi, d) => (_e, cx) =>
+      this.change((p) => {
+        p.quick_terminal = { ...(p.quick_terminal ?? {}), [key]: this.stepped(p.quick_terminal?.[key] ?? fallback, scale, lo, hi, d) };
+      }, cx);
+    const height = Math.round((q?.height ?? 0.5) * 100);
+    const resize = (d) => step("height", 0.5, 100, 10, 100, d);
+    const opacity = Math.round((q?.opacity ?? 1) * 100);
+    const blur = Math.round(q?.blur ?? 50);
+    // The drop-down's options shape any layout with "dropdown": true, and the scratch space.
+    const inUse = layout()?.dropdown === true || q?.scratch === true;
+    return v_flex().w_full().gap(26)
+      .child(this.group(t, "Quick terminal", [
+        this.row(t, "Shortcut", this.quickKeyAbout(t), this.shortcut(t, q)),
+        this.row(
+          t,
+          "Drop down from the top of the screen",
+          inUse
+            ? "In use: the Drop-down layout. Herdr's window comes down over any app, on the Space you're in."
+            : "With the Drop-down layout, Herdr's window comes down over any app, on the Space you're in. Switching layouts in or out of it reopens Herdr; your terminals keep running.",
+          inUse ? div().text_size(13).text_color(t.muted).child("In use") : this.button(t, "st-qt-use", "Use Drop-down", () => run("layout.switch", { name: "dropdown" })),
+        ),
+      ]))
+      .child(this.group(t, "Drop-down", [
+        this.row(t, "Height", q?.fullscreen ? "Full screen covers it all." : "Share of the screen. Dragging its bottom edge sets it too.", this.stepper(t, "st-qt-height", `${height}%`, resize(-5), resize(5), inUse)),
+        this.row(t, "Full screen", "Cover the whole screen, menu bar and Dock too.", this.toggle(t, "st-qt-full", q?.fullscreen === true, flip("fullscreen", q?.fullscreen === true), inUse)),
+        this.row(t, "Slide", "Slide down and up, instead of appearing at once.", this.toggle(t, "st-qt-slide", q?.slide !== false, flip("slide", q?.slide !== false), inUse)),
+        this.row(t, "Hide when you click away", "Goes away when you click another app or it takes the keys.", this.toggle(t, "st-qt-autohide", q?.auto_hide === true, flip("auto_hide", q?.auto_hide === true), inUse)),
+        this.row(t, "See-through", "Below 100%, the desktop shows behind the terminals. Text, mods and panels stay solid.", this.stepper(t, "st-qt-opacity", `${opacity}%`, step("opacity", 1, 100, 10, 100, -10), step("opacity", 1, 100, 10, 100, 10), inUse)),
+        this.row(t, "Blur", opacity < 100 || (q?.active_opacity ?? 1) < 1 ? "How far the desktop behind is blurred." : "Blurs the desktop when it's see-through.", this.stepper(t, "st-qt-blur", `${blur} px`, step("blur", 50, 1, 0, 100, -10), step("blur", 50, 1, 0, 100, 10), inUse)),
+      ]).when(!inUse, (el) => el.opacity(0.4)));
   }
 
   // Machines -------------------------------------------------------------
@@ -1161,6 +1319,8 @@ export default class Settings extends View {
               this.section = s.id;
               this.picking = null;
               this.machineEdit = null;
+              this.recording = false;
+              this.keyError = null;
               this.handle.focus();
               if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(); cx.notify(); });
               cx.notify();
@@ -1183,8 +1343,22 @@ export default class Settings extends View {
       .h(Math.max(1, Math.min(620, viewport.height * 0.85 / zoom - 2)))
       .min_h(0)
       .items_start()
+      .on_modifiers_changed((e, cx) => {
+        const key = this.recording ? this.tapped(e.modifiers) : null;
+        if (!key) return;
+        this.recording = false;
+        this.keyError = null;
+        this.change((p) => { p.quick_terminal = { ...(p.quick_terminal ?? {}), key }; }, cx);
+        cx.notify();
+      })
       .on_key_down((e, cx) => {
         const k = e.key;
+        if (this.recording) {
+          this.record(e, cx);
+          cx.stop_propagation();
+          cx.notify();
+          return;
+        }
         if (this.machineEdit) {
           if (k === "escape") this.machineEdit = null;
           else return;
@@ -1237,6 +1411,8 @@ export default class Settings extends View {
                       ? this.look(t, cx)
                       : this.section === "keyboard"
                         ? this.keyboard(t)
+                      : this.section === "quick"
+                        ? this.quickTerminal(t)
                       : this.section === "machines"
                         ? this.machines(t)
                       : this.section === "alerts"

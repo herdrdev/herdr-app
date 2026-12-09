@@ -225,8 +225,8 @@ pub struct TerminalView {
     was_focused: bool,
     focus_seen: bool,
     pending_focus: bool,
-    /// The window frame this terminal was last put on screen in (`FRAME`).
-    shown_in: Cell<u64>,
+    /// The window, and its frame, this terminal was last put on screen in (`FRAMES`).
+    shown_in: Cell<(u64, u64)>,
     /// When the person last typed or sent an active pointer event here.
     typed_at: Cell<Option<Instant>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
@@ -252,11 +252,23 @@ thread_local! {
     static OUTPUT_CLOCK: RefCell<Vec<WeakEntity<TerminalView>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The window's frame number, counted where the window renders.
-static FRAME: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// Each window's frame number, by window, counted where it renders: a
+    /// frame in one window leaves the terminals shown in another on screen.
+    static FRAMES: RefCell<std::collections::HashMap<u64, u64>> = RefCell::new(std::collections::HashMap::new());
+    /// The window whose frame is being built.
+    static BUILDING: Cell<u64> = const { Cell::new(0) };
+}
 
-pub fn next_frame() {
-    FRAME.fetch_add(1, Ordering::Relaxed);
+/// `window` starts building a frame.
+pub fn next_frame(window: WindowId) {
+    let window = window.as_u64();
+    BUILDING.set(window);
+    FRAMES.with(|f| *f.borrow_mut().entry(window).or_default() += 1);
+}
+
+fn frame_of(window: u64) -> u64 {
+    FRAMES.with(|f| f.borrow().get(&window).copied().unwrap_or(0))
 }
 
 pub fn flush_output_clock(cx: &mut gpui::App) {
@@ -322,7 +334,8 @@ impl Grid {
         padding.choice = frame.alt_screen.then(|| padding_background(&frame, padding.choice)).flatten();
         padding.background = match padding.choice {
             Some(Some(color)) => Some(color),
-            Some(None) if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. => Some(frame.bg),
+            // Solid only where every pane is: the focused one may be painted at active_terminal_opacity.
+            Some(None) if frame.bg != vt::theme().bg && { let s = crate::settings::get(); s.terminal_opacity.min(s.active_terminal_opacity) == 1. } => Some(frame.bg),
             _ => None,
         };
         Some(frame)
@@ -447,7 +460,8 @@ impl TerminalView {
             was_focused: false,
             focus_seen: false,
             pending_focus: false,
-            shown_in: Cell::new(0),
+            // Never shown: no window has this frame.
+            shown_in: Cell::new((u64::MAX, u64::MAX)),
             typed_at: Cell::new(None),
             scrolled: point(0.0, 0.0),
             search_open: false,
@@ -813,7 +827,8 @@ impl TerminalView {
 
     /// The window puts this terminal on screen in the frame it's building.
     pub fn mark_shown(&self) {
-        self.shown_in.set(FRAME.load(Ordering::Relaxed));
+        let window = BUILDING.get();
+        self.shown_in.set((window, frame_of(window)));
     }
 
     /// A hidden pane cannot render its focus loss.
@@ -836,7 +851,8 @@ impl TerminalView {
     }
 
     pub fn on_screen_this_frame(&self) -> bool {
-        self.shown_in.get() == FRAME.load(Ordering::Relaxed)
+        let (window, frame) = self.shown_in.get();
+        frame == frame_of(window)
     }
 
     fn send(&self, bytes: &[u8]) {
@@ -1185,7 +1201,7 @@ impl TerminalView {
                 if !this.search_open {
                     return None;
                 }
-                if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                if !this.on_screen_this_frame() {
                     return Some(Duration::from_millis(250));
                 }
                 if this.search_query.is_empty() {
@@ -1528,7 +1544,7 @@ impl TerminalView {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let keep = this.update(cx, |this, cx| {
                     if !this.selecting { return false; }
-                    if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                    if !this.on_screen_this_frame() {
                         this.finish_selection(None, cx);
                         return false;
                     }
@@ -2912,7 +2928,11 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let marked = g.marked.clone();
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+    // The only paint of the terminal's background: below 1, the layout's
+    // background shows through (cells a program colors stay solid).
+    let s = crate::settings::get();
+    let opacity = if focused { s.active_terminal_opacity } else { s.terminal_opacity };
+    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(opacity)));
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -3323,8 +3343,6 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .size_full()
             .relative()
-            // Below 1, the layout's background shows through (cells a program colors stay solid).
-            .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
                 if this.find_field_focused(window, cx) {
                     let action: Option<Box<dyn gpui::Action>> = match a.id() {
@@ -3970,6 +3988,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn each_pane_paints_its_background_once_at_its_own_opacity(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root {
+            first: Entity<super::TerminalView>,
+            second: Entity<super::TerminalView>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().size_full()
+                    .child(div().w(px(320.0)).h(px(150.0)).child(self.first.clone()))
+                    .child(div().w(px(320.0)).h(px(150.0)).child(self.second.clone()))
+            }
+        }
+
+        cx.update(gpui_base::init);
+        crate::settings::set(crate::settings::Settings { terminal_opacity: 0.5, active_terminal_opacity: 0.9, ..Default::default() });
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            first: cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (32, 6), cx)),
+            second: cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t2".into(), (32, 6), cx)),
+        });
+        cx.update(|window, app| root.update(app, |root, app| root.first.update(app, |terminal, cx| terminal.focus.focus(window, cx))));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bg = super::hsla(crate::vt::theme().bg);
+        let mut painted = |opacity: f32| cx.update(|window, _| {
+            let color: Background = bg.opacity(opacity).into();
+            window.painted_quads().iter().filter(|quad| quad.background == color).count()
+        });
+        assert_eq!((painted(0.9), painted(0.5)), (1, 1), "the active pane at 0.9, the other at 0.5, each painted once");
+    }
+
+    #[gpui::test]
     fn shift_click_extends_a_mouse_selection(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
@@ -4500,6 +4551,8 @@ mod tests {
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
             let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx);
             terminal.grid.borrow_mut().vt.write(b"old alpha\r\nbetween\r\nnew alpha");
+            // On screen, as a window's shown_terminal marks it.
+            terminal.mark_shown();
             terminal
         })));
         cx.run_until_parked();

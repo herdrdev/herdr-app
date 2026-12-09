@@ -33,6 +33,7 @@ function delayNextWrite() {
 }
 const shown = {
   name: "example",
+  dropdown: false,
   options: {
     zebra: { kind: "switch", label: "Zebra", default: false },
     apple: { kind: "switch", label: "Apple", default: true },
@@ -387,4 +388,125 @@ test("Settings saves Windows as no distro", async () => {
   await settled((cx) => view.selectWsl(null, cx));
   expect(view.person).toEqual({ font: "Geist" });
   expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist" });
+});
+
+const key = (keystroke: string, mods: Partial<Record<"shift" | "control" | "alt" | "platform" | "function", boolean>> = {}) => {
+  const k = keystroke.split(/-(?=.)/).pop()!;
+  return { key: k, keystroke, modifiers: { shift: false, control: false, alt: false, platform: false, function: false, ...mods } };
+};
+
+/** Presses `e` while the quick terminal's key is being recorded; what settings.json holds after. */
+async function press(raw: string, e: ReturnType<typeof key>) {
+  resetDisk(raw);
+  const view = new Settings();
+  Object.assign(view, { recording: true, keyError: null });
+  let pending: Promise<void> | undefined;
+  view.record(e, { spawn: (f: (cx: any) => Promise<void>) => { pending = f({ notify: () => {} }); } });
+  await pending;
+  return { view, saved: JSON.parse(disk.raw!) };
+}
+
+test("quick terminal keys read in words, modifiers in macOS's order", () => {
+  const view = new Settings();
+  expect(view.keyLabel("shift-escape")).toBe("Shift + Esc");
+  expect(view.keyLabel("cmd-shift-.")).toBe("Shift + Command + .");
+  expect(view.keyLabel("cmd-ctrl-alt-space")).toBe("Control + Option + Command + Space");
+  expect(view.keyLabel("cmd--")).toBe("Command + -");
+  expect(view.keyLabel("f13")).toBe("F13");
+  expect(view.keyLabel("shift-shift")).toBe("Double-tap Shift");
+  expect(view.keyLabel("cmd-cmd")).toBe("Double-tap Command");
+});
+
+test("drop-down options only take clicks while a drop-down layout or the scratch space is in use", () => {
+  record = true;
+  try {
+    const view = new Settings();
+    view.person = { quick_terminal: { key: "shift-shift" } };
+    const ids = ["st-qt-height-minus", "st-qt-height-plus", "st-qt-full", "st-qt-slide", "st-qt-autohide", "st-qt-opacity-minus", "st-qt-opacity-plus", "st-qt-blur-minus", "st-qt-blur-plus"];
+    for (const [layout, live, scratch] of [["main", false, false], ["example", false, false], ["dropdown", true, false], ["mydrop", true, false], ["main", true, true]] as const) {
+      shown.name = layout;
+      shown.dropdown = live && !scratch;
+      view.person = { quick_terminal: { key: "shift-shift", scratch } };
+      const page = view.quickTerminal({});
+      for (const id of ids) expect([id, Boolean(control(page, id)?.click)]).toEqual([id, live]);
+      expect(Boolean(control(page, "st-qt-use")?.click)).toBe(!live);
+      expect(Boolean(control(page, "st-qt-key")?.click)).toBe(true);
+    }
+  } finally {
+    record = false;
+    shown.name = "example";
+    shown.dropdown = false;
+  }
+});
+
+test("tapping one modifier twice records a double-tap key; chords, slow taps and mixed modifiers don't", () => {
+  const view = new Settings();
+  const none = { shift: false, control: false, alt: false, platform: false };
+  const shift = { ...none, shift: true };
+  const taps = (steps: [number, object][]) => {
+    view.tap = null;
+    return steps.map(([ms, mods]) => view.tapped(mods, ms));
+  };
+  expect(taps([[0, shift], [80, none], [200, shift]])).toEqual([null, null, "shift-shift"]);
+  expect(taps([[0, { ...none, platform: true }], [50, none], [120, { ...none, platform: true }]])).toEqual([null, null, "cmd-cmd"]);
+  expect(taps([[0, shift], [80, none], [900, shift]])).toEqual([null, null, null]);
+  expect(taps([[0, shift], [900, none], [950, shift]])).toEqual([null, null, null]);
+  expect(taps([[0, shift], [80, none], [150, { ...none, alt: true }]])).toEqual([null, null, null]);
+  expect(taps([[0, shift], [20, { ...shift, platform: true }], [40, none], [100, shift]])).toEqual([null, null, null, null]);
+});
+
+test("quick terminal steppers move in whole steps and stop at their ends", () => {
+  const view = new Settings();
+  expect(view.stepped(0.37, 100, 10, 100, 5)).toBe(0.42);
+  expect(view.stepped(0.1, 100, 10, 100, 5)).toBe(0.15);
+  expect(view.stepped(0.12, 100, 10, 100, -5)).toBe(0.1);
+  expect(view.stepped(1, 100, 10, 100, 5)).toBe(1);
+  expect(view.stepped(1, 100, 10, 100, -10)).toBe(0.9);
+  expect(view.stepped(50, 1, 0, 100, -10)).toBe(40);
+  expect(view.stepped(4, 1, 0, 100, -10)).toBe(0);
+  expect(view.stepped(0.05, 100, 10, 100, -10)).toBe(0.05);
+  expect(view.stepped(0.05, 100, 10, 100, 10)).toBe(0.15);
+});
+
+test("a recorded quick terminal key is written in keys.json's spelling, keeping the rest", async () => {
+  const { view, saved } = await press('{"quick_terminal": {"height": 0.4}, "font_size": 15}', key("shift-escape", { shift: true }));
+  expect(saved).toEqual({ quick_terminal: { height: 0.4, key: "shift-escape" }, font_size: 15 });
+  expect(view.recording).toBe(false);
+  expect(view.keyError).toBe(null);
+});
+
+test("recording takes no plain key, waits through a lone modifier, and Escape stops it", async () => {
+  const before = '{"quick_terminal": {"key": "cmd-."}}';
+  const plain = await press(before, key("a"));
+  expect(plain.saved).toEqual({ quick_terminal: { key: "cmd-." } });
+  expect(plain.view.recording).toBe(true);
+  expect(plain.view.keyError).toBe("Hold Command, Control or Option with it, or use Shift+Esc, §, or an F key from F1 to F20.");
+  const shiftA = await press(before, key("shift-a", { shift: true }));
+  expect(shiftA.view.keyError).toBe("Hold Command, Control or Option with it, or use Shift+Esc, §, or an F key from F1 to F20.");
+  const section = await press(before, key("§"));
+  expect(section.view.keyError).toBeFalsy();
+  const f21 = await press(before, key("f21"));
+  expect(f21.view.keyError).toBe("macOS takes F keys up to F20.");
+  const reset = await press(before, key("ctrl-alt-shift-escape", { control: true, alt: true, shift: true }));
+  expect(reset.view.keyError).toBe("That's Herdr's reset key.");
+  expect(reset.view.recording).toBe(true);
+  expect(reset.saved).toEqual({ quick_terminal: { key: "cmd-." } });
+  const modifier = await press(before, key("shift", { shift: true }));
+  expect(modifier.view.recording).toBe(true);
+  expect(modifier.view.keyError).toBe(null);
+  const stop = await press(before, key("escape"));
+  expect(stop.view.recording).toBe(false);
+  expect(disk.writes).toBe(0);
+  const fkey = await press(before, key("f13"));
+  expect(fkey.saved).toEqual({ quick_terminal: { key: "f13" } });
+});
+
+test("shift with a symbol key is recorded as macOS reports it, and a typed symbol alone is refused", async () => {
+  const cmdShiftDot = await press("{}", key("cmd->", { platform: true }));
+  expect(cmdShiftDot.saved).toEqual({ quick_terminal: { key: "cmd->" } });
+  const shiftSlash = await press("{}", key("?"));
+  expect(shiftSlash.saved).toEqual({});
+  expect(shiftSlash.view.recording).toBe(true);
+  const shiftEsc = await press("{}", key("shift-escape", { shift: true }));
+  expect(shiftEsc.saved).toEqual({ quick_terminal: { key: "shift-escape" } });
 });
