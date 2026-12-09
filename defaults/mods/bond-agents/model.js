@@ -563,6 +563,15 @@ export function localRunSpaceOf(spaceList, paneList, agentAddrs = [], title = ""
   return made ? { space: made, showsAgent: false } : null;
 }
 
+/**
+ * The space.new arguments of a local run's space: on this computer (machine ""), always.
+ * A mod's space.new without a machine lands on the shown space's machine, and with a
+ * container run shown the space went there, was never found and was made again each pass.
+ */
+export function localRunSpaceArgs(title) {
+  return { machine: "", name: title, tab: INIT_TAB, argv: INIT_ARGV };
+}
+
 /** The INIT_TAB of a local run's space once one of its agents shows in another tab, else null. */
 export function localInitTabToClose(space, paneList, agentAddrs = []) {
   if (!space || space.machine) return null;

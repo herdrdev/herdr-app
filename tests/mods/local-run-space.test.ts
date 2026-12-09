@@ -3,9 +3,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import path from 'node:path';
+import fs from 'node:fs';
 
 const model: any = await import(path.join(import.meta.dirname, '..', '..', 'defaults', 'mods', 'bond-agents', 'model.js'));
-const { isLocalRun, localRunSpaceOf, localInitTabToClose, INIT_TAB } = model;
+const { isLocalRun, localRunSpaceOf, localRunSpaceArgs, localInitTabToClose, INIT_TAB } = model;
 
 describe('local runs (Dockerless in a host folder)', () => {
   it('a run with a bare terminal and no machine is local; container and host-clone runs are not', () => {
@@ -30,6 +31,23 @@ describe('local runs (Dockerless in a host folder)', () => {
     // A space of the person's with the same name but their own tabs is not taken.
     const same = { id: 's3', name: 'Prueba', machine: null, tabs: [{ id: 'z', name: 'zsh' }] };
     assert.strictEqual(localRunSpaceOf([same], [], ['t3'], 'Prueba'), null);
+  });
+
+  it("makes its space on this computer, not on the shown space's machine (a container run's)", () => {
+    const args = localRunSpaceArgs('Prueba');
+    assert.strictEqual(args.machine, '');
+    assert.strictEqual(args.name, 'Prueba');
+    assert.strictEqual(args.tab, INIT_TAB);
+  });
+
+  it('every space.new of the Bond mods names its machine (a mod\'s default is the shown space\'s)', () => {
+    const mods = path.join(import.meta.dirname, '..', '..', 'defaults', 'mods');
+    for (const mod of ['bond-agents', 'bond-board', 'bond-settings', 'bond-status']) {
+      const src = fs.readFileSync(path.join(mods, mod, 'main.js'), 'utf8');
+      for (const m of src.matchAll(/run\("space\.new",\s*([^)]*)\)/g)) {
+        assert.match(m[1], /machine|localRunSpaceArgs/, `${mod}: space.new without machine: ${m[0]}`);
+      }
+    }
   });
 
   it('closes the init shell once the agent shows in another tab of that space, never a tab with the agent', () => {

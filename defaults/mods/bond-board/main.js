@@ -1119,9 +1119,10 @@ export default class BondBoard extends View {
       } catch {}
     } else if (card.terminal && !String(card.terminal).includes("/") && card.canOpen) {
       // Dockerless in a host folder: a space of its own on this computer; bond-agents keeps
-      // the agent there as a tab and closes the bond-init shell.
+      // the agent there as a tab and closes the bond-init shell. machine "": a mod's space.new
+      // without one lands on the shown space's machine (a container run's, say).
       try {
-        run("space.new", { name: card.title || card.id, tab: "bond-init", argv: INIT_ARGV });
+        run("space.new", { machine: "", name: card.title || card.id, tab: "bond-init", argv: INIT_ARGV });
       } catch {}
     } else if (card.terminal) {
       try {
