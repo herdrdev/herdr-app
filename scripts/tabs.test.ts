@@ -331,7 +331,6 @@ test("both active tab feet follow hover entry and exit in light and dark themes"
     expect(notifications).toBe(1);
     const hovered = sheet.render();
     expectFeet(hovered, "a", theme.hover);
-    // The existing native hover background and text color remain unchanged.
     const tab = hovered.findById("tab-a")!;
     const style = element();
     (tab.calls.hover[0] as (style: Element) => void)(style);
@@ -354,7 +353,6 @@ test("selection changes use the hovered tab's ID, even when the pointer does not
   options.active = "a";
   expectFeet(sheet.render(), "a", "hover");
 
-  // Hover an inactive tab, then select it without another entry event.
   hoverTab(sheet.render(), "b", true, sheet.cx);
   // A late exit from the previous tab must not clear the new hover.
   hoverTab(sheet.render(), "a", false, sheet.cx);
@@ -369,7 +367,6 @@ test("closing a hovered tab does not transfer hover to the next active tab", () 
   hoverTab(sheet.render(), "a", true, sheet.cx);
   options.active = "b";
   expectFeet(sheet.render(["b"]), "b", "sheet");
-  // Removing every tab also clears hover without needing an exit callback.
   hoverTab(sheet.render(), "b", true, sheet.cx);
   sheet.render([]);
   expectFeet(sheet.render(["b"]), "b", "sheet");
@@ -388,7 +385,6 @@ test("a program background keeps both feet and the active tab out of hover styli
     expectFeet(root, "a", "#123456");
     expect(root.findById("tab-a")!.calls.bg).toEqual(["#123456"]);
     expect(root.findById("tab-a")!.calls.hover).toBeUndefined();
-    // A background change while hovered must use the current program state.
     options.panes = [];
     expectFeet(sheet.render(), "a", "hover");
     hoverTab(sheet.render(), "a", false, sheet.cx);
