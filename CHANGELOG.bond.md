@@ -1,5 +1,10 @@
 # Bond changelog
 
+## [1.3.1] - 2026-12-09
+
+### New
+- **No container (on this computer).** «New ticket» → Options has a «No container (on this computer)» box: the ticket is created like any other, and its run clones the repo on your computer and runs the agent there with your own logins, no Docker. It delivers like any run. Single-repo tickets for now. Requires bond-orchestrator 0.7.1.
+
 ## [1.3.0] - 2026-12-09
 
 ### New
