@@ -81,6 +81,13 @@ describe('host tickets: «Sin contenedor (en este equipo)» (decision 2026-12-09
     assert.strictEqual(c.canUpgrade, true);
   });
 
+  it('tildePath shows a folder under the home with «~»; anything else as it is', () => {
+    assert.strictEqual(board.tildePath('/home/p/code/app', '/home/p'), '~/code/app');
+    assert.strictEqual(board.tildePath('/home/p', '/home/p/'), '~');
+    assert.strictEqual(board.tildePath('/home/pp/app', '/home/p'), '/home/pp/app');
+    assert.strictEqual(board.tildePath('/srv/app', ''), '/srv/app');
+  });
+
   it('a Dockerless ticket in a host folder (host_path) is on this computer too: its folder, no container', () => {
     const runs = [{ id: 'r-p', ticket_id: 't-p', state: 'waiting', hc_terminal: 'local/t3' }];
     const tickets = [{ id: 't-p', title: 'In a folder', repo_url: '', host_path: '/home/p/code/app' }];

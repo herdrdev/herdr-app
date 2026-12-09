@@ -5,6 +5,22 @@ import { readTextFile, home, hc, window as win, language, t as tr } from "herdr"
 import { CONFIG } from "./config.js";
 
 let token = null;
+// The API's base URL: CONFIG.api, unless the window's home has ~/.bond-app/api-url (a
+// development orchestrator next to the real one: scripts/dev). Read once.
+let base = null;
+
+async function apiBase() {
+  if (base) return base;
+  let text = null;
+  try {
+    text = await readTextFile(`${home()}/.bond-app/api-url`);
+  } catch {
+    text = null;
+  }
+  const url = String(text ?? "").trim().replace(/\/+$/, "");
+  base = /^https?:\/\/[^\s]+$/.test(url) ? url : CONFIG.api;
+  return base;
+}
 
 function tokenPath() {
   return CONFIG.tokenFile || `${home()}/.bond-app/token`;
@@ -33,7 +49,7 @@ export async function api(path, opts = {}) {
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(opts.body);
   }
-  const res = await fetch(`${CONFIG.api}${path}`, init);
+  const res = await fetch(`${await apiBase()}${path}`, init);
   const text = await res.text();
   let data = null;
   try {
@@ -62,7 +78,7 @@ export async function hcGet(address) {
 
 /** P6: is the orchestrator up? GET /health needs no token, so a token problem is not «down». */
 export async function health() {
-  const res = await fetch(`${CONFIG.api}/health`);
+  const res = await fetch(`${await apiBase()}/health`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return true;
 }
@@ -81,12 +97,12 @@ export async function diagnose() {
   try {
     await health();
   } catch {
-    return { state: "down", detail: tr("bond-api.down", { api: CONFIG.api }) };
+    return { state: "down", detail: tr("bond-api.down", { api: apiUrl() }) };
   }
   token = null;
   try {
     await api("/setup");
-    return { state: "ok", detail: CONFIG.api };
+    return { state: "ok", detail: apiUrl() };
   } catch (e) {
     const msg = String(e?.message ?? e);
     if (e?.code === "no-token") return { state: "no-token", detail: msg };
@@ -134,7 +150,7 @@ function bondAppCommand(args, done) {
   return ["sh", "-c", `"$@"; echo; echo "${done}"; exec sh`, `bond-orchestrator-${args[0]}`, ...cmd];
 }
 
-/** The API's base URL, for messages. */
+/** The API's base URL, for messages (CONFIG.api until the first call has read ~/.bond-app/api-url). */
 export function apiUrl() {
-  return CONFIG.api;
+  return base || CONFIG.api;
 }

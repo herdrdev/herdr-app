@@ -6,7 +6,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui
 import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify, t as tr } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, preparingNotice, cooldownNotice, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, INIT_ARGV, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, preparingNotice, cooldownNotice, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, INIT_ARGV, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces, isLocalRun, localRunSpaceOf, localInitTabToClose } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -184,6 +184,10 @@ export default class BondAgents extends View {
       });
       // C7: only coding agents are shown as tabs or blocks; dev servers/shells are not.
       const agentAddrs = runAgentAddrs(liveTerms);
+      if (isLocalRun(targetRun)) {
+        this.reconcileLocalRun(targetRun, agentAddrs);
+        return;
+      }
       const machine = runMachine(targetRun);
       const paneList = (panes() ?? []).filter((p) => p?.terminal && machineOf(p.terminal) === machine);
       const allSpaces = spaces() ?? [];
@@ -240,6 +244,39 @@ export default class BondAgents extends View {
     } catch {}
   }
 
+  /**
+   * Dockerless in a host folder: the run's agents are terminals of this computer and the run
+   * gets a space of this computer made for it (never one of the person's). Each pass does one
+   * step: make the space, show it, keep each agent as a tab there, close the init shell.
+   */
+  reconcileLocalRun(targetRun, agentAddrs) {
+    const title = this.runTitle(targetRun);
+    const paneList = panes() ?? [];
+    const found = localRunSpaceOf(spaces() ?? [], paneList, agentAddrs, title);
+    if (!found) {
+      run("space.new", { name: title, tab: INIT_TAB, argv: INIT_ARGV });
+      return;
+    }
+    if (!found.space.active) {
+      run("space.select", { id: found.space.id });
+      return;
+    }
+    const shown = new Set(paneList.map((p) => p?.terminal).filter(Boolean));
+    const hidden = readHidden(shared(HIDDEN_KEY));
+    for (const addr of agentAddrs) {
+      if (shown.has(addr) || hidden.has(addr)) continue;
+      try {
+        run("terminal.keep", { terminal: addr, place: "tab" });
+      } catch {}
+    }
+    const init = localInitTabToClose(found.space, panes() ?? [], agentAddrs);
+    if (init) {
+      try {
+        run("tab.close", { id: init });
+      } catch {}
+    }
+  }
+
   /** «Sincronizar Terminal»: un-hide the agent and bring it to the front, giving it a tab
    *  in its run's space when it has no pane (E4) — in PANELES too, for an agent beyond the
    *  grid; a hidden one of the grid goes back to it on the next rebuild. terminal.keep only
@@ -248,6 +285,14 @@ export default class BondAgents extends View {
     if (!row.pane) return;
     const addr = String(row.pane);
     try {
+      // Dockerless in a host folder: a bare address is the run's agent on this computer.
+      const target = this.selectedRun();
+      if (!addr.includes("/") && isLocalRun(target)) {
+        this.setHidden(addr, false);
+        if ((panes() ?? []).some((p) => p?.terminal === addr)) run("pane.focus", { terminal: addr });
+        else this.reconcileLocalRun(target, [addr]);
+        return;
+      }
       if (!addr.includes("/")) {
         run("pane.focus", { pane: addr });
         return;
@@ -265,7 +310,7 @@ export default class BondAgents extends View {
   /** «Ocultar» (E4): the pane goes, the agent keeps running; back only with «Sincronizar». */
   hideAgent(row) {
     const addr = String(row?.pane ?? "");
-    if (!addr.includes("/")) return;
+    if (!addr.includes("/") && !isLocalRun(this.selectedRun())) return;
     this.setHidden(addr, true);
     try {
       run("terminal.park", { terminal: addr });

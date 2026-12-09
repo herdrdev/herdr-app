@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# A development Bond: bond-orchestrator from its repo (the code as it is, committed or not)
+# on its own port and data dir, next to the real service, and a sandbox window (headless
+# Weston, scripts/sandbox) talking to it. Change the orchestrator and restart it in seconds;
+# change the mods and restart the window. The real service (6969), its runs and the real
+# Bond are not touched. Tickets «Sin contenedor» run here without images or containers.
+#
+#   scripts/dev up                 start the orchestrator and the window (set up on first use)
+#   scripts/dev orch               restart the orchestrator with the repo's current code
+#   scripts/dev app                rebuild and restart the window (mods and app)
+#   scripts/dev status             where everything is
+#   scripts/dev log                the orchestrator's log (follow it: scripts/dev log -f)
+#   scripts/dev api <path> [curl args...]   call the dev API with its token
+#   scripts/dev shot|click|type|key|do ...  the window (scripts/sandbox)
+#   scripts/dev down               cancel its runs, stop everything and delete its data
+#
+# BOND_DEV=<name> runs another one side by side (BOND_DEV_PORT for its port, default 6970).
+# BOND_ORCH_REPO is the orchestrator's repo (default ../bond-orchestrator next to this one).
+# On first use the GitHub token (gh auth token) and the agents and default model of the
+# real orchestrator (Ajustes) are copied into the dev data; `down` deletes them.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+name=${BOND_DEV:-dev}
+port=${BOND_DEV_PORT:-6970}
+orch_repo=${BOND_ORCH_REPO:-$(cd "$here/../.." && pwd)/bond-orchestrator}
+root=/var/tmp/bond-dev-$name
+user_home=$root/home
+data=$user_home/.bond-app
+api=http://127.0.0.1:$port/api/v1
+
+# The window: a sandbox of its own whose OS home holds the dev token and api-url.
+export HERDR_APP_SANDBOX=dev-$name HERDR_APP_SANDBOX_USER_HOME=$user_home
+sandbox() { "$here/sandbox" "$@"; }
+# The orchestrator adds its runs' machines to the window's core.
+sandbox_root=/var/tmp/bond-app-dev-$name
+
+[[ -f $root/port ]] && port=$(cat "$root/port") && api=http://127.0.0.1:$port/api/v1
+
+orch_pid() { [[ -f $root/orch.pid ]] && kill -0 "$(cat "$root/orch.pid")" 2>/dev/null && cat "$root/orch.pid"; }
+
+healthy() { curl -sf "$api/health" >/dev/null 2>&1; }
+
+call() {
+  local path=$1
+  shift
+  curl -sS -H "Authorization: Bearer $(cat "$data/token")" -H 'Content-Type: application/json' "$@" "$api$path"
+}
+
+start_orch() {
+  [[ -f $orch_repo/bin/bond-orchestrator.js ]] || { echo "no bond-orchestrator repo at $orch_repo (BOND_ORCH_REPO)" >&2; return 1; }
+  if healthy && ! orch_pid >/dev/null; then echo "port $port is taken by another process (BOND_DEV_PORT)" >&2; return 1; fi
+  mkdir -p "$data" && chmod 700 "$root" "$user_home" "$data"
+  echo "$port" >"$root/port"
+  echo "$api" >"$data/api-url"
+  # Its own core session (the window's), not the terminal this runs in, not the real data dir.
+  env -u HC_TERMINAL_ID -u BOND_APP_DATA_DIR -u BOND_APP_PORT \
+    HC_SESSION=bond-app-dev-$name XDG_STATE_HOME=$sandbox_root/state \
+    setsid node "$orch_repo/bin/bond-orchestrator.js" start --port "$port" --data-dir "$data" \
+    >>"$root/orch.log" 2>&1 </dev/null &
+  echo $! >"$root/orch.pid"
+  for _ in $(seq 100); do
+    healthy && return 0
+    orch_pid >/dev/null || { tail -20 "$root/orch.log" >&2; echo "the orchestrator died" >&2; return 1; }
+    sleep 0.2
+  done
+  echo "the orchestrator did not answer; see $root/orch.log" >&2
+  return 1
+}
+
+stop_orch() {
+  local pid
+  pid=$(orch_pid) || { rm -f "$root/orch.pid"; return 0; }
+  kill "$pid"
+  for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
+  rm -f "$root/orch.pid"
+}
+
+# First use: the GitHub credential and the real orchestrator's agents and default model.
+configure() {
+  [[ -f $root/configured ]] && return 0
+  local gh_token login
+  if gh_token=$(gh auth token 2>/dev/null) && login=$(gh api user --jq .login 2>/dev/null); then
+    python3 -c 'import json,sys; print(json.dumps({"token": sys.argv[1], "login": sys.argv[2]}))' "$gh_token" "$login" |
+      call /settings/github -X PUT --data-binary @- >/dev/null
+  else
+    echo "no gh session: set GitHub in the dev window's Ajustes" >&2
+  fi
+  local real='{}'
+  if [[ -f $HOME/.bond-app/token ]]; then
+    real=$(curl -sf -H "Authorization: Bearer $(cat "$HOME/.bond-app/token")" http://127.0.0.1:6969/api/v1/setup 2>/dev/null || echo '{}')
+  fi
+  python3 -c '
+import json, sys
+r = json.loads(sys.argv[1] or "{}")
+agents = r.get("agents_selected") or ["pi"]
+print(json.dumps({"setup_done": True, "agents_selected": agents, "default_model": r.get("default_model")}))' "$real" |
+    call /setup -X PUT --data-binary @- >/dev/null
+  touch "$root/configured"
+}
+
+# Runs on this computer add the dev runs folder to pi's trust: take it out again.
+untrust_pi() {
+  local f=$HOME/.pi/agent/trust.json
+  [[ -f $f ]] || return 0
+  python3 - "$f" "$data/runs" <<'EOF'
+import json, os, sys
+path, key = sys.argv[1], sys.argv[2]
+d = json.load(open(path))
+if key in d:
+    del d[key]
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write(json.dumps(d, indent=2) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+EOF
+}
+
+case ${1:-} in
+  up)
+    orch_pid >/dev/null || start_orch
+    configure
+    sandbox up
+    echo "dev $name: orchestrator $api (pid $(orch_pid)), repo $orch_repo"
+    ;;
+  orch)
+    stop_orch
+    start_orch
+    echo "orchestrator restarted: $api (pid $(orch_pid))"
+    ;;
+  app) sandbox restart ;;
+  status)
+    echo "dev $name"
+    echo "  orchestrator: $api $(orch_pid >/dev/null && echo "(pid $(orch_pid))" || echo "(stopped)") from $orch_repo"
+    echo "  data: $data"
+    echo "  window: sandbox dev-$name $([[ -f $sandbox_root/pid ]] && echo up || echo down)"
+    ;;
+  log) shift; exec tail -n 200 "$@" "$root/orch.log" ;;
+  api) shift; [[ $# -ge 1 ]] || { echo "usage: scripts/dev api <path> [curl args...]" >&2; exit 2; }; call "$@"; echo ;;
+  shot | click | move | drag | type | key | hold | release | sequence | do | opened) sandbox "$@" ;;
+  down)
+    if healthy && [[ -f $data/token ]]; then
+      # Cancelling tears each run down (its folder, machine and core, or its container).
+      for r in $(call /runs | python3 -c 'import json,sys
+for r in json.load(sys.stdin):
+    if r.get("state") in ("queued","running","waiting","blocked","verifying","analyzing"): print(r["id"])' 2>/dev/null); do
+        call "/runs/$r/cancel" -X POST -d '{}' >/dev/null 2>&1 || true
+      done
+    fi
+    stop_orch
+    # A run's own core (Sin contenedor) that is still up.
+    if [[ -d $data/runs ]]; then
+      for d in "$data"/runs/*/; do
+        [[ -d $d ]] || continue
+        r=$(basename "$d" | tr 'A-Z' 'a-z')
+        env -u HC_TERMINAL_ID HC_SESSION=bond-$r XDG_STATE_HOME=$sandbox_root/state hc server stop >/dev/null 2>&1 || true
+      done
+    fi
+    untrust_pi
+    sandbox down
+    rm -rf "$root"
+    echo "dev $name is gone"
+    ;;
+  *)
+    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+    [[ -z ${1:-} ]] || exit 2
+    ;;
+esac

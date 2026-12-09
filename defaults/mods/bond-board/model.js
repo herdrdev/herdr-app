@@ -1151,3 +1151,12 @@ export function cooldownNotice(agent, cooldown, now = Date.now()) {
     message: sameDay ? tr("cooldown.message_today", { agent: who, time: hhmm }) : tr("cooldown.message", { agent: who, when }),
   };
 }
+
+/** A host folder for the eye: under the person's home it starts with «~» (the full path goes in its tooltip). */
+export function tildePath(p, homeDir) {
+  const path = String(p ?? "");
+  const h = String(homeDir ?? "").replace(/\/+$/, "");
+  if (!h || h === "/") return path;
+  if (path === h) return "~";
+  return path.startsWith(`${h}/`) ? `~${path.slice(h.length)}` : path;
+}

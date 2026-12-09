@@ -537,6 +537,43 @@ export function initTabToClose(space, paneList, machine, agentAddrs = [], leader
   return leaderShown ? init.id : null;
 }
 
+// --- Dockerless in a host folder (host_path): the run has no machine of its own. ---
+// Its agent is a terminal of this computer's core (a bare address, «t3»). Its space is a
+// space of this computer (machine null) made for it: never one of the person's own spaces.
+
+/** A run whose agent is a terminal of this computer without a run machine (host_path). */
+export function isLocalRun(run) {
+  return !runMachine(run) && Boolean(run?.hc_terminal);
+}
+
+/**
+ * The space of a local run: the space of this computer showing one of its agents
+ * (`showsAgent`), else the one made for it (named as the run, holding only the INIT_TAB
+ * shell), else null.
+ * @returns {{ space: object, showsAgent: boolean } | null}
+ */
+export function localRunSpaceOf(spaceList, paneList, agentAddrs = [], title = "") {
+  const local = (spaceList ?? []).filter((sp) => sp && !sp.machine);
+  const agents = new Set(agentAddrs ?? []);
+  for (const sp of local) {
+    const tabs = new Set((sp.tabs ?? []).map((t) => t.id));
+    if ((paneList ?? []).some((p) => p && agents.has(p.terminal) && tabs.has(p.tab))) return { space: sp, showsAgent: true };
+  }
+  const made = local.find((sp) => sp.name === title && (sp.tabs ?? []).length > 0 && sp.tabs.every((t) => t.name === INIT_TAB));
+  return made ? { space: made, showsAgent: false } : null;
+}
+
+/** The INIT_TAB of a local run's space once one of its agents shows in another tab, else null. */
+export function localInitTabToClose(space, paneList, agentAddrs = []) {
+  if (!space || space.machine) return null;
+  const init = (space.tabs ?? []).find((t) => t.name === INIT_TAB);
+  if (!init) return null;
+  const agents = new Set(agentAddrs ?? []);
+  const others = new Set((space.tabs ?? []).filter((t) => t.id !== init.id).map((t) => t.id));
+  if ((paneList ?? []).some((p) => p && p.tab === init.id && agents.has(p.terminal))) return null;
+  return (paneList ?? []).some((p) => p && others.has(p.tab) && agents.has(p.terminal)) ? init.id : null;
+}
+
 // --- Panel Agentes, lista compacta (2026-11-23): one row per agent, no nested cards. ---
 
 /** Is this row the run's orchestrator (gru / the hub leader)? */
