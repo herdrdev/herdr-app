@@ -243,6 +243,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 "readTextFile" if first == "/fixture/app/settings.json" || first == "/fixture/.ssh/config" => Some(Value::Null),
                 // bond-app: the bond-* mods read the orchestrator's token; none in the fixture.
                 "readTextFile" if first == "/fixture/.bond-app/token" => Some(Value::Null),
+                // bond-app: a development API (scripts/dev) only when the home has one.
+                "readTextFile" if first == "/fixture/.bond-app/api-url" => Some(Value::Null),
                 // bond-app: bond-status asks the installed app for its version.
                 "exec" if first == "bond-app" => Some(json!({"code":0,"stdout":format!("bond-app {}", env!("CARGO_PKG_VERSION")),"stderr":""})),
                 "writeTextFile" if first == "/fixture/app/settings.json" => Some(Value::Null),
