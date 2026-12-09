@@ -85,6 +85,7 @@ export default class BondBoard extends View {
       } catch {}
     }
     if (this.view === "launch") {
+      if (p.ticket?.host_path) return;
       // D20 / azure-jira P1: the clone uses the credential of the ticket's host(s) stored in
       // Ajustes (GitHub gh session and/or Azure DevOps PAT); the dialog never asks for a token.
       this.github = null;
@@ -152,6 +153,14 @@ export default class BondBoard extends View {
       this.initHubNew(cx, "catalog");
       return;
     }
+    if (this.view === "create-dockerless") {
+      this.fields = { title: InputState.new(), hostPath: InputState.new() };
+      this.story = TextareaState.new({ placeholder: tr("bond-board.create.story.placeholder") });
+      this.story.set_rows(4);
+      this.agent = "pi";
+      this.fields.title.focus();
+      return;
+    }
     if (this.view === "create") {
       this.mode = "repo";
       this.agent = "pi";
@@ -201,6 +210,8 @@ export default class BondBoard extends View {
       // sets them while the person has not touched them, so switching repo ↔ hub follows.
       this.docker = false;
       this.dockerTouched = false;
+      // «Sin contenedor (en este equipo)»: the run on this computer (decision 2026-12-09); off.
+      this.host = false;
       this.hostBrowser = false;
       this.hostBrowserTouched = false;
       this.compressContext = false;
@@ -539,10 +550,11 @@ export default class BondBoard extends View {
 
   create(cx) {
     if (this.busy) return;
-    const p = props();
     const v = (k) => this.fields[k].value();
     let modelVal = null;
-    if (this.agent === "pi") {
+    if (this.agent === "pi" && this.host && this.hostAvailable()) {
+      rows.push(div().id("ticket-host-model").text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).child(tr("bond-board.create.host.model")));
+    } else if (this.agent === "pi") {
       const models = Array.isArray(this.setup?.models) ? this.setup.models : [];
       if (models.length > 0) {
         modelVal = this.selectedModel || null;
@@ -564,6 +576,7 @@ export default class BondBoard extends View {
           budget: v("budget"), timeout: v("timeout"), memory_gib: v("memory"),
           story: storyText.trim() ? storyText : this.pickedPr ? "" : undefined,
           bondify: this.bondify,
+          host: this.host && this.hostAvailable(),
           docker: this.docker,
           host_browser: this.hostBrowser,
           compress_context: this.compressContext && compressApplies(this.agent, this.headroomPi).applies,
@@ -579,6 +592,7 @@ export default class BondBoard extends View {
           // starts without it); nothing typed and no issue = undefined (legacy behaviour).
           story: storyText.trim() ? storyText : this.pickedIssue ? "" : undefined,
           bondify: this.bondify,
+          host: this.host && this.hostAvailable(),
           docker: this.docker,
           host_browser: this.hostBrowser,
           compress_context: this.compressContext && compressApplies(this.agent, this.headroomPi).applies,
@@ -591,12 +605,19 @@ export default class BondBoard extends View {
       cx.notify();
       return;
     }
+    this.saveTicket(check.body, cx);
+  }
+
+  saveTicket(body, cx) {
+    if (this.busy) return;
+    const p = props();
+    this.error = null;
     this.busy = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const ticket = await createTicket(api, check.body);
-        notify({ title: tr("bond-board.toast.created"), body: tr("bond-board.toast.created.body", { title: ticket?.title ?? check.body.title }), level: "success" });
+        const ticket = await createTicket(api, body);
+        notify({ title: tr("bond-board.toast.created"), body: tr("bond-board.toast.created.body", { title: ticket?.title ?? body.title }), level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -1125,7 +1146,8 @@ export default class BondBoard extends View {
 
     this.selectCard(card, cx);
 
-    const folder = card.hub ? "/workspace/hub" : "/workspace";
+    // «Sin contenedor»: the run's folder on this computer.
+    const folder = card.host ? (card.hostDir || "~") : card.hub ? "/workspace/hub" : "/workspace";
     const tabName = "shell";
     // Plan bond-app-ajustes-imagen P3: zsh (oh-my-zsh, grupo «shell» de la imagen) when the
     // container has it, bash otherwise. Only this human shell: the agents keep bash.
@@ -1222,7 +1244,10 @@ export default class BondBoard extends View {
           .child(div().flex_none().text_color(t.accent).child("⬡"))
           .child(div().flex_none().max_w(140).truncate().text_color(t.muted).child(hubLabel))
           .when(hubRepos.length > 0, (sub) => sub.child(div().flex_none().text_color(t.dim).child(tr("bond-board.card.repos", { count: hubRepos.length })))))
-        .when(!card.hub && Boolean(card.repo), (el) => el
+        .when(Boolean(card.hostPath), (el) => el
+          .child(div().flex_none().text_color(t.accent).child(tr("bond-board.dockerless.label")))
+          .child(div().flex_1().min_w(0).truncate().tooltip(card.hostPath).text_color(t.muted).child(card.hostPath)))
+        .when(!card.hub && !card.hostPath && Boolean(card.repo), (el) => el
           .child(div().flex_none().text_size(UI.text.tiny).text_color(markColor(t, azure ? "azure" : "github")).child(azure ? "AZ" : "GH"))
           .child(div().flex_none().max_w(160).truncate().text_color(t.muted).child(String(card.repo))))
         .when(Boolean(card.branch), (el) => el
@@ -1357,7 +1382,7 @@ export default class BondBoard extends View {
     const primary = this.primaryAction(card);
     const repo = card.hub
       ? String(card.hub.label || card.hub.url || "hub").replace(/^hub\s+/i, "")
-      : String(card.repo || "");
+      : String(card.hostPath || card.repo || "");
     const tip = [String(card.title || card.id), repo && tr("bond-board.session.tip.repo", { repo }), card.branch && tr("bond-board.session.tip.branch", { branch: card.branch })].filter(Boolean).join("\n");
     const iconBtn = (id, label, tooltip, action) => div().id(id).flex_none().size(26).rounded(UI.radius)
       .flex().items_center().justify_center().text_size(UI.text.body).text_color(t.muted).cursor_pointer()
@@ -1392,7 +1417,7 @@ export default class BondBoard extends View {
       // Actions: Shell, VS Code, the state's main action, «⋯»
       .child(h_flex().flex_none().items_center().gap(6)
         .when(Boolean(card.canShell), (el) => el.child(this.button(`session-shell-${card.id}`, "Shell", "plain", (cx) => this.openContainerShell(card, cx), true)))
-        .when(Boolean(card.canShell), (el) => el.child(this.button(`session-vscode-${card.id}`, "VS Code", "plain", () => this.openVsCode(card), true)))
+        .when(Boolean(card.canShell) && !card.host, (el) => el.child(this.button(`session-vscode-${card.id}`, "VS Code", "plain", () => this.openVsCode(card), true)))
         .when(Boolean(primary), (el) => el.child(this.button(`session-${primary[0]}-${card.id}`, primary[1], "primary", () => primary[2](), true)))
         .child(iconBtn(`session-more-${card.id}`, "⋯", tr("bond-board.session.more"), () => openOverlay({
           mod: "bond-board", kind: "popup", width: 220,
@@ -1714,6 +1739,36 @@ export default class BondBoard extends View {
           .child(div().text_size(10).text_center().text_color(t.chrome).child(this.bondify ? "✓" : ""))
       )
       .child(tr("bond-board.create.bondify"));
+  }
+
+  /** «Sin contenedor»: a repo ticket for now; hubs come in the plan's second phase (F2). */
+  hostAvailable() {
+    return !this.loopAvailable();
+  }
+
+  /**
+   * «Sin contenedor (en este equipo)» (decision 2026-12-09): the run happens on this computer,
+   * with the person's HOME and logins. The risk is said in the row, like Docker's.
+   */
+  hostRow() {
+    const t = theme();
+    const available = this.hostAvailable();
+    const on = available && this.host;
+    return v_flex().gap(2)
+      .child(h_flex()
+        .id("ticket-host")
+        .gap(7).items_center().px(2).py(3)
+        .text_color(available ? t.foreground : t.dim).font_family(UI.fontSans).text_size(UI.text.small)
+        .when(available, (el) => el.cursor_pointer().on_click((_e, cx) => { this.host = !this.host; cx.notify(); }))
+        .child(div().w(13).h(13).rounded(3).border_1()
+          .border_color(on ? t.accent : t.border)
+          .bg(on ? t.accent : t.input)
+          .child(div().text_size(10).text_center().text_color(t.chrome).child(on ? "✓" : "")))
+        .child(tr("bond-board.create.host")))
+      .when(!available, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
+        .child(tr("bond-board.create.host.hub_later"))))
+      .when(on, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
+        .child(tr("bond-board.create.host.warning"))));
   }
 
   // P4: «Docker en el run». Avisa del riesgo (contenedor privilegiado) en la propia casilla.
@@ -2531,25 +2586,33 @@ export default class BondBoard extends View {
     if (selectedCooldown) {
       rows.push(div().text_size(11.5).text_color(t.waiting ?? t.blocked).child(`⚠ ${selectedCooldown.message}`));
     }
-    if (this.agent === "pi") {
+    if (this.agent === "pi" && this.host && this.hostAvailable()) {
+      rows.push(div().id("ticket-host-model").text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).child(tr("bond-board.create.host.model")));
+    } else if (this.agent === "pi") {
       const models = Array.isArray(this.setup?.models) ? this.setup.models : [];
       rows.push(this.field(tr("bond-board.create.model"), models.length > 0 ? this.renderModelSelector(models)
         : Input.new(this.fields.model).h(30).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12.5), e.model));
     }
-    const summary = [this.bondify ? tr("bond-board.create.summary.bondify_yes") : tr("bond-board.create.summary.bondify_no"), this.docker ? tr("bond-board.create.summary.docker_yes") : tr("bond-board.create.summary.docker_no"), ...(this.hostBrowser ? [tr("bond-board.create.summary.host_browser")] : []), timeoutLabel(String(this.fields.timeout.value() ?? "").trim() || 0)];
+    const onHostSummary = this.host && this.hostAvailable();
+    const summary = [...(onHostSummary ? [tr("bond-board.create.summary.host")] : []), this.bondify ? tr("bond-board.create.summary.bondify_yes") : tr("bond-board.create.summary.bondify_no"), ...(onHostSummary ? [] : [this.docker ? tr("bond-board.create.summary.docker_yes") : tr("bond-board.create.summary.docker_no")]), ...(this.hostBrowser && !onHostSummary ? [tr("bond-board.create.summary.host_browser")] : []), timeoutLabel(String(this.fields.timeout.value() ?? "").trim() || 0)];
     const memText = String(this.fields.memory.value() ?? "").trim();
-    if (memText) summary.push(tr("bond-board.create.summary.memory", { gib: memText }));
+    // The container's memory: nothing to cap without a container.
+    if (memText && !onHostSummary) summary.push(tr("bond-board.create.summary.memory", { gib: memText }));
     if (this.azureLoginOn && this.azureSession?.configured) summary.push(tr("bond-board.create.summary.azure"));
     if (this.loop && this.loopAvailable()) summary.push(this.loopUnlimited ? tr("bond-board.create.summary.loop_unlimited") : tr("bond-board.create.summary.loop", { count: String(this.fields.loopMax.value() ?? "").trim() }));
     rows.push(h_flex().id("opts-toggle").gap(6).items_center().cursor_pointer().on_click((_e, cx) => { this.optionsOpen = !this.optionsOpen; cx.notify(); })
       .child(div().text_size(12).text_color(t.muted).child(`${this.optionsOpen ? "▾" : "▸"} ${tr("bond-board.create.options")}`))
       .when(!this.optionsOpen, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(summary.join(" · ")))));
     if (this.optionsOpen) {
-      const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow()).child(this.hostBrowserRow()).child(this.compressRow()).child(this.azureLoginRow())
+      const onHost = this.host && this.hostAvailable();
+      const box = v_flex().gap(6).pl(14).child(this.hostRow()).child(this.bondifyRow())
+        .when(!onHost, (el) => el.child(this.dockerRow()).child(this.hostBrowserRow()).child(this.compressRow()).child(this.azureLoginRow()))
+        .when(onHost, (el) => el.child(div().id("ticket-host-off").pl(2).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
+          .child(tr("bond-board.create.host.not_applicable"))))
         .child(this.loopAvailable() ? this.loopRow(e.loop) : this.loopRowDisabled())
         .child(h_flex().gap(10)
           .child(div().w(110).child(this.field(tr("bond-board.create.timeout"), Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))
-          .child(div().w(110).child(this.field(tr("bond-board.create.memory"), Input.new(this.fields.memory).h(30).px(9).rounded(UI.radius).border_1().border_color(e.memory_gib ? t.blocked : t.input).bg(t.background).text_size(12.5), e.memory_gib)))
+          .when(!onHost, (el) => el.child(div().w(110).child(this.field(tr("bond-board.create.memory"), Input.new(this.fields.memory).h(30).px(9).rounded(UI.radius).border_1().border_color(e.memory_gib ? t.blocked : t.input).bg(t.background).text_size(12.5), e.memory_gib))))
           .when(CONFIG.costs, (el) => el.child(div().w(110).child(this.field(tr("bond-board.create.budget"), Input.new(this.fields.budget).h(30).px(9).rounded(UI.radius).border_1().border_color(e.budget ? t.blocked : t.input).bg(t.background).text_size(12.5), e.budget)))))
         .when(this.mode !== "repo" || Boolean(this.createKind === "pr" && (this.pickedPr?.is_hub || this.pickedPrHub)), (el) => el.child(this.field(tr("bond-board.create.team_engine"), h_flex().gap(6).flex_wrap()
           .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, tr(`bond-board.create.team_engine.${en.id}`), this.team_engine === en.id, () => { this.team_engine = en.id; }))), null)));
@@ -2601,6 +2664,30 @@ export default class BondBoard extends View {
       .child(div().flex_none().text_color(t.dim).child("·"))
       .child(div().flex_none().child(this.agent))
       .when(Boolean(id), (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(tr("bond-board.create.summary.ticket_branch", { branch: `feat/${id}` }))));
+  }
+
+  renderDockerless(p) {
+    const t = theme();
+    const input = (state) => Input.new(state).h(30).px(9).rounded(UI.radius).border_1()
+      .border_color(t.input).bg(t.background).text_size(12.5);
+    return this.renderDialog(tr("bond-board.dockerless.title"), [
+      this.field(tr("bond-board.create.title"), input(this.fields.title)),
+      this.field(tr("bond-board.dockerless.path"), input(this.fields.hostPath)),
+      this.field(tr("bond-board.create.story"), Textarea.new(this.story).h(80).p(8).rounded(UI.radius)
+        .border_1().border_color(t.input).bg(t.background).text_size(12)),
+      this.field(tr("bond-board.dockerless.agent"), h_flex().flex_wrap().gap(6)
+        .children(AGENTS.map((agent) => this.choice(`host-agent-${agent}`, agent, agent === this.agent, () => { this.agent = agent; })))),
+    ], [
+      this.button("dlg-back", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+      this.button("dlg-create", this.busy ? tr("bond-board.create.creating") : tr("bond-board.create.submit"), "primary", (cx) => {
+        this.saveTicket({
+          title: this.fields.title.value().trim(),
+          host_path: this.fields.hostPath.value().trim(),
+          story: this.story.value(),
+          agent: this.agent,
+        }, cx);
+      }),
+    ]);
   }
 
   renderCreate(p) {
@@ -2698,13 +2785,13 @@ export default class BondBoard extends View {
       .when(Boolean(card.canShell) && !inSession, (el) =>
         el.child(item(`menu-shell-${card.id}`, tr("bond-board.menu.shell"), "", false, (cx) => this.openContainerShell(card, cx)))
       )
-      .when(Boolean(card.canShell), (el) =>
+      .when(Boolean(card.canShell) && !card.host, (el) =>
         el.child(item(`menu-vscode-${card.id}`, tr("bond-board.menu.vscode"), "</>", false, () => this.openVsCode(card, p.overlay), true))
       )
-      .when(Boolean(card.canShell), (el) =>
+      .when(Boolean(card.canShell) && !card.host, (el) =>
         el.child(item(`menu-artifacts-${card.id}`, tr("bond-board.menu.artifacts"), "📄", false, () => this.openArtifacts(card, p.overlay), true))
       )
-      .when(Boolean(card.canShell), (el) =>
+      .when(Boolean(card.canTunnel), (el) =>
         el.child(item(`menu-tunnels-${card.id}`, tr("bond-board.menu.tunnels"), "🌐", false, () => this.openTunnels(card), true))
       )
       .when(Boolean(card.canLaunch) && shown !== "launch", (el) =>
@@ -2736,8 +2823,8 @@ export default class BondBoard extends View {
       .when(Boolean(card.canUpgrade), (el) =>
         el.child(item(`menu-upgrade-${card.id}`, tr("bond-board.menu.upgrade"), "↻", false, () => this.openUpgrade(card), true))
       )
-      // Ticket 4ba169ec: la memoria del contenedor del ticket (en caliente si hay run vivo).
-      .child(item(`menu-memory-${card.id}`, tr("bond-board.menu.memory"), "▦", false, (cx) => this.openMemory(card)))
+      // Ticket 4ba169ec: la memoria del contenedor del ticket (en caliente si hay run vivo). Sin contenedor, no hay.
+      .when(!card.host, (el) => el.child(item(`menu-memory-${card.id}`, tr("bond-board.menu.memory"), "▦", false, (cx) => this.openMemory(card))))
       .when(Boolean(card.canCancel), (el) =>
         el.child(item(`menu-cancel-${card.id}`, tr("bond-board.menu.cancel"), "✕", true, () => this.openCancel(card), true))
       )
@@ -2751,6 +2838,7 @@ export default class BondBoard extends View {
     if (this.view === "card-menu") return this.renderCardMenu(p);
     if (this.view === "memory") return this.renderMemory(p);
     if (this.view === "create") return this.renderCreate(p);
+    if (this.view === "create-dockerless") return this.renderDockerless(p);
     if (this.view === "hub-new" || this.view === "catalog-new") return this.renderHubNew();
     if (this.view === "pick") return this.renderPick(p);
     if (this.view === "tunnels") {
@@ -2810,6 +2898,14 @@ export default class BondBoard extends View {
           div().text_size(11.5).text_color(t.muted).child(tr("bond-board.dialog.push_destination", { name: d.name, url: d.url || tr("bond-board.dialog.no_remote"), base: d.base }))
         ),
       ] : [];
+      if (ticket.host_path) {
+        return this.renderDialog(tr("bond-board.launch.title", { title: ticket.title ?? "" }), [
+          div().text_size(12.5).text_color(t.muted).child(tr("bond-board.dockerless.launch", { agent: ticket.agent, path: ticket.host_path })),
+        ], [
+          this.button("dlg-cancel", tr("bond-board.dialog.back"), "plain", () => closeOverlay(p.overlay)),
+          this.button("dlg-launch", this.busy ? tr("bond-board.launch.launching") : tr("bond-board.menu.launch"), "primary", (cx) => this.launch(cx)),
+        ]);
+      }
       const launchCooldown = cooldownNotice(ticket.agent, this.agentCooldown);
       return this.renderDialog(tr("bond-board.launch.title", { title: ticket.title ?? "" }), [
         div().text_size(12.5).text_color(t.muted).child(launchSummary(ticket)),
