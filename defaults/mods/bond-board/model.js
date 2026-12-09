@@ -223,7 +223,10 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       ["analyzing", "running", "verifying", "waiting", "blocked", "finished", "pr_ready"].includes(run.state) ||
       (run.state === "queued" && Boolean(run.container_name))
     ));
-    const containerName = isLive
+    // «Sin contenedor»: the run lives on this computer (its folder, an hc machine with a local
+    // --via); no container to shell into by docker exec, upgrade or tunnel to.
+    const onHost = Boolean(t.host);
+    const containerName = isLive && !onHost
       ? (run.container_name || (run.hc_machine ? run.hc_machine.replace(/^bond-/, "bond-app-") : (run.id ? `bond-app-${run.id}` : null)))
       : null;
     const containerCommand = containerName ? `docker exec -it -u runner ${containerName} bash` : null;
@@ -274,13 +277,16 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       hubBlocked,
       canApprove: hubBlocked && Boolean(analysis && analysis.fixable > 0),
       canProceed: hubBlocked && Boolean(analysis?.opinionOnly),
+      host: onHost,
+      hostDir: onHost ? (run?.host_dir ?? null) : null,
+      canTunnel: canShell && !onHost,
       hostBrowser: Boolean(t.host_browser),
       docker: Boolean(t.docker),
       compressContext: Boolean(t.compress_context),
       // Ticket 4ba169ec: the ticket's fixed memory in GiB, or null = the orchestrator's.
       memoryGib: Number.isInteger(t.memory_gib) ? Number(t.memory_gib) : null,
       imageOutdated: Boolean(run?.image_outdated),
-      canUpgrade: Boolean(run && (run.state === "waiting" || run.state === "blocked") && run.container_name),
+      canUpgrade: !onHost && Boolean(run && (run.state === "waiting" || run.state === "blocked") && run.container_name),
       prUrl: run?.pr_url ?? null,
       prNumber: run?.pr_number ?? null,
     };
@@ -542,18 +548,24 @@ export function validateNewTicket(form) {
   const base = String(f.base ?? "").trim();
   if (!fromPr && base && !BRANCH.test(base)) errors.base = tr("create.error.branch");
 
-  const model = agent === "pi" && f.model ? String(f.model).trim() : null;
+  // «Sin contenedor»: pi uses its own models and default on this computer (Bond's list and
+  // default are its container's providers), so no model is sent.
+  const model = agent === "pi" && f.model && f.host !== true ? String(f.model).trim() : null;
 
   const body = { title, agent };
   body.bondify = f.bondify !== undefined ? Boolean(f.bondify) : true;
+  // «Sin contenedor (en este equipo)»: the run happens on the host, with the person's own
+  // HOME and logins. What only exists inside a container does not apply and is not sent.
+  const onHost = f.host === true;
+  if (onHost) body.host = true;
   // «Docker en el run»: on unless unticked (decision 2026-11-25); always sent explicitly.
-  body.docker = f.docker !== false;
+  body.docker = !onHost && f.docker !== false;
   // «Navegador del host»: only when ticked (the agents drive a Chrome of this machine).
-  if (f.host_browser === true) body.host_browser = true;
+  if (!onHost && f.host_browser === true) body.host_browser = true;
   // «Comprimir contexto (headroom)»: only when ticked (pi's own providers through headroom).
-  if (f.compress_context === true) body.compress_context = true;
+  if (!onHost && f.compress_context === true) body.compress_context = true;
   // Issue #4 (P2): «Login de Azure» only when ticked (the form ticks it while there is a session); its subscription when it differs (D4).
-  if (f.azure_login) {
+  if (!onHost && f.azure_login) {
     body.azure_login = true;
     if (f.azure_subscription) body.azure_subscription = String(f.azure_subscription);
   }
@@ -615,7 +627,8 @@ export function validateNewTicket(form) {
   if (!Number.isFinite(budget) || budget <= 0 || budget > 1000) errors.budget = tr("create.error.budget");
   else body.budget_usd = budget;
   // Ticket 4ba169ec: «Memoria GiB» — vacío = la memoria del orquestador; si no, un entero de 2 a 64.
-  const memText = String(f.memory_gib ?? "").trim();
+  // «Sin contenedor»: there is no container memory to fix; not sent.
+  const memText = onHost ? "" : String(f.memory_gib ?? "").trim();
   if (memText !== "") {
     const gib = Number(memText.replace(",", "."));
     if (!Number.isInteger(gib) || gib < MEMORY_GIB_MIN || gib > MEMORY_GIB_MAX) {

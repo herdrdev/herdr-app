@@ -26,6 +26,62 @@ describe('docker-in-run: the new-ticket form', () => {
 
 });
 
+describe('host tickets: «Sin contenedor (en este equipo)» (decision 2026-12-09)', () => {
+  const form = { title: 't', agent: 'pi', base: 'main', budget: '1', timeout: '20', mode: 'repo', repo: 'https://github.com/o/r.git' };
+
+  it('sends host and nothing that only exists inside a container', () => {
+    const { body, errors } = board.validateNewTicket({
+      ...form, host: true, docker: true, host_browser: true, compress_context: true, azure_login: true, azure_subscription: SUB_A,
+    });
+    assert.deepStrictEqual(errors, {});
+    assert.strictEqual(body.host, true);
+    assert.strictEqual(body.docker, false);
+    for (const k of ['host_browser', 'compress_context', 'azure_login', 'azure_subscription']) assert.ok(!(k in body), k);
+  });
+
+  it('sends no container memory', () => {
+    const r = board.validateNewTicket({ ...form, host: true, memory_gib: '8' });
+    assert.deepStrictEqual(r.errors, {});
+    assert.ok(!('memory_gib' in r.body));
+    assert.strictEqual(board.validateNewTicket({ ...form, memory_gib: '8' }).body.memory_gib, 8);
+  });
+
+  it("pi keeps its own model on this computer: Bond's model is not sent", () => {
+    assert.ok(!('model' in board.validateNewTicket({ ...form, host: true, model: 'halo/gufo-qwen4' }).body));
+    assert.strictEqual(board.validateNewTicket({ ...form, model: 'halo/gufo-qwen4' }).body.model, 'halo/gufo-qwen4');
+  });
+
+  it('a normal ticket does not carry host and keeps its options', () => {
+    const { body } = board.validateNewTicket({ ...form, host_browser: true });
+    assert.ok(!('host' in body));
+    assert.strictEqual(body.docker, true);
+    assert.strictEqual(body.host_browser, true);
+  });
+
+  it('a host run card opens its shell on this computer: no docker exec, tunnels or container upgrade', () => {
+    const runs = [
+      { id: 'r-h', ticket_id: 't-h', state: 'waiting', hc_machine: 'bond-r-h', host_dir: '/home/p/.bond-app/runs/r-h' },
+      { id: 'r-c', ticket_id: 't-c', state: 'waiting', container_name: 'bond-app-r-c', hc_machine: 'bond-r-c' },
+    ];
+    const tickets = [
+      { id: 't-h', title: 'On host', repo_url: 'https://github.com/o/r', host: true },
+      { id: 't-c', title: 'In container', repo_url: 'https://github.com/o/r' },
+    ];
+    const cs = board.buildCards(tickets, runs);
+    const h = cs.find((c: { id: string }) => c.id === 't-h');
+    const c = cs.find((x: { id: string }) => x.id === 't-c');
+    assert.strictEqual(h.host, true);
+    assert.strictEqual(h.hostDir, '/home/p/.bond-app/runs/r-h');
+    assert.strictEqual(h.canShell, true);
+    assert.strictEqual(h.containerCommand, null);
+    assert.strictEqual(h.canTunnel, false);
+    assert.strictEqual(h.canUpgrade, false);
+    assert.strictEqual(c.host, false);
+    assert.strictEqual(c.canTunnel, true);
+    assert.strictEqual(c.canUpgrade, true);
+  });
+});
+
 describe('jira-p2: provider switch', () => {
     it('bond-board resetIssueProviderState clears stale Jira results on provider switch (review F7)', () => {
       const b = {
