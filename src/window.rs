@@ -1103,6 +1103,9 @@ impl AppWindow {
         if settings_changed {
             let loaded = settings::load_person();
             crate::telemetry::set_setting(settings::telemetry_setting(&loaded));
+            if let Some(mode) = settings::updates_setting(&loaded) {
+                crate::update::set_mode(mode);
+            }
             match loaded {
                 Ok(p) => {
                     self.option_projection_dirty = true;
@@ -1777,7 +1780,13 @@ impl AppWindow {
             let rec = self.live.get(&address);
             let dim = |k: &str, d: u64| rec.and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(d) as u16;
             let size_hint = (dim("cols", 120), dim("rows", 40));
-            let view = cx.new(|cx| TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx));
+            let view = cx.new(|cx| {
+                let mut view = TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx);
+                if !displayed.contains(&id) {
+                    view.blur();
+                }
+                view
+            });
             self.tell_term(&view, &address, cx);
             mods::track_pane_view(id.clone(), &view);
             let (block, addr) = (id.clone(), address.clone());
@@ -2494,10 +2503,10 @@ impl AppWindow {
         self.link_tasks.insert(id, task);
     }
 
-    /// What a terminal view takes from the core's facts: its folder, where right-clicks go.
     fn tell_term(&self, view: &Entity<TerminalView>, addr: &str, cx: &mut Context<Self>) {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
-        let to_program = self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
+        let record = self.live.get(addr);
+        let to_program = record.and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
         view.update(cx, |v, _| {
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
@@ -3978,8 +3987,19 @@ impl AppWindow {
                 }
                 return;
             }
-            "app.check_updates" => crate::update::check_now(),
+            "app.check_updates" | "app.download_update" => {
+                if crate::update::disabled_by_env() {
+                    return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
+                }
+                let result = if name == "app.check_updates" { crate::update::check_now() } else { crate::update::download() };
+                if let Err(error) = result {
+                    return self.fail(error);
+                }
+            }
             "app.update_core" => {
+                if crate::update::disabled_by_env() {
+                    return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
+                }
                 if crate::update::core().ready.is_none() && crate::update::core().error.is_none() {
                     return self.fail("herdr-core is up to date");
                 }
@@ -4023,7 +4043,10 @@ impl AppWindow {
             "app.update" | "app.restart" => {
                 let updating = name == "app.update";
                 if updating {
-                    match crate::update::apply() {
+                    if crate::update::disabled_by_env() {
+                        return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
+                    }
+                    match crate::update::apply(crate::update::Apply::Explicit) {
                         Ok(true) => {}
                         Ok(false) => return self.fail("no update is ready yet"),
                         Err(error) => {
@@ -5596,11 +5619,15 @@ impl AppWindow {
     fn update_label() -> Option<String> {
         let core = crate::update::core();
         let core = core.ready.filter(|_| !core.updating && core.managed.is_none());
-        match (crate::update::ready(), core) {
-            (Some(a), Some(c)) => Some(format!("Herdr {a} and herdr-core {c} are ready")),
-            (Some(a), None) => Some(format!("Herdr {a} is ready")),
-            (None, Some(c)) => Some(format!("herdr-core {c} is ready")),
-            (None, None) => None,
+        let ready = crate::update::ready();
+        let available = crate::update::available_for_notification();
+        match (ready, available, core) {
+            (Some(a), _, Some(c)) => Some(format!("Herdr {a} is ready · herdr-core {c} is available")),
+            (Some(a), _, None) => Some(format!("Herdr {a} is ready")),
+            (None, Some(a), Some(c)) => Some(format!("Herdr {a} and herdr-core {c} are available")),
+            (None, Some(a), None) => Some(format!("Herdr {a} is available")),
+            (None, None, Some(c)) => Some(format!("herdr-core {c} is available")),
+            (None, None, None) => None,
         }
     }
 
