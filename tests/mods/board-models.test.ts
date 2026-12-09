@@ -80,6 +80,18 @@ describe('host tickets: «Sin contenedor (en este equipo)» (decision 2026-12-09
     assert.strictEqual(c.canTunnel, true);
     assert.strictEqual(c.canUpgrade, true);
   });
+
+  it('a Dockerless ticket in a host folder (host_path) is on this computer too: its folder, no container', () => {
+    const runs = [{ id: 'r-p', ticket_id: 't-p', state: 'waiting', hc_terminal: 'local/t3' }];
+    const tickets = [{ id: 't-p', title: 'In a folder', repo_url: '', host_path: '/home/p/code/app' }];
+    const [p] = board.buildCards(tickets, runs);
+    assert.strictEqual(p.host, true);
+    assert.strictEqual(p.hostPath, '/home/p/code/app');
+    assert.strictEqual(p.hostDir, '/home/p/code/app');
+    assert.strictEqual(p.containerCommand, null);
+    assert.strictEqual(p.canTunnel, false);
+    assert.strictEqual(p.canUpgrade, false);
+  });
 });
 
 describe('jira-p2: provider switch', () => {

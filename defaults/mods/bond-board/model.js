@@ -225,7 +225,8 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
     ));
     // «Sin contenedor»: the run lives on this computer (its folder, an hc machine with a local
     // --via); no container to shell into by docker exec, upgrade or tunnel to.
-    const onHost = Boolean(t.host);
+    // Dockerless in an existing folder (host_path, the «⋯» menu) is also on this computer.
+    const onHost = Boolean(t.host || t.host_path);
     const containerName = isLive && !onHost
       ? (run.container_name || (run.hc_machine ? run.hc_machine.replace(/^bond-/, "bond-app-") : (run.id ? `bond-app-${run.id}` : null)))
       : null;
@@ -234,12 +235,13 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
     return {
       id: t.id,
       title: t.title,
+      hostPath: t.host_path ?? null,
       repo: hub ? `${hub.label} · ${hub.repos.length} repos` : shortRepo(t.repo_url),
       hub,
       analysis,
       destinations,
       deliveries: repoDeliveries(run),
-      branch: t.target_branch || `feat/${t.id}`,
+      branch: t.host_path ? null : t.target_branch || `feat/${t.id}`,
       agent: t.agent || "pi",
       status,
       // P6 filters: every repo the ticket touches as `org/name` (its repo, its list, its
@@ -278,7 +280,7 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       canApprove: hubBlocked && Boolean(analysis && analysis.fixable > 0),
       canProceed: hubBlocked && Boolean(analysis?.opinionOnly),
       host: onHost,
-      hostDir: onHost ? (run?.host_dir ?? null) : null,
+      hostDir: onHost ? (t.host_path || run?.host_dir || null) : null,
       canTunnel: canShell && !onHost,
       hostBrowser: Boolean(t.host_browser),
       docker: Boolean(t.docker),

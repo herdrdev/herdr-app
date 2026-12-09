@@ -81,7 +81,7 @@ describe('Nuevo hub: following the job', () => {
 
   it('the menu opens it as a dialog of bond-board', () => {
     const titlebar = fs.readFileSync(path.join(mods, 'bond-titlebar', 'main.js'), 'utf8');
-    assert.match(titlebar, /item\("menu-hubs", "hubs", tr\("bond-titlebar\.menu\.hub"\), true, \(\) => \{ close\(\); openOverlay\(hubNewOverlay\(\)\); \}\)/);
+    assert.match(titlebar, /item\("menu-hubs", `\$\{ICONS\}\/hubs\.svg`, tr\("bond-titlebar\.menu\.hub"\), true, \(\) => \{ close\(\); openOverlay\(hubNewOverlay\(\)\); \}\)/);
     const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
     assert.match(board, /this\.view === "hub-new" \|\| this\.view === "catalog-new"\) return this\.renderHubNew\(\)/);
     assert.match(board, /Object\.assign\(BondBoard\.prototype, hubNewMethods\)/);
@@ -196,7 +196,7 @@ describe('Nuevo catálogo (menu Catálogos)', () => {
 
   it('the menu opens it, and the board draws it with the hub dialog', () => {
     const titlebar = fs.readFileSync(path.join(mods, 'bond-titlebar', 'main.js'), 'utf8');
-    assert.match(titlebar, /item\("menu-catalogs", "catalogs", tr\("bond-titlebar\.menu\.catalog"\), true, \(\) => \{ close\(\); openOverlay\(catalogNewOverlay\(\)\); \}\)/);
+    assert.match(titlebar, /item\("menu-catalogs", `\$\{ICONS\}\/catalogs\.svg`, tr\("bond-titlebar\.menu\.catalog"\), true, \(\) => \{ close\(\); openOverlay\(catalogNewOverlay\(\)\); \}\)/);
     const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
     assert.match(board, /this\.view === "catalog-new"\) \{\n      this\.initHubNew\(cx, "catalog"\);/);
     assert.match(board, /this\.view === "hub-new" \|\| this\.view === "catalog-new"\) return this\.renderHubNew\(\)/);
