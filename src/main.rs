@@ -93,11 +93,11 @@ fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
 
 fn prepare_wsl_check() -> Result<(), String> {
     if !cfg!(windows) || !settings::path().try_exists().map_err(|e| e.to_string())? { return Ok(()); }
-    let Ok(person) = settings::load_person() else { return Ok(()) };
-    wsl::init(person.wsl);
+    let Ok(choices) = settings::load_connection_choices() else { return Ok(()) };
+    wsl::init(choices.wsl);
     if let Some(distro) = wsl::active() {
         // A check runs real mod operations. Never fall back to an unvalidated `hc`.
-        let bin = core_bin::find(person.core.as_deref())?.ok_or_else(|| format!("No guest herdr-core found in WSL ({distro}); install it in Setup before checking mods."))?;
+        let bin = core_bin::find(choices.core.as_deref())?.ok_or_else(|| format!("No guest herdr-core found in WSL ({distro}); install it in Setup before checking mods."))?;
         core_bin::use_core(bin);
     }
     Ok(())
@@ -163,18 +163,19 @@ fn main() {
         .init();
 
     update::leave_install_folder();
+    // A first start sizes the app to the screen and the system's text size.
+    let fresh = !settings::path().exists();
+    let person = settings::load_person();
+    update::set_mode(settings::updates_setting(&person).unwrap_or_default());
     if update::apply_on_startup() {
         return;
     }
 
     telemetry::clock();
-    // A first start sizes the app to the screen and the system's text size.
-    let fresh = !settings::path().exists();
     // The core people installed; without one, the setup screen installs it.
-    let person = settings::load_person();
-    wsl::init(person.as_ref().ok().and_then(|p| p.wsl.clone()));
-    let configured = person.as_ref().ok().and_then(|p| p.core.clone());
-    let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(configured.as_deref()) {
+    let choices = settings::load_connection_choices().unwrap_or_default();
+    wsl::init(choices.wsl);
+    let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {
         Err(error) => Err(setup::Need::Connect(error)),
         Ok(None) => Err(setup::Need::Install),
         Ok(Some(bin)) => {
@@ -214,6 +215,11 @@ fn main() {
             mods::init(cx);
             // Not restarted for it: the update goes in when the app quits.
             cx.on_app_quit(|cx| {
+                if let Some(active) = wsl::active()
+                    && settings::load_connection_choices().is_ok_and(|choices| choices.wsl.as_deref() != Some(active))
+                {
+                    wsl::keep_awake(false);
+                }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
                 // Where the window was, for the next start (a quit never asks the window).
                 for w in cx.windows() {
@@ -227,7 +233,7 @@ fn main() {
                 }
                 mods::finish_shared();
                 telemetry::quit();
-                let _ = update::apply();
+                let _ = update::apply(update::Apply::Automatic);
                 async {}
             })
             .detach();

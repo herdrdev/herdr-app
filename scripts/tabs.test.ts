@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 
-// Exercise the shipped tab bar's wheel handler without a window or a core.
+// Exercise the shipped tab bars without a window or a core.
 type Handler = (event: unknown) => void;
 class Element {
   nodes: Element[] = [];
@@ -174,4 +174,122 @@ test("a shell's title never replaces its tab's name", () => {
   expect(label({ name: "", named: false }, shell)).toBe("zsh");
   expect(label({ name: "notes", named: true }, shell)).toBe("notes");
   expect(label({ name: "", named: false }, undefined)).toBe("Terminal");
+});
+
+const sheetSource = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
+
+function sheetTabs(tabIds: string[], hidden?: string[]) {
+  let ids = tabIds;
+  const viewport = { width: 0, x: 0 };
+  const scrolledTo: number[] = [];
+  const picked: string[] = [];
+  const overlays: string[][] = [];
+  const scroll = {
+    scroll_to_item: (index: number) => scrolledTo.push(index),
+    offset: () => ({ x: viewport.x }),
+    viewport_size: () => ({ width: viewport.width }),
+  };
+  const path = { move_to: () => path, line_to: () => path, close: () => path, build() {} };
+  const globals = {
+    ...values, v_flex: element,
+    spaces: () => ids.length ? [{ active: true, tabs: ids.map(id => ({ id, named: true, name: id })) }] : [],
+    props: () => ({ hidden }), closeOverlay() {},
+    run: (_command: string, { id }: { id: string }) => picked.push(id),
+    openOverlay: ({ props }: { props: { hidden: string[] } }) => overlays.push(props.hidden),
+    ScrollHandle: { new: () => scroll },
+    PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
+    globalThis: { window: { paint_path: element } },
+    SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
+  };
+  const SheetTabs = new Function(...Object.keys(globals), sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
+  const view = new SheetTabs();
+  const pending = new Set<() => void>();
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    notify() {}, stop_propagation() {},
+    timer: { after(_ms: number, callback: (context: unknown) => void) {
+      const fire = () => { pending.delete(fire); callback(cx); };
+      pending.add(fire);
+      return { cancel: () => pending.delete(fire) };
+    } },
+  };
+  view.init(undefined, cx);
+  return {
+    render: (tabs = ids): Element => { ids = tabs; return view.render(cx); },
+    measureOnce: () => { for (const fire of [...pending]) fire(); },
+    pending, cx, viewport, scroll, scrolledTo, picked, overlays,
+  };
+}
+
+test("closing and moving tabs keeps overflow counts and popup targets tied to each tab", () => {
+  const sheet = sheetTabs(["a", "b", "c", "d"]);
+  const size = (root: Element, id: string, width: number) => {
+    const handler = root.findById(id)!.calls.on_size_change[0] as (size: { width: number }, cx: unknown) => void;
+    handler({ width }, sheet.cx);
+  };
+  const clickMore = (root: Element, side: string, count: number) => {
+    const button = root.findById(`more-${side}`)!;
+    expect(button.calls.accessibility_label).toEqual([`${count} more tabs`]);
+    (button.calls.on_click[0] as () => void)();
+  };
+  const root = sheet.render();
+  for (const [id, width] of [["a", 90], ["b", 70], ["c", 25], ["d", 35]] as const) size(root, `tab-slot-${id}`, width);
+  Object.assign(sheet.viewport, { x: 120, width: 100 });
+  sheet.measureOnce();
+  clickMore(sheet.render(), "left", 2);
+  expect(sheet.overlays.at(-1)).toEqual(["b", "a"]);
+
+  sheet.render(["b", "c", "d"]);
+  sheet.viewport.x = 30;
+  sheet.measureOnce();
+  const closed = sheet.render();
+  expect(closed.findById("more-right")).toBeUndefined();
+  clickMore(closed, "left", 1);
+  expect(sheet.overlays.at(-1)).toEqual(["b"]);
+
+  sheet.render(["b", "d", "c"]);
+  sheet.viewport.x = 0;
+  sheet.measureOnce();
+  const moved = sheet.render();
+  expect(moved.findById("more-left")).toBeUndefined();
+  clickMore(moved, "right", 2);
+  expect(sheet.overlays.at(-1)).toEqual(["d", "c"]);
+});
+
+test("an empty or collapsed strip leaves no retry timer and measures again when laid out", () => {
+  const sheet = sheetTabs([]);
+  const resize = (root: Element, width: number) => {
+    const handler = root.findById("tab-scroll")!.calls.on_size_change[0] as (size: { width: number }, cx: unknown) => void;
+    handler({ width }, sheet.cx);
+  };
+  resize(sheet.render(), 0);
+  expect(sheet.pending.size).toBe(0);
+
+  const collapsed = sheet.render(["a"]);
+  expect(sheet.pending.size).toBe(1);
+  sheet.measureOnce();
+  expect(sheet.pending.size).toBe(0);
+
+  const tabResized = collapsed.findById("tab-slot-a")!.calls.on_size_change[0] as (size: { width: number }, cx: unknown) => void;
+  tabResized({ width: 100 }, sheet.cx);
+  sheet.viewport.width = 50;
+  resize(collapsed, 50);
+  sheet.measureOnce();
+  expect(sheet.render().findById("more-right")).toBeDefined();
+
+  resize(sheet.render(), 30);
+  expect(sheet.pending.size).toBe(1);
+  sheet.render([]);
+  expect(sheet.pending.size).toBe(0);
+});
+
+test("a long overflow menu scrolls to the keyboard selection in both directions", () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `tab-${i}`);
+  const sheet = sheetTabs(ids, ids);
+  const root = sheet.render();
+  expect(root.calls.track_scroll).toEqual([sheet.scroll]);
+  const press = root.calls.on_key_down[0] as (event: { key: string }, cx: unknown) => void;
+  for (const key of ["up", "down", "down", "up", "up", "enter"]) press({ key }, sheet.cx);
+  expect(sheet.scrolledTo).toEqual([11, 0, 1, 0, 11]);
+  expect(sheet.picked).toEqual(["tab-11"]);
 });
