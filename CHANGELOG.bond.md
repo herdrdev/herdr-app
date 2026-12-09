@@ -1,5 +1,10 @@
 # Bond changelog
 
+## [1.3.3] - 2026-12-09
+
+### Fixed
+- **A Dockerless ticket opens in its own space, even with a container ticket open.** If you were looking at a ticket with a container, opening a Dockerless ticket put its space inside that other container, with no agent in it, and Bond kept making more of them every few seconds. Its space now always goes on this computer, and Bond remembers it, so renaming it or adding tabs no longer makes a new one (#23).
+
 ## [1.3.2] - 2026-12-09
 
 ### New
