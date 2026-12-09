@@ -6,7 +6,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui
 import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify, t as tr } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, preparingNotice, cooldownNotice, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, INIT_ARGV, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces, isLocalRun, localRunSpaceOf, localInitTabToClose } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, preparingNotice, cooldownNotice, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, INIT_ARGV, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces, isLocalRun, localRunSpaceArgs, localInitTabToClose, LOCAL_SPACES_KEY, readLocalSpaces, rememberLocalSpace, localRunSpacePlan } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -252,10 +252,18 @@ export default class BondAgents extends View {
   reconcileLocalRun(targetRun, agentAddrs) {
     const title = this.runTitle(targetRun);
     const paneList = panes() ?? [];
-    const found = localRunSpaceOf(spaces() ?? [], paneList, agentAddrs, title);
-    if (!found) {
-      run("space.new", { name: title, tab: INIT_TAB, argv: INIT_ARGV });
+    const now = Date.now();
+    const records = readLocalSpaces(shared(LOCAL_SPACES_KEY));
+    const rec = records[targetRun.id];
+    const found = localRunSpacePlan(rec, spaces() ?? [], paneList, agentAddrs, title, now);
+    if (found === "wait") return;
+    if (found === "make") {
+      run("space.new", localRunSpaceArgs(title));
+      setShared(LOCAL_SPACES_KEY, rememberLocalSpace(records, targetRun.id, { at: now }, now));
       return;
+    }
+    if (rec?.id !== found.space.id) {
+      setShared(LOCAL_SPACES_KEY, rememberLocalSpace(records, targetRun.id, { id: found.space.id, at: now }, now));
     }
     if (!found.space.active) {
       run("space.select", { id: found.space.id });

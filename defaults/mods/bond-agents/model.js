@@ -563,6 +563,66 @@ export function localRunSpaceOf(spaceList, paneList, agentAddrs = [], title = ""
   return made ? { space: made, showsAgent: false } : null;
 }
 
+/**
+ * The space.new arguments of a local run's space: on this computer (machine ""), always.
+ * A mod's space.new without a machine lands on the shown space's machine, and with a
+ * container run shown the space went there, was never found and was made again each pass.
+ */
+export function localRunSpaceArgs(title) {
+  return { machine: "", name: title, tab: INIT_TAB, argv: INIT_ARGV };
+}
+
+/**
+ * Shared record of the space each local run got: { [runId]: { id?, at } }. `at` is when it
+ * was made (no id yet) or last seen; `id` is the space once found. Kept by bond-agents and
+ * bond-board (same shape there): the space is known by its id after that, whatever its name
+ * or tabs become, and a space made but not yet seen is not made again for a while.
+ */
+export const LOCAL_SPACES_KEY = "bond.local_run_spaces";
+/** How long a space made for a run but not yet seen holds off making another. */
+export const LOCAL_SPACE_RETRY_MS = 60_000;
+const LOCAL_SPACE_KEEP_MS = 7 * 24 * 3600_000;
+
+/** The record from shared storage, with anything malformed dropped. */
+export function readLocalSpaces(value) {
+  const out = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [run, rec] of Object.entries(value)) {
+    if (!rec || typeof rec !== "object" || !Number.isFinite(rec.at)) continue;
+    out[run] = typeof rec.id === "string" && rec.id ? { id: rec.id, at: rec.at } : { at: rec.at };
+  }
+  return out;
+}
+
+/** The record with `run` set to `rec`, and entries older than a week dropped. */
+export function rememberLocalSpace(records, run, rec, now) {
+  const out = {};
+  for (const [k, v] of Object.entries(records ?? {})) {
+    if (k !== run && now - v.at < LOCAL_SPACE_KEEP_MS) out[k] = v;
+  }
+  out[run] = rec;
+  return out;
+}
+
+/**
+ * What to do for a local run's space: { space, showsAgent } when it has one (the recorded
+ * id first, else localRunSpaceOf), "make" when it has none, "wait" when one was made less
+ * than LOCAL_SPACE_RETRY_MS ago and is not seen yet (never one space per refresh).
+ */
+export function localRunSpacePlan(rec, spaceList, paneList, agentAddrs = [], title = "", now = Date.now()) {
+  const local = (spaceList ?? []).filter((sp) => sp && !sp.machine);
+  const agents = new Set(agentAddrs ?? []);
+  const known = rec?.id ? local.find((sp) => sp.id === rec.id) : null;
+  if (known) {
+    const tabs = new Set((known.tabs ?? []).map((t) => t.id));
+    return { space: known, showsAgent: (paneList ?? []).some((p) => p && agents.has(p.terminal) && tabs.has(p.tab)) };
+  }
+  const found = localRunSpaceOf(spaceList, paneList, agentAddrs, title);
+  if (found) return found;
+  if (rec && !rec.id && now - rec.at < LOCAL_SPACE_RETRY_MS) return "wait";
+  return "make";
+}
+
 /** The INIT_TAB of a local run's space once one of its agents shows in another tab, else null. */
 export function localInitTabToClose(space, paneList, agentAddrs = []) {
   if (!space || space.machine) return null;

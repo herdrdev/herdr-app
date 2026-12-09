@@ -28,7 +28,7 @@ import {
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
   searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults, compressApplies, cooldownNotice,
-  setTranslator, tildePath,
+  setTranslator, tildePath, LOCAL_SPACES_KEY, readLocalSpaces, rememberLocalSpace, localRunSpacePlan,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 import { hubNewMethods } from "./hub-new.js";
@@ -1020,23 +1020,26 @@ export default class BondBoard extends View {
     });
   }
 
+  /** A Dockerless card's space plan (bond-agents' rules, shared record): null when the card
+   *  is not one, else { space, showsAgent } | "make" | "wait". */
+  localSpacePlan(card) {
+    const addr = card?.terminal;
+    if (card?.run?.hc_machine || !addr || String(addr).includes("/")) return null;
+    try {
+      const rec = readLocalSpaces(shared(LOCAL_SPACES_KEY))[card.run?.id];
+      return localRunSpacePlan(rec, spaces() ?? [], panes() ?? [], [String(addr)], card.title || card.id);
+    } catch {
+      return null;
+    }
+  }
+
   spaceForCard(card) {
     const machine = card?.run?.hc_machine;
     if (!machine) {
       // Dockerless in a host folder: the space of this computer showing the run's agent, or
       // the one made for it (its name, only the bond-init shell). Never one of the person's.
-      const addr = card?.terminal;
-      if (!addr || String(addr).includes("/")) return null;
-      try {
-        const list = (spaces() ?? []).filter((s) => !s.machine);
-        const tabsOf = (s) => new Set((s.tabs ?? []).map((t) => t.id));
-        const paneList = panes() ?? [];
-        return list.find((s) => paneList.some((p) => p?.terminal === addr && tabsOf(s).has(p.tab)))
-          ?? list.find((s) => s.name === card.title && (s.tabs ?? []).length > 0 && s.tabs.every((t) => t.name === "bond-init"))
-          ?? null;
-      } catch {
-        return null;
-      }
+      const plan = this.localSpacePlan(card);
+      return plan && typeof plan === "object" ? plan.space : null;
     }
     try {
       const list = spaces() ?? [];
@@ -1119,10 +1122,16 @@ export default class BondBoard extends View {
       } catch {}
     } else if (card.terminal && !String(card.terminal).includes("/") && card.canOpen) {
       // Dockerless in a host folder: a space of its own on this computer; bond-agents keeps
-      // the agent there as a tab and closes the bond-init shell.
-      try {
-        run("space.new", { name: card.title || card.id, tab: "bond-init", argv: INIT_ARGV });
-      } catch {}
+      // the agent there as a tab and closes the bond-init shell. machine "": a mod's space.new
+      // without one lands on the shown space's machine (a container run's, say).
+      // Made once: a space made and not seen yet (here or by bond-agents) is not made again.
+      if (this.localSpacePlan(card) === "make" && card.run?.id) {
+        try {
+          run("space.new", { machine: "", name: card.title || card.id, tab: "bond-init", argv: INIT_ARGV });
+          const now = Date.now();
+          setShared(LOCAL_SPACES_KEY, rememberLocalSpace(readLocalSpaces(shared(LOCAL_SPACES_KEY)), card.run.id, { at: now }, now));
+        } catch {}
+      }
     } else if (card.terminal) {
       try {
         run("terminal.show", { terminal: card.terminal });
