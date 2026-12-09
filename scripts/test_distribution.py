@@ -621,6 +621,20 @@ PY''')
             self.assertEqual(archive.extractfile("Herdr.app/Contents/MacOS/Herdr").read(), fresh.read_bytes())
         self.assertIn("0.0.1", stale.read_text())
 
+    def test_windows_package_missing_uninstaller_preserves_previous_outputs(self):
+        checkout = self.package_checkout()
+        self.program(checkout / "fixture/herdr-app.exe")
+        self.cargo_report(checkout / "fixture/herdr-app.exe")
+        result = self.run_script(checkout / "scripts/package", "MINGW64_NT", "x86_64")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        files = [checkout / f"dist/herdr-app-windows-x86_64{suffix}" for suffix in (".tar.gz", ".build.json")]
+        before = [p.read_bytes() for p in files]
+        (checkout / "distribution/uninstall.ps1").unlink()
+        result = self.run_script(checkout / "scripts/package", "MINGW64_NT", "x86_64")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("uninstall.ps1", result.stderr)
+        self.assertEqual([p.read_bytes() for p in files], before)
+
     def test_package_rejects_a_reported_old_version_before_signing(self):
         checkout = self.package_checkout()
         hardware_arm = sys.platform == "darwin" and subprocess.run(
