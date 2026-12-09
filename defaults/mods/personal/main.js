@@ -11,6 +11,9 @@
 //                         // focus handles and timers here; it may be kept for later.
 //     render(ctx, cx) {}  // returns one element. cx is the render Context: never call
 //                         // cx.notify() or any action from render.
+//     dispose(ctx) {}     // optional, ticket.js: called when its panel is closed or replaced by
+//                         // another ticket. Save pending edits, then release() the states made
+//                         // in init. Actions may be called here.
 //   }
 //
 //   ctx = {
@@ -123,7 +126,7 @@ export default class Personal extends View {
       this.openTicket(t.key, true);
       return t;
     };
-    a.closeTicket = () => { this.ticketKey = null; this.ticketView = null; this.isNew = false; this.h.focus(); notify(); };
+    a.closeTicket = () => { this.dropTicket(); this.h.focus(); notify(); };
     a.showRetro = (id) => { this.retroSprint = id; this.tab = "retros"; notify(); };
     a.reload = () => this.reload(this.acx);
     a.notify = notify;
@@ -132,10 +135,18 @@ export default class Personal extends View {
 
   openTicket(key, isNew) {
     if (key === this.ticketKey && !isNew) return;
+    this.dropTicket();
     this.ticketKey = key; this.isNew = isNew;
     this.ticketView = new Ticket();
     this.ticketView.init?.(this.ctx(), this.acx);
     this.acx.notify();
+  }
+
+  // Closes the ticket panel; its view saves pending edits and frees its inputs first.
+  dropTicket() {
+    const view = this.ticketView;
+    this.ticketKey = null; this.ticketView = null; this.isNew = false;
+    view?.dispose?.(this.ctx());
   }
 
   // Re-reads the folder; skipped while a load runs or a write is pending.
@@ -145,7 +156,7 @@ export default class Personal extends View {
     cx.spawn(async (cx) => {
       try { await this.store.load(); this.loadError = null; } catch (e) { this.loadError = `Couldn't read ${this.store.dir}: ${e.message ?? e}`; }
       this.loading = false;
-      if (this.ticketKey && !findTicket(this.store.data, this.ticketKey)) { this.ticketKey = null; this.ticketView = null; }
+      if (this.ticketKey && !findTicket(this.store.data, this.ticketKey)) this.dropTicket();
       cx.notify();
     });
   }

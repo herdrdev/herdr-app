@@ -63,16 +63,26 @@ class Field {
   }
 
   done(cx) {
-    if (!this.editing) return;
+    if (!this.editing || this.released) return;
     this.editing = false;
     this.onSave(this.state.value());
     cx.notify();
+  }
+
+  // Saves a pending edit, then frees the state. editing is false before release, so a late blur
+  // can't save again (and done() checks released besides).
+  release() {
+    if (this.released) return;
+    if (this.editing) { this.editing = false; this.onSave(this.state.value()); }
+    this.released = true;
+    this.state.release();
   }
 }
 
 export default class Ticket {
   init(ctx, cx) {
     this.key = ctx.ticketKey;
+    this.isNew = ctx.isNew;
     this.actions = ctx.actions;
     this.confirmDelete = false;
     this.error = null;
@@ -108,7 +118,20 @@ export default class Ticket {
     });
 
     // A new ticket starts with the keyboard in its title.
-    if (ctx.isNew) cx.timer.after(50, (cx) => { this.title.edit(""); cx.notify(); });
+    if (ctx.isNew) cx.timer.after(50, (cx) => { if (this.disposed) return; this.title.edit(""); cx.notify(); });
+  }
+
+  // main.js calls this when it closes or replaces the panel. Pending title/description/due edits
+  // are saved first; then a "+ New ticket" left untitled and untouched is deleted.
+  dispose(ctx) {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (ctx) this.data = ctx.data;
+    for (const f of [this.title, this.desc, this.due]) f.release();
+    for (const s of [this.check, this.link, this.comment]) s.release();
+    const tk = this.isNew ? this.ticket() : null;
+    if (tk && !tk.title && !tk.description && !tk.checklist.length && !tk.links.length && !tk.activity.some((e) => e.comment)
+      && !tk.due && tk.points == null && !tk.label && tk.status === "todo") this.actions.deleteTicket(tk.key);
   }
 
   ticket() {

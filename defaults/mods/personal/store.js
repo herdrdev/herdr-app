@@ -133,10 +133,10 @@ export function velocity(data, n = 3) {
   if (!last.length) return null;
   return Math.round((last.reduce((s, x) => s + (x.result?.donePts ?? 0), 0) / last.length) * 10) / 10;
 }
-/** Open tickets due within `days` (overdue included), soonest first. */
+/** Open tickets due within `days` (overdue included), soonest first. Iced tickets are left out. */
 export function dueSoon(data, days = 14, day = today()) {
   const until = addDays(day, days);
-  return data.tickets.filter((t) => t.due && t.status !== "done" && t.due <= until).sort((a, b) => a.due.localeCompare(b.due));
+  return data.tickets.filter((t) => t.due && t.status !== "done" && !t.icebox && t.due <= until).sort((a, b) => a.due.localeCompare(b.due));
 }
 export const isOverdue = (t, day = today()) => Boolean(t.due) && t.status !== "done" && t.due < day;
 /** The latest activity across all tickets: [{ ...entry, key, title }], newest first. */
