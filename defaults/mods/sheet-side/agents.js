@@ -1,6 +1,29 @@
+// The sub-agents an agent runs inside its own process are listed too: Claude Code and
+// Hermes report each as an OSC 7501 record, which terminals() carries as `records`. Each
+// sub-agent record gets a helper row under its agent, and a subagent started by another
+// subagent sits under that one.
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions, exec } from "herdr";
+
+// Records are flat: who started a subagent is only in the file Claude Code keeps per subagent
+// (`parentAgentId` in agent-<id>.meta.json, beside the session's transcript). Undocumented, so
+// when it's missing or changes the rows still show, all directly under the agent.
+// $1 is the agent's pid. Prints `path:json` for every subagent of that pid's session.
+const META = `for s in "$HOME"/.claude*/sessions/"$1".json; do [ -f "$s" ] || continue
+sid=$(sed -n 's/.*"sessionId":"\\([^"]*\\)".*/\\1/p' "$s" | head -1); [ -n "$sid" ] || continue
+grep -H . "$(dirname "$(dirname "$s")")"/projects/*/"$sid"/subagents/agent-*.meta.json 2>/dev/null
+done; true`;
+// Claude Code's subagent ids; a background shell's record has a short id and no file.
+const SUBAGENT = /^a[0-9a-f]{12,}$/;
+// Which records are sub-agents, by the app that sent them: a record has no field that says so.
+// Claude Code also reports each background shell and monitor (ids like b1ri45apb), Codex only
+// its startup dialogs (startup/trust), Pi nothing below its root; Hermes only its helpers.
+const SUBAGENT_RECORDS = new Map([
+  ["claude-code", id => SUBAGENT.test(id)],
+  ["hermes", () => true],
+]);
+const subagentRecord = (app, id) => SUBAGENT_RECORDS.get(app)?.(id) ?? false;
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -90,6 +113,107 @@ export class AgentList {
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
 
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
+    // "<agent address>#<record id>" -> { up, name }: read once per subagent, never polled.
+    this.meta = new Map();
+    this.tries = new Map();
+    this.loading = new Set();
+    this.recs = new Map();
+    this.waits = new Set();
+  }
+
+  // Looks up the subagents of `address` that rows() met for the first time. The file can
+  // land a moment after the record does: look again, each time later.
+  lookup(cx, address, job) {
+    if (!cx || this.loading.has(address)) return;
+    this.loading.add(address);
+    cx.spawn(async cx => {
+      for (let n = await this.loadMeta(address, job); n; n = await this.loadMeta(address, job)) {
+        cx.notify();
+        await cx.sleep(Math.min(500 * 2 ** (n - 1), 8000));
+      }
+      this.loading.delete(address);
+      cx.notify();
+    });
+  }
+
+  // How many looks the least lucky of `ids` has had, 0 when none needs another.
+  async loadMeta(address, { pid, ids }) {
+    const machine = address.includes("/") ? address.split("/")[0] : null;
+    let out = "";
+    if (pid) {
+      try { out = (await exec("sh", ["-c", META, "sh", String(pid)], { on: machine, timeout: 8000 })).stdout ?? ""; } catch {}
+    }
+    for (const line of out.split("\n")) {
+      const m = /agent-([0-9a-z]+)\.meta\.json:(\{.*\})\s*$/.exec(line);
+      if (!m) continue;
+      try {
+        const j = JSON.parse(m[2]);
+        this.meta.set(`${address}#${m[1]}`, { up: j.parentAgentId ?? null, name: j.description ?? null });
+      } catch {}
+    }
+    let again = 0;
+    for (const id of ids) {
+      const key = `${address}#${id}`;
+      if (this.meta.has(key)) continue;
+      const n = (this.tries.get(key) ?? 0) + 1;
+      this.tries.set(key, n);
+      // Give up: the row stays, directly under its agent.
+      if (n >= 6) this.meta.set(key, {});
+      else again = Math.max(again, n);
+    }
+    return again;
+  }
+
+  // Each agent's sub-agent records as helpers shaped like terminals, so the tree, the fold
+  // count and the priority sections treat them as they treat `hc run` helpers. Also notes
+  // in `waits` the agents with a record that gets no row but waits for the user, as a Codex
+  // startup dialog does: it still puts its agent under Needs you, and never says Working.
+  records(all, cx) {
+    this.recs = new Map();
+    this.waits = new Set();
+    for (const t of all) {
+      if (t.state !== "live" || !t.records || typeof t.records !== "object") continue;
+      // Sub-agents only, each record judged by its own app.
+      const app = id => t.records[id]?.app ?? t.report?.app;
+      const every = Object.keys(t.records);
+      const ids = every.filter(id => subagentRecord(app(id), id));
+      if (every.some(id => !ids.includes(id) && t.records[id]?.state === "blocked")) this.waits.add(t.address);
+      if (!ids.length) continue;
+      const meta = id => this.meta.get(`${t.address}#${id}`);
+      const node = (id, more) => ({ rec: true, owner: t.address, id, address: `${t.address}#${id}`, ...more });
+      const nodes = new Map(ids.map(id => {
+        const r = t.records[id] ?? {};
+        // Only work and a wait for the user count: a program may keep a finished or failed
+        // run's record, and that must not hold its agent under Needs you.
+        const status = r.state === "working" || r.state === "blocked" ? r.state : "idle";
+        return [id, node(id, { name: r.title || meta(id)?.name || id, status, program: t.program })];
+      }));
+      for (const start of [...nodes.values()]) {
+        let cur = start;
+        for (let hop = 0; hop < 8; hop++) {
+          const up = meta(cur.id)?.up;
+          if (!up) break;
+          cur.up = up;
+          if (nodes.has(up)) break;
+          // Claude Code can drop a subagent from the records while it waits on its own
+          // subagent: keep it as an idle row so the child stays under it.
+          cur = node(up, { ghost: true, name: meta(up)?.name || "subagent", status: "idle", program: t.program });
+          nodes.set(up, cur);
+        }
+      }
+      // Meta files that name each other as parent would leave their rows under no one:
+      // cut each such cycle where the walk from one of its rows comes back to it.
+      for (const start of nodes.values()) {
+        const seen = new Set();
+        for (let cur = nodes.get(start.up); cur && !seen.has(cur.id); cur = nodes.get(cur.up)) {
+          if (cur === start) { start.up = null; break; }
+          seen.add(cur.id);
+        }
+      }
+      this.recs.set(t.address, [...nodes.values()]);
+      const unknown = ids.filter(id => app(id) === "claude-code" && !this.meta.has(`${t.address}#${id}`));
+      if (unknown.length) this.lookup(cx, t.address, { pid: t.foreground?.pid, ids: unknown });
+    }
   }
 
   restorePins(all) {
@@ -196,6 +320,7 @@ export class AgentList {
     const full = byPriority || a.pinned;
     const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
+    const busy = this.busy(a, members);
     return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
@@ -209,7 +334,7 @@ export class AgentList {
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(title))
+        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused && !busy ? t.muted : t.foreground).child(title))
         .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
       .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
@@ -229,24 +354,33 @@ export class AgentList {
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
       .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(mark(t, a.status, byPriority && !a.pinned));
+      .child(mark(t, busy ?? a.status, byPriority && !a.pinned));
+  }
+
+  // Its own turn ended but something it started still works or needs the user: say that.
+  // A hidden record that waits for the user counts too.
+  busy(a, members) {
+    if (a.status !== "idle") return null;
+    const under = [this.waits.has(a.address) ? "blocked" : "idle", ...members.map(kid => kid.status)];
+    return under.includes("blocked") ? "blocked" : under.includes("working") ? "working" : null;
   }
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
     const pic = appIcon(k.program, 14, t);
     return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(28).pr(8).rounded(7).flex_none().items_center()
       .when(k.address === shown, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
-      .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
+      .on_click(() => k.rec ? run("pane.focus", { terminal: k.owner }) : run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
       .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
         .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
+      .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : k.ghost ? t.dim : t.muted).child(k.name || k.template || k.program?.name || k.address))
       .child(mark(t, status, byPriority));
   }
 
-  rows(t, rail) {
+  rows(t, rail, cx) {
     const all = terminals();
+    this.records(all, cx);
     if (this.persist) this.restorePins(all);
     const list = agents().map(agent => {
       const request = this.pendingPins.get(agent.address);
@@ -264,17 +398,23 @@ export class AgentList {
       if (!families.has(k.parent)) families.set(k.parent, []);
       families.get(k.parent).push(k);
     }
-    const tree = (parent, lead = []) => {
-      const members = families.get(parent) ?? [];
+    // `rec`: the record row whose own subagents are wanted. An idle helper whose hidden
+    // record waits for the user counts as blocked.
+    const tree = (parent, lead = [], rec = null) => {
+      const members = rec
+        ? (this.recs.get(rec.owner) ?? []).filter(n => n.up === rec.id)
+        : [...(families.get(parent) ?? []), ...(this.recs.get(parent) ?? []).filter(n => !n.up)];
       return members.flatMap((k, i) => {
         const last = i === members.length - 1;
-        const status = listed.get(k.address) ?? (k.status === "error" ? "blocked" : k.status === "done" ? "idle" : k.status);
-        return [{ terminal: k, status, lines: [...lead, last ? "└" : "├"] }, ...tree(k.address, [...lead, last ? "" : "│"])];
+        const own = listed.get(k.address) ?? (k.status === "error" ? "blocked" : k.status === "done" ? "idle" : k.status);
+        const status = own === "idle" && this.waits.has(k.address) ? "blocked" : own;
+        return [{ terminal: k, status, lines: [...lead, last ? "└" : "├"] }, ...tree(k.address, [...lead, last ? "" : "│"], k.rec ? k : null)];
       });
     };
     const helpers = new Map(list.map(a => [a.address, tree(a.address)]));
     const nested = new Set([...helpers.values()].flatMap(ks => ks.map(k => k.terminal.address)));
-    const status = a => [a.status, ...helpers.get(a.address).map(k => k.status === "done" ? "idle" : k.status)]
+    const status = a => [a.status === "idle" && this.waits.has(a.address) ? "blocked" : a.status,
+      ...helpers.get(a.address).map(k => k.status === "done" ? "idle" : k.status)]
       .reduce((top, next) => urgency(next) > urgency(top) ? next : top, null);
     const now = Date.now();
     this.track(list, now);
@@ -293,7 +433,7 @@ export class AgentList {
       .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
       .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
       .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
-      .child(mark(t, a.status, true))));
+      .child(mark(t, this.busy(a, helpers.get(a.address)) ?? a.status, true))));
 
     const titles = labelsFor(ordered.map(({ agent }) => agent));
     const shown = focused()?.agent;
