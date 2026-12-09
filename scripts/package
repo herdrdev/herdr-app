@@ -184,6 +184,7 @@ PY
 fi
 out="$work/herdr-app-$target.tar.gz"
 if [[ $os == linux || $os == windows ]]; then
+  [[ $os != windows ]] || cp distribution/uninstall.ps1 "$dir/"
   cp assets/icons/herdr-ui-icon-clean.svg "$dir/herdr-app.svg"
   cp LICENSE THIRD-PARTY-NOTICES "$dir/"
   notices_path=herdr-app/THIRD-PARTY-NOTICES
