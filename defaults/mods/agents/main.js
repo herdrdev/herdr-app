@@ -1,8 +1,8 @@
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
-// What an agent runs inside its own process is listed too: Claude Code reports each
-// background subagent and shell as an OSC 7501 record, which terminals() carries as
-// `records`. Each record gets a row under its agent, and a subagent started by another
-// subagent sits under that one.
+// The sub-agents an agent runs inside its own process are listed too: Claude Code and
+// Hermes report each as an OSC 7501 record, which terminals() carries as `records`. Each
+// sub-agent record gets a row under its agent, and a subagent started by another subagent
+// sits under that one.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -73,6 +73,14 @@ grep -H . "$(dirname "$(dirname "$s")")"/projects/*/"$sid"/subagents/agent-*.met
 done; true`;
 // Claude Code's subagent ids; a background shell's record has a short id and no file.
 const SUBAGENT = /^a[0-9a-f]{12,}$/;
+// Which records are sub-agents, by the app that sent them: a record has no field that says so.
+// Claude Code also reports each background shell and monitor (ids like b1ri45apb), Codex only
+// its startup dialogs (startup/trust), Pi nothing below its root; Hermes only its helpers.
+const SUBAGENT_RECORDS = new Map([
+  ["claude-code", (id) => SUBAGENT.test(id)],
+  ["hermes", () => true],
+]);
+const subagentRecord = (app, id) => SUBAGENT_RECORDS.get(app)?.(id) ?? false;
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
@@ -112,6 +120,7 @@ export default class Agents extends View {
     this.tries = new Map();
     this.loading = new Set();
     this.recs = new Map();
+    this.waits = new Set();
   }
 
   // Looks up the subagents of `address` that render() met for the first time. The file can
@@ -157,13 +166,20 @@ export default class Agents extends View {
     return again;
   }
 
-  // Each agent's records as rows shaped like terminals, so the tree, the fold count and the
-  // priority sections treat them as they treat `hc run` sub-agents.
+  // Each agent's sub-agent records as rows shaped like terminals, so the tree, the fold count
+  // and the priority sections treat them as they treat `hc run` sub-agents. Also notes in
+  // `waits` the terminals with a record that gets no row but waits for the user, as a Codex
+  // startup dialog does: it still puts its agent under Needs you, and never says Working.
   records(all, cx) {
     const out = new Map();
+    this.waits = new Set();
     for (const t of all) {
       if (t.state !== "live" || !t.records || typeof t.records !== "object") continue;
-      const ids = Object.keys(t.records);
+      // Sub-agents only, each record judged by its own app.
+      const app = (id) => t.records[id]?.app ?? t.report?.app;
+      const every = Object.keys(t.records);
+      const ids = every.filter((id) => subagentRecord(app(id), id));
+      if (every.some((id) => !ids.includes(id) && t.records[id]?.state === "blocked")) this.waits.add(t.address);
       if (!ids.length) continue;
       const meta = (id) => this.meta.get(`${t.address}#${id}`);
       const node = (id, more) => ({ rec: true, owner: t.address, id, address: `${t.address}#${id}`, ...more });
@@ -172,8 +188,7 @@ export default class Agents extends View {
         // Only work and a wait for the user count: a program may keep a finished or failed
         // run's record, and that must not hold its agent under Needs you.
         const status = r.state === "working" || r.state === "blocked" ? r.state : "idle";
-        // The owner's icon for a subagent; a shell goes without.
-        return [id, node(id, { name: r.title || meta(id)?.name || id, status, program: SUBAGENT.test(id) ? t.program : null })];
+        return [id, node(id, { name: r.title || meta(id)?.name || id, status, program: t.program })];
       }));
       for (const start of [...nodes.values()]) {
         let cur = start;
@@ -188,8 +203,17 @@ export default class Agents extends View {
           nodes.set(up, cur);
         }
       }
+      // Meta files that name each other as parent would leave their rows under no one:
+      // cut each such cycle where the walk from one of its rows comes back to it.
+      for (const start of nodes.values()) {
+        const seen = new Set();
+        for (let cur = nodes.get(start.up); cur && !seen.has(cur.id); cur = nodes.get(cur.up)) {
+          if (cur === start) { start.up = null; break; }
+          seen.add(cur.id);
+        }
+      }
       out.set(t.address, [...nodes.values()]);
-      const unknown = ids.filter((id) => SUBAGENT.test(id) && !this.meta.has(`${t.address}#${id}`));
+      const unknown = ids.filter((id) => app(id) === "claude-code" && !this.meta.has(`${t.address}#${id}`));
       if (unknown.length) this.lookup(cx, t.address, { pid: t.foreground?.pid, ids: unknown });
     }
     return out;
@@ -236,8 +260,19 @@ export default class Agents extends View {
     return this.changed[a.address]?.at ?? 0;
   }
 
+  // An idle agent whose hidden record waits for the user counts as blocked.
+  own(a) {
+    return a.status === "idle" && this.waits.has(a.address) ? "blocked" : a.status;
+  }
+
   rank(a) {
-    return RANK[a.status] ?? 0;
+    return RANK[this.own(a)] ?? 0;
+  }
+
+  // A sub-agent's status, its hidden record's wait for the user included.
+  kid(k) {
+    const s = kidStatus(k, this.listed);
+    return s === "idle" && this.waits.has(k.address) ? "blocked" : s;
   }
 
   sortMenu(t) {
@@ -287,7 +322,7 @@ export default class Agents extends View {
 
   subRow(t, s, shown, compact) {
     const k = s.t;
-    const st = kidStatus(k, this.listed);
+    const st = this.kid(k);
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
     return h_flex()
@@ -343,7 +378,7 @@ export default class Agents extends View {
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = sort.id === "priority";
     // A helper's done is its own row's news: it doesn't pull a working parent out of Working.
-    const kidRank = (k) => { const s = kidStatus(k, this.listed); return RANK[s === "done" ? "idle" : s] ?? 0; };
+    const kidRank = (k) => { const s = this.kid(k); return RANK[s === "done" ? "idle" : s] ?? 0; };
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
@@ -361,7 +396,7 @@ export default class Agents extends View {
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
     const fold = (a, subs) => {
-      const sts = subs.map((s) => kidStatus(s.t, this.listed));
+      const sts = subs.map((s) => this.kid(s.t));
       const top = sts.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
       const open = !this.folded.has(a.address);
       return div()
@@ -409,6 +444,9 @@ export default class Agents extends View {
       const more = detail.get(a.address);
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+      // Its own turn ended but something it started still works or needs the user: say that.
+      const under = a.status === "idle" ? [this.own(a), ...subs.map((s) => this.kid(s.t))] : [];
+      const busy = under.includes("blocked") ? "blocked" : under.includes("working") ? "working" : null;
       if (collapsed) {
         return h_flex()
           .id(`ag-${a.address}`)
@@ -423,12 +461,9 @@ export default class Agents extends View {
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
-          .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
+          .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, busy ? { status: busy } : a, true)));
       }
       const when = this.since(a);
-      // Its own turn ended but something it started still works or needs the user: say that.
-      const under = a.status === "idle" ? subs.map((s) => kidStatus(s.t, this.listed)) : [];
-      const busy = under.includes("blocked") ? "blocked" : under.includes("working") ? "working" : null;
       const idle = a.status === "idle" && !a.focused && !busy;
       const isPinned = a.pinned;
       const pin = div()

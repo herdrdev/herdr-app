@@ -368,11 +368,10 @@ test("an agent's records are rows under it, and a subagent's own subagent sits u
   const t1 = claude("t1", {
     [REVIEW]: { app: "claude-code", state: "working", title: "Review" },
     [SEARCH]: { app: "claude-code", state: "blocked", title: "Search" },
-    b9x2k: { app: "claude-code", state: "working", title: "dev server" },
   });
-  expect(rows([t1], "t1")).toEqual([["Review", 1, "working"], ["Search", 2, "blocked"], ["dev server", 1, "working"]]);
+  expect(rows([t1], "t1")).toEqual([["Review", 1, "working"], ["Search", 2, "blocked"]]);
   // A kept record of a finished or failed run is not work and does not ask for the user.
-  const kept = claude("t3", { "subagents/1": { app: "pi-subagents", state: "error", title: "worker" }, "subagents/2": { app: "pi-subagents", state: "done", title: "scout" } });
+  const kept = claude("t3", { "subagents/1": { app: "hermes", state: "error", title: "worker" }, "subagents/2": { app: "hermes", state: "done", title: "scout" } });
   expect(rows([kept], "t3")).toEqual([["worker", 1, "idle"], ["scout", 1, "idle"]]);
   // Another agent's rows stay its own, and a terminal that ended has none.
   expect(rows([t1, claude("t2", {})], "t2")).toEqual([]);
@@ -417,4 +416,85 @@ test("a subagent whose file never shows stays under its agent, after six looks",
   expect(calls).toHaveLength(6);
   expect(rows([t1], "t1")).toEqual([["Search", 1, "working"]]);
   expect(spawned).toHaveLength(1);
+});
+
+test("only sub-agent records get a row, judged by the app that sent them", () => {
+  const { rows } = recordsHarness();
+  const agent = (address: string, app: string, records: Record<string, unknown>) => ({ ...claude(address, records), report: { app } });
+  // Claude Code: its subagents, not its background shells and monitors.
+  const t1 = agent("t1", "claude-code", {
+    [REVIEW]: { app: "claude-code", state: "working", title: "Review" },
+    b1ri45apb: { app: "claude-code", state: "working", title: "npm run dev" },
+    bm0n1t0r2: { app: "claude-code", state: "working", title: "watch the logs" },
+  });
+  expect(rows([t1], "t1")).toEqual([["Review", 1, "working"]]);
+  // Codex: only its startup dialogs; Pi and apps the list doesn't know: nothing to list.
+  expect(rows([agent("t2", "codex", { "startup/trust": { app: "codex", state: "blocked", title: "Trust this folder?" } })], "t2")).toEqual([]);
+  expect(rows([agent("t3", "pi", { r1: { app: "pi", state: "working", title: "x" } })], "t3")).toEqual([]);
+  expect(rows([agent("t4", "other", { [REVIEW]: { app: "other", state: "working", title: "x" } })], "t4")).toEqual([]);
+  // Hermes: every record is a helper; a record without its own app is the terminal's.
+  expect(rows([agent("t5", "hermes", { "helper/1": { state: "working", title: "Research" } })], "t5")).toEqual([["Research", 1, "working"]]);
+});
+
+test("subagents whose files name each other as parent still show", () => {
+  const { agents, rows } = recordsHarness();
+  agents.meta.set(`t1#${REVIEW}`, { up: SEARCH, name: "Review" });
+  agents.meta.set(`t1#${SEARCH}`, { up: REVIEW, name: "Search" });
+  const t1 = claude("t1", {
+    [REVIEW]: { app: "claude-code", state: "working", title: "Review" },
+    [SEARCH]: { app: "claude-code", state: "working", title: "Search" },
+  });
+  expect(rows([t1], "t1")).toEqual([["Review", 1, "working"], ["Search", 2, "working"]]);
+});
+
+// The priority list as it renders live terminals with records: which section each agent
+// sits in, and each row's text. Terminals with a parent are pane-less `hc run` sub-agents.
+function recordsRender(terms: { address: string; app: string; parent?: string; status?: string; records?: Record<string, unknown> }[]) {
+  const program = { name: "Agent", key: "agent", agent: true };
+  const list = terms.filter(k => !k.parent).map((k, i) => ({
+    address: k.address, pane: `p-${k.address}`, tab: `tab-${k.address}`, space: "s1", space_name: "Project",
+    program, title: `Task ${k.address}`, status: k.status ?? "idle", seq: i,
+  }));
+  const { agents } = harness([], {
+    agents: () => list,
+    terminals: () => terms.map(k => ({ address: k.address, parent: k.parent ?? null, state: "live", status: k.status ?? "idle", program, labels: {}, report: { app: k.app }, records: k.records ?? {} })),
+    panes: () => list.map(a => ({ tab: a.tab, terminal: a.address, program, title: a.title })), focused: () => null,
+    spaces: () => [{ tabs: list.map(a => ({ id: a.tab, name: a.title, named: true })) }],
+    layout: () => ({ id: "sidebar", size: { px: 268 } }), shared: () => "priority",
+    theme: () => ({}), setAgentOrder() {}, exec: async () => ({ stdout: "" }),
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  });
+  const section = new Map<string, string>();
+  const texts = new Map<string, string>();
+  let current = "";
+  const walk = (node: any) => {
+    if (node?.id?.startsWith("sec-")) current = ["Needs you", "Done", "Working", "Idle"].find(label => textOf(node).includes(label))!;
+    if (node?.id?.startsWith("ag-t")) section.set(node.id.slice(3), current);
+    if (/^(ag|sub)-t/.test(node?.id ?? "")) texts.set(node.id, textOf(node));
+    (node?.children ?? []).forEach(walk);
+  };
+  walk(agents.render({ spawn() {}, notify() {} }).node);
+  return { section, texts };
+}
+
+test("a background shell does not lift an idle agent to Working; a subagent does", () => {
+  const shell = recordsRender([{ address: "t1", app: "claude-code", records: { b1ri45apb: { app: "claude-code", state: "working", title: "npm run dev" } } }]);
+  expect(shell.section.get("t1")).toBe("Idle");
+  expect([...shell.texts.keys()]).toEqual(["ag-t1"]);
+  const sub = recordsRender([{ address: "t1", app: "claude-code", records: { [REVIEW]: { app: "claude-code", state: "working", title: "Review" } } }]);
+  expect(sub.section.get("t1")).toBe("Working");
+  expect(sub.texts.get(`sub-t1#${REVIEW}`)).toContain("Review");
+});
+
+test("a hidden record that waits for the user keeps its idle agent, and the agent above it, under Needs you", () => {
+  const trust = { "startup/trust": { app: "codex", state: "blocked", title: "Trust this folder?" } };
+  const own = recordsRender([{ address: "t1", app: "codex", records: trust }]);
+  expect(own.section.get("t1")).toBe("Needs you");
+  expect([...own.texts.keys()]).toEqual(["ag-t1"]);
+  // A hidden record that only works says nothing.
+  expect(recordsRender([{ address: "t1", app: "codex", records: { "startup/update": { app: "codex", state: "working", title: "Updating" } } }]).section.get("t1")).toBe("Idle");
+  // An `hc run` Codex at its trust dialog, under an idle Claude Code.
+  const child = recordsRender([{ address: "t1", app: "claude-code" }, { address: "t3", app: "codex", parent: "t1", records: trust }]);
+  expect(child.section.get("t1")).toBe("Needs you");
+  expect(child.texts.get("sub-t3")).toContain("!");
 });
