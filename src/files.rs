@@ -172,7 +172,8 @@ fn folders() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf
 /// some came since the last call, else when the next batch lands.
 pub async fn next_change(path: String) -> Result<Vec<String>, String> {
     let host = crate::wsl::host_path_if_active(Path::new(&path))?;
-    let root = host.canonicalize().map_err(|e| format!("{path}: {e}"))?;
+    // dunce: Windows canonicalize adds `\\?\`, and the changes would carry it to mods.
+    let root = dunce::canonicalize(&host).map_err(|e| format!("{path}: {e}"))?;
     let guest = crate::wsl::active().is_some() && path.starts_with('/') && !path.starts_with("//");
     let pending = {
         let mut all = folders();
@@ -691,7 +692,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         assert!(std::process::Command::new("git").arg("init").arg("-q").arg(&root).status().unwrap().success());
-        root.canonicalize().unwrap()
+        dunce::canonicalize(root).unwrap()
     }
 
     // Backends may invalidate a parent rather than name every changed child.
@@ -1027,6 +1028,23 @@ mod tests {
         // not a fixed sleep or an unrelated leftover batch from the first save.
         std::fs::write(dir.join("b.md"), "two").unwrap();
         wait_for_change(&dir, &dir.join("b.md"));
+        folders().remove(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changes_are_spelled_like_the_folder_a_mod_watches() {
+        // A mod compares these with paths it builds; on Windows those have no `\\?\`.
+        let dir = test_repo("plain-paths");
+        let path = dir.to_string_lossy().into_owned();
+        let mut wait = Box::pin(next_change(path.clone()));
+        assert!(wait.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+        std::fs::write(dir.join("a.md"), "one").unwrap();
+        let changes = block_on(wait).unwrap();
+        assert!(!changes.is_empty(), "no change reported");
+        for changed in &changes {
+            assert!(changed.starts_with(&path) && !changed.starts_with(r"\\?\"), "{changed} is not under {path}");
+        }
         folders().remove(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
     }
