@@ -18,6 +18,11 @@ mod. Nothing in the default interface is special: the spaces sidebar, the
 agents list, the tab bar, menus, dialogs and notifications are built
 from the same parts you have.
 
+In the Bond board, **⋯ → New Dockerless ticket** creates a ready ticket for
+an existing absolute directory on the orchestrator host. Launching it opens
+the selected locally installed agent in that directory. Git operations use
+the existing checkout and the host account.
+
 ## Two programs
 
 - **`bond-app`**, the window: spaces, tabs, layouts, panels.

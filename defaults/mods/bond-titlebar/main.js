@@ -275,13 +275,17 @@ export default class BondTitlebar extends View {
     const item = (id, icon, label, enabled, action, hint) => h_flex().id(id).w_full().h(30).px(10).gap(10).items_center().rounded(UI.radius)
       .text_size(UI.text.small).text_color(enabled ? t.foreground : t.dim)
       .when(enabled, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); action(cx); }))
-      .child(svg(`${ICONS}/${icon}.svg`).size(15).flex_none().text_color(enabled ? t.muted : t.dim))
+      .child(svg(icon).size(15).flex_none().text_color(enabled ? t.muted : t.dim))
       .child(div().flex_1().min_w(0).truncate().child(label))
       .when(Boolean(hint), (el) => el.child(div().flex_none().px(6).rounded(UI.radius).bg(t.raised).text_size(UI.text.tiny).text_color(t.dim).child(hint)));
     return v_flex_menu(t, this.handle, (e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
-      .child(item("menu-hubs", "hubs", tr("bond-titlebar.menu.hub"), true, () => { close(); openOverlay(hubNewOverlay()); }))
-      .child(item("menu-catalogs", "catalogs", tr("bond-titlebar.menu.catalog"), true, () => { close(); openOverlay(catalogNewOverlay()); }))
-      .child(item("menu-theme", "palette", tr("bond-titlebar.menu.theme"), true, () => {
+      .child(item("menu-dockerless", "icons/shell.svg", tr("bond-titlebar.menu.dockerless"), true, () => {
+        close();
+        openOverlay({ mod: "bond-board", kind: "dialog", modal: true, width: 540, height: 390, props: { view: "create-dockerless" } });
+      }))
+      .child(item("menu-hubs", `${ICONS}/hubs.svg`, tr("bond-titlebar.menu.hub"), true, () => { close(); openOverlay(hubNewOverlay()); }))
+      .child(item("menu-catalogs", `${ICONS}/catalogs.svg`, tr("bond-titlebar.menu.catalog"), true, () => { close(); openOverlay(catalogNewOverlay()); }))
+      .child(item("menu-theme", `${ICONS}/palette.svg`, tr("bond-titlebar.menu.theme"), true, () => {
         close();
         openOverlay({ mod: "bond-titlebar", kind: "dialog", modal: true, width: 780, height: 0.88, props: { view: "themes", before: active ?? "bond", beforeMode: currentMode(settings()) } });
       }));
@@ -537,7 +541,7 @@ export default class BondTitlebar extends View {
                 .flex().items_center().justify_center().cursor_pointer()
                 .hover((s) => s.bg(t.hover))
                 .tooltip(tr("bond-titlebar.menu.tooltip"))
-                .on_click(() => openOverlay({ mod: "bond-titlebar", kind: "popup", width: 220, height: 106, props: { view: "menu" } }))
+                .on_click(() => openOverlay({ mod: "bond-titlebar", kind: "popup", width: 240, height: 136, props: { view: "menu" } }))
                 .child(svg(`${ICONS}/menu.svg`).size(14).text_color(t.muted))
             )
           )

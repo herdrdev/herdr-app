@@ -223,7 +223,7 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       ["analyzing", "running", "verifying", "waiting", "blocked", "finished", "pr_ready"].includes(run.state) ||
       (run.state === "queued" && Boolean(run.container_name))
     ));
-    const containerName = isLive
+    const containerName = isLive && !t.host_path
       ? (run.container_name || (run.hc_machine ? run.hc_machine.replace(/^bond-/, "bond-app-") : (run.id ? `bond-app-${run.id}` : null)))
       : null;
     const containerCommand = containerName ? `docker exec -it -u runner ${containerName} bash` : null;
@@ -231,12 +231,13 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
     return {
       id: t.id,
       title: t.title,
+      hostPath: t.host_path ?? null,
       repo: hub ? `${hub.label} · ${hub.repos.length} repos` : shortRepo(t.repo_url),
       hub,
       analysis,
       destinations,
       deliveries: repoDeliveries(run),
-      branch: t.target_branch || `feat/${t.id}`,
+      branch: t.host_path ? null : t.target_branch || `feat/${t.id}`,
       agent: t.agent || "pi",
       status,
       // P6 filters: every repo the ticket touches as `org/name` (its repo, its list, its
