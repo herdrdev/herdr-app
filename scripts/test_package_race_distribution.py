@@ -50,7 +50,10 @@ def dependency_worktrees(work, script):
     (a / "src/main.rs").write_text('fn main(){if std::env::args().any(|a|a=="--source"){println!("{}",origin::ORIGIN)}else{println!("herdr-app {}",env!("CARGO_PKG_VERSION"))}}\n')
     for name in (".cargo/config.toml", "assets/icons/Herdr.icns", "assets/icons/herdr-ui-icon-clean.svg", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/mac-sign"):
         dest = a / name; dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / name, dest)
+        if name == ".cargo/config.toml" and not (ROOT / name).exists():
+            dest.touch()  # The fixture appends its shared build-dir below.
+        else:
+            shutil.copy2(ROOT / name, dest)
     shutil.copy2(script, a / "scripts/package")
     if (ROOT / "scripts/package_output.py").exists():
         shutil.copy2(ROOT / "scripts/package_output.py", a / "scripts/package_output.py")
@@ -104,7 +107,10 @@ def race(work, script, *, independent_other=False):
     for name in (".cargo/config.toml", "assets/icons/Herdr.icns", "assets/icons/herdr-ui-icon-clean.svg", "LICENSE", "THIRD-PARTY-NOTICES"):
         dst = a / name
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / name, dst)
+        if name == ".cargo/config.toml" and not (ROOT / name).exists():
+            dst.touch()
+        else:
+            shutil.copy2(ROOT / name, dst)
     (a / "scripts").mkdir()
     shutil.copy2(script, a / "scripts/package")
     if (ROOT / "scripts/package_output.py").exists():

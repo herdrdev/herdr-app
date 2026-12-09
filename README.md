@@ -10,7 +10,7 @@ Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see
 curl -fsSL https://releases.herdr.dev/app/install.sh | sh
 ```
 
-Linux needs a desktop session and a working Vulkan driver. macOS builds require macOS 13.0 or newer and a compatible Metal GPU, on Apple Silicon or Intel. Linux builds are x86-64 and ARM64.
+Linux needs a desktop session and a working Vulkan driver. macOS needs a compatible Metal GPU; native Intel packages require macOS 13.0 or newer. Apple Silicon keeps the existing upstream build and installer policy. Linux builds are x86-64 and ARM64.
 
 The installer adds Herdr to your apps and puts the command in `~/.local/bin`.
 Add that folder to your PATH if the installer asks.
@@ -126,7 +126,9 @@ For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTI
 
 Clone this repo with its submodules. Use Rust 1.95.0 and Zig 0.16.0, the versions used in [CI](.github/workflows/ci.yml).
 Linux needs the development packages listed in that workflow.
-The pinned libghostty-vt dependency sets the macOS deployment floor to 13.0.
+Intel release packaging enforces macOS 13.0, matching the pinned libghostty-vt declaration.
+ARM retains upstream compiler/dependency defaults and has no new bundle or installer gate;
+this does not establish runtime support on older macOS versions.
 On macOS, `scripts/package` defaults to the Rust compiler's host architecture;
 pass an explicit Rust target triple to package for the other architecture.
 Packaging requires Python 3. Each invocation builds in fresh private Cargo target

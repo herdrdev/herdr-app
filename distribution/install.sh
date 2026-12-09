@@ -26,8 +26,23 @@ case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*) fail "this installer is for Linux and macOS; on Windows, run this in PowerShell: irm $releases/app/install.ps1 | iex" ;;
   *) fail "no build for $(uname -s)" ;;
 esac
-if [ "$os" = macos ]; then
-  # This installer is published alone: keep in sync with .cargo/config.toml.
+case "$(uname -m)" in
+  x86_64 | amd64) arch=x86_64 ;;
+  arm64 | aarch64) arch=aarch64 ;;
+  *) fail "no build for $(uname -m)" ;;
+esac
+if [ "$os" = macos ] && [ "$arch" = x86_64 ]; then
+  # Rosetta reports x86_64 even on Apple Silicon.
+  if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] ||
+     [ "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+    arch=aarch64
+  fi
+fi
+target="$os-$arch"
+
+if [ "$target" = macos-x86_64 ]; then
+  # Resolve physical ARM/Rosetta first; only the new Intel release path
+  # adds a deployment gate. Keep this standalone value in sync with scripts/package.
   min_macos=13.0
   macos_version=$(SYSTEM_VERSION_COMPAT=0 sw_vers -productVersion) || fail "cannot determine macOS version"
   case $macos_version in
@@ -45,19 +60,6 @@ if [ "$os" = macos ]; then
     fail "requires macOS $min_macos or newer (found $macos_version)"
   fi
 fi
-case "$(uname -m)" in
-  x86_64 | amd64) arch=x86_64 ;;
-  arm64 | aarch64) arch=aarch64 ;;
-  *) fail "no build for $(uname -m)" ;;
-esac
-if [ "$os" = macos ] && [ "$arch" = x86_64 ]; then
-  # Rosetta reports x86_64 even on Apple Silicon.
-  if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] ||
-     [ "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
-    arch=aarch64
-  fi
-fi
-target="$os-$arch"
 
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1

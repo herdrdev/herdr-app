@@ -18,8 +18,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parent.parent
-MIN_MACOS = re.search(r'^MACOSX_DEPLOYMENT_TARGET = "([0-9.]+)"$',
-                      (ROOT / ".cargo/config.toml").read_text(), re.M).group(1)
+# The Intel release contract. ARM keeps upstream's build and installer policy.
+MIN_MACOS = "13.0"
 NATIVE_MAC = sys.platform == "darwin" and all(shutil.which(tool) for tool in ("xcrun", "lipo", "otool"))
 
 
@@ -71,7 +71,7 @@ class DistributionTests(unittest.TestCase):
         installed.write_bytes(b"previous installed app")
         previous_major = int(MIN_MACOS.split(".")[0]) - 1
         for version in ("10.14.6", "10.15.7", "11.7.10", f"{previous_major}.99.99", "unknown", "13..0"):
-            for arch in ("x86_64", "arm64"):
+            for arch in ("x86_64", "amd64"):
                 with self.subTest(version=version, arch=arch):
                     result = self.run_script("distribution/install.sh", "Darwin", arch, macos_version=version)
                     self.assertEqual(result.returncode, 1)
@@ -104,6 +104,65 @@ esac''')
         archive = "intel-archive" if target == "macos-x86_64" else "arm-archive"
         self.assertIn(f"archive requested: {archive}", result.stderr)
         self.assertIn("download failed", result.stderr)
+
+    def test_arm_and_rosetta_installer_keep_upstream_selection_on_older_macos(self):
+        # Deliberately fail the OS-version query: upstream ARM selection does
+        # not need it. Test the absolute OS sysctl independently of PATH.
+        self.stub("sw_vers", 'echo "unexpected version gate" >&2; exit 73')
+        for arch, hardware, translated in (("arm64", "1", "0"),
+                                            ("x86_64", "1", "1"),
+                                            ("x86_64", "0", "1")):
+            with self.subTest(arch=arch, hardware=hardware, translated=translated):
+                self.system_sysctl(f'case "$2" in hw.optional.arm64) echo {hardware};; sysctl.proc_translated) echo {translated};; esac')
+                self.check_mac_installer_target(arch, "macos-aarch64")
+
+    @unittest.skipUnless(NATIVE_MAC, "requires macOS Mach-O tools and Xcode")
+    def test_arm_package_preserves_upstream_deployment_and_bundle_policy(self):
+        for caller_floor, linked_floor in (("", "11.0"), ("14.0", "14.0")):
+            with self.subTest(caller_floor=caller_floor):
+                checkout, result = self.native_mac_package(
+                    "aarch64-apple-darwin", "arm64", deployment=linked_floor,
+                    extra_env={"MACOSX_DEPLOYMENT_TARGET": caller_floor})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((checkout / "cargo-min").read_text(), caller_floor)
+                with tarfile.open(checkout / "dist/herdr-app-macos-aarch64.tar.gz") as archive:
+                    info = plistlib.loads(archive.extractfile("Herdr.app/Contents/Info.plist").read())
+                    self.assertNotIn("LSMinimumSystemVersion", info)
+                    binary = checkout / "packed-arm"
+                    binary.write_bytes(archive.extractfile("Herdr.app/Contents/MacOS/Herdr").read())
+                commands = subprocess.check_output(["otool", "-l", str(binary)], text=True)
+                self.assertIn(f"minos {linked_floor}", commands)
+
+    @unittest.skipUnless(NATIVE_MAC and shutil.which("cargo") and shutil.which("rustc"), "requires macOS and installed Rust tools")
+    def test_cargo_config_does_not_raise_the_arm_link_target(self):
+        from test_package_race_distribution import checked_run, toolchain_environment
+
+        probe = subprocess.run([os.environ.get("RUSTC", "rustc"), "--print", "target-libdir",
+                                "--target", "aarch64-apple-darwin"], capture_output=True, text=True)
+        if probe.returncode or not list(Path(probe.stdout.strip()).glob("libstd-*.rlib")):
+            self.skipTest("ARM Rust std is not installed; never install it from this test")
+        mins = []
+        for name in ("upstream-default", "repository-config"):
+            source = self.bin / name
+            (source / "src").mkdir(parents=True)
+            (source / "src/main.rs").write_text('fn main() { println!("ARM deployment control"); }\n')
+            (source / "Cargo.toml").write_text('[workspace]\n[package]\nname="arm-deployment-control"\nversion="0.1.0"\nedition="2024"\n')
+            if name == "repository-config":
+                config = ROOT / ".cargo/config.toml"
+                if config.exists():
+                    (source / ".cargo").mkdir()
+                    shutil.copy2(config, source / ".cargo/config.toml")
+            env = {"HOME":str(self.bin / "home"), "TMPDIR":str(self.bin),
+                   "PATH":os.environ["PATH"], "CARGO_HOME":str(self.bin / "cargo-home"),
+                   "CARGO_NET_OFFLINE":"true", "CARGO_BUILD_BUILD_DIR":str(source / "build"),
+                   "LC_ALL":"C", **toolchain_environment()}
+            checked_run(["cargo", "generate-lockfile", "--offline"], cwd=source, env=env)
+            checked_run(["cargo", "build", "--offline", "--locked", "--target", "aarch64-apple-darwin",
+                         "--target-dir", str(source / "target")], cwd=source, env=env)
+            binary = source / "target/aarch64-apple-darwin/debug/arm-deployment-control"
+            output = subprocess.check_output(["otool", "-l", str(binary)], text=True)
+            mins.append(re.search(r"\bminos ([0-9.]+)", output).group(1))
+        self.assertEqual(mins[0], mins[1], "repository Cargo config changed upstream's ARM deployment target")
 
     def test_intel_mac_installer_uses_x86_64(self):
         for arch in ("x86_64", "amd64"):
@@ -454,12 +513,15 @@ exec /bin/mv "$@"''')
         checkout = Path(tempfile.mkdtemp(prefix="checkout-", dir=self.bin))
         for path in [
             "Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/package", "scripts/package_output.py",
-            ".cargo/config.toml",
             "assets/icons/herdr-ui-icon-clean.svg", "assets/icons/Herdr.icns",
         ]:
             destination = checkout / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, destination)
+        config = ROOT / ".cargo/config.toml"
+        if config.exists():
+            (checkout / ".cargo").mkdir()
+            shutil.copy2(config, checkout / ".cargo/config.toml")
         sign = checkout / "scripts/mac-sign"
         sign.write_text(f'#!/bin/sh\ntouch "{checkout}/sign-called"\n')
         sign.chmod(0o755)
@@ -618,7 +680,7 @@ PY''')
                 self.assertIn("freshly compiled executable from this package", result.stderr)
                 self.assertFalse((checkout / "sign-called").exists())
 
-    def native_mac_package(self, rust_host, binary_arch, *args, deployment=MIN_MACOS, shell_arch="x86_64"):
+    def native_mac_package(self, rust_host, binary_arch, *args, deployment=MIN_MACOS, shell_arch="x86_64", extra_env=None):
         checkout = self.package_checkout()
         source = checkout / "tiny.c"
         version = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M).group(1)
@@ -632,7 +694,7 @@ PY''')
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(binary)],
                        capture_output=True, text=True, check=True)
         self.cargo_report(binary)
-        result = self.run_script(checkout / "scripts/package", "Darwin", shell_arch, *args, rust_host=rust_host)
+        result = self.run_script(checkout / "scripts/package", "Darwin", shell_arch, *args, rust_host=rust_host, extra_env=extra_env)
         return checkout, result
 
     @unittest.skipUnless(NATIVE_MAC, "requires macOS Mach-O tools and Xcode")
@@ -659,10 +721,10 @@ PY''')
                 self.assertEqual(receipt["version_verification"], "isolated-cargo-metadata" if actual_arch != native_arch else "execute")
                 triple = "x86_64-apple-darwin" if target == "macos-x86_64" else "aarch64-apple-darwin"
                 self.assertEqual((checkout / "cargo-args").read_text().splitlines()[-2:], ["--target", triple])
-                self.assertEqual((checkout / "cargo-min").read_text(), MIN_MACOS)
+                self.assertEqual((checkout / "cargo-min").read_text(), MIN_MACOS if target == "macos-x86_64" else "")
                 with tarfile.open(checkout / f"dist/herdr-app-{target}.tar.gz") as archive:
                     plist = plistlib.loads(archive.extractfile("Herdr.app/Contents/Info.plist").read())
-                    self.assertEqual(plist.get("LSMinimumSystemVersion"), MIN_MACOS)
+                    self.assertEqual(plist.get("LSMinimumSystemVersion"), MIN_MACOS if target == "macos-x86_64" else None)
                     binary = checkout / "packed-binary"
                     binary.write_bytes(archive.extractfile("Herdr.app/Contents/MacOS/Herdr").read())
                 arch = subprocess.check_output(["lipo", "-archs", str(binary)], text=True).strip()
