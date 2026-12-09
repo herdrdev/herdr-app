@@ -9,6 +9,7 @@ function Install-HerdrAppFiles($Binary, $Icon, $Destination) {
         New-Item -ItemType Directory -Path $stage -Force | Out-Null
         Copy-Item -LiteralPath $Binary -Destination "$stage\herdr-app.exe"
         Copy-Item -LiteralPath $Icon -Destination "$stage\herdr-app.svg"
+        Copy-Item -LiteralPath "$PSScriptRoot\..\distribution\uninstall.ps1" -Destination $stage
         # Renaming the folder leaves an already running app alive.
         if (Test-Path -LiteralPath $Destination) {
             Rename-Item -LiteralPath $Destination -NewName (Split-Path $backup -Leaf)
@@ -41,6 +42,7 @@ function Install-HerdrAppFiles($Binary, $Icon, $Destination) {
 # Dot-sourcing exposes only the file operation for isolated installer tests.
 if ($MyInvocation.InvocationName -eq '.') { return }
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\..\distribution\uninstall.ps1"
 if ($env:OS -ne "Windows_NT") { throw "This installer requires Windows." }
 
 Push-Location "$PSScriptRoot\.."
@@ -49,6 +51,8 @@ try {
     if ($LASTEXITCODE) { throw "Herdr build failed (exit $LASTEXITCODE)." }
     $dir = Join-Path $env:LOCALAPPDATA "Programs\herdr-app"
     Install-HerdrAppFiles "target\release\herdr-app.exe" "assets\icons\herdr-ui-icon-clean.svg" $dir
+    $version = cargo pkgid --locked -p herdr-app
+    if ($LASTEXITCODE) { throw "Could not read Herdr's package version (exit $LASTEXITCODE)." }
 } finally {
     Pop-Location
 }
@@ -75,4 +79,5 @@ try {
     $key.Close()
 }
 if (($env:Path -split ";") -notcontains $dir) { $env:Path += ";$dir" }
+Register-HerdrUninstall $dir ($version -replace '^.*#(?:.*@)?', '')
 Write-Host "Installed herdr-app. Quit and reopen Herdr to use the new build."
