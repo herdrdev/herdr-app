@@ -798,15 +798,7 @@ fn materialize_node(
     let frame_text = apply_loops(&behavior, &mut refinement, window, cx);
     // HERDR: for hosted spinners (see `Spin`).
     let _fade = Fade::enter(&refinement, &states);
-    if matches!(
-        component,
-        Component::Popover(_)
-            | Component::HoverCard(_)
-            | Component::Popup(_)
-            | Component::Select(_)
-            | Component::Combobox(_)
-            | Component::DatePicker(..)
-    ) {
+    if may_cover_spinner(&component, &behavior, &slot_specs) {
         KEEP_INLINE.with(|o| o.set(true));
     }
     let inherited = refinement.text.color.unwrap_or(inherited);
@@ -2023,6 +2015,20 @@ fn materialize_editor_component(
             children, window, cx,
         ),
         _ => unreachable!(),
+    }
+}
+
+fn may_cover_spinner(component: &Component, behavior: &Behavior, slot_specs: &SlotSpecs) -> bool {
+    match component {
+        // An uncontrolled popover can open without rebuilding its script view.
+        Component::Popover(_) => behavior.open != Some(false),
+        Component::Popup(_) | Component::HoverCard(_) => {
+            slot_specs.iter().any(|(name, _)| *name == "content")
+        }
+        Component::Select(_) | Component::Combobox(_) | Component::DatePicker(..) => {
+            behavior.open == Some(true)
+        }
+        _ => false,
     }
 }
 
@@ -3287,8 +3293,8 @@ thread_local! {
 // a second.
 // Painted above the whole view, a spinner would show through anything in the
 // view drawn over it, and keeps only the opacity it was built with: a view with
-// a popover, a select or the like, opacity that changes on hover, press or
-// focus (or an error banner, see ScriptView) keeps its spinners inline.
+// an overlay that may cover it, opacity that changes on hover, press or focus
+// (or an error banner, see ScriptView) keeps its spinners inline.
 #[derive(Clone)]
 struct Spin {
     bounds: Bounds<Pixels>,
@@ -4124,6 +4130,153 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "open_delay" => behavior.open_delay = milliseconds(args),
         "close_delay" => behavior.close_delay = milliseconds(args),
         _ => tracing::error!("unhandled component method `{name}` reached materialize"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlays_that_may_cover_a_spinner() {
+        for (open, popover, picker) in [
+            (Some(false), false, false),
+            (Some(true), true, true),
+            (None, true, false),
+        ] {
+            let behavior = Behavior {
+                open,
+                ..Behavior::default()
+            };
+            for (slots, content) in [
+                (SlotSpecs::new(), false),
+                (smallvec::smallvec![("trigger", 0)], false),
+                (smallvec::smallvec![("trigger", 0), ("content", 1)], true),
+            ] {
+                for (component, expected) in [
+                    (Component::Popover("menu".into()), popover),
+                    (Component::Popup("popup".into()), content),
+                    (Component::HoverCard("card".into()), content),
+                    (Component::Select("select".into()), picker),
+                    (Component::Combobox("combo".into()), picker),
+                    (Component::DatePicker("date".into(), 0), picker),
+                    (Component::Div, false),
+                ] {
+                    assert_eq!(
+                        may_cover_spinner(&component, &behavior, &slots),
+                        expected,
+                        "{} with open={open:?}, slots={slots:?}",
+                        component.name()
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_spinner_frames(cx: &mut gpui::TestAppContext, overlay: &str, states: &[(&str, bool)]) {
+        cx.update(crate::init);
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        cx.update(|cx| runtime.set_global(cx));
+        let source = r#"
+import { div, svg, View } from "gpui-kit";
+import { v_flex, Popover, Popup, Select } from "gpui-base";
+
+export default class Toolbar extends View {
+  init() { this.step = 0; }
+  render() {
+    const step = this.step;
+    return v_flex().size_full()
+      .child(div().id("next").size(40).on_click((_, cx) => { this.step++; cx.notify(); }))
+      .child(svg("spinner.svg").size(16).spin(900))
+      .child(OVERLAY);
+  }
+}
+"#
+        .replace("OVERLAY", overlay);
+        let view_type = runtime.load_source("spinner.js", &source).expect("load");
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let view = runtime
+                .instantiate_view(&view_type, window, cx)
+                .expect("view");
+            crate::root::ShellRoot::new(view.into(), window, cx)
+        });
+        let view = cx.update(|_, cx| root.read(cx).content().entity_id());
+        let tick = |cx: &gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.background_executor
+                .advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        };
+
+        for (step, &(state, inline)) in states.iter().enumerate() {
+            if step > 0 {
+                cx.simulate_click(
+                    gpui::point(gpui::px(10.), gpui::px(10.)),
+                    Default::default(),
+                );
+            }
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            // A newly opened overlay wakes the view immediately. Closing one
+            // returns the spinner to its host on the next inline tick.
+            tick(cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            assert_eq!(
+                INLINE.with(|s| s.borrow().contains(&view)),
+                inline,
+                "{state}"
+            );
+            assert_eq!(
+                SPINS.with(|s| s.borrow().get(&view).map_or(0, Vec::len)),
+                usize::from(!inline),
+                "{state}"
+            );
+        }
+
+        let host = root.entity_id();
+        drop(root);
+        cx.update(|window, _| window.remove_window());
+        tick(cx);
+        for id in [view, host] {
+            assert!(!LOOP_WAKES.with(|s| s.borrow().contains_key(&id)));
+        }
+        assert!(!SHOWN.with(|s| s.borrow().contains(&view)));
+        assert!(!INLINE.with(|s| s.borrow().contains(&view)));
+        assert!(!SPINS.with(|s| s.borrow().contains_key(&view)));
+    }
+
+    #[gpui::test]
+    fn popover_open_state_moves_the_spinner_between_view_and_host(cx: &mut gpui::TestAppContext) {
+        check_spinner_frames(
+            cx,
+            r#"Popover.new("menu").trigger(div().size(20)).content(div().size(20))
+                 .when(step !== 3, p => p.open(step === 1))"#,
+            &[
+                ("closed", false),
+                ("open", true),
+                ("closed again", false),
+                ("uncontrolled", true),
+            ],
+        );
+    }
+
+    #[gpui::test]
+    fn either_an_open_select_or_popup_content_keeps_the_spinner_inline(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        check_spinner_frames(
+            cx,
+            r#"Select.new("select").open(step === 1)
+                 .child(Popup.new("popup", div().size(20))
+                   .when(step === 3, p => p.content(div().size(20))))"#,
+            &[
+                ("closed, trigger only", false),
+                ("open, trigger only", true),
+                ("closed again, trigger only", false),
+                ("closed, with content", true),
+                ("closed, content removed", false),
+            ],
+        );
     }
 }
 
