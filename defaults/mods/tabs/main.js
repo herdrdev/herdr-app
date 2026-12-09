@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings } from "herdr";
+import { spaces, panes, terminals, run, openOverlay, theme, window, shared, layout, settings } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -14,17 +14,37 @@ function find(node, id) {
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 
+function isGenericCommand(live, lead) {
+  if (!live || lead?.program?.key !== "antigravity") return false;
+  const lower = live.toLowerCase();
+  return lower === "agy" || lower.startsWith("agy ") || lower === "antigravity" || lower.startsWith("antigravity ");
+}
+
+function reportTitle(msg) {
+  if (typeof msg !== "string") return "";
+  const trimmed = msg.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return "";
+  return clean(trimmed);
+}
+
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
-function label(tab, lead) {
+function label(tab, lead, reportMsg) {
   const prog = lead?.program?.name;
   const base = tab.named ? tab.name : prog ?? "Terminal";
   if (!lead?.program?.agent) return base;
+  const isTelling = (raw, cleaned) => Boolean(cleaned)
+    && cleaned !== lead.terminal
+    && cleaned !== prog
+    // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
+    && !/^[~/]|^[A-Za-z]:\\/.test((raw ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""))
+    && !cleaned.includes("@")
+    && cleaned.toLowerCase() !== lead.program.key
+    && !isGenericCommand(cleaned, lead);
   const live = clean(lead.title);
-  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
-  const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
-  return (tab.name === prog || !tab.named) && telling ? live : base;
+  const fallback = lead.program.key === "antigravity" ? reportTitle(reportMsg) : "";
+  const chosen = isTelling(lead.title, live) ? live : isTelling(reportMsg, fallback) ? fallback : "";
+  return (tab.name === prog || !tab.named) && chosen ? chosen : base;
 }
 
 export default class Tabs extends View {
@@ -101,10 +121,12 @@ export default class Tabs extends View {
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
+    const allPanes = panes();
+    const reports = new Map((typeof terminals === "function" ? terminals() : []).map(term => [term.address, term.report?.msg]));
     const item = (c, i) => {
-      const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
+      const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
       const program = lead?.program;
-      const name = label(c, lead);
+      const name = label(c, lead, reports.get(lead?.terminal));
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
