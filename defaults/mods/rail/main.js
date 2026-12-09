@@ -8,6 +8,7 @@ const SCREENS = [
   { id: "workspace", icon: "mods/rail/workspace.svg", label: "Workspace" },
   { id: "pulse", icon: "mods/rail/activity.svg", label: "Pulse", badge: "pulse.attention" },
   { id: "jira", icon: "mods/rail/kanban.svg", label: "Jira" },
+  { id: "personal", icon: "mods/rail/personal.svg", label: "Personal" },
   { id: "slack", icon: "icons/slack.svg", label: "Slack" },
   { id: "notes", icon: "mods/rail/notes.svg", label: "Notes" },
   { id: "usage", icon: "mods/rail/usage.svg", label: "Usage" },

@@ -230,7 +230,29 @@ the person's Jira Cloud tickets (or everyone's, a toggle) as a board (To Do, In 
 Stage QA, Done from the last 14 days, Backlog on demand), each with the
 PRs that mention its key and its space, and Move to, Assign to me and
 Comment, which write to Jira only when clicked. Its token is the Keychain
-item `herdr-jira` (account: email, comment: site); and `slack` (macOS):
+item `herdr-jira` (account: email, comment: site); `personal`: the
+person's own tickets and sprints (Overview, Backlog, Sprint board, Retros),
+pretty-printed JSON files (2-space indent) in `personal/` under the app folder,
+re-read when the screen shows and every 30 s, so agents may edit them
+directly. `config.json`: `{prefix: "ME", nextId, sprintDays: 14, nextSprint,
+labels: [{name}]}`. `tickets/<KEY>.json` (e.g. `tickets/ME-42.json`): `{key,
+title, description (markdown), status: todo|doing|blocked|done, label,
+priority: high|medium|low, points (null: unestimated), due: "YYYY-MM-DD" |
+null, sprint: <sprint id> | null (null: backlog), icebox, rank (backlog order,
+lower first), checklist: [{text, done}], links: [{kind:
+space|worktree|pr|url, ref, title}], activity: [{at, by: "you"|"agent",
+what}], created, updated, done}`; missing fields get defaults, e.g.
+`{"key": "ME-7", "title": "Renew passport", "priority": "high", "points": 2,
+"sprint": null, "activity": [{"at": "2026-12-09T10:00:00Z", "by": "agent",
+"what": "created"}]}`. `sprints/<ID>.json` (e.g. `sprints/S-14.json`): `{id,
+name, goal, start, end, state: planning|active|done, capacity, committed:
+[keys at start], added: [keys added after start], result: {committedPts,
+donePts, done, unfinished, carry: next|backlog}, retro: {well: [text], bad:
+[text], try: [{text, done}]}}`. Agents: make a ticket as
+`tickets/<prefix>-<nextId>.json` and bump `config.nextId`; append a `by:
+"agent"` entry to `activity` for each change; never make a second `active`
+sprint (at most one `active` and one `planning`). A file with bad JSON is
+skipped and named on the page; and `slack` (macOS):
 channels, DMs and threads read live through Slack's official MCP server
 (`https://mcp.slack.com/mcp`), picked from the person's channel and DM list
 (with a filter) or opened by a pasted Slack link and kept in a recent list,

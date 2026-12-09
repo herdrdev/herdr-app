@@ -215,6 +215,13 @@
           }
         },
         {
+          "id": "personal",
+          "type": "block",
+          "content": {
+            "mod": "personal"
+          }
+        },
+        {
           "id": "slack",
           "type": "block",
           "content": {
