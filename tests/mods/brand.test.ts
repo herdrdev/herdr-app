@@ -502,7 +502,7 @@ describe('brand.js and the P6 models', () => {
     const statusMain = fs.readFileSync(path.join(modsDir, 'bond-status', 'main.js'), 'utf8');
     assert.match(statusMain, /await health\(\);/);
     const apiSrc = fs.readFileSync(path.join(modsDir, 'bond-status', 'api.js'), 'utf8');
-    assert.match(apiSrc, /fetch\(`\$\{CONFIG\.api\}\/health`\)/, '/health without the token');
+    assert.match(apiSrc, /fetch\(`\$\{await apiBase\(\)\}\/health`\)/, '/health without the token');
     assert.strictEqual(status.compareVersions('0.1.9', status.MIN_HERDR_APP), -1);
     // The orchestrator keeps the same minimums (src/runner/hc-client.ts in bond-orchestrator).
   });

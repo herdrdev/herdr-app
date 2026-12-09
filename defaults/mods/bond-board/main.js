@@ -19,7 +19,7 @@
 // | "create" | "pick", ... } when this mod is opened as a dialog or popup by the board.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
-import { run, spaces, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, home, t as tr } from "herdr";
+import { run, spaces, panes, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, home, t as tr } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
 import { CONFIG } from "./config.js";
 import {
@@ -1022,7 +1022,22 @@ export default class BondBoard extends View {
 
   spaceForCard(card) {
     const machine = card?.run?.hc_machine;
-    if (!machine) return null;
+    if (!machine) {
+      // Dockerless in a host folder: the space of this computer showing the run's agent, or
+      // the one made for it (its name, only the bond-init shell). Never one of the person's.
+      const addr = card?.terminal;
+      if (!addr || String(addr).includes("/")) return null;
+      try {
+        const list = (spaces() ?? []).filter((s) => !s.machine);
+        const tabsOf = (s) => new Set((s.tabs ?? []).map((t) => t.id));
+        const paneList = panes() ?? [];
+        return list.find((s) => paneList.some((p) => p?.terminal === addr && tabsOf(s).has(p.tab)))
+          ?? list.find((s) => s.name === card.title && (s.tabs ?? []).length > 0 && s.tabs.every((t) => t.name === "bond-init"))
+          ?? null;
+      } catch {
+        return null;
+      }
+    }
     try {
       const list = spaces() ?? [];
       return list.find((s) => s.machine === machine) ?? null;
@@ -1101,6 +1116,12 @@ export default class BondBoard extends View {
       // "bond-init" tab; bond-agents gives the orchestrator its own tab and closes that one.
       try {
         run("space.new", { machine: card.run.hc_machine, name: card.title || card.id, tab: "bond-init", argv: INIT_ARGV });
+      } catch {}
+    } else if (card.terminal && !String(card.terminal).includes("/") && card.canOpen) {
+      // Dockerless in a host folder: a space of its own on this computer; bond-agents keeps
+      // the agent there as a tab and closes the bond-init shell.
+      try {
+        run("space.new", { name: card.title || card.id, tab: "bond-init", argv: INIT_ARGV });
       } catch {}
     } else if (card.terminal) {
       try {
