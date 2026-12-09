@@ -852,6 +852,53 @@ export const INIT_ARGV = ["sh", "-c", [
 ].join("; ")];
 
 /**
+ * The space each Dockerless run got, shared with bond-agents (same key, shape and rules as
+ * its LOCAL_SPACES_KEY, readLocalSpaces, rememberLocalSpace and localRunSpacePlan; a test
+ * keeps both copies deciding alike). { [runId]: { id?, at } }: the space by id once seen; a
+ * space made and not yet seen is not made again for LOCAL_SPACE_RETRY_MS.
+ */
+export const LOCAL_SPACES_KEY = "bond.local_run_spaces";
+export const LOCAL_SPACE_RETRY_MS = 60_000;
+const LOCAL_SPACE_KEEP_MS = 7 * 24 * 3600_000;
+
+export function readLocalSpaces(value) {
+  const out = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [run, rec] of Object.entries(value)) {
+    if (!rec || typeof rec !== "object" || !Number.isFinite(rec.at)) continue;
+    out[run] = typeof rec.id === "string" && rec.id ? { id: rec.id, at: rec.at } : { at: rec.at };
+  }
+  return out;
+}
+
+export function rememberLocalSpace(records, run, rec, now) {
+  const out = {};
+  for (const [k, v] of Object.entries(records ?? {})) {
+    if (k !== run && now - v.at < LOCAL_SPACE_KEEP_MS) out[k] = v;
+  }
+  out[run] = rec;
+  return out;
+}
+
+/** { space, showsAgent } | "make" | "wait": see bond-agents' localRunSpacePlan. */
+export function localRunSpacePlan(rec, spaceList, paneList, agentAddrs = [], title = "", now = Date.now()) {
+  const local = (spaceList ?? []).filter((sp) => sp && !sp.machine);
+  const agents = new Set(agentAddrs ?? []);
+  const tabsOf = (sp) => new Set((sp.tabs ?? []).map((t) => t.id));
+  const shows = (sp) => (paneList ?? []).some((p) => p && agents.has(p.terminal) && tabsOf(sp).has(p.tab));
+  const known = rec?.id ? local.find((sp) => sp.id === rec.id) : null;
+  if (known) return { space: known, showsAgent: shows(known) };
+  const showing = local.find(shows);
+  if (showing) return { space: showing, showsAgent: true };
+  const made = local.find((sp) => sp.name === title && (sp.tabs ?? []).length > 0 && sp.tabs.every((t) => t.name === INIT_TAB));
+  if (made) return { space: made, showsAgent: false };
+  if (rec && !rec.id && now - rec.at < LOCAL_SPACE_RETRY_MS) return "wait";
+  return "make";
+}
+
+const INIT_TAB = "bond-init";
+
+/**
  * «Login de Azure» in a new ticket: the tenants the Azure session sees (by their name when az
  * knows it), the chosen one (by default the tenant of the session's default subscription),
  * its subscriptions and the chosen subscription (the default one when it is in that tenant,
