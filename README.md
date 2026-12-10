@@ -87,7 +87,7 @@ On macOS, Cmd+A selects the terminal's whole screen and scrollback, ready for Cm
 In vim and other alternate-screen apps, it selects only that screen.
 Linux and Windows keep Ctrl+A for the shell; bind `terminal.select_all` in `keys.json` if desired.
 
-[Layouts and mods](docs/mods.md) · [Commands](docs/commands.md)
+[Layouts and mods](docs/mods.md) · [Commands](docs/commands.md) · [OpenShell sandboxes](docs/openshell.md)
 
 ## Updates and privacy
 

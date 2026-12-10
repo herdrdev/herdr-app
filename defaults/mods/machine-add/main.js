@@ -8,7 +8,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { hc, exec, home, readTextFile, theme, props, closeOverlay } from "herdr";
+import { hc, exec, home, readTextFile, theme, props, closeOverlay, run } from "herdr";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
@@ -363,6 +363,23 @@ export default class MachineAdd extends View {
               .child("Add"),
           ),
       )
-      .when(Boolean(this.typed.trim() && this.state[this.typed.trim()]), (el) => el.child(div().pt(6).child(this.message(t, this.typed.trim()))));
+      .when(Boolean(this.typed.trim() && this.state[this.typed.trim()]), (el) => el.child(div().pt(6).child(this.message(t, this.typed.trim()))))
+      // A sandbox is a machine too: the openshell mod makes one and adds it.
+      .child(
+        h_flex()
+          .id("ma-openshell")
+          .mt(14)
+          .h(36)
+          .px(10)
+          .gap(10)
+          .items_center()
+          .rounded(8)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click(() => { this.close(); run("mod.open", { name: "openshell" }); })
+          .child(svg(I("layers")).size(15).text_color(t.muted))
+          .child(div().flex_1().text_size(12.5).text_color(t.foreground).child("An NVIDIA OpenShell sandbox"))
+          .child(div().text_size(12).text_color(t.dim).child("agents behind a security policy")),
+      );
   }
 }
