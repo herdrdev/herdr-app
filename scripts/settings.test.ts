@@ -91,6 +91,7 @@ const commands: string[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
 const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
+let herdHc: ((args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) | undefined;
 const values: Record<string, any> = {
   View: class {},
   div: makeElement,
@@ -100,7 +101,7 @@ const values: Record<string, any> = {
   Popup: { new: makeElement },
   window: () => ({ platform }),
   updates: () => ({ core: { version: "0.1.22" } }),
-  hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
+  hc: async (args: string[]) => herdHc ? herdHc(args) : ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
   exec: async () => {
     if (wslList instanceof Error) throw wslList;
     return wslList;
@@ -387,4 +388,85 @@ test("Settings saves Windows as no distro", async () => {
   await settled((cx) => view.selectWsl(null, cx));
   expect(view.person).toEqual({ font: "Geist" });
   expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist" });
+});
+
+test("Your herd keeps the paused cloud link and gates setup and invites by core state", () => {
+  const view = new Settings();
+  const t = { dim: "#aaa", working: "#aa0", border: "#333", background: "#111" };
+  record = true;
+  try {
+    view.herd = { joined: true, admin: true, relay_state: "cut", sync_state: "connected" };
+    let tree = view.herdStatus(t);
+    expect(Array.from(renderedItems(tree))).toContain("Relay access paused");
+    expect(control(tree, "st-herd-cloud")?.click).toBeDefined();
+    expect(control(tree, "st-herd-invite")).toBeUndefined();
+
+    view.herd = { joined: true, admin: false, mode: "hosted", sync_state: "connected" };
+    tree = view.herdStatus(t);
+    expect(control(tree, "st-herd-invite")).toBeUndefined();
+    expect(Array.from(renderedItems(tree))).toContain("Limited access");
+
+    view.herd.admin = true;
+    expect(control(view.herdStatus(t), "st-herd-invite")?.click).toBeDefined();
+    view.herd = { joined: false };
+    expect(control(view.herdStatus(t), "st-herd-setup")?.click).toBeDefined();
+  } finally { record = false; }
+});
+
+test("limited and last-admin devices cannot change the admin toggle", () => {
+  const view = new Settings();
+  const desktop = { key: "desktop", name: "Desktop", inbound: "everyone", outbound: "everyone", admin: true };
+  const phone = { key: "phone", name: "Phone", inbound: "nobody", outbound: "desktop", expires_at: 4_000_000_000, admin: false };
+  const t = { muted: "#ccc", blocked: "#f00", border: "#333", background: "#111" };
+  view.herd = { admin: true, members: [desktop, phone] };
+  record = true;
+  try {
+    const limited = view.deviceDetail(t, phone);
+    expect(control(limited, "st-device-admin")).toBeUndefined();
+    expect(control(limited, "st-device-scope-desktop")?.click).toBeDefined();
+    expect(control(limited, "st-device-extend")?.click).toBeDefined();
+    expect(control(view.deviceDetail(t, desktop), "st-device-admin")).toBeUndefined();
+
+    phone.outbound = "everyone";
+    phone.expires_at = 0;
+    const calls: string[][] = [];
+    view.herdAction = (args: string[]) => calls.push(args);
+    control(view.deviceDetail(t, phone), "st-device-admin")?.click?.(null, null);
+    expect(calls).toEqual([["machine", "access", "phone", "--admin", "on"]]);
+
+    view.herd.admin = false;
+    const readOnly = view.deviceDetail(t, phone);
+    expect(control(readOnly, "st-device-admin")).toBeUndefined();
+    expect(control(readOnly, "st-herd-danger")).toBeUndefined();
+  } finally { record = false; }
+});
+
+test("legacy SSH remove stays compatible and switching requires a confirmed herd member", async () => {
+  const view = new Settings();
+  const t = { muted: "#ccc", accent: "#abc", border: "#333", background: "#111" };
+  const machine = { name: "lab", target: "user@lab", state: "connected", shadows_network: "lab-peer" };
+  const member = { name: "lab-peer", key: "peer" };
+  view.machineBusy = {};
+  view.machineResults = {};
+  view.handle = { focus() {} };
+  view.loadMachines = async () => {};
+  let task: Promise<void> | undefined;
+  const cx = { notify() {}, spawn(run: (cx: any) => Promise<void>) { task = run(cx); } };
+  const calls: string[][] = [];
+  herdHc = async (args) => { calls.push(args); return { code: 0, stdout: "{}", stderr: "" }; };
+  record = true;
+  try {
+    view.herd = { joined: false };
+    expect(control(view.machineRow(t, machine), "st-switch-lab")).toBeUndefined();
+    view.machineAction("lab", "rm", cx);
+    await task;
+    expect(calls).toEqual([["machine", "rm", "lab"]]);
+
+    view.herd = { admin: true, joined: true, members: [member] };
+    const shadowed = view.machineRow(t, machine);
+    expect(control(shadowed, "st-m-rm-lab")).toBeUndefined();
+    control(shadowed, "st-switch-lab")?.click?.(null, cx);
+    await task;
+    expect(calls.at(-1)).toEqual(["--json", "machine", "rm", "--ssh", "lab"]);
+  } finally { record = false; herdHc = undefined; }
 });

@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { closeOverlay, exec, hc, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -64,7 +64,11 @@ export class SidebarMenu {
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
-        try { this.coreMachines = await coreMachines(); cx.notify(); } catch {}
+        await Promise.allSettled([
+          coreMachines().then(list => { this.coreMachines = list; }),
+          hc(["--json", "network", "status"]).then(r => { if (r.code === 0) this.herd = JSON.parse(r.stdout); }),
+        ]);
+        cx.notify();
       });
       return;
     }
@@ -103,8 +107,18 @@ export class SidebarMenu {
           else run("space.new", { machine: name ?? "" });
         },
       })),
-      { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
-      { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
+      ...(this.herd?.admin || this.herd?.joined === false ? [{
+        label: this.herd.admin ? "Invite a device…" : "Set up your herd…", icon: "plus", separated: true,
+        action: () => {
+          close();
+          openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: this.herd.admin ? "invite" : "herd" } });
+        },
+      }] : []),
+      { label: "Add SSH machine", icon: "terminal", action: () => {
+        close();
+        openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: "ssh" } });
+      } },
+      { label: "Your herd settings", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
     ];
   }
 
