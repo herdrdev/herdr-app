@@ -71,8 +71,6 @@ jobs:
           - { target: macos-aarch64, runner: macos-15 }
           - { target: windows-x86_64, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
-    # Only tags can access the release environment's Apple certificate.
-    environment: ${{ github.ref_type == 'tag' && 'release' || 'build' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -121,10 +119,6 @@ jobs:
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
       - name: Build and pack
-        env:
-          RELEASES_URL: ${{ vars.RELEASES_URL }}
-          APPLE_CERTIFICATE_P12: ${{ runner.os == 'macOS' && github.ref_type == 'tag' && secrets.APPLE_CERTIFICATE_P12 || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && github.ref_type == 'tag' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
         run: scripts/package
       - name: Verify release notices
         run: |
@@ -231,9 +225,38 @@ jobs:
           overwrite: true
           retention-days: 7
 
+  sign-macos:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.triggering_actor == 'ogulcancelik'
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: herdr-app-macos-aarch64
+          path: dist
+      - run: tar -xzf dist/herdr-app-macos-aarch64.tar.gz -C dist
+      - name: Sign macOS app
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: scripts/mac-sign dist/Herdr.app
+      - run: tar -czf dist/herdr-app-macos-aarch64.tar.gz -C dist Herdr.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: herdr-app-macos-aarch64
+          path: dist/herdr-app-macos-aarch64.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   # A website download, never a dependency of update publishing below.
   mac-dmg:
-    needs: [build, ci-passed]
+    needs: [sign-macos, ci-passed]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.triggering_actor == 'ogulcancelik'
     environment: release
     runs-on: macos-15
@@ -272,13 +295,13 @@ jobs:
           aws s3 cp --endpoint-url "$ENDPOINT" dist/Herdr.dmg "s3://$BUCKET/app/Herdr.dmg" --cache-control "no-cache" --content-type application/x-apple-diskimage
 
   publish:
-    needs: [build, sign-windows, ci-passed]
+    needs: [build, sign-macos, sign-windows, ci-passed]
     # Only a tag push by Can publishes: anyone with write access can re-run an
     # old tag's run, which would point latest.json back at that version.
     # sign-windows may be skipped, not failed.
     if: >-
       !cancelled() && needs.build.result == 'success' && needs.sign-windows.result != 'failure'
-      && needs.ci-passed.result == 'success'
+      && needs.sign-macos.result == 'success' && needs.ci-passed.result == 'success'
       && github.event_name == 'push' && github.ref_type == 'tag' && github.triggering_actor == 'ogulcancelik'
     # The R2 keys live here, usable only from v* tags.
     environment: release
