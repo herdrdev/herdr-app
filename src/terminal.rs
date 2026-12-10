@@ -61,6 +61,15 @@ pub fn hsla(c: Rgb) -> Hsla {
     Rgba { r: c.0 as f32 / 255.0, g: c.1 as f32 / 255.0, b: c.2 as f32 / 255.0, a: 1.0 }.into()
 }
 
+/// The hint over a link the pointer rests on: where it opens and how.
+#[derive(Clone, Debug, PartialEq)]
+struct LinkHint {
+    /// The corner it hangs from: under the link, or above it near the bottom.
+    at: Point<Pixels>,
+    above: bool,
+    to: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum LinkTarget {
     External(links::Click),
@@ -215,6 +224,9 @@ pub struct TerminalView {
     link_generation: Arc<AtomicU64>,
     link_resolver: Option<Task<()>>,
     link_click_resolver: Option<Task<()>>,
+    /// Where the pointer rested on a link without the link key: the hint shows there.
+    link_hint: Option<LinkHint>,
+    link_hint_wait: Option<Task<()>>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
     /// Files on their way to this terminal's machine for over a second: what
@@ -415,6 +427,8 @@ impl TerminalView {
             link_generation: Arc::new(AtomicU64::new(0)),
             link_resolver: None,
             link_click_resolver: None,
+            link_hint: None,
+            link_hint_wait: None,
             right_click_to_program: false,
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
@@ -1452,6 +1466,41 @@ impl TerminalView {
         true
     }
 
+    /// The pointer moved: hide the hint, and show it if the pointer rests on a
+    /// link. Not while the link key is held (the link is underlined then) or a
+    /// button is down.
+    fn wait_for_link_hint(&mut self, pos: Point<Pixels>, busy: bool, cx: &mut Context<Self>) {
+        self.hide_link_hint(cx);
+        if busy || self.selecting {
+            return;
+        }
+        self.link_hint_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LINK_HINT_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.grid.borrow().hover != Some(pos) {
+                    return;
+                }
+                let Some((target, spans)) = this.link_at(pos, cx) else { return };
+                let to = match target {
+                    LinkTarget::External(click) => click.native.map(|native| match native {
+                        links::Target::Url(url) => url,
+                        links::Target::File(path) => path.display().to_string(),
+                    }),
+                    LinkTarget::Terminal(address) => Some(address),
+                };
+                this.link_hint = link_hint_at(&this.grid.borrow(), &spans, to);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn hide_link_hint(&mut self, cx: &mut Context<Self>) {
+        self.link_hint_wait = None;
+        if self.link_hint.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
         match target {
             LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
@@ -1853,6 +1902,21 @@ fn mouse_mods(m: Modifiers) -> GhosttyMods {
         mods |= GHOSTTY_MODS_CTRL as GhosttyMods;
     }
     mods
+}
+
+/// How long the pointer rests on a link before the hint shows, as in VS Code.
+const LINK_HINT_DELAY: Duration = Duration::from_millis(250);
+
+/// The click that opens a link, as the hint shows it.
+const LINK_KEY: &str = if cfg!(target_os = "macos") { "⌘ Click" } else { "Ctrl+Click" };
+
+/// Under the link's left end, or above it on the bottom two rows, so it never covers the link.
+fn link_hint_at(g: &Grid, spans: &vt::Spans, to: Option<String>) -> Option<LinkHint> {
+    let (&(top, left, _), &(bottom, _, _)) = (spans.first()?, spans.last()?);
+    let x = g.origin.x + g.cell.width * left as f32;
+    let above = bottom + 2 >= g.vt.rows;
+    let y = if above { g.cell.height * top as f32 - px(4.0) } else { g.cell.height * (bottom + 1) as f32 + px(4.0) };
+    Some(LinkHint { at: point(x, g.origin.y + y), above, to })
 }
 
 fn link_mods(m: &Modifiers) -> bool {
@@ -3353,6 +3417,7 @@ impl Render for TerminalView {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
                     this.grid.borrow_mut().hover = None;
+                    this.hide_link_hint(cx);
                     this.clear_link_query();
                     if this.link.is_some() {
                         cx.notify();
@@ -3360,6 +3425,7 @@ impl Render for TerminalView {
                 }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                this.hide_link_hint(cx);
                 this.focus.focus(window, cx);
                 this.grid.borrow().request_fit();
                 cx.notify();
@@ -3418,6 +3484,7 @@ impl Render for TerminalView {
                 if link_mods(&ev.modifiers) || this.link.is_some() {
                     cx.notify();
                 }
+                this.wait_for_link_hint(ev.position, link_mods(&ev.modifiers) || ev.pressed_button.is_some(), cx);
                 if !this.selecting && ev.pressed_button.is_none() {
                     this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, ev.position, ev.modifiers);
                 }
@@ -3669,6 +3736,51 @@ impl Render for TerminalView {
                         ),
                 )
             })
+            .when_some(self.link_hint.clone(), |d, hint| {
+                let muted = crate::settings::color("muted");
+                d.child(deferred(
+                    anchored()
+                        .anchor(if hint.above { Anchor::BottomLeft } else { Anchor::TopLeft })
+                        .position(hint.at)
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .max_w(px(420.0))
+                                .px_2()
+                                .py(px(6.0))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(crate::settings::color("border"))
+                                .bg(crate::settings::color("popover"))
+                                .shadow_lg()
+                                .text_sm()
+                                .when_some(hint.to, |d, to| {
+                                    d.child(div().min_w_0().truncate().text_color(crate::settings::color("foreground")).child(to))
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child("Follow link")
+                                        .child(
+                                            div()
+                                                .px_1()
+                                                .rounded_sm()
+                                                .border_1()
+                                                .border_color(crate::settings::color("border"))
+                                                .bg(crate::settings::color("raised"))
+                                                .child(LINK_KEY),
+                                        ),
+                                ),
+                        ),
+                ))
+            })
             .when_some(ended, |d, why| {
                 d.child(
                     div()
@@ -3773,6 +3885,32 @@ mod tests {
         }
         assert!(ended);
         assert!(rx.is_closed() && rx.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_link_the_pointer_rests_on_says_how_to_open_it(cx: &mut gpui::TestAppContext) {
+        use super::{LINK_HINT_DELAY, TerminalView};
+        // Three rows: the hint goes under a link on the top one.
+        use gpui::*;
+
+        let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (30, 3), cx));
+        view.update(cx, |view, _| view.grid.borrow_mut().vt.write(b"see https://example.com now"));
+        let at = |col: f32| point(px(9.0 * col + 1.0), px(1.0));
+        let rest = |cx: &mut TestAppContext, pos: Point<Pixels>, busy: bool, wait: std::time::Duration| {
+            view.update(cx, |view, cx| {
+                view.grid.borrow_mut().hover = Some(pos);
+                view.wait_for_link_hint(pos, busy, cx);
+            });
+            cx.executor().advance_clock(wait);
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| view.link_hint.clone())
+        };
+        assert_eq!(rest(cx, at(8.0), false, LINK_HINT_DELAY / 2), None, "not before the pointer rests");
+        let hint = rest(cx, at(8.0), false, LINK_HINT_DELAY).expect("a hint over the link");
+        // Under the link's left end, saying where it goes.
+        assert_eq!((hint.at, hint.above, hint.to.as_deref()), (point(px(36.0), px(22.0)), false, Some("https://example.com")));
+        assert_eq!(rest(cx, at(1.0), false, LINK_HINT_DELAY), None, "plain text has no hint");
+        assert_eq!(rest(cx, at(8.0), true, LINK_HINT_DELAY), None, "the link key underlines it instead");
     }
 
     #[gpui::test]
