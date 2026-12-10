@@ -50,8 +50,9 @@ class DistributionTests(unittest.TestCase):
 
     def run_script(self, script, os_name, arch, *args, macos_version="15.0", rust_host=None, extra_env=None):
         rust_arch = "aarch64" if arch in ("arm64", "aarch64") else "x86_64"
+        host_os = "apple-darwin" if os_name == "Darwin" else "unknown-linux-gnu" if os_name == "Linux" else "pc-windows-msvc"
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TEST_OS=os_name, TEST_ARCH=arch,
-                   TEST_MACOS_VERSION=macos_version, TEST_RUST_HOST=rust_host or f"{rust_arch}-apple-darwin",
+                   TEST_MACOS_VERSION=macos_version, TEST_RUST_HOST=rust_host or f"{rust_arch}-{host_os}",
                    RUSTC=str(self.bin / "rustc"), HOME=str(self.bin / "home"), TMPDIR=str(self.bin))
         env.update(extra_env or {})
         entry = ROOT / script
@@ -509,10 +510,10 @@ exec /bin/mv "$@"''')
                 self.assertIn("unexpected download", result.stderr)
                 self.assertNotIn("Intel Macs", result.stderr)
 
-    def package_checkout(self):
+    def package_checkout(self, *, real_binary_inspector=False):
         checkout = Path(tempfile.mkdtemp(prefix="checkout-", dir=self.bin))
         for path in [
-            "Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/package", "scripts/package_output.py",
+            "Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/package", "scripts/package_output.py", "scripts/package_binary.py",
             "assets/icons/herdr-ui-icon-clean.svg", "assets/icons/Herdr.icns",
             "distribution/uninstall.ps1",
         ]:
@@ -526,6 +527,12 @@ exec /bin/mv "$@"''')
         sign = checkout / "scripts/mac-sign"
         sign.write_text(f'#!/bin/sh\ntouch "{checkout}/sign-called"\n')
         sign.chmod(0o755)
+        if not real_binary_inspector:
+            # These legacy packer unit tests use executable shell stand-ins.
+            # Mock just the ELF/PE inspection boundary, like lipo/codesign.
+            # Cross-package tests use the real inspector and real foreign
+            # ELF/PE images; no production test switch exists.
+            (checkout / "scripts/package_binary.py").write_text('import json,sys\nprint(json.dumps({"binary_format":"unit-fixture","binary_architecture":sys.argv[2].split("-",1)[1]}))\n')
         return checkout
 
     def program(self, path, version=None):
@@ -534,7 +541,8 @@ exec /bin/mv "$@"''')
         path.write_text(f'#!/bin/sh\nprintf "%s\\n" "herdr-app {version}"\n')
         path.chmod(0o755)
 
-    def cargo_report(self, path=None, *, report=True, external=False, fresh=False, wrong_package=False):
+    def cargo_report(self, path=None, *, report=True, external=False, fresh=False, wrong_package=False,
+                     wrong_version=False, artifact_triple=None):
         fixed = repr(str(path)) if path else "None"
         self.stub("cargo", f'''exec "{sys.executable}" - "$@" <<'PY'
 import json, os, pathlib, re, shutil, sys
@@ -542,15 +550,17 @@ a = sys.argv[1:]
 manifest = pathlib.Path('Cargo.toml').resolve()
 version = re.search(r'^version = "([^"]+)"', manifest.read_text(), re.M).group(1)
 package = {{'id':'fixture-herdr-app@'+version,'name':'herdr-app','version':version,'manifest_path':str(manifest)}}
+if {wrong_version!r}: package['version']='0.0.1'
 if a[0] == 'metadata':
     print(json.dumps({{'packages':[package]}}))
     sys.exit(0)
 pathlib.Path('cargo-args').write_text('\\n'.join(a))
 pathlib.Path('cargo-min').write_text(os.environ.get('MACOSX_DEPLOYMENT_TARGET',''))
 triple = a[a.index('--target')+1] if '--target' in a else None
-windows = 'windows' in (triple or '') or os.environ['TEST_OS'].startswith(('MINGW', 'MSYS', 'CYGWIN'))
+windows = 'windows' in triple if triple else os.environ['TEST_OS'].startswith(('MINGW', 'MSYS', 'CYGWIN'))
 template = pathlib.Path({fixed}) if {fixed} else pathlib.Path('target') / (triple or '') / 'release' / ('herdr-app.exe' if windows else 'herdr-app')
-path = template if {external!r} or '--target-dir' not in a else pathlib.Path(a[a.index('--target-dir')+1]) / (triple or '') / 'release' / template.name
+if not {fixed} and not template.exists(): template=pathlib.Path('target/release') / ('herdr-app.exe' if windows else 'herdr-app')
+path = template if {external!r} or '--target-dir' not in a else pathlib.Path(a[a.index('--target-dir')+1]) / ({artifact_triple!r} or triple or '') / 'release' / ('herdr-app.exe' if windows else 'herdr-app')
 path.parent.mkdir(parents=True,exist_ok=True)
 if path != template: shutil.copy2(template,path)
 if {report!r}:

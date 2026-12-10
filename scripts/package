@@ -10,8 +10,8 @@
 # Windows (Git Bash): a folder holding herdr-app.exe and the icon.
 # Windows has curl and tar too, so the app updates the same way.
 # Python 3 verifies Cargo's source/version and stages its isolated build result.
-# Native executables also answer --version; cross-architecture macOS builds
-# use the fresh Cargo artifact's package metadata without executing it.
+# Native executables also answer --version. Cross-target packages verify the
+# binary format/CPU and fresh Cargo source/version without executing it.
 # No core inside: the installer and the app install the core's own release
 # (distribution/core-version is the oldest core this app works with).
 set -euo pipefail
@@ -19,30 +19,21 @@ cd "$(dirname "$0")/.."
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
-triple=${1:-}
-if [[ -z $triple && $(uname -s) == Darwin ]]; then
+compiler_host=$("${RUSTC:-rustc}" -vV | sed -n 's/^host: //p')
+[[ -n $compiler_host ]] || { echo "package: cannot determine Rust compiler host" >&2; exit 1; }
+triple=${1:-$compiler_host}
+if [[ $(uname -s) == Darwin && -z ${1:-} ]]; then
   # A Rosetta shell can run a native ARM Rust toolchain (or the reverse).
   # Pin Cargo's target rather than naming its output from the shell's uname.
-  triple=$("${RUSTC:-rustc}" -vV | sed -n 's/^host: //p')
   [[ $triple == *-apple-darwin ]] || { echo "package: cannot determine macOS Rust compiler host" >&2; exit 1; }
 fi
-if [[ -n $triple ]]; then
-  case "$triple" in
-    *-linux-*) os=linux ;;
-    *-apple-darwin) os=macos ;;
-    *-windows-*) os=windows ;;
-    *) echo "package: unsupported target $triple" >&2; exit 1 ;;
-  esac
-  arch=${triple%%-*}
-else
-  case "$(uname -s)" in
-    Linux) os=linux ;;
-    Darwin) os=macos ;;
-    MINGW* | MSYS* | CYGWIN*) os=windows ;;
-    *) echo "package: unsupported OS $(uname -s)" >&2; exit 1 ;;
-  esac
-  arch=$(uname -m)
-fi
+case "$triple" in
+  *-linux-*) os=linux ;;
+  *-apple-darwin) os=macos ;;
+  *-windows-*) os=windows ;;
+  *) echo "package: unsupported target $triple" >&2; exit 1 ;;
+esac
+arch=${triple%%-*}
 case "$arch" in
   x86_64 | amd64) arch=x86_64 ;;
   arm64 | aarch64) arch=aarch64 ;;
@@ -112,9 +103,10 @@ export CARGO_BUILD_BUILD_DIR="$build_dir"
 cargo metadata --no-deps --locked --format-version=1 > "$work/metadata.json"
 # Only release builds update themselves (src/update.rs).
 HERDR_APP_RELEASE=1 cargo build --release --locked --bin herdr-app --target-dir "$work/target" --message-format=json-render-diagnostics ${triple:+--target "$triple"} > "$work/cargo.jsonl"
-"$python" - "$work" "$binary" "$version" <<'PY'
+"$python" - "$work" "$binary" "$version" "$triple" "$target" "$compiler_host" <<'PY'
 import hashlib, json, pathlib, shutil, sys
 work, staged, version = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+triple, target, compiler_host = sys.argv[4:7]
 manifest = pathlib.Path('Cargo.toml').resolve()
 metadata = json.loads((work / 'metadata.json').read_text())
 packages = [p for p in metadata['packages'] if pathlib.Path(p['manifest_path']).resolve() == manifest]
@@ -136,18 +128,23 @@ if (artifact.get('fresh') is not False or artifact.get('package_id') != package[
         or source.is_symlink() or not source.is_file()
         or (work / 'target').resolve() not in source.resolve().parents):
     sys.exit('package: expected a freshly compiled executable from this package in the private target directory')
+expected = work / 'target' / triple / 'release' / ('herdr-app.exe' if target.startswith('windows-') else 'herdr-app')
+if source.resolve() != expected.resolve():
+    sys.exit('package: Cargo executable path does not match the requested target triple')
 shutil.copy2(source, staged)
 (work / 'build.json').write_text(json.dumps({
     'package_id': package['id'], 'source_manifest': str(manifest), 'version': version,
     'source_manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
     'cargo_executable': str(source), 'private_target': str(work / 'target'),
     'private_build_dir': str((work / 'build').resolve()),
+    'requested_triple': triple, 'target': target, 'compiler_host': compiler_host,
     'staged_executable_sha256': hashlib.sha256(staged.read_bytes()).hexdigest(),
     'fresh': True,
 }, indent=2) + '\n')
 PY
 
-verify_version=execute
+verify_version=isolated-cargo-metadata
+[[ $triple != "$compiler_host" ]] || verify_version=execute
 if [[ $os == macos ]]; then
   expected_arch=$arch
   [[ $arch != aarch64 ]] || expected_arch=arm64
@@ -164,9 +161,20 @@ if [[ $os == macos ]]; then
   # hardware, not the Rosetta shell or Rust host, decides the native CPU.
   native_arch=x86_64
   [[ $(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true) != 1 ]] || native_arch=arm64
-  if [[ $actual_arch != "$native_arch" ]]; then
+  if [[ $compiler_host == *-apple-darwin && $actual_arch == "$native_arch" ]]; then
+    verify_version=execute
+  else
     verify_version=isolated-cargo-metadata
     echo "package: cross-architecture version/source verified by fresh isolated Cargo build; not executing $actual_arch on $native_arch"
+  fi
+  "$python" - "$actual_arch" > "$work/binary.json" <<'PY'
+import json, sys
+print(json.dumps({'binary_format':'mach-o-thin', 'binary_architecture':sys.argv[1]}))
+PY
+else
+  "$python" scripts/package_binary.py "$binary" "$target" > "$work/binary.json"
+  if [[ $verify_version != execute ]]; then
+    echo "package: cross-target source/version verified by fresh isolated Cargo build; not executing $triple on $compiler_host"
   fi
 fi
 if [[ $verify_version == execute ]]; then
@@ -226,6 +234,8 @@ tar -xOf "$out" "$license_path" | cmp - LICENSE
 import hashlib, json, pathlib, sys
 receipt, binary, archive = map(pathlib.Path, sys.argv[1:4])
 data = json.loads(receipt.read_text())
+data.update(json.loads((receipt.parent / 'binary.json').read_text()))
+data['runtime_version_verified'] = sys.argv[4] == 'execute'
 data.update(version_verification=sys.argv[4], archive_member=sys.argv[5], packaged_executable_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
 archive.with_suffix('').with_suffix('.build.json').write_text(json.dumps(data, indent=2) + '\n')
 PY

@@ -132,13 +132,17 @@ Linux needs the development packages listed in that workflow.
 Intel release packaging enforces macOS 13.0, matching the pinned libghostty-vt declaration.
 ARM retains upstream compiler/dependency defaults and has no new bundle or installer gate;
 this does not establish runtime support on older macOS versions.
-On macOS, `scripts/package` defaults to the Rust compiler's host architecture;
+`scripts/package` defaults to the Rust compiler's host target;
 pass an explicit Rust target triple to package for the other architecture.
 Packaging requires Python 3. Each invocation builds in fresh private Cargo target
 and build directories, stages that build's executable and verifies its source package
 and version before signing or packing; configured shared outputs are not reused.
-Native binaries also answer `--version`. A cross-architecture macOS binary is not
-executed: its version comes from the matching Cargo package metadata and fresh build.
+Native binaries also answer `--version`. Cross-target binaries are not executed:
+their version comes from matching Cargo package metadata and a fresh isolated
+build. The Cargo artifact must be in the requested target's output path;
+Linux ELF/Windows PE headers and macOS Mach-O architecture are checked too.
+The receipt distinguishes this source/version check from a runtime version test;
+cross-target runtime/ABI behavior still needs a target machine.
 A `dist/herdr-app-<target>.build.json` receipt records this check and the artifact hashes.
 Packaging the same target in the same output directory is exclusive: a concurrent
 invocation fails with the lock path and can be retried after the first exits. The

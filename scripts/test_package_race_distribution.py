@@ -57,6 +57,7 @@ def dependency_worktrees(work, script):
     shutil.copy2(script, a / "scripts/package")
     if (ROOT / "scripts/package_output.py").exists():
         shutil.copy2(ROOT / "scripts/package_output.py", a / "scripts/package_output.py")
+    shutil.copy2(ROOT / "scripts/package_binary.py", a / "scripts/package_binary.py")
     with (a / ".cargo/config.toml").open("a") as file:
         file.write('\n[build]\nbuild-dir=' + json.dumps(str(work / "shared-build")) + '\n')
     (a / ".gitignore").write_text("dist/\ntarget/\n")
@@ -115,6 +116,7 @@ def race(work, script, *, independent_other=False):
     shutil.copy2(script, a / "scripts/package")
     if (ROOT / "scripts/package_output.py").exists():
         shutil.copy2(ROOT / "scripts/package_output.py", a / "scripts/package_output.py")
+    shutil.copy2(ROOT / "scripts/package_binary.py", a / "scripts/package_binary.py")
     sign = a / "scripts/mac-sign"
     sign.write_text('#!/bin/sh\n"$1/Contents/MacOS/Herdr" --source > sign-source\n')
     sign.chmod(0o755)

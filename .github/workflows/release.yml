@@ -28,6 +28,7 @@ on:
       - crates/**
       - scripts/package
       - scripts/package_output.py
+      - scripts/package_binary.py
       - scripts/notices.*
       - tests/notices.rs
       - about.toml
