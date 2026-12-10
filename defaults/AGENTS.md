@@ -566,7 +566,7 @@ The tab block says how each pane of the shown tab is wrapped:
   including if an overlapping outline prevents the container's cut at paint time.
 - `veil`: 0 to 1 (`"veil": 0.4`). Panes other than the tab's selected one
   fade by that much: the terminal's background colour (the theme's
-  `background`, ignoring its alpha) is drawn over them at that opacity, so
+  `background`; the theme's own when `colors` make it see-through) is drawn over them at that opacity, so
   their text fades and the look follows the theme. With `terminal_opacity`
   below 1 it also covers what shows through the terminal. A dialog or input
   taking the keyboard doesn't veil the selected pane, and a zoomed tab isn't
