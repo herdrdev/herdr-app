@@ -103,7 +103,27 @@ def race(work, script, *, independent_other=False):
     (a / "src").mkdir(parents=True)
     (a / "Cargo.toml").write_text('[workspace]\n[package]\nname="herdr-app"\nversion = "0.1.17"\nedition="2024"\n')
     def source(label):
-        return 'fn main() { if std::env::args().any(|a| a == "--source") { println!("' + label + '"); } else { println!("herdr-app {}", env!("CARGO_PKG_VERSION")); } }\n'
+        # Pause while the packager inspects its staged native executable.
+        # Linux/Windows use portable_tar.py, so a tar -czf wrapper never sees
+        # their archive creation. Keep this race independent of the archiver.
+        return r'''
+fn main() {
+    if std::env::args().any(|a| a == "--source") {
+        println!("SOURCE_LABEL");
+        return;
+    }
+    println!("herdr-app {}", env!("CARGO_PKG_VERSION"));
+    if let Some(sync) = std::env::var_os("SYNC") {
+        let sync = std::path::PathBuf::from(sync);
+        std::fs::write(sync.join("verified"), b"").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !sync.join("other-built").exists() {
+            assert!(std::time::Instant::now() < deadline, "other build never released version inspection");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+'''.replace("SOURCE_LABEL", label)
     (a / "src/main.rs").write_text(source("source-a"))
     (a / ".gitignore").write_text("target/\ndist/\nsign-source\n")
     for name in (".cargo/config.toml", "assets/icons/Herdr.icns", "assets/icons/herdr-ui-icon-clean.svg", "LICENSE", "THIRD-PARTY-NOTICES"):
@@ -136,30 +156,21 @@ def race(work, script, *, independent_other=False):
     run([*commit, "source b, same package version"], b)
     b_sha = run(["git", "rev-parse", "HEAD"], b).stdout.strip()
     assert a_sha != b_sha
-    barrier = work / "tools/tar"
-    barrier.write_text('''#!/bin/sh
-if [ "$1" = '-czf' ]; then
-  touch "$SYNC/verified"
-  attempts=0
-  while [ ! -f "$SYNC/other-built" ]; do
-    attempts=$((attempts+1)); [ "$attempts" -lt 600 ] || exit 97
-    sleep .05
-  done
-fi
-exec /usr/bin/tar "$@"
-''')
-    barrier.chmod(0o755)
     native = run(["rustc", "-vV"]).stdout.split("host: ", 1)[1].splitlines()[0]
     command = ["bash", "scripts/package", native]
+    def package_diagnostics(code):
+        return (f"{command!r} exited {code} in {a}\n"
+                f"stdout:\n{(work / 'package.stdout').read_text()}\n"
+                f"stderr:\n{(work / 'package.stderr').read_text()}")
     with (work / "package.stdout").open("w") as stdout, (work / "package.stderr").open("w") as stderr:
-        child = subprocess.Popen(command, cwd=a, env={**env, "PATH":str(work / "tools") + os.pathsep + env["PATH"]}, stdout=stdout, stderr=stderr)
+        child = subprocess.Popen(command, cwd=a, env=env, stdout=stdout, stderr=stderr)
         try:
             deadline = time.monotonic() + 40
             while not (work / "verified").exists():
                 if child.poll() is not None:
-                    raise AssertionError((work / "package.stderr").read_text())
+                    raise AssertionError(package_diagnostics(child.returncode))
                 if time.monotonic() > deadline:
-                    raise AssertionError("package never reached its post-inspection boundary")
+                    raise AssertionError("package never reached native version inspection\n" + package_diagnostics(child.poll()))
                 time.sleep(.05)
             build_env = {**env}
             if independent_other:
@@ -182,7 +193,7 @@ exec /usr/bin/tar "$@"
             except subprocess.TimeoutExpired:
                 child.kill(); child.wait()
                 raise
-    assert code == 0, (work / "package.stderr").read_text()
+    assert code == 0, package_diagnostics(code)
     archive, = (a / "dist").glob("*.tar.gz")
     unpack = work / "unpacked"
     unpack.mkdir()
@@ -203,6 +214,21 @@ class CargoRaceTests(unittest.TestCase):
             result = race(tmp, ROOT / "scripts/package")
             self.assertEqual(result["packed_version"], "herdr-app 0.1.17")
             self.assertEqual(result["packed_source"], "source-a")
+
+    def test_package_exit_reports_returncode_and_both_streams(self):
+        with tempfile.TemporaryDirectory(prefix="herdr-race-diagnostics-") as tmp:
+            work = Path(tmp)
+            script = work / "failing-package"
+            script.write_text("#!/bin/sh\nprintf 'fixture stdout\\n'\nprintf 'fixture stderr\\n' >&2\nexit 9\n")
+            fixture = work / "fixture"
+            fixture.mkdir()
+            with self.assertRaises(AssertionError) as failure:
+                race(fixture, script)
+            message = str(failure.exception)
+            self.assertIn("exited 9", message)
+            self.assertIn("fixture stdout", message)
+            self.assertIn("fixture stderr", message)
+            self.assertIn(str(fixture / "source-a"), message)
 
     def test_shared_build_dir_cannot_reuse_another_worktrees_local_dependency(self):
         with tempfile.TemporaryDirectory(prefix="herdr-local-dependency-") as tmp:
