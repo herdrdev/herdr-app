@@ -25,7 +25,7 @@ async function root(userHome) {
 // Home as ~ (git says C:/Users/x where Windows says C:\Users\x).
 const tilde = (path, userHome) => {
   const [p, h] = [path, userHome].map((s) => s.replace(/\\/g, "/"));
-  return p.startsWith(h) ? `~${p.slice(h.length)}` : path;
+  return h && p.startsWith(h) ? `~${p.slice(h.length)}` : path;
 };
 const slug = (branch) => {
   const normalized = branch.normalize("NFC");
@@ -154,22 +154,34 @@ export default class Worktree extends View {
     this.unpushed = [];
     cx.spawn(async (cx) => {
       try {
-        if (this.on) {
+        this.folder = props()?.folder || place(this.space()) || null;
+        // Opening checkouts only needs the space's folder; avoid a remote HOME
+        // round-trip before the Git lookups. Without it, show absolute paths.
+        if (this.on && (!this.opening || !this.folder)) {
           let result;
           try { result = await exec("sh", ["-c", 'printf %s "$HOME"'], { on: this.on }); } catch {}
           if (!result || result.code !== 0 || !result.stdout.trim()) result = await exec("powershell.exe", ["-NoProfile", "-Command", "[Console]::Write($HOME)"], { on: this.on });
           if (result.code !== 0 || !result.stdout.trim()) throw new Error("Could not find the remote home folder.");
           this.userHome = result.stdout.trim().replace(/\\/g, "/");
         }
+        this.folder ||= this.userHome;
         if (!this.opening && props()?.action !== "remove") this.root = await root(this.userHome);
-        this.folder = props()?.folder || place(this.space()) || this.userHome;
+        // Git accepts any directory inside the checkout for these shared-repo
+        // queries, so start them alongside repo detection on remote machines.
+        const checkoutsTask = this.opening
+          ? checkouts({ main: this.folder }, this.on).then((value) => ({ value }), (error) => ({ error }))
+          : null;
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
         if (repo && props().action === "remove") {
           this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
           this.unpushed = (await submodules(repo.top, this.on)).unpushed;
         }
-        if (repo && this.opening) this.list = await checkouts(repo, this.on);
+        if (repo && this.opening) {
+          const result = await checkoutsTask;
+          if (result.error) throw result.error;
+          this.list = result.value;
+        }
         this.repo = repo;
         cx.notify();
         // The list (and with it the filter input) only mounts once loading is
