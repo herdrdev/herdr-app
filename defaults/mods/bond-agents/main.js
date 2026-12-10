@@ -6,7 +6,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui
 import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify, t as tr } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, preparingNotice, cooldownNotice, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, INIT_ARGV, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces, isLocalRun, localRunSpaceArgs, localInitTabToClose, LOCAL_SPACES_KEY, readLocalSpaces, rememberLocalSpace, localRunSpacePlan } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, closedAttentionName, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, preparingNotice, cooldownNotice, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, INIT_ARGV, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces, isLocalRun, localRunSpaceArgs, localInitTabToClose, LOCAL_SPACES_KEY, readLocalSpaces, rememberLocalSpace, localRunSpacePlan } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -415,6 +415,9 @@ export default class BondAgents extends View {
     const closed = closedNotShown(this.closedByRun?.[s.run?.id], s.rows);
     const att = attentionOf(shown, s.state === "waiting" ? s.run?.failure_reason : null, tr);
     const stuck = s.state === "waiting" && s.run ? stuckAgentOf(s.run.failure_reason) : null;
+    // The notice points at a closed terminal (a restart, an ended tab): the action is to
+    // relaunch the agent from a handoff, not to answer a terminal that is not running.
+    const attRelaunch = closedAttentionName(att?.row, this.closedByRun?.[s.run?.id], this.terminalsByRun?.[s.run?.id], s.run);
     const loop = loopStripOf(s.run, s.ticket, tr);
     const warn = analysisWarnings(s.run, s.ticket, tr);
     const preparing = preparingNotice(s.run, Date.now(), tr);
@@ -458,14 +461,18 @@ export default class BondAgents extends View {
           .child(div().size(7).rounded(4).flex_none().bg(waitColor))
           .child(div().flex_1().min_w(0).truncate().text_size(UI.text.small).font_semibold().font_family(UI.fontSans).text_color(waitColor).child(tr("bond-agents.attention.title", { name: att.name }))))
         .when(Boolean(att.text), (sub) => sub.child(div().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.foreground).child(`«${att.text}»`)))
-        .when(Boolean(att.row?.pane) || Boolean(stuck), (sub) => sub.child(h_flex().justify_end().gap(12)
+        .when(Boolean(att.row?.pane) || Boolean(stuck) || Boolean(attRelaunch), (sub) => sub.child(h_flex().justify_end().gap(12)
           // Issue #3 P3: a stuck agent (full context, exhausted budget) is relaunched, not answered.
           // P4: a budget stop with a known reset time can wait for it, with the same agent.
-          .when(Boolean(stuck?.resets) && !stuck?.scheduled, (row) => row.child(mono(div().id("agents-resume").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
+          .when(Boolean(stuck?.resets) && !stuck?.scheduled && !attRelaunch, (row) => row.child(mono(div().id("agents-resume").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
             .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => this.scheduleResume(s.run.id, stuck.name, cx))).child(tr("bond-agents.attention.resume", { time: stuck.resets }))))
-          .when(Boolean(stuck), (row) => row.child(mono(div().id("agents-relaunch").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
+          .when(Boolean(stuck) && !attRelaunch, (row) => row.child(mono(div().id("agents-relaunch").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
             .hover((st) => st.text_color(t.foreground)).on_click(() => this.openRelaunch(s.run.id, stuck.name, stuck.reason))).child(tr("bond-agents.attention.relaunch"))))
-          .when(Boolean(att.row?.pane), (row) => row.child(mono(div().id("agents-answer").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
+          // The terminal behind the notice has closed: relaunching it (with its handoff) is the
+          // way back; «Responder» could only fail on a terminal that is not running.
+          .when(Boolean(attRelaunch), (row) => row.child(mono(div().id("agents-relaunch-closed").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
+            .hover((st) => st.text_color(t.foreground)).on_click(() => this.openRelaunch(s.run.id, attRelaunch))).child(tr("bond-agents.attention.relaunch"))))
+          .when(Boolean(att.row?.pane) && !attRelaunch, (row) => row.child(mono(div().id("agents-answer").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
             .hover((st) => st.text_color(t.foreground)).on_click(() => this.focusAgent(att.row))).child(tr("bond-agents.attention.answer"))))))))
       // Why it failed, when nobody is waiting (a waiting run says it in the notice)
       .when(!att && Boolean(s.run?.failure_reason), (el) => el.child(h_flex().w_full().min_w(0).gap(4).items_center()

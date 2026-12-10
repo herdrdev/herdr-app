@@ -753,6 +753,20 @@ export function closedNotShown(closed, rows) {
 }
 
 /**
+ * The attention notice points at a terminal that has closed (the machine restarted under the
+ * run, the tab was ended): the name to relaunch it with — the closed agent's own — or null
+ * when the row's terminal is alive or unknown (there the notice offers «Responder», which
+ * would only fail on a terminal that is not running).
+ */
+export function closedAttentionName(row, closed, terminals, run) {
+  const pane = row?.pane;
+  if (!pane) return null;
+  const dead = (closed ?? []).find((c) => c.address === pane);
+  if (!dead) return null;
+  return relaunchNameOf(row, terminals, closed, run) ?? (String(dead.name ?? "").trim() || null);
+}
+
+/**
  * Issue #3 P3: the stuck agent a run's waiting reason names («gru: contexto lleno…»,
  * «kevin: presupuesto agotado…», as the orchestrator writes it), with the dialog's reason id.
  */

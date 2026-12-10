@@ -6,7 +6,7 @@ import fs from 'node:fs';
 
 // The mod is plain JS without types: imported by path, as the other mod-model tests do.
 const model: any = await import(path.join(import.meta.dirname, '..', '..', 'defaults', 'mods', 'bond-agents', 'model.js'));
-const { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown } = model;
+const { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, closedAttentionName } = model;
 
 // The model's texts in English, as herdr's t gives them (defaults/i18n/en/*.json).
 const en = (() => {
@@ -54,6 +54,21 @@ describe('relaunch dialog helpers (issue #3)', () => {
     // Already a row: not listed again under «Cerrados».
     assert.deepStrictEqual(closedNotShown(closed, [row]), []);
     assert.deepStrictEqual(closedNotShown(closed, []).map((c: { name: string }) => c.name), ['gru']);
+  });
+
+  it('the attention notice over a closed terminal offers the relaunch, not the answer', () => {
+    const terminals = [{ address: 'm/t2', name: 'kevin' }];
+    const closed = [{ address: 'm/t1', name: 'gru' }];
+    // The notice's row is a closed terminal (a restart took it down): relaunch that agent.
+    assert.strictEqual(closedAttentionName({ pane: 'm/t1', agentName: 'pi' }, closed, terminals, null), 'gru');
+    // A Dockerless run's row: the closed agent's own name (bond-<run>), relaunchable.
+    const dead = [{ address: 't14', name: 'bond-run-20261209t142535-deca47' }];
+    assert.strictEqual(closedAttentionName({ pane: 't14' }, dead, [], { id: 'run-x' }), 'bond-run-20261209t142535-deca47');
+    // A live row keeps the answer; no row or unknown terminal: nothing to relaunch here.
+    assert.strictEqual(closedAttentionName({ pane: 'm/t2' }, closed, terminals, null), null);
+    assert.strictEqual(closedAttentionName({ pane: 'm/t9' }, closed, terminals, null), null);
+    assert.strictEqual(closedAttentionName(null, closed, terminals, null), null);
+    assert.strictEqual(closedAttentionName({ pane: 't14' }, [], [], null), null);
   });
 });
 
