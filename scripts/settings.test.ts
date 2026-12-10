@@ -414,9 +414,11 @@ test("recording takes no plain key, waits through a lone modifier, and Escape st
   const plain = await press(before, key("a"));
   expect(plain.saved).toEqual({ quick_terminal: { key: "cmd-." } });
   expect(plain.view.recording).toBe(true);
-  expect(plain.view.keyError).toBe("Hold Command, Control or Option with it, or use Esc or an F key from F1 to F20.");
+  expect(plain.view.keyError).toBe("Hold Command, Control or Option with it, or use Esc, §, or an F key from F1 to F20.");
   const shiftA = await press(before, key("shift-a", { shift: true }));
-  expect(shiftA.view.keyError).toBe("Hold Command, Control or Option with it, or use Esc or an F key from F1 to F20.");
+  expect(shiftA.view.keyError).toBe("Hold Command, Control or Option with it, or use Esc, §, or an F key from F1 to F20.");
+  const section = await press(before, key("§"));
+  expect(section.view.keyError).toBeFalsy();
   const f21 = await press(before, key("f21"));
   expect(f21.view.keyError).toBe("macOS takes F keys up to F20.");
   const reset = await press(before, key("ctrl-alt-shift-escape", { control: true, alt: true, shift: true }));

@@ -294,7 +294,8 @@ pub fn keycode(key: &str) -> Option<(u32, u32)> {
     };
     // Every app loses this key: one that types (shift-a, ?) would toggle Herdr while typing, and ctrl-alt-shift-escape is Herdr's own reset.
     let f_key = name.strip_prefix('f').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    let types = !(m.platform || m.control || m.alt) && name != "escape" && !f_key;
+    // § sits top left on ISO keyboards and types nothing people use, so it works alone as it does in Ghostty.
+    let types = !(m.platform || m.control || m.alt) && !matches!(name, "escape" | "§") && !f_key;
     if types || (name == "escape" && m.control && m.alt && shift && !m.platform) {
         return None;
     }
@@ -306,7 +307,7 @@ pub fn keycode(key: &str) -> Option<(u32, u32)> {
 /// What shift types on a US keyboard's symbol keys, and the key underneath.
 const SHIFTED: &[(&str, &str)] = &[
     ("!", "1"), ("@", "2"), ("#", "3"), ("$", "4"), ("%", "5"), ("^", "6"), ("&", "7"), ("*", "8"), ("(", "9"), (")", "0"),
-    ("_", "-"), ("+", "="), ("{", "["), ("}", "]"), ("|", "\\"), (":", ";"), ("\"", "'"), ("<", ","), (">", "."), ("?", "/"), ("~", "`"),
+    ("_", "-"), ("+", "="), ("{", "["), ("}", "]"), ("|", "\\"), (":", ";"), ("\"", "'"), ("<", ","), (">", "."), ("?", "/"), ("~", "`"), ("±", "§"),
 ];
 
 /// Key names to macOS virtual key codes (where the key sits on a US keyboard).
@@ -317,7 +318,7 @@ const KEYS: &[(&str, u32)] = &[
     ("9", 0x19), ("7", 0x1a), ("-", 0x1b), ("8", 0x1c), ("0", 0x1d), ("]", 0x1e), ("o", 0x1f), ("u", 0x20),
     ("[", 0x21), ("i", 0x22), ("p", 0x23), ("enter", 0x24), ("l", 0x25), ("j", 0x26), ("'", 0x27), ("k", 0x28),
     (";", 0x29), ("\\", 0x2a), (",", 0x2b), ("/", 0x2c), ("n", 0x2d), ("m", 0x2e), (".", 0x2f), ("tab", 0x30),
-    ("space", 0x31), ("`", 0x32), ("backspace", 0x33), ("escape", 0x35),
+    ("space", 0x31), ("`", 0x32), ("§", 0x0a), ("backspace", 0x33), ("escape", 0x35),
     ("f1", 0x7a), ("f2", 0x78), ("f3", 0x63), ("f4", 0x76), ("f5", 0x60), ("f6", 0x61), ("f7", 0x62), ("f8", 0x64),
     ("f9", 0x65), ("f10", 0x6d), ("f11", 0x67), ("f12", 0x6f), ("f13", 0x69), ("f14", 0x6b), ("f15", 0x71),
     ("f16", 0x6a), ("f17", 0x40), ("f18", 0x4f), ("f19", 0x50), ("f20", 0x5a),
@@ -369,6 +370,9 @@ mod tests {
         assert_eq!(keycode("cmd-shift-t"), Some((0x11, 256 + 512)));
         assert_eq!(keycode("cmd--"), Some((0x1b, 256)));
         assert_eq!(keycode("f12"), Some((0x6f, 0)));
+        assert_eq!(keycode("§"), Some((0x0a, 0)));
+        assert_eq!(keycode("±"), Some((0x0a, 512)));
+        assert_eq!(keycode("cmd-§"), Some((0x0a, 256)));
         assert_eq!(keycode("cmd->"), Some((0x2f, 256 + 512)));
         assert_eq!(keycode("cmd-!"), keycode("cmd-shift-1"));
         assert_eq!(keycode("shift-escape"), Some((0x35, 512)));

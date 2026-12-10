@@ -733,7 +733,7 @@ export default class Settings extends View {
   }
 
   // A key press while recording: its keys.json spelling, why it can't be the key, or null to keep waiting (a modifier alone).
-  // A system-wide key needs a modifier (or is an F key), so it can't take a plain key from typing in every app.
+  // A system-wide key needs a modifier (or is an F key or §), so it can't take a plain key from typing in every app.
   recordedKey(e) {
     const m = e.modifiers;
     if (/^(shift|control|ctrl|alt|cmd|platform|fn|function)$/.test(e.key)) return null;
@@ -741,7 +741,7 @@ export default class Settings extends View {
     // Every app loses the key, so it can't be one that types (shift-a, or ? which macOS reports without its shift).
     const fKey = /^f([1-9]|1\d|20)$/.test(e.key);
     if (/^f\d+$/.test(e.key) && !fKey) return { error: "macOS takes F keys up to F20." };
-    if (!m.control && !m.alt && !m.platform && e.key !== "escape" && !fKey) return { error: "Hold Command, Control or Option with it, or use Esc or an F key from F1 to F20." };
+    if (!m.control && !m.alt && !m.platform && e.key !== "escape" && e.key !== "§" && e.key !== "±" && !fKey) return { error: "Hold Command, Control or Option with it, or use Esc, §, or an F key from F1 to F20." };
     if (e.key === "escape" && m.control && m.alt && m.shift && !m.platform) return { error: "That's Herdr's reset key." };
     return { key: e.keystroke };
   }
