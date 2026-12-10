@@ -125,7 +125,9 @@ fn watched(rel: &Path) -> bool {
     let first = parts.next().and_then(|c| c.as_os_str().to_str()).unwrap_or_default();
     match first {
         "mods" => mod_file_counts(parts),
-        "layouts" | "themes" => true,
+        // Generated bot avatars change rarely; invalidating them on change lets
+        // a regeneration show without an app restart (per-path image cache).
+        "layouts" | "themes" | "avatars" => true,
         "settings.json" | "keys.json" | "programs.json" => parts.next().is_none(),
         _ => false,
     }
@@ -652,6 +654,7 @@ mod tests {
         assert!(watched(Path::new("settings.json")));
         assert!(watched(Path::new("mods/agents/main.js")));
         assert!(watched(Path::new("layouts/main.json")));
+        assert!(watched(Path::new("avatars/bot-working-2.svg")));
         assert!(!watched(Path::new("view.json")));
         assert!(!watched(Path::new("shared.json")));
         assert!(!watched(Path::new("data/x")));
