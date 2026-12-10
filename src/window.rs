@@ -4136,6 +4136,14 @@ impl AppWindow {
                 let Some(f) = self.view_mod(name) else { return self.fail(format!("no mod folder {name:?}")) };
                 let mut spec = mod_overlay(&f.dir);
                 spec["mod"] = json!(name);
+                if let Some(given) = a.get("props").and_then(Value::as_object) {
+                    if !spec["props"].is_object() {
+                        spec["props"] = json!({});
+                    }
+                    if let Some(props) = spec["props"].as_object_mut() {
+                        props.extend(given.clone());
+                    }
+                }
                 // One popup per mod: running mod.open again toggles it, like app.settings.
                 let id = format!("mod-{name}");
                 if self.overlays.iter().any(|o| o.id == id) {
@@ -10039,6 +10047,38 @@ export default class Probe extends View { render() { return div().child("probe")
             let predicate = gpui::KeyBindingContextPredicate::Equal(kind.into(), value.into());
             assert!(bindings.iter().any(|binding| binding.predicate().as_deref() == Some(&predicate)));
         }
+    }
+
+    #[test]
+    fn mod_open_props_add_to_the_mod_json_props() {
+        in_own_process("mod_open_props");
+    }
+
+    #[gpui::test]
+    fn mod_open_props(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("mod_open_props") {
+            return;
+        }
+        let name = "picker";
+        let picker = r#"import { View, div } from "gpui-kit";
+export default class Picker extends View { render() { return div().child("picker"); } }
+"#;
+        let (view, cx) = open_window(cx, name, picker, json!({ "id": "root", "type": "row", "children": [] }));
+        let folder = crate::mods::app_dir().join("mods").join(name);
+        std::fs::write(folder.join("mod.json"), r#"{ "place": "none", "overlay": { "kind": "popup", "props": { "kept": 1, "query": "" } } }"#).unwrap();
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": name, "props": { "query": "lo", "mode": "files" } }), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            let props = &this.copies.values().find(|c| c.inst.name == name).expect("the popup's copy").inst.props;
+            assert_eq!(props["kept"], 1);
+            assert_eq!(props["query"], "lo");
+            assert_eq!(props["mode"], "files");
+            assert!(this.overlays.iter().any(|o| o.id == "mod-picker"), "the same id, so the key still toggles it");
+        });
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": name, "props": { "query": "lo" } }), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert!(!this.overlays.iter().any(|o| o.id == "mod-picker")));
     }
 
     #[test]
