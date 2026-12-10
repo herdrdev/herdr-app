@@ -197,7 +197,7 @@ if [[ $os == linux || $os == windows ]]; then
   cp LICENSE THIRD-PARTY-NOTICES "$dir/"
   notices_path=herdr-app/THIRD-PARTY-NOTICES
   archive_member="herdr-app/${binary##*/}"
-  tar -czf "$out" -C "$work" herdr-app
+  "$python" scripts/portable_tar.py "$dir" "$out" "${binary##*/}"
 else
   mkdir -p "$app/Contents/Resources"
   cp assets/icons/Herdr.icns "$app/Contents/Resources/Herdr.icns"

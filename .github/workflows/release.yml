@@ -29,6 +29,7 @@ on:
       - scripts/package
       - scripts/package_output.py
       - scripts/package_binary.py
+      - scripts/portable_tar.py
       - scripts/notices.*
       - tests/notices.rs
       - about.toml
@@ -226,7 +227,7 @@ jobs:
           $sig | Format-List Status, StatusMessage, SignerCertificate
           if ($sig.Status -ne 'Valid') { exit 1 }
       - run: |
-          tar -czf dist/herdr-app-windows-x86_64.tar.gz -C dist herdr-app
+          python3 scripts/portable_tar.py dist/herdr-app dist/herdr-app-windows-x86_64.tar.gz herdr-app.exe
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           python3 scripts/release_batch.py seal-windows dist/herdr-app-windows-x86_64.tar.gz dist/herdr-app-windows-x86_64.build.json "$version"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

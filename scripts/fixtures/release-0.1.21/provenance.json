@@ -1,0 +1,24 @@
+{
+  "version": "0.1.21",
+  "tag_commit": "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1",
+  "files": {
+    "install.sh": {
+      "sha256": "b636d66cf54eb42e16e47fb2be419a9ff2ded0dc1ecc3db46fb2cc193dda92c2",
+      "git_commit": "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1",
+      "git_path": "distribution/install.sh",
+      "public_url": "https://releases.herdr.dev/app/install.sh"
+    },
+    "install.ps1": {
+      "sha256": "c973f34ec58fff5448d639da48f7a0a97a0cbb4f156d390cab141e9df889d59e",
+      "git_commit": "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1",
+      "git_path": "distribution/install.ps1",
+      "public_url": "https://releases.herdr.dev/app/install.ps1"
+    },
+    "latest.json": {
+      "sha256": "a60e6120d390d46e1c876cf3ce794cd114f1c4ec5171a181a8ab42a500f00440",
+      "source": "independent anonymous production v0.1.21 snapshot; stable and preview old workflow use identical manifest bytes",
+      "public_url": "https://releases.herdr.dev/app/latest.json"
+    }
+  },
+  "scope": "public bytes only; fixture snapshots do not include old tar payloads or any credentials"
+}

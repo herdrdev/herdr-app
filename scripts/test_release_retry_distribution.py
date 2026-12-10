@@ -261,13 +261,13 @@ class RetryTests(unittest.TestCase):
         archive, receipt = (directory / f"herdr-app-windows-x86_64{s}" for s in (".tar.gz", ".build.json"))
         old = json.loads(receipt.read_text())
         body = tar_bytes({"herdr-app/herdr-app.exe": b"synthetic authenticode signed executable",
-                          "herdr-app/uninstall.ps1": b"# preserved uninstaller\n"})
+                          "herdr-app/uninstall.ps1": (ROOT / 'distribution/uninstall.ps1').read_bytes()})
         archive.write_bytes(body)
         with self.assertRaises(ValueError):verify(archive, receipt, "windows-x86_64", "1.2.3")
         seal_windows(archive, receipt, "1.2.3")
         new = verify(archive, receipt, "windows-x86_64", "1.2.3")
         self.assertEqual(new["before_signing"]["archive_sha256"], old["archive_sha256"])
-        with tarfile.open(archive) as tar:self.assertEqual(tar.extractfile("herdr-app/uninstall.ps1").read(), b"# preserved uninstaller\n")
+        with tarfile.open(archive) as tar:self.assertEqual(tar.extractfile("herdr-app/uninstall.ps1").read(), (ROOT / 'distribution/uninstall.ps1').read_bytes())
 
     def test_missing_or_corrupt_durable_input_blocks_all_publication(self):
         value = self.candidate()

@@ -13,7 +13,7 @@ import sys
 import tarfile
 
 from dmg_manifest import version_key
-from release_batch import batch_id, encoded, inputs, sha, source_sha, validate, verify
+from release_batch import LEGACY_INSTALLERS, batch_id, encoded, inputs, sha, source_sha, validate, verify
 from release_store import Conflict, S3
 
 
@@ -62,19 +62,55 @@ class Publisher:
         body = encoded(batch)
         if existing and existing.body != body:
             raise RuntimeError("different same-version signed batch; stop, fetch the committed inputs instead of rebuilding")
+        # Both aliases must be understood before a permanent claim or any
+        # staged blob, rather than discovering an unknown PS alias after SH.
+        self.preflight_installers(batch, files)
         if existing is None:
             # No automatic legacy adoption: existing tags have no full-batch
             # evidence. A maintainer must decide migration outside this script.
             legacy = [f"app/{self.version}/{name}" for name in batch["files"]]
             legacy += [f"app/{self.version}/{name}" for name in ("Herdr.dmg", "Herdr-macos-aarch64.dmg", "Herdr-macos-x86_64.dmg", "dmg.json")]
             if any(self.store.get(name) is not None for name in legacy):
-                raise RuntimeError("existing version without batch provenance; no backfill or overwrite")
+                # Another publisher may have committed after our missing read.
+                # Accept only its exact same complete claim, never legacy data.
+                existing = self.store.get(key)
+                if existing is None:
+                    raise RuntimeError("existing version without batch provenance; no backfill or overwrite")
+                if existing.body != body:
+                    raise RuntimeError("different same-version signed batch")
         for name, ref in batch["files"].items():
             value = files[name]
             if sha(value) != ref["sha256"] or len(value) != ref["size"]:
                 raise ValueError("local input changed after validation")
             immutable(self.store, f"app/.release-inputs/{ref['sha256']}", value, {"sha256": ref["sha256"]})
         immutable(self.store, key, body, {"version": self.version, "source": self.source, "batch": batch_id(batch)}, "application/json")
+
+    def installer_version(self, key, old, batch):
+        name = key.rsplit("/", 1)[1]
+        version = old.metadata.get("version")
+        if version:
+            marker = f"# Herdr release: {version} ({old.metadata.get('source')})\n".encode()
+            if old.metadata.get("sha256") != sha(old.body) or marker not in old.body.splitlines(keepends=True)[:2]:
+                raise RuntimeError(f"unverifiable installer alias: {key}")
+            version_key(version)
+            return version
+        known_version, known_sha = LEGACY_INSTALLERS[name]
+        if sha(old.body) == known_sha:
+            return known_version
+        if sha(old.body) == batch["legacy_installers"][name]:
+            return None  # identical program; only add a version/source comment
+        raise RuntimeError(f"unknown legacy installer: {key}; maintainer migration required")
+
+    def preflight_installers(self, batch, files):
+        for name in ("install.sh", "install.ps1"):
+            key = "app/" + name
+            old = self.store.get(key)
+            if old is None:
+                continue
+            version = self.installer_version(key, old, batch)
+            if (version is not None and version_key(version) == version_key(self.version)
+                    and (version != self.version or old.body != files[name])):
+                raise RuntimeError(f"same-version latest conflict: {key}")
 
     def advance(self, key, body, batch, document=False):
         name = key.rsplit("/", 1)[1]
@@ -84,15 +120,7 @@ class Publisher:
                 if document:
                     version = json.loads(old.body)["version"]
                 else:
-                    version = old.metadata.get("version")
-                    if version:
-                        marker = f"# Herdr release: {version} ({old.metadata.get('source')})\n".encode()
-                        if old.metadata.get("sha256") != sha(old.body) or marker not in old.body.splitlines(keepends=True)[:2]:
-                            raise RuntimeError(f"unverifiable installer alias: {key}")
-                    elif sha(old.body) == batch["legacy_installers"][name]:
-                        version = None  # exact same program; add only the version comment
-                    else:
-                        raise RuntimeError(f"unknown legacy installer: {key}; maintainer migration required")
+                    version = self.installer_version(key, old, batch)
                 if version is not None and version_key(version) > version_key(self.version):
                     return
                 if version is not None and version_key(version) == version_key(self.version):
@@ -115,6 +143,7 @@ class Publisher:
             raise RuntimeError("batch changed")
         # Read every durable signed input before exposing any versioned output.
         files = {name: asset(self.store, batch, name) for name in batch["files"]}
+        self.preflight_installers(batch, files)
         # The versioned manifest is itself a public reader entry point. Keep
         # it last regardless of local insertion order or canonical JSON order.
         for name in sorted(files, key=lambda name: (name == "manifest.json", name)):

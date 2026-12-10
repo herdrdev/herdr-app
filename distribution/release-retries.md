@@ -8,6 +8,15 @@ unconditional uploader against this namespace: a helper cannot constrain a
 writer which does not use it. The team must coordinate those old runs before
 enabling this change. Nothing here authorizes a release or a bucket policy change.
 
+Non-macOS packaging uses `portable_tar.py`: sorted paths, fixed ownership/mode/mtime
+and gzip headers, no AppleDouble/host attributes. This applies after Windows
+signing too. Compression can still differ across Python/zlib versions; it is
+not a promise that different signed binaries or toolchains have identical bytes.
+The Windows archive must retain the checked-in `uninstall.ps1` before verification
+and sealing; only Git LF/CRLF conversion is tolerated, not program changes.
+The public manifest retains the version-first bytes consumed by released POSIX
+installers, while internal batch JSON remains canonical.
+
 The updater publisher verifies all five final tarballs and receipts (including
 both Developer ID signing-job receipts). Windows optional Authenticode signing
 updates its receipt after the existing signature check. Inputs include the
@@ -19,7 +28,9 @@ This data persists across Actions retries and artifact expiry; it is not a
 seven-day Actions artifact or a run ID that changes on retry. Bucket lifecycle
 must retain these objects; this patch does not change that configuration.
 
-Concurrent identical candidates can continue from the same claim. A differing
+Concurrent identical candidates can continue from the same claim. A caller that
+observed an absent claim rereads it if another caller has already exposed
+versioned assets; only an exact matching claim can explain those objects. A differing
 same-version candidate, including a newly timestamped signature, is rejected.
 It is never used to replace committed tarballs or paired with an older DMG.
 Losing pre-claim candidates may leave unreferenced content-addressed inputs;
@@ -39,9 +50,15 @@ objects but cannot roll discoverable paths back. Installers add one comment
 after their first line binding the version/source into their bytes, preserving
 the shell shebang and PowerShell program. This prevents a content-ETag ABA race
 when installer programs are identical across versions. Unknown legacy installer
-aliases are left unchanged and block pointer advancement. Only a byte-identical
-current installer program can be migrated by adding the comment; other legacy
-migration requires a maintainer decision. Stable and preview can temporarily
+aliases are left unchanged and block pointer advancement. Both aliases are
+checked before a permanent batch claim. Besides a byte-identical
+current program, migration accepts only the exact public v0.1.21 shell and
+PowerShell SHA-256 digests pinned in `scripts/release_batch.py`, verified against
+tag `4e6c8b3b3a146925aeae9069d4c06d328c2c44a1`. The reader snapshots and provenance
+are in `scripts/fixtures/release-0.1.21/`. Any other legacy bytes stop before
+staging assets or claiming the version. The installer aliases and both
+stable/preview pointers are covered by a .21-to-synthetic-next-release test.
+Stable and preview can temporarily
 point to different complete versions after failure; an exact retry repairs the
 lagging pointer, and neither can point to a mixed/partial batch.
 
@@ -56,7 +73,10 @@ the batch. Its base URL must match the updater batch. A failed Intel DMG still
 cannot advertise a new complete pair; ARM website behavior remains independent.
 
 For an exact ordinary retry, rerun the existing protected publisher with the
-same retained inputs. A rebuilt same-version batch fails closed. Recovery from
+same retained inputs. The ordinary workflow still checks a complete local dist
+before Upload. It does not automatically take the recovery path if those local
+artifacts have expired; validate that separate recovery procedure explicitly.
+A rebuilt same-version batch fails closed. Recovery from
 expired local artifacts is explicit: `scripts/publish_app.py resume <version>`
 uses only committed durable inputs with the exact `GITHUB_SHA`, existing
 `ENDPOINT`/`BUCKET` and existing authorization. This command is for the trusted

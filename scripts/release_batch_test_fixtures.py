@@ -14,6 +14,7 @@ from release_manifest import TARGETS
 
 SOURCE = "a" * 40
 BASE = "https://releases.example"
+UNINSTALLER = (Path(__file__).resolve().parent.parent / 'distribution/uninstall.ps1').read_bytes()
 
 
 def tar_bytes(members):
@@ -42,7 +43,7 @@ def complete(directory, version="1.2.3", generation="A"):
             binary = (target + version + generation).encode()
             members = {member: binary}
             if target.startswith("windows-"):
-                members["herdr-app/uninstall.ps1"] = b"# synthetic uninstaller\n"
+                members["herdr-app/uninstall.ps1"] = UNINSTALLER
         body = tar_bytes(members)
         receipt = {"version": version, "target": target, "fresh": True, "archive_member": member,
                    "archive_sha256": hashlib.sha256(body).hexdigest(),
@@ -61,6 +62,7 @@ def root_files(root):
     (root / "distribution/install.sh").write_text("#!/bin/sh\necho synthetic\n")
     (root / "distribution/install.ps1").write_text("# synthetic installer\nWrite-Output synthetic\n")
     (root / "distribution/core-version").write_text("0.1.11\n")
+    (root / "distribution/uninstall.ps1").write_bytes(UNINSTALLER)
 
 
 def seed(store, directory, root, version="1.2.3", source=SOURCE):
@@ -83,7 +85,14 @@ c.execute('CREATE TABLE IF NOT EXISTS objects (key TEXT PRIMARY KEY, body BLOB, 
 key=opt('--key')
 if op=='get-object':
  row=c.execute('SELECT body,meta,etag FROM objects WHERE key=?',(key,)).fetchone()
- if row is None:fail('NoSuchKey')
+ if row is None:
+  if os.environ.get('DELAY_CLAIM') and key.endswith('/release-batch.json'):
+   gate=pathlib.Path(os.environ['DELAY_CLAIM']);gate.touch()
+   end=time.monotonic()+40
+   while not gate.with_suffix('.release').exists():
+    if time.monotonic()>end:fail('BarrierTimeout')
+    time.sleep(.02)
+  fail('NoSuchKey')
  pathlib.Path(a[-1]).write_bytes(row[0]);print(json.dumps({'Metadata':json.loads(row[1]),'ETag':row[2]}))
 elif op=='list-objects-v2':
  print(json.dumps({'Contents':[{'Key':r[0]} for r in c.execute('SELECT key FROM objects WHERE key LIKE ?',(opt('--prefix')+'%',))]}))

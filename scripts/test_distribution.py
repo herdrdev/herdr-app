@@ -513,7 +513,7 @@ exec /bin/mv "$@"''')
     def package_checkout(self, *, real_binary_inspector=False):
         checkout = Path(tempfile.mkdtemp(prefix="checkout-", dir=self.bin))
         for path in [
-            "Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/package", "scripts/package_output.py", "scripts/package_binary.py",
+            "Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/package", "scripts/package_output.py", "scripts/package_binary.py", "scripts/portable_tar.py",
             "assets/icons/herdr-ui-icon-clean.svg", "assets/icons/Herdr.icns",
             "distribution/uninstall.ps1",
         ]:

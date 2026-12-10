@@ -15,6 +15,14 @@ import tarfile
 from macos_release import verify as verify_macos
 from release_manifest import TARGETS, manifest
 
+ROOT = Path(__file__).resolve().parent.parent
+# Anonymous production bytes verified against the v0.1.21 Git blobs at
+# 4e6c8b3b3a146925aeae9069d4c06d328c2c44a1. No unknown legacy adoption.
+LEGACY_INSTALLERS = {
+    "install.sh": ("0.1.21", "b636d66cf54eb42e16e47fb2be419a9ff2ded0dc1ecc3db46fb2cc193dda92c2"),
+    "install.ps1": ("0.1.21", "c973f34ec58fff5448d639da48f7a0a97a0cbb4f156d390cab141e9df889d59e"),
+}
+
 
 def sha(body):
     return hashlib.sha256(body).hexdigest()
@@ -46,6 +54,17 @@ def executable(archive, member):
         return tar.extractfile(member).read()
 
 
+def windows_uninstaller(archive):
+    try:
+        body = executable(Path(archive).read_bytes(), "herdr-app/uninstall.ps1")
+    except KeyError as error:
+        raise ValueError("Windows archive is missing its uninstaller") from error
+    # Windows Git checkouts can use CRLF while the Linux publisher sees LF.
+    # Permit that text conversion only; missing/changed program bytes fail.
+    if body.replace(b"\r\n", b"\n") != (ROOT / "distribution/uninstall.ps1").read_bytes().replace(b"\r\n", b"\n"):
+        raise ValueError("Windows archive uninstaller differs from this source")
+
+
 def verify(archive, receipt, target, version):
     if target.startswith("macos-"):
         return verify_macos(archive, receipt, target, version)
@@ -55,6 +74,8 @@ def verify(archive, receipt, target, version):
     data = json.loads(receipt.read_text())
     member = "herdr-app/herdr-app" + (".exe" if target == "windows-x86_64" else "")
     binary = executable(archive.read_bytes(), member)
+    if target == "windows-x86_64":
+        windows_uninstaller(archive)
     if (target not in TARGETS or data.get("target") != target or data.get("version") != version or data.get("fresh") is not True
             or data.get("archive_member") != member or data.get("archive_sha256") != sha(archive.read_bytes())
             or data.get("packaged_executable_sha256") != sha(binary)):
@@ -69,6 +90,9 @@ def seal_windows(archive, receipt, version):
     if (data.get("target") != "windows-x86_64" or data.get("version") != version
             or data.get("fresh") is not True or data.get("archive_member") != "herdr-app/herdr-app.exe"):
         raise ValueError("unexpected Windows signing input receipt")
+    # Check before changing the receipt: a successful signature of the exe
+    # does not prove repacking retained the installer/uninstaller contract.
+    windows_uninstaller(archive)
     before = {key: data[key] for key in ("archive_sha256", "packaged_executable_sha256")}
     data.update(archive_sha256=sha(archive.read_bytes()),
                 packaged_executable_sha256=sha(executable(archive.read_bytes(), data["archive_member"])),
@@ -100,7 +124,9 @@ def inputs(version, core, directory, base, source, root):
         files[receipt] = (directory / receipt).read_bytes()
         targets[target] = {"archive": name, "receipt": receipt,
                            "executable_sha256": data["packaged_executable_sha256"]}
-    files["manifest.json"] = encoded(doc)
+    # Match release_manifest.py's public bytes. Released POSIX installers read
+    # version from the first field; only internal batch records sort keys.
+    files["manifest.json"] = (json.dumps(doc, indent=2) + "\n").encode()
     files["changelog.md"] = (root / "CHANGELOG.md").read_bytes()
     for name in ("install.sh", "install.ps1"):
         raw = (root / "distribution" / name).read_bytes()
