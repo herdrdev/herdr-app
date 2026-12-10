@@ -38,7 +38,7 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
   const executions: any[] = [];
   const globals = {
     View: class {}, div: element, v_flex: element, h_flex: element,
-    Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({}),
+    Input: { new: element }, InputState: { new: () => ({ on() {}, focus() {}, value: () => "" }) }, Scrollbar: { vertical: element }, theme: () => ({}),
     appHome: () => "/app", readTextFile: async () => raw,
     spaces: () => { reads.spaces++; return structuredClone(spaceList); },
     panes: () => { reads.panes++; return structuredClone(paneList); },
@@ -53,11 +53,33 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
     },
     ...overrides,
   };
-  const { Worktree, root } = new Function(...Object.keys(globals), `${source}; return { Worktree, root };`)(...Object.values(globals));
+  const { Worktree, root, tilde } = new Function(...Object.keys(globals), `${source}; return { Worktree, root, tilde };`)(...Object.values(globals));
   const worktree = new Worktree();
   Object.assign(worktree, { opening: true, text: "", at: 0, repo: { name: "repo" }, userHome: "/home/user", root: "/home/user/.herdr/worktrees" });
-  return { worktree, root, reads, writes, destinations, executions, snapshot: (spaces: unknown[], panes: unknown[]) => { spaceList = spaces; paneList = panes; } };
+  return { worktree, root, tilde, reads, writes, destinations, executions, snapshot: (spaces: unknown[], panes: unknown[]) => { spaceList = spaces; paneList = panes; } };
 }
+
+test("open dialog skips the remote HOME round-trip when its space already has a folder", async () => {
+  const globals = {
+    props: () => ({ space: "remote", action: "open", overlay: "dialog" }),
+  };
+  // Rebuild with the open-dialog props while retaining the normal exec recorder.
+  const testHarness = harness(null, null, globals);
+  testHarness.snapshot([{ id: "remote", machine: "wsl", folder: "/home/user/repo", tabs: [] }], []);
+  let pending = Promise.resolve();
+  const cx = {
+    notify() {},
+    focus_handle: () => ({ focus() {} }),
+    timer: { after(_ms: number, fn: () => void) { fn(); } },
+    spawn: (task: (context: any) => Promise<void>) => { pending = task(cx); },
+  };
+  testHarness.worktree.init({}, cx);
+  await pending;
+  expect(testHarness.executions.some(e => e.command === "sh")).toBe(false);
+  expect(testHarness.executions).toHaveLength(4);
+  expect(testHarness.worktree.folder).toBe("/home/user/repo");
+  expect(testHarness.tilde("/home/user/repo", "")).toBe("/home/user/repo");
+});
 
 test("open render reads spaces and panes once and refreshes both on the next render", () => {
   const { worktree, reads, snapshot } = harness();
