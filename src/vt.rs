@@ -58,7 +58,7 @@ impl Rgb {
     }
 }
 
-fn contrast(a: Rgb, b: Rgb) -> f32 {
+pub(crate) fn contrast(a: Rgb, b: Rgb) -> f32 {
     let (x, y) = (a.luminance(), b.luminance());
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
@@ -197,6 +197,7 @@ struct Shared {
     title_changed: bool,
     /// Replies the terminal writes back to the program (e.g. kitty graphics acks).
     replies: Vec<u8>,
+    core_size_reports: bool,
     clipboard_write: bool,
     clipboard: [Option<String>; 2],
 }
@@ -444,7 +445,10 @@ impl KittyVirtualRun {
 unsafe extern "C" fn on_write_pty(_t: GhosttyTerminal, userdata: *mut c_void, data: *const u8, len: usize) {
     let shared = unsafe { &mut *(userdata as *mut Shared) };
     if !data.is_null() && len > 0 {
-        shared.replies.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        if !(shared.core_size_reports && bytes.starts_with(b"\x1b[48;") && bytes.ends_with(b"t")) {
+            shared.replies.extend_from_slice(bytes);
+        }
     }
 }
 
@@ -567,6 +571,7 @@ pub struct Vt {
     /// The width and colors they were read with: a change reads every row.
     seen_with: (u16, u64),
     placements_cache: RefCell<Option<Vec<Placement>>>,
+    drawn_placements: Vec<Placement>,
     /// Whether the program wants win32 key events (Ghostty doesn't track it).
     pub win32: crate::win32_keys::Win32Input,
 }
@@ -748,7 +753,7 @@ impl Vt {
             ok(ghostty_mouse_event_new(std::ptr::null(), &mut mouse_event), "mouse_event_new");
 
             install_png_decoder();
-            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, title_changed: false, replies: Vec::new(), clipboard_write: true, clipboard: [None, None] });
+            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, title_changed: false, replies: Vec::new(), core_size_reports: false, clipboard_write: true, clipboard: [None, None] });
             let ud = &mut *shared as *mut Shared as *const c_void;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_USERDATA, ud);
             let hold: GhosttyTerminalRenderHoldFn = Some(on_render_hold);
@@ -813,6 +818,7 @@ impl Vt {
                 seen: HashMap::new(),
                 seen_with: (0, 0),
                 placements_cache: RefCell::new(None),
+                drawn_placements: Vec::new(),
                 win32: Default::default(),
             };
             vt.apply_theme();
@@ -847,9 +853,21 @@ impl Vt {
     }
 
 
+    pub fn set_core_size_reports(&mut self, on: bool) {
+        self.shared.core_size_reports = on;
+    }
+
     /// What the terminal wants to say back to the program since the last call.
     pub fn take_replies(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.shared.replies)
+    }
+
+    /// Images from the last painted frame stay visible while the program redraws.
+    pub fn placements_for_paint(&mut self) -> &[Placement] {
+        if self.shared.held_since.is_none() {
+            self.drawn_placements = self.placements();
+        }
+        &self.drawn_placements
     }
 
     /// Visible kitty graphics placements, bottom layer first.
@@ -1273,6 +1291,39 @@ impl Vt {
         (unsafe { ghostty_terminal_grid_ref(self.term, p, &mut r) } == GHOSTTY_SUCCESS).then_some(r)
     }
 
+    /// The text and width of the cells of viewport row `row`, as the screen holds
+    /// them now (not as last painted): enough to find where right-to-left text
+    /// shows. A wide character's tail cell is empty.
+    pub fn viewport_row(&self, row: u16) -> Option<Vec<Cell>> {
+        if row >= self.rows {
+            return None;
+        }
+        let mut r = self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, 0, row as u32)?;
+        let mut cells = Vec::with_capacity(self.cols as usize);
+        for x in 0..self.cols {
+            r.x = x;
+            let mut cell = Cell::default();
+            unsafe {
+                let mut raw: GhosttyCell = Default::default();
+                ghostty_grid_ref_cell(&r, &mut raw);
+                let mut wide: GhosttyCellWide = GHOSTTY_CELL_WIDE_NARROW;
+                ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &mut wide as *mut _ as *mut c_void);
+                cell.wide = wide == GHOSTTY_CELL_WIDE_WIDE;
+                if wide != GHOSTTY_CELL_WIDE_SPACER_TAIL && wide != GHOSTTY_CELL_WIDE_SPACER_HEAD {
+                    let text = cell_grapheme(&r);
+                    if !text.is_empty() && !text.starts_with('\u{10eeee}') {
+                        let mut style = GhosttyStyle { size: std::mem::size_of::<GhosttyStyle>(), ..Default::default() };
+                        if ghostty_grid_ref_style(&r, &mut style) == GHOSTTY_SUCCESS && !style.invisible {
+                            cell.text = text;
+                        }
+                    }
+                }
+            }
+            cells.push(cell);
+        }
+        Some(cells)
+    }
+
     /// The link at a viewport cell: a link the program marked (OSC 8), or a
     /// URL or path in the text. Follows lines the terminal wrapped, also into
     /// rows scrolled out of view. Then tries the lines around joined, their
@@ -1484,6 +1535,13 @@ impl Vt {
 
     pub fn take_clipboard(&mut self) -> [Option<String>; 2] {
         std::mem::take(&mut self.shared.clipboard)
+    }
+
+    pub fn set_cell_size(&mut self, cell_w: u32, cell_h: u32) {
+        // Ghostty updates pixel geometry through resize even when the grid is unchanged.
+        let core_reports = std::mem::replace(&mut self.shared.core_size_reports, true);
+        self.resize(self.cols, self.rows, cell_w, cell_h);
+        self.shared.core_size_reports = core_reports;
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
@@ -1872,7 +1930,12 @@ impl Vt {
                 color: if colors.cursor_has_value { colors.cursor.into() } else { fg_default },
             });
 
-            self.drawn = self.drawable();
+            let mut drawn = self.drawable();
+            if self.shared.held_since.is_some() {
+                // Kitty images still show the last painted generation.
+                drawn.1 = self.drawn.1;
+            }
+            self.drawn = drawn;
             self.rendered_alt = self.shared.captured_alt;
             ghostty_render_state_clean(state);
             let cursor_cell = cur.viewport_has_value.then_some((cur.viewport_x, cur.viewport_y));
@@ -2135,6 +2198,19 @@ fn cell_grapheme(reference: &GhosttyGridRef) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_row_matches_rendered_graphemes() {
+        let mut vt = Vt::new(12, 2);
+        let long = format!("ב{}", "\u{301}".repeat(18));
+        vt.write(format!("A\x1b[8mא\x1b[0m{long}界").as_bytes());
+        let frame = vt.frame();
+        let viewport = vt.viewport_row(0).unwrap();
+
+        assert_eq!(frame.rows[0][2].text, long);
+        let columns = |row: &[Cell]| row.iter().map(|c| (c.text.clone(), c.wide)).collect::<Vec<_>>();
+        assert_eq!(columns(&frame.rows[0]), columns(&viewport));
+    }
 
     #[test]
     fn terminal_rows_read_history_graphemes_and_wrap_without_spacer_cells() {
@@ -2792,6 +2868,32 @@ mod tests {
     }
 
     #[test]
+    fn synchronized_output_keeps_drawn_kitty_placements_until_replacement() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1,C=1;/wAA/w==\x1b\\");
+        vt.frame();
+        let before = vt.placements_for_paint().to_vec();
+        assert_eq!(before.len(), 1);
+
+        vt.write(b"\x1b[?2026h\x1b_Ga=d,d=i,i=7,p=1\x1b\\");
+        vt.frame();
+        assert!(vt.placements().is_empty());
+        assert_eq!(vt.placements_for_paint(), before.as_slice());
+
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1,C=1;AP8A/w==\x1b\\");
+        vt.frame();
+        assert_eq!(vt.placements_for_paint(), before.as_slice());
+
+        vt.write(b"\x1b[?2026l");
+        assert!(vt.shows_change(), "releasing a graphics-only update needs a repaint");
+        vt.frame();
+        let after = vt.placements_for_paint();
+        assert_eq!(after.len(), 1);
+        assert_ne!(after[0].generation, before[0].generation);
+    }
+
+    #[test]
     fn kitty_direct_placement_offsets_apply_in_device_pixels() {
         let mut vt = Vt::new(20, 5);
         vt.resize(20, 5, 8, 16);
@@ -2805,6 +2907,23 @@ mod tests {
         let p = vt.placements();
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!(p[0].pixel_geometry(4.0, 4.0, 1.0), [11.0, 7.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn changing_cell_size_refreshes_kitty_geometry_on_the_same_grid() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        vt.write(b"\x1b[?2048h\x1b[2;3H\x1b_Ga=T,f=32,s=1,v=1,i=7,c=1,r=1,X=7,Y=5,C=1,q=2;/wAA/w==\x1b\\");
+        assert_eq!(vt.take_replies(), b"\x1b[48;5;20;80;160t");
+        let before = vt.placements();
+        assert_eq!(before[0].pixel_geometry(8.0, 16.0, 1.0), [23.0, 21.0, 1.0, 11.0]);
+
+        vt.set_cell_size(4, 4);
+
+        assert_eq!((vt.cols, vt.rows), (20, 5));
+        assert_eq!((vt.shared.size.cell_width, vt.shared.size.cell_height), (4, 4));
+        assert_eq!(vt.placements()[0].pixel_geometry(4.0, 4.0, 1.0), [11.0, 7.0, 1.0, 1.0]);
+        assert!(vt.take_replies().is_empty());
     }
 
     fn virtual_image(vt: &mut Vt, id: u32, placement: u32) {

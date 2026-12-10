@@ -3,16 +3,18 @@
 // from a foreground task, never inside a window update: a frame change or
 // makeKey re-enters GPUI.
 
-use cocoa::{
-    base::{BOOL, NO, YES, id, nil},
-    foundation::{NSInteger, NSOperatingSystemVersion, NSPoint, NSRect, NSSize},
+use objc2::{
+    class, msg_send,
+    runtime::{AnyObject, Bool},
+    sel,
 };
-use objc::{class, msg_send, sel, sel_impl};
+use objc2_foundation::{NSEdgeInsets, NSInteger, NSOperatingSystemVersion, NSPoint, NSRect, NSSize};
 use raw_window_handle as rwh;
 use std::{cell::Cell, ffi::c_void, ptr::null_mut};
 
-/// How long the panel slides, in seconds.
-const SLIDE: f64 = 0.15;
+type Id = *mut AnyObject;
+const NIL: Id = null_mut();
+
 /// NSWindowStyleMaskNonactivatingPanel alone: no border, and showing it leaves
 /// the frontmost app frontmost, so hiding it gives that app the keys back.
 const NONACTIVATING_BORDERLESS: u64 = 1 << 7;
@@ -22,12 +24,14 @@ const RESIZABLE: u64 = 1 << 3;
 const MIN_SHARE: f64 = 0.1;
 /// NSPopUpMenuWindowLevel: above the menu bar and the Dock, and the only level AppKit lets slide in from off screen.
 /// It also covers Spotlight and input method popups, so a panel that's down and not full screen drops to `FLOATING`, like Ghostty's quick terminal.
-const POP_UP: i64 = 101;
+const POP_UP: NSInteger = 101;
 /// NSFloatingWindowLevel: above other apps' windows, below Spotlight.
-const FLOATING: i64 = 3;
+const FLOATING: NSInteger = 3;
 
 /// NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown.
 const MOUSE_DOWNS: u64 = (1 << 1) | (1 << 3) | (1 << 25);
+/// How long the panel slides, in seconds.
+const SLIDE: f64 = 0.15;
 
 thread_local! {
     /// Bumped by every show and hide, so a slide that ended after the next one began leaves the level alone.
@@ -221,8 +225,8 @@ pub fn listen(on_input: Option<fn(Input)>) -> Result<(), String> {
 /// NSPanel on every Space, also over full screen apps.
 #[derive(Clone, Copy)]
 pub struct QuickPanel {
-    window: id,
-    view: id,
+    window: Id,
+    view: Id,
 }
 
 impl QuickPanel {
@@ -231,8 +235,8 @@ impl QuickPanel {
         let rwh::RawWindowHandle::AppKit(h) = handle.as_raw() else {
             return None;
         };
-        let view = h.ns_view.as_ptr() as id;
-        let window: id = unsafe { msg_send![view, window] };
+        let view = h.ns_view.as_ptr() as Id;
+        let window: Id = unsafe { msg_send![view, window] };
         (!window.is_null()).then_some(QuickPanel { window, view })
     }
 
@@ -241,16 +245,16 @@ impl QuickPanel {
     pub fn style(self) {
         unsafe {
             let () = msg_send![self.window, setStyleMask: NONACTIVATING_BORDERLESS | RESIZABLE];
-            let () = msg_send![self.window, setHidesOnDeactivate: NO];
-            let () = msg_send![self.window, setMovable: NO];
-            let _: BOOL = msg_send![self.window, makeFirstResponder: self.view];
+            let () = msg_send![self.window, setHidesOnDeactivate: Bool::NO];
+            let () = msg_send![self.window, setMovable: Bool::NO];
+            let _: Bool = msg_send![self.window, makeFirstResponder: self.view];
         }
     }
 
     /// How far, in px, the window server blurs the desktop behind a blurred
     /// window (macOS 26 and later; earlier, the system's blur view stays).
     pub fn blur(self, radius: i64) {
-        if !crate::window::is_macos_version_at_least(NSOperatingSystemVersion::new(26, 0, 0)) {
+        if !crate::window::is_macos_version_at_least(NSOperatingSystemVersion { majorVersion: 26, minorVersion: 0, patchVersion: 0 }) {
             return;
         }
         unsafe {
@@ -262,9 +266,9 @@ impl QuickPanel {
     /// On screen and taking the keys.
     pub fn shown_and_key(self) -> bool {
         unsafe {
-            let visible: BOOL = msg_send![self.window, isVisible];
-            let key: BOOL = msg_send![self.window, isKeyWindow];
-            visible == YES && key == YES
+            let visible: Bool = msg_send![self.window, isVisible];
+            let key: Bool = msg_send![self.window, isKeyWindow];
+            visible.as_bool() && key.as_bool()
         }
     }
 
@@ -274,27 +278,37 @@ impl QuickPanel {
     /// down, else just appears.
     pub fn show(self, height: f64, full: bool, animate: bool) {
         unsafe {
-            let app: id = msg_send![class!(NSApplication), sharedApplication];
-            let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: self.window selector: sel!(orderOut:) object: nil];
-            let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: app selector: sel!(hide:) object: nil];
+            let app: Id = msg_send![class!(NSApplication), sharedApplication];
+            let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: self.window, selector: sel!(orderOut:), object: NIL];
+            let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: self.window, selector: sel!(makeKeyAndOrderFront:), object: NIL];
+            let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: app, selector: sel!(hide:), object: NIL];
             let () = msg_send![app, unhideWithoutActivation];
             let to = self.fit(screen_under_pointer(full), height, full);
             let h = to.size.height;
-            let visible: BOOL = msg_send![self.window, isVisible];
+            let visible: Bool = msg_send![self.window, isVisible];
             let settled = if full { POP_UP } else { FLOATING };
             if !animate {
                 MOVES.with(|m| m.set(m.get() + 1));
+                let () = msg_send![self.window, setAlphaValue: 1.0f64];
                 let () = msg_send![self.window, setLevel: settled];
-                let () = msg_send![self.window, setFrame: to display: YES];
-            } else if visible == NO {
+                let () = msg_send![self.window, setFrame: to, display: Bool::YES];
+            } else if !visible.as_bool() {
+                // Only a pop-up level may sit above the screen's top; at `FLOATING` AppKit
+                // would pull it back on screen, and it would flash there before sliding.
+                let () = msg_send![self.window, setLevel: POP_UP];
                 // A point still on the screen: off every screen, AppKit doesn't animate it.
                 let above = NSRect::new(NSPoint::new(to.origin.x, to.origin.y + h - 1.0), to.size);
-                let () = msg_send![self.window, setFrame: above display: NO];
+                let () = msg_send![self.window, setFrame: above, display: Bool::NO];
+                let () = msg_send![self.window, setAlphaValue: 0.0f64];
             }
-            let () = msg_send![self.window, makeKeyAndOrderFront: nil];
-            let _: BOOL = msg_send![self.window, makeFirstResponder: self.view];
+            let _: Bool = msg_send![self.window, makeFirstResponder: self.view];
             if animate {
-                slide(self.window, to, Some(settled));
+                // Sliding before it's on screen, then ordered in on the next turn of the
+                // run loop (as Ghostty does): its first frame is the slide's, not the end's.
+                slide(self.window, to, 1.0, Some(settled));
+                let () = msg_send![self.window, performSelector: sel!(makeKeyAndOrderFront:), withObject: NIL, afterDelay: 0.0f64];
+            } else {
+                let () = msg_send![self.window, makeKeyAndOrderFront: NIL];
             }
         }
     }
@@ -317,7 +331,7 @@ impl QuickPanel {
         unsafe {
             let Some(screen) = self.screen() else { return };
             let to = self.fit(area(screen, full), height, full);
-            let () = msg_send![self.window, setFrame: to display: YES];
+            let () = msg_send![self.window, setFrame: to, display: Bool::YES];
         }
     }
 
@@ -335,17 +349,17 @@ impl QuickPanel {
     /// Whether an edge is being dragged right now.
     pub fn resizing(self) -> bool {
         unsafe {
-            let resizing: BOOL = msg_send![self.window, inLiveResize];
-            resizing == YES
+            let resizing: Bool = msg_send![self.window, inLiveResize];
+            resizing.as_bool()
         }
     }
 
     /// The screen it's down on; None while it's away (above the top display it has none).
-    unsafe fn screen(self) -> Option<id> {
+    unsafe fn screen(self) -> Option<Id> {
         unsafe {
-            let visible: BOOL = msg_send![self.window, isVisible];
-            let screen: id = msg_send![self.window, screen];
-            (visible == YES && !screen.is_null()).then_some(screen)
+            let visible: Bool = msg_send![self.window, isVisible];
+            let screen: Id = msg_send![self.window, screen];
+            (visible.as_bool() && !screen.is_null()).then_some(screen)
         }
     }
 
@@ -363,8 +377,8 @@ impl QuickPanel {
             }
         });
         unsafe {
-            let monitor: id = msg_send![class!(NSEvent), addGlobalMonitorForEventsMatchingMask: MOUSE_DOWNS handler: &*clicked as *const block2::Block<dyn Fn(*mut c_void)> as id];
-            let _: id = msg_send![monitor, retain];
+            let monitor: Id = msg_send![class!(NSEvent), addGlobalMonitorForEventsMatchingMask: MOUSE_DOWNS, handler: &*clicked];
+            let _: Id = msg_send![monitor, retain];
         }
     }
 
@@ -372,23 +386,24 @@ impl QuickPanel {
     /// app that was in front has the keys again.
     pub fn hide(self, animate: bool) {
         unsafe {
-            let visible: BOOL = msg_send![self.window, isVisible];
-            if visible == NO {
+            let () = msg_send![class!(NSObject), cancelPreviousPerformRequestsWithTarget: self.window, selector: sel!(makeKeyAndOrderFront:), object: NIL];
+            let visible: Bool = msg_send![self.window, isVisible];
+            if !visible.as_bool() {
                 return;
             }
             let delay = if animate {
                 let frame: NSRect = msg_send![self.window, frame];
-                slide(self.window, NSRect::new(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height), frame.size), None);
+                slide(self.window, NSRect::new(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height), frame.size), 0.0, None);
                 SLIDE
             } else {
                 0.0
             };
-            let () = msg_send![self.window, performSelector: sel!(orderOut:) withObject: nil afterDelay: delay];
+            let () = msg_send![self.window, performSelector: sel!(orderOut:), withObject: NIL, afterDelay: delay];
             // Herdr came to the front (the Dock, Cmd-Tab): hiding the app hands
             // the keys to the app before it, not to a Herdr with no window.
             if frontmost() {
-                let app: id = msg_send![class!(NSApplication), sharedApplication];
-                let () = msg_send![app, performSelector: sel!(hide:) withObject: nil afterDelay: delay];
+                let app: Id = msg_send![class!(NSApplication), sharedApplication];
+                let () = msg_send![app, performSelector: sel!(hide:), withObject: NIL, afterDelay: delay];
             }
         }
     }
@@ -398,8 +413,8 @@ impl QuickPanel {
 /// only the nonactivating panel has the keys).
 unsafe fn frontmost() -> bool {
     unsafe {
-        let workspace: id = msg_send![class!(NSWorkspace), sharedWorkspace];
-        let front: id = msg_send![workspace, frontmostApplication];
+        let workspace: Id = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let front: Id = msg_send![workspace, frontmostApplication];
         if front.is_null() {
             return false;
         }
@@ -408,8 +423,9 @@ unsafe fn frontmost() -> bool {
     }
 }
 
-/// Slides at `POP_UP`, then takes `then_level` once there, unless another slide began meanwhile.
-unsafe fn slide(window: id, to: NSRect, then_level: Option<i64>) {
+/// Slides at `POP_UP` to `to`, fading to `alpha`, then takes `then_level` once there, unless another slide began meanwhile.
+/// The fade, as Ghostty's, hides a frame drawn before the window server catches up with the slide.
+unsafe fn slide(window: Id, to: NSRect, alpha: f64, then_level: Option<NSInteger>) {
     unsafe {
         let mv = MOVES.with(|m| {
             m.set(m.get() + 1);
@@ -417,7 +433,7 @@ unsafe fn slide(window: id, to: NSRect, then_level: Option<i64>) {
         });
         let () = msg_send![window, setLevel: POP_UP];
         let () = msg_send![class!(NSAnimationContext), beginGrouping];
-        let context: id = msg_send![class!(NSAnimationContext), currentContext];
+        let context: Id = msg_send![class!(NSAnimationContext), currentContext];
         let () = msg_send![context, setDuration: SLIDE];
         if let Some(level) = then_level {
             let done = block2::RcBlock::new(move || {
@@ -425,10 +441,11 @@ unsafe fn slide(window: id, to: NSRect, then_level: Option<i64>) {
                     let () = msg_send![window, setLevel: level];
                 }
             });
-            let () = msg_send![context, setCompletionHandler: &*done as *const block2::Block<dyn Fn()> as id];
+            let () = msg_send![context, setCompletionHandler: &*done];
         }
-        let animator: id = msg_send![window, animator];
-        let () = msg_send![animator, setFrame: to display: YES];
+        let animator: Id = msg_send![window, animator];
+        let () = msg_send![animator, setFrame: to, display: Bool::YES];
+        let () = msg_send![animator, setAlphaValue: alpha];
         let () = msg_send![class!(NSAnimationContext), endGrouping];
     }
 }
@@ -438,10 +455,10 @@ unsafe fn slide(window: id, to: NSRect, then_level: Option<i64>) {
 unsafe fn screen_under_pointer(full: bool) -> NSRect {
     unsafe {
         let at: NSPoint = msg_send![class!(NSEvent), mouseLocation];
-        let screens: id = msg_send![class!(NSScreen), screens];
+        let screens: Id = msg_send![class!(NSScreen), screens];
         let count: usize = msg_send![screens, count];
         for i in 0..count {
-            let screen: id = msg_send![screens, objectAtIndex: i];
+            let screen: Id = msg_send![screens, objectAtIndex: i];
             let f: NSRect = msg_send![screen, frame];
             let inside = at.x >= f.origin.x
                 && at.x <= f.origin.x + f.size.width
@@ -451,27 +468,20 @@ unsafe fn screen_under_pointer(full: bool) -> NSRect {
                 return area(screen, full);
             }
         }
-        area(msg_send![class!(NSScreen), mainScreen], full)
+        let main: Id = msg_send![class!(NSScreen), mainScreen];
+        area(main, full)
     }
 }
 
-#[repr(C)]
-struct NSEdgeInsets {
-    top: f64,
-    left: f64,
-    bottom: f64,
-    right: f64,
-}
-
-unsafe fn area(screen: id, full: bool) -> NSRect {
+unsafe fn area(screen: Id, full: bool) -> NSRect {
     unsafe {
         if !full {
             return msg_send![screen, visibleFrame];
         }
         let mut f: NSRect = msg_send![screen, frame];
         // A MacBook's notch hides the top row; only it has a top safe area (macOS 12+).
-        let knows: BOOL = msg_send![screen, respondsToSelector: sel!(safeAreaInsets)];
-        if knows == YES {
+        let knows: Bool = msg_send![screen, respondsToSelector: sel!(safeAreaInsets)];
+        if knows.as_bool() {
             let insets: NSEdgeInsets = msg_send![screen, safeAreaInsets];
             f.size.height -= insets.top;
         }
@@ -481,6 +491,6 @@ unsafe fn area(screen: id, full: bool) -> NSRect {
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-    fn CGSMainConnectionID() -> id;
-    fn CGSSetWindowBackgroundBlurRadius(connection_id: id, window_id: NSInteger, radius: i64) -> i32;
+    fn CGSMainConnectionID() -> *mut c_void;
+    fn CGSSetWindowBackgroundBlurRadius(connection_id: *mut c_void, window_id: NSInteger, radius: i64) -> i32;
 }

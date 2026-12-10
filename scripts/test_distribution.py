@@ -232,6 +232,7 @@ printf 'dev PATH added' >> "$3"''')
         for path in [
             "Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/package",
             "assets/icons/herdr-ui-icon-clean.svg", "assets/icons/Herdr.icns",
+            "distribution/uninstall.ps1",
         ]:
             destination = checkout / path
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -257,6 +258,11 @@ printf 'dev PATH added' >> "$3"''')
                         self.assertEqual(
                             archive.extractfile(f"{prefix}/{name}").read(),
                             (ROOT / name).read_bytes(),
+                        )
+                    if target == "windows-x86_64":
+                        self.assertEqual(
+                            archive.extractfile(f"{prefix}/uninstall.ps1").read(),
+                            (ROOT / "distribution/uninstall.ps1").read_bytes(),
                         )
         self.stub("cargo", 'echo "unexpected build" >&2; exit 97')
         for name in ("LICENSE", "THIRD-PARTY-NOTICES"):
