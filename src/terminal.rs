@@ -1491,7 +1491,8 @@ impl TerminalView {
             {
                 let eligible = match scan {
                     LinkScan::Plain => link.native.is_some(),
-                    LinkScan::Joined => matches!(link.native, Some(links::Target::File(_))),
+                    // Remote paths can't be checked, so they join only for a mod that handles them.
+                    LinkScan::Joined => matches!(link.native, Some(links::Target::File(_))) || link.remote_path(),
                     LinkScan::Unresolved => link.native.is_none(),
                 };
                 if eligible {
@@ -3773,6 +3774,35 @@ mod tests {
         }
         assert!(ended);
         assert!(rx.is_closed() && rx.is_empty());
+    }
+
+    #[gpui::test]
+    fn remote_paths_a_program_broke_join_for_a_file_handler(cx: &mut gpui::TestAppContext) {
+        use super::{LinkTarget, TerminalView};
+        use crate::links;
+        use gpui::*;
+
+        let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "dev/t1".into(), (20, 5), cx));
+        view.update(cx, |view, _| {
+            // Broken mid-word by the program, as GitHub Copilot CLI does; the file is on the remote machine.
+            view.grid.borrow_mut().vt.write(b"  see /home/u/pro/na\r\n    me/image.png ok\r\nVisit https://a.io/b\r\n  and then");
+            let hit = |view: &TerminalView, col: f32, row: f32| {
+                view.link_at_with(point(px(9.0 * col + 1.0), px(18.0 * row + 1.0)), |path| Some(links::resolve(path, None, true)))
+            };
+            // Without a file handler a remote path opens nothing, joined or not.
+            assert!(hit(view, 8.0, 0.0).is_none());
+
+            let rules: Vec<links::Rule> = serde_json::from_value(json!([{"kind":"file","pattern":"."}])).unwrap();
+            view.link_handlers.borrow_mut().push(("viewer".into(), rules.into()));
+            for (col, row) in [(8.0, 0.0), (6.0, 1.0)] {
+                let Some((LinkTarget::External(file), spans)) = hit(view, col, row) else { panic!("missing joined remote link") };
+                assert_eq!(file.handlers[0].1["raw"], "/home/u/pro/name/image.png");
+                assert!(file.native.is_none());
+                assert_eq!(spans, vec![(0, 6, 19), (1, 4, 15)]);
+            }
+            // A URL is never joined with the word below it.
+            assert!(hit(view, 3.0, 3.0).is_none());
+        });
     }
 
     #[gpui::test]
