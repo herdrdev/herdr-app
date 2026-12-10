@@ -610,6 +610,12 @@ Restart into the update Herdr downloaded (your terminals keep running).
 
 No arguments.
 
+## `app.toggle`
+
+Show or hide Herdr; in a drop-down layout (macOS, `"dropdown": true`) it drops down or goes up.
+
+No arguments.
+
 ## `app.restart`
 
 Restart Herdr without requiring a downloaded update (your terminals keep running).
@@ -655,6 +661,12 @@ No arguments.
 ## `window.maximize`
 
 Maximize the window, or back.
+
+No arguments.
+
+## `window.see_through`
+
+The quick terminal: switch between see-through (settings.json `quick_terminal.opacity`) and solid; see-through again at the next start.
 
 No arguments.
 

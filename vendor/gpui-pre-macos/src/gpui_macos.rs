@@ -9,6 +9,7 @@ mod display_link;
 mod events;
 mod keyboard;
 mod pasteboard;
+mod quick;
 mod system_notifications;
 
 #[cfg(feature = "screen-capture")]
@@ -44,6 +45,7 @@ pub(crate) use window::*;
 
 pub use events::{OptionAsAlt, option_as_alt, set_option_as_alt};
 pub use platform::MacPlatform;
+pub use quick::{Input, QuickPanel, listen, set_hotkey};
 
 trait BoolExt {
     fn to_objc(self) -> Bool;
