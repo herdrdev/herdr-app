@@ -106,13 +106,15 @@ def race(work, script, *, independent_other=False):
         # Pause while the packager inspects its staged native executable.
         # Linux/Windows use portable_tar.py, so a tar -czf wrapper never sees
         # their archive creation. Keep this race independent of the archiver.
+        # The macOS signing fixture also calls --source when cross validation
+        # deliberately does not execute --version (for example under Rosetta).
         return r'''
 fn main() {
     if std::env::args().any(|a| a == "--source") {
         println!("SOURCE_LABEL");
-        return;
+    } else {
+        println!("herdr-app {}", env!("CARGO_PKG_VERSION"));
     }
-    println!("herdr-app {}", env!("CARGO_PKG_VERSION"));
     if let Some(sync) = std::env::var_os("SYNC") {
         let sync = std::path::PathBuf::from(sync);
         std::fs::write(sync.join("verified"), b"").unwrap();
@@ -184,7 +186,9 @@ fn main() {
             (work / "other-build.stderr").write_text(other.stderr)
             assert other.returncode == 0, other.stderr
             other_binary = Path(build_env["CARGO_TARGET_DIR"]) / native / "release/herdr-app"
-            other_source = run([str(other_binary), "--source"], b).stdout.strip()
+            # The independent B inspection is not part of A's packager barrier.
+            inspection_env = {key:value for key,value in env.items() if key != "SYNC"}
+            other_source = checked_run([str(other_binary), "--source"], cwd=b, env=inspection_env).stdout.strip()
             assert other_source == "source-b", (other_source, other.stderr)
         finally:
             (work / "other-built").touch()
@@ -229,6 +233,23 @@ class CargoRaceTests(unittest.TestCase):
             self.assertIn("fixture stdout", message)
             self.assertIn("fixture stderr", message)
             self.assertIn(str(fixture / "source-a"), message)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS signing boundary control")
+    def test_mac_cross_validation_path_still_reaches_signing_barrier(self):
+        with tempfile.TemporaryDirectory(prefix="herdr-race-cross-control-") as tmp:
+            work = Path(tmp)
+            original = (ROOT / "scripts/package").read_text()
+            boundary = 'if [[ $verify_version == execute ]]; then\n'
+            self.assertEqual(original.count(boundary), 1)
+            # Exercise the existing cross-validation branch with a native
+            # fixture binary; no Rosetta installation or product hook needed.
+            script = work / "cross-package"
+            script.write_text(original.replace(boundary, 'verify_version=isolated-cargo-metadata\n' + boundary))
+            fixture = work / "fixture"
+            fixture.mkdir()
+            result = race(fixture, script)
+            self.assertEqual(result["other_compiled_source"], "source-b")
+            self.assertEqual(result["packed_source"], "source-a")
 
     def test_shared_build_dir_cannot_reuse_another_worktrees_local_dependency(self):
         with tempfile.TemporaryDirectory(prefix="herdr-local-dependency-") as tmp:
