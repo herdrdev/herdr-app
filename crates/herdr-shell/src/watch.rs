@@ -582,6 +582,7 @@ pub(crate) fn reload(
         view.replace_object(object);
         cx.notify();
     });
+    runtime.collect_garbage();
     window.refresh();
 
     Ok(())
