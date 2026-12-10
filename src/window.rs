@@ -1718,7 +1718,8 @@ impl AppWindow {
     fn unseen_link_handlers(&self) -> impl Iterator<Item = &String> {
         let eligible = self.runtime.is_some() && self.layout_file_ok && !shipped_layouts().contains(&self.layout_name.as_str());
         self.folders.iter().filter(move |(id, found)| {
-            eligible && !found.link_rules.is_empty()
+            // Herdr's own handlers (files) are on in its layouts; a person's layout lists them by choice.
+            eligible && !found.link_rules.is_empty() && !mods::shipped(id)
                 && !self.failed_link_enrollments.contains(*id)
                 && !self.seen.contains(&format!("links:{id}"))
         }).map(|(id, _)| id)
