@@ -46,7 +46,7 @@ Mods use **gpui-kit** (its gpui-shell): JavaScript that describes **GPUI**
 elements, a native GPU UI (`div()`, flex, children,
 `.on_click`). There's no DOM: the script describes, Rust draws. Background:
 https://gpui-kit.com. The Herdr app carries its own copy with additions
-(`frames`, `loop`), so **the type files here are the truth**:
+(`frames`, `loop`, `live_image`), so **the type files here are the truth**:
 `gpui-kit.d.ts` for elements and `herdr.d.ts` for the app's data and
 commands. They're rewritten on every start to match this version.
 
@@ -1402,6 +1402,14 @@ Tab indents by 2 spaces. Set `tab_size` (1 to 16) for the number of spaces per
 indent and the spacing of the indent guides. Set `hard_tabs: true` to insert
 literal tabs. The text renderer chooses the displayed width of tab characters.
 Once a file's style is known, call `state.set_tab_size(4, false)`.
+`live_image(feed)` shows a picture the mod keeps replacing (a simulator's
+screen, a video). Make `this.feed = LiveImage.new()` (from `gpui-kit`) in `init`.
+`feed.put(bytes, width, height, "bgra" | "rgba" | "encoded")` shows a new frame;
+`feed.connect(socketPath)` reads frames from a Unix socket on a thread of its own,
+so they never pass through the script (macOS and Linux). A new frame redraws
+only the views showing the feed, without running their script. The frame fits
+inside the element (`object-fit: contain`) with its corner radii; the element's
+size is its layout's. `release()`, the view going or a reload ends the feed.
 A viewer opens beside the shell as a pane: `pane.split {direction, mod, props: { file }}`.
 The full surface is in `gpui-kit.d.ts` next to this file.
 
