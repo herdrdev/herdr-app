@@ -754,6 +754,28 @@ fn swap(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn register_windows_install(root: &Path) {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let install = PathBuf::from(local).join("Programs").join("herdr-app");
+    if !install.canonicalize().is_ok_and(|path| path == root) {
+        return;
+    }
+    let script = install.join("uninstall.ps1");
+    if !script.is_file() {
+        return;
+    }
+    let Some(system_root) = std::env::var_os("SystemRoot") else { return };
+    let powershell = PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let result = run(crate::spawn::command(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .args(["-RegisterVersion", env!("CARGO_PKG_VERSION")]));
+    if let Err(error) = result {
+        tracing::warn!("update: cannot refresh Installed Apps: {error}");
+    }
+}
+
 /// Opens the app again once this process has exited (after `apply`).
 pub fn relaunch() -> bool {
     relaunch_expected(None)
@@ -851,15 +873,16 @@ fn take_update_marker(path: &Path, automatic: bool) -> Option<bool> {
 /// Cores before 0.1.5 lack `--version`: they keep their same-generation update
 /// path. A core a package manager owns is left alone.
 pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
-    match take_update_marker(&marker(), automatic_updates()) {
-        None => return,
-        Some(false) => {
-            if let Some(root) = root() {
-                let _ = std::fs::remove_dir_all(beside(&root, ".old"));
-            }
-            return;
+    let Some(update_core) = take_update_marker(&marker(), automatic_updates()) else { return };
+    #[cfg(windows)]
+    if let Some(root) = root() {
+        std::thread::spawn(move || register_windows_install(&root));
+    }
+    if !update_core {
+        if let Some(root) = root() {
+            let _ = std::fs::remove_dir_all(beside(&root, ".old"));
         }
-        Some(true) => {}
+        return;
     }
     std::thread::spawn(move || {
         if after_update_managed(connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string()))

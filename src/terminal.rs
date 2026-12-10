@@ -336,7 +336,12 @@ impl Grid {
         let dev = device_cell(cell, scale);
         self.refresh_theme(&vt::theme(), dev, (self.size_control && changed).then_some(self.fitted));
         self.ready_to_attach();
-        if !self.size_control && self.resize_vt(cols, rows) {
+        if self.size_control {
+            if dev != self.vt_cell {
+                self.vt.set_cell_size(dev.0, dev.1);
+                self.vt_cell = dev;
+            }
+        } else if self.resize_vt(cols, rows) {
             self.request_fit();
             if let Some(ch) = self.channel {
                 self.core.automatic_input(ch, &self.vt.take_replies());
@@ -2874,13 +2879,15 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
-    let placements = g.vt.placements();
+    let held = g.vt.render_hold_deadline().is_some();
+    let placements = g.vt.placements_for_paint().to_vec();
     let mut images = Vec::new();
     let mut keep = std::collections::HashSet::new();
     for p in &placements {
         let key = (p.image, p.generation, p.source);
         keep.insert(key);
-        if !g.images.contains_key(&key)
+        if !held
+            && !g.images.contains_key(&key)
             && let Some((w, h, bgra)) = g.vt.image_bgra(p.image, p.source)
             && let Some(buf) = image::RgbaImage::from_raw(w, h, bgra)
         {
@@ -3886,9 +3893,10 @@ mod tests {
 
             terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: false }], cx);
             assert!(terminal.grid.borrow().show_fit());
-            terminal.fit(110, 30, size(px(8.), px(18.)), 1.);
+            terminal.fit(110, 30, size(px(8.), px(18.)), 1.5);
             terminal.grid.borrow().request_fit();
             assert_eq!(terminal.dimensions(), (88, 24));
+            assert_eq!(terminal.grid.borrow().vt_cell, (12, 27));
             assert!(terminal.grid.borrow().show_fit());
 
             terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: true }], cx);

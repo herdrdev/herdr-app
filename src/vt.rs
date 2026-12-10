@@ -571,6 +571,7 @@ pub struct Vt {
     /// The width and colors they were read with: a change reads every row.
     seen_with: (u16, u64),
     placements_cache: RefCell<Option<Vec<Placement>>>,
+    drawn_placements: Vec<Placement>,
     /// Whether the program wants win32 key events (Ghostty doesn't track it).
     pub win32: crate::win32_keys::Win32Input,
 }
@@ -817,6 +818,7 @@ impl Vt {
                 seen: HashMap::new(),
                 seen_with: (0, 0),
                 placements_cache: RefCell::new(None),
+                drawn_placements: Vec::new(),
                 win32: Default::default(),
             };
             vt.apply_theme();
@@ -858,6 +860,14 @@ impl Vt {
     /// What the terminal wants to say back to the program since the last call.
     pub fn take_replies(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.shared.replies)
+    }
+
+    /// Images from the last painted frame stay visible while the program redraws.
+    pub fn placements_for_paint(&mut self) -> &[Placement] {
+        if self.shared.held_since.is_none() {
+            self.drawn_placements = self.placements();
+        }
+        &self.drawn_placements
     }
 
     /// Visible kitty graphics placements, bottom layer first.
@@ -1527,6 +1537,13 @@ impl Vt {
         std::mem::take(&mut self.shared.clipboard)
     }
 
+    pub fn set_cell_size(&mut self, cell_w: u32, cell_h: u32) {
+        // Ghostty updates pixel geometry through resize even when the grid is unchanged.
+        let core_reports = std::mem::replace(&mut self.shared.core_size_reports, true);
+        self.resize(self.cols, self.rows, cell_w, cell_h);
+        self.shared.core_size_reports = core_reports;
+    }
+
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
         if cols == 0 || rows == 0 {
             return;
@@ -1913,7 +1930,12 @@ impl Vt {
                 color: if colors.cursor_has_value { colors.cursor.into() } else { fg_default },
             });
 
-            self.drawn = self.drawable();
+            let mut drawn = self.drawable();
+            if self.shared.held_since.is_some() {
+                // Kitty images still show the last painted generation.
+                drawn.1 = self.drawn.1;
+            }
+            self.drawn = drawn;
             self.rendered_alt = self.shared.captured_alt;
             ghostty_render_state_clean(state);
             let cursor_cell = cur.viewport_has_value.then_some((cur.viewport_x, cur.viewport_y));
@@ -2846,6 +2868,32 @@ mod tests {
     }
 
     #[test]
+    fn synchronized_output_keeps_drawn_kitty_placements_until_replacement() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1,C=1;/wAA/w==\x1b\\");
+        vt.frame();
+        let before = vt.placements_for_paint().to_vec();
+        assert_eq!(before.len(), 1);
+
+        vt.write(b"\x1b[?2026h\x1b_Ga=d,d=i,i=7,p=1\x1b\\");
+        vt.frame();
+        assert!(vt.placements().is_empty());
+        assert_eq!(vt.placements_for_paint(), before.as_slice());
+
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,p=1,C=1;AP8A/w==\x1b\\");
+        vt.frame();
+        assert_eq!(vt.placements_for_paint(), before.as_slice());
+
+        vt.write(b"\x1b[?2026l");
+        assert!(vt.shows_change(), "releasing a graphics-only update needs a repaint");
+        vt.frame();
+        let after = vt.placements_for_paint();
+        assert_eq!(after.len(), 1);
+        assert_ne!(after[0].generation, before[0].generation);
+    }
+
+    #[test]
     fn kitty_direct_placement_offsets_apply_in_device_pixels() {
         let mut vt = Vt::new(20, 5);
         vt.resize(20, 5, 8, 16);
@@ -2859,6 +2907,23 @@ mod tests {
         let p = vt.placements();
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!(p[0].pixel_geometry(4.0, 4.0, 1.0), [11.0, 7.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn changing_cell_size_refreshes_kitty_geometry_on_the_same_grid() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        vt.write(b"\x1b[?2048h\x1b[2;3H\x1b_Ga=T,f=32,s=1,v=1,i=7,c=1,r=1,X=7,Y=5,C=1,q=2;/wAA/w==\x1b\\");
+        assert_eq!(vt.take_replies(), b"\x1b[48;5;20;80;160t");
+        let before = vt.placements();
+        assert_eq!(before[0].pixel_geometry(8.0, 16.0, 1.0), [23.0, 21.0, 1.0, 11.0]);
+
+        vt.set_cell_size(4, 4);
+
+        assert_eq!((vt.cols, vt.rows), (20, 5));
+        assert_eq!((vt.shared.size.cell_width, vt.shared.size.cell_height), (4, 4));
+        assert_eq!(vt.placements()[0].pixel_geometry(4.0, 4.0, 1.0), [11.0, 7.0, 1.0, 1.0]);
+        assert!(vt.take_replies().is_empty());
     }
 
     fn virtual_image(vt: &mut Vt, id: u32, placement: u32) {
