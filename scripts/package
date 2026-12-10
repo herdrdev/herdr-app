@@ -28,17 +28,17 @@ if [[ $(uname -s) == Darwin && -z ${1:-} ]]; then
   [[ $triple == *-apple-darwin ]] || { echo "package: cannot determine macOS Rust compiler host" >&2; exit 1; }
 fi
 case "$triple" in
-  *-linux-*) os=linux ;;
-  *-apple-darwin) os=macos ;;
-  *-windows-*) os=windows ;;
-  *) echo "package: unsupported target $triple" >&2; exit 1 ;;
+  x86_64-unknown-linux-gnu | x86_64-unknown-linux-musl | aarch64-unknown-linux-gnu | aarch64-unknown-linux-musl)
+    os=linux ;;
+  x86_64-apple-darwin | aarch64-apple-darwin)
+    os=macos ;;
+  x86_64-pc-windows-gnu | x86_64-pc-windows-gnullvm | x86_64-pc-windows-msvc | aarch64-pc-windows-gnullvm | aarch64-pc-windows-msvc)
+    os=windows ;;
+  *) echo "package: unsupported desktop target $triple" >&2; exit 1 ;;
 esac
+# Match complete desktop triples before creating a lock or touching outputs.
+# Android also contains '-linux-' and uses ELF, but is not a desktop Linux app.
 arch=${triple%%-*}
-case "$arch" in
-  x86_64 | amd64) arch=x86_64 ;;
-  arm64 | aarch64) arch=aarch64 ;;
-  *) echo "package: unsupported CPU $arch" >&2; exit 1 ;;
-esac
 target="$os-$arch"
 
 minimum_system_version=

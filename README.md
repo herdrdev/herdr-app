@@ -134,6 +134,13 @@ ARM retains upstream compiler/dependency defaults and has no new bundle or insta
 this does not establish runtime support on older macOS versions.
 `scripts/package` defaults to the Rust compiler's host target;
 pass an explicit Rust target triple to package for the other architecture.
+Desktop packaging accepts `x86_64`/`aarch64` with `unknown-linux-gnu`,
+`unknown-linux-musl` or `apple-darwin`, and `pc-windows-msvc`/
+`pc-windows-gnullvm` (also `x86_64-pc-windows-gnu`). Other targets, including
+Android, OpenHarmony, UWP and Apple mobile platforms, are rejected before any
+existing archive/receipt is replaced. A similar ELF/PE format is not evidence
+that a binary targets the desktop OS. This selection is not a claim that every
+cross-target Herdr build or runtime has been tested.
 Packaging requires Python 3. Each invocation builds in fresh private Cargo target
 and build directories, stages that build's executable and verifies its source package
 and version before signing or packing; configured shared outputs are not reused.
