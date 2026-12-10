@@ -282,6 +282,7 @@ export default class KitchenSink extends View {
     this.textarea.set_rows(3);
     this.textarea.set_auto_grow(2, 6);
     this.textarea.set_soft_wrap(true);
+    this.textarea.set_submit_on_enter(false);
     this.textarea.set_selected_range({ start: 0, end: 0 });
     this.textarea.selected_range();
     this.textarea.replace("a");
