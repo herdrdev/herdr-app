@@ -4,70 +4,20 @@ Uses the existing release environment's AWS CLI authorization. No public-URL
 downloads or credential/configuration reads. If conditional writes are unavailable,
 publication fails; there is no unconditional-write fallback.
 """
-from dataclasses import dataclass
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
+from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 from dmg_manifest import manifest, version_key
 
 
-class Conflict(RuntimeError):
-    pass
-
-
-@dataclass
-class Object:
-    body: bytes
-    etag: str
-    metadata: dict
-
-
-class S3:
-    def __init__(self, endpoint, bucket):
-        self.args = ["aws", "--endpoint-url", endpoint, "s3api"]
-        self.bucket = bucket
-
-    def call(self, operation, key=None, *args):
-        command = [*self.args, operation, "--bucket", self.bucket, "--output", "json", "--no-cli-pager"]
-        if key is not None:
-            command += ["--key", key]
-        result = subprocess.run([*command, *args], capture_output=True, text=True, timeout=120)
-        if result.returncode:
-            code = re.search(r"\(([^)]+)\) when calling", result.stderr)
-            code = code.group(1) if code else "CLI failure"
-            if operation == "get-object" and code in ("NoSuchKey", "NotFound", "404"):
-                return None
-            if code in ("PreconditionFailed", "412", "ConditionalRequestConflict", "409"):
-                raise Conflict(f"{operation}: {key}: {code}")
-            raise RuntimeError(f"{operation}: {key}: {code}")
-        return json.loads(result.stdout)
-
-    def get(self, key):
-        with tempfile.TemporaryDirectory(prefix="herdr-dmg-read-") as tmp:
-            path = Path(tmp) / "object"
-            data = self.call("get-object", key, str(path))
-            return None if data is None else Object(path.read_bytes(), data["ETag"], data.get("Metadata", {}))
-
-    def put(self, key, body, metadata, content_type, etag=None):
-        with tempfile.TemporaryDirectory(prefix="herdr-dmg-put-") as tmp:
-            path = Path(tmp) / "object"
-            path.write_bytes(body)
-            condition = ["--if-match", etag] if etag is not None else ["--if-none-match", "*"]
-            self.call("put-object", key, "--body", str(path), "--metadata", json.dumps(metadata),
-                      "--content-type", content_type, "--cache-control",
-                      "no-cache" if "/latest.json" in key or key.count("/") == 1 else "public, max-age=31536000, immutable",
-                      *condition)
-
-    def keys(self):
-        # AWS CLI automatically combines ListObjectsV2 pages. Used only to
-        # identify the version of a pre-existing alias without our metadata.
-        return [item["Key"] for item in self.call("list-objects-v2", None, "--prefix", "app/").get("Contents", [])]
+from release_store import Conflict, Object, S3
+from release_batch import batch_id, verify
+from publish_app import load, asset
 
 
 def sha(body):
@@ -80,9 +30,30 @@ class Publisher:
         if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", source):
             raise ValueError("expected source commit SHA")
         self.store, self.version, self.source = store, version, source
+        self.batch = None
+
+    def canonical(self, directory=None, target=None):
+        self.batch = load(self.store, self.version, self.source)
+        asset(self.store, self.batch, "manifest.json", public=True)
+        if target is not None:
+            entry = self.batch["targets"][target]
+            archive, receipt = (Path(directory) / entry[k] for k in ("archive", "receipt"))
+            data = verify(archive, receipt, target, self.version)
+            for path in (archive, receipt):
+                if path.read_bytes() != asset(self.store, self.batch, path.name, public=True):
+                    raise RuntimeError("DMG input differs from committed signed tar batch")
+            if data["packaged_executable_sha256"] != entry["executable_sha256"]:
+                raise RuntimeError("DMG App differs from committed batch")
 
     def info(self, body, target):
-        return {"version": self.version, "source": self.source, "target": target, "sha256": sha(body)}
+        if self.batch is None:
+            raise RuntimeError("canonical signed inputs must be checked first")
+        info = {"version": self.version, "source": self.source, "target": target, "sha256": sha(body),
+                "batch": batch_id(self.batch)}
+        if target != "manifest":
+            name = self.batch["targets"][target]["archive"]
+            info["signed-input"] = self.batch["files"][name]["sha256"]
+        return info
 
     def immutable(self, key, body, info, content_type):
         old = self.store.get(key)
@@ -107,7 +78,7 @@ class Publisher:
                     raise RuntimeError(f"published checksum conflict: {key}")
 
     def adopt(self, item, candidate, target):
-        if item.metadata and item.metadata != self.info(item.body, target):
+        if item.metadata != self.info(item.body, target):
             raise RuntimeError("cannot reuse a DMG with conflicting provenance")
         if item.body == candidate:
             return candidate
@@ -161,6 +132,7 @@ class Publisher:
         if target not in ("macos-aarch64", "macos-x86_64"):
             raise ValueError("unsupported DMG target")
         path = Path(path)
+        self.canonical(path.parent, target)
         body = path.read_bytes()
         if not body or path.is_symlink():
             raise ValueError("expected a nonempty regular DMG")
@@ -193,7 +165,13 @@ class Publisher:
             self.advance(f"app/{name}", body, self.info(body, target), "application/x-apple-diskimage")
 
     def release(self, directory, base):
+        self.canonical()
+        tar_doc = json.loads(asset(self.store, self.batch, "manifest.json", public=True))
+        if any(entry["url"] != f"{base.rstrip('/')}/app/{self.version}/herdr-app-{target}.tar.gz"
+               for target, entry in tar_doc["targets"].items()):
+            raise RuntimeError("DMG release base differs from the committed updater batch")
         doc = manifest(self.version, directory, base)
+        doc["release_batch"] = batch_id(self.batch)
         for target, value in doc["targets"].items():
             keys = [f"app/{self.version}/Herdr-{target}.dmg"]
             if target == "macos-aarch64":
@@ -202,8 +180,8 @@ class Publisher:
                 item = self.store.get(key)
                 if item is None or sha(item.body) != value["sha256"]:
                     raise RuntimeError(f"remote DMG checksum mismatch: {key}")
-                if item.metadata.get("source", self.source) != self.source:
-                    raise RuntimeError(f"remote source commit mismatch: {key}")
+                if item.metadata != self.info(item.body, target):
+                    raise RuntimeError(f"remote DMG batch/source/input mismatch: {key}")
             # The manifest command is also a public entry point. A failed
             # image/website-alias upload must not be advertised as complete
             # just because both immutable images already exist. Newer aliases

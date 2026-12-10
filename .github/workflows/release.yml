@@ -40,6 +40,9 @@ on:
       - scripts/mac-dmg
       - scripts/dmg_manifest.py
       - scripts/publish_dmg.py
+      - scripts/publish_app.py
+      - scripts/release_batch.py
+      - scripts/release_store.py
       - scripts/release_manifest.py
       - scripts/macos_release.py
       - distribution/macos/dmg/**
@@ -192,11 +195,17 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: herdr-app-windows-x86_64
           path: dist
-      - run: tar -xzf dist/herdr-app-windows-x86_64.tar.gz -C dist
+      - run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          python3 scripts/release_batch.py verify-windows dist/herdr-app-windows-x86_64.tar.gz dist/herdr-app-windows-x86_64.build.json "$version"
+          tar -xzf dist/herdr-app-windows-x86_64.tar.gz -C dist
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -216,11 +225,16 @@ jobs:
           $sig = Get-AuthenticodeSignature dist\herdr-app\herdr-app.exe
           $sig | Format-List Status, StatusMessage, SignerCertificate
           if ($sig.Status -ne 'Valid') { exit 1 }
-      - run: tar -czf dist/herdr-app-windows-x86_64.tar.gz -C dist herdr-app
+      - run: |
+          tar -czf dist/herdr-app-windows-x86_64.tar.gz -C dist herdr-app
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          python3 scripts/release_batch.py seal-windows dist/herdr-app-windows-x86_64.tar.gz dist/herdr-app-windows-x86_64.build.json "$version"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: herdr-app-windows-x86_64
-          path: dist/herdr-app-windows-x86_64.tar.gz
+          path: |
+            dist/herdr-app-windows-x86_64.tar.gz
+            dist/herdr-app-windows-x86_64.build.json
           if-no-files-found: error
           overwrite: true
           retention-days: 7
@@ -264,9 +278,9 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  # A website download, never a dependency of update publishing below.
+  # Consumes the durable updater batch; DMG failure never gates app updates.
   mac-dmg:
-    needs: [sign-macos, ci-passed]
+    needs: [publish]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.triggering_actor == 'ogulcancelik'
     environment: release
     strategy:
@@ -282,12 +296,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: herdr-app-${{ matrix.target }}
-          path: dist
       - name: Install DMG tools
         run: brew install create-dmg jq awscli
+      # Fetch the immutable signed tar/receipt, never a retry's rebuilt App.
+      - name: Fetch canonical signed updater archive
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          ENDPOINT: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          python3 scripts/publish_app.py fetch "${GITHUB_REF_NAME#v}" '${{ matrix.target }}' dist
       - name: Build, sign, notarize and verify DMG
         id: dmg
         env:
@@ -398,14 +418,6 @@ jobs:
           cat dist/manifest.json
       - name: Upload
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          s3() { aws s3 cp --endpoint-url "$ENDPOINT" "$@"; }
-          for f in dist/herdr-app-*.tar.gz dist/manifest.json; do
-            s3 "$f" "s3://$BUCKET/app/$version/$(basename "$f")" --cache-control "public, max-age=31536000, immutable"
-          done
-          s3 CHANGELOG.md "s3://$BUCKET/app/$version/changelog.md" --cache-control "public, max-age=31536000, immutable" --content-type text/markdown
-          s3 dist/manifest.json "s3://$BUCKET/app/latest.json" --cache-control "no-cache" --content-type application/json
-          # 0.1.0/0.1.1 set to the preview channel still ask here.
-          s3 dist/manifest.json "s3://$BUCKET/app/preview/latest.json" --cache-control "no-cache" --content-type application/json
-          s3 distribution/install.sh "s3://$BUCKET/app/install.sh" --cache-control "no-cache" --content-type text/x-shellscript
-          s3 distribution/install.ps1 "s3://$BUCKET/app/install.ps1" --cache-control "no-cache" --content-type text/plain
+          version="${GITHUB_REF_NAME#v}"
+          core=$(tr -d '[:space:]' < distribution/core-version)
+          python3 scripts/publish_app.py publish "$version" "$core" dist "$RELEASES_URL"

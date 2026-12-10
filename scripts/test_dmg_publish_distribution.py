@@ -19,6 +19,7 @@ from unittest import mock
 
 from publish_dmg import Conflict, Object, Publisher, S3
 from dmg_manifest import version_key
+from release_batch_test_fixtures import complete, root_files, seed, aws_fixture
 
 SOURCE = "a" * 40
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,10 +63,13 @@ class PublicationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.work = Path(self.tmp.name)
         self.store = Store()
+        root_files(self.work)
 
     def files(self, name, version="1.2.3", extra=""):
         directory = self.work / name
         directory.mkdir()
+        complete(directory, version)
+        seed(self.store, directory, self.work, version)
         for target in ("macos-aarch64", "macos-x86_64"):
             (directory / f"Herdr-{target}.dmg").write_bytes(f"signed/stapled {version} {target} {extra}".encode())
         return directory
@@ -95,7 +99,7 @@ class PublicationTests(unittest.TestCase):
         self.publish(rebuilt)
         self.assertEqual(self.store.data, before)
         self.assertEqual(len(self.store.writes), count)
-        for path in rebuilt.iterdir():
+        for path in rebuilt.glob("*.dmg"):
             self.assertEqual(path.read_bytes(), (original / path.name).read_bytes())
         self.assert_manifest()
 
@@ -273,8 +277,8 @@ class PublicationTests(unittest.TestCase):
         p = Publisher(self.store, "1.2.3", SOURCE)
         for target in ("macos-aarch64", "macos-x86_64"):
             p.image(target, files / f"Herdr-{target}.dmg")
-        self.store.barrier_key = "app/1.2.3/dmg.json"
-        self.store.barrier = threading.Barrier(2)
+        # A conflicting base is now rejected before any write. Race the real
+        # entry points without forcing an invalid publisher to reach PutObject.
         def run(base):
             try:
                 Publisher(self.store, "1.2.3", SOURCE).release(files, base)
@@ -282,7 +286,7 @@ class PublicationTests(unittest.TestCase):
             except RuntimeError:
                 return "conflict"
         with ThreadPoolExecutor(max_workers=2) as pool:
-            result = list(pool.map(run, ("https://one.example", "https://two.example")))
+            result = list(pool.map(run, ("https://releases.example", "https://two.example")))
         self.assertCountEqual(result, ["success", "conflict"])
         self.assertEqual(self.store.get("app/1.2.3/dmg.json").body, self.store.get("app/dmg/latest.json").body)
         self.assert_manifest()
@@ -334,38 +338,12 @@ class WorkflowCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="herdr-dmg-cli-") as tmp:
             work = Path(tmp)
             (work / "scripts").mkdir()
-            for name in ("dmg_manifest.py", "publish_dmg.py"):
+            for name in ("dmg_manifest.py", "publish_dmg.py", "publish_app.py", "release_batch.py", "release_store.py", "release_manifest.py", "macos_release.py"):
                 shutil.copy2(ROOT / "scripts" / name, work / "scripts" / name)
             (work / "bin").mkdir()
             (work / "dist").mkdir()
             aws = work / "bin/aws"
-            aws.write_text("#!" + sys.executable + "\n" + r'''
-import hashlib,json,os,pathlib,sqlite3,sys
-a=sys.argv[1:];op=a[a.index('s3api')+1]
-def opt(name):return a[a.index(name)+1] if name in a else None
-def fail(code):
- print(f'An error occurred ({code}) when calling the {op} operation',file=sys.stderr);sys.exit(254)
-c=sqlite3.connect(os.environ['TEST_BUCKET'],isolation_level=None)
-c.execute('CREATE TABLE IF NOT EXISTS objects (key TEXT PRIMARY KEY, body BLOB, meta TEXT, etag TEXT)')
-key=opt('--key')
-if op=='get-object':
- row=c.execute('SELECT body,meta,etag FROM objects WHERE key=?',(key,)).fetchone()
- if row is None:fail('NoSuchKey')
- pathlib.Path(a[-1]).write_bytes(row[0]);print(json.dumps({'Metadata':json.loads(row[1]),'ETag':row[2]}))
-elif op=='list-objects-v2':
- print(json.dumps({'Contents':[{'Key':r[0]} for r in c.execute('SELECT key FROM objects WHERE key LIKE ?',(opt('--prefix')+'%',))]}))
-elif op=='put-object':
- assert ('--if-match' in a) != ('--if-none-match' in a),'unconditional or ambiguous write'
- if key==os.environ.get('FAIL_KEY'):fail('ServiceUnavailable')
- body=pathlib.Path(opt('--body')).read_bytes();etag='"'+hashlib.md5(body).hexdigest()+'"'
- c.execute('BEGIN IMMEDIATE');old=c.execute('SELECT etag FROM objects WHERE key=?',(key,)).fetchone()
- if (opt('--if-none-match') and old) or (opt('--if-match') and (not old or old[0]!=opt('--if-match'))):
-  c.execute('ROLLBACK');fail('PreconditionFailed')
- c.execute('INSERT OR REPLACE INTO objects VALUES (?,?,?,?)',(key,body,opt('--metadata'),etag));c.execute('COMMIT')
- print(json.dumps({'ETag':etag}))
-else:fail('NotImplemented')
-''')
-            aws.chmod(0o755)
+            aws_fixture(aws)
             database = work / "bucket.sqlite"
             with sqlite3.connect(database) as db:
                 db.execute('CREATE TABLE objects (key TEXT PRIMARY KEY, body BLOB, meta TEXT, etag TEXT)')
@@ -384,6 +362,12 @@ else:fail('NotImplemented')
                 with sqlite3.connect(database) as db:
                     return db.execute('SELECT key,body,meta,etag FROM objects ORDER BY key').fetchall()
             def rows():return {row[0]:row[1] for row in snapshot()}
+            root_files(work)
+            def updater(version):
+                complete(work / "dist", version)
+                r = run('python3 scripts/publish_app.py publish "${GITHUB_REF_NAME#v}" 0.1.11 dist "$RELEASES_URL"', version)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            updater("1.2.3")
             for target in ("macos-aarch64", "macos-x86_64"):
                 (work / f"dist/Herdr-{target}.dmg").write_bytes(f"signed 1.2.3 {target}".encode())
                 r = image(target);self.assertEqual(r.returncode, 0, r.stderr)
@@ -396,6 +380,7 @@ else:fail('NotImplemented')
                 self.assertEqual(r.returncode, 0, r.stderr)
             r = run(block("Publish complete DMG release last"));self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(snapshot(), published)
+            updater("1.2.4")
             for target in ("macos-aarch64", "macos-x86_64"):
                 (work / f"dist/Herdr-{target}.dmg").write_bytes(f"signed 1.2.4 {target}".encode())
             r = image("macos-aarch64", "1.2.4", FAIL_KEY="app/Herdr-macos-aarch64.dmg")
