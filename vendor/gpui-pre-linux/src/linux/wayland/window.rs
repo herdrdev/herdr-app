@@ -2111,6 +2111,24 @@ impl PlatformWindow for WaylandWindow {
         self.0.schedule_frame();
     }
 
+    // HERDR: let WindowInvalidator::set_dirty / wake_platform wake a parked Wayland window.
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let frame_loop = self.0.frame_loop.clone();
+        let frame_ping = self.0.frame_ping.clone();
+        let scheduled_frame_at = self.0.scheduled_frame_at.clone();
+        Some(Rc::new(move || match frame_loop.get() {
+            FrameLoop::Parked => {
+                frame_loop.set(FrameLoop::Scheduled);
+                scheduled_frame_at.set(PlatformFrameSignal::capture(Instant::now));
+                frame_ping.ping();
+            }
+            FrameLoop::Ticking => {
+                frame_loop.set(FrameLoop::RescheduleRequested);
+            }
+            _ => {}
+        }))
+    }
+
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.borrow()
             .renderer

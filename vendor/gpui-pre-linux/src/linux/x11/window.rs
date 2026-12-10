@@ -30,7 +30,13 @@ use x11rb::{
 };
 
 use std::{
-    cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    fmt::Display,
+    num::NonZeroU32,
+    ptr::NonNull,
+    rc::Rc,
+    sync::Arc,
 };
 
 use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
@@ -318,6 +324,9 @@ pub(crate) struct X11WindowStatePtr {
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
     xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
+    // HERDR: per-window demand flag and client ping so idle X11 windows park their refresh timer.
+    pub(crate) frame_requested: Rc<Cell<bool>>,
+    frame_ping: calloop::ping::Ping,
 }
 
 impl rwh::HasWindowHandle for RawWindow {
@@ -940,6 +949,7 @@ impl X11Window {
         parent_window: Option<X11WindowStatePtr>,
         supports_xinput_gestures: bool,
         is_bgr: bool,
+        frame_ping: calloop::ping::Ping,
     ) -> anyhow::Result<Self> {
         let ptr = X11WindowStatePtr {
             state: Rc::new(RefCell::new(X11WindowState::new(
@@ -963,6 +973,8 @@ impl X11Window {
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             xcb: xcb.clone(),
             x_window,
+            frame_requested: Rc::new(Cell::new(true)),
+            frame_ping,
         };
 
         let state = ptr.state.borrow_mut();
@@ -1054,6 +1066,11 @@ impl X11Window {
 }
 
 impl X11WindowStatePtr {
+    pub(crate) fn request_frame(&self) {
+        self.frame_requested.set(true);
+        self.frame_ping.ping();
+    }
+
     pub fn should_close(&self) -> bool {
         let mut cb = self.callbacks.borrow_mut();
         if let Some(mut should_close) = cb.should_close.take() {
@@ -1815,6 +1832,7 @@ impl PlatformWindow for X11Window {
             }
 
             inner.force_render_after_recovery = true;
+            self.0.request_frame();
             return;
         }
 
@@ -1822,7 +1840,22 @@ impl PlatformWindow for X11Window {
 
         if renderer.needs_redraw() {
             inner.force_render_after_recovery = true;
+            self.0.request_frame();
         }
+    }
+
+    // HERDR: wake a parked X11 window refresh timer when GPUI has frame demand.
+    fn schedule_frame(&self) {
+        self.0.request_frame();
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let frame_requested = self.0.frame_requested.clone();
+        let frame_ping = self.0.frame_ping.clone();
+        Some(Rc::new(move || {
+            frame_requested.set(true);
+            frame_ping.ping();
+        }))
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
