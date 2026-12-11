@@ -118,7 +118,8 @@ the highlighted line shows where it will land.
   `spaces()[i].named` says which. Where a space is now is its terminals'
   live folders (`panes()[i].cwd`), not the folder it was made in: new
   tabs start where its focused pane is, and the default mods take a
-  space's repo from its first terminal.
+  space's repo from its first terminal. The default sidebar shows a `~`
+  space by its first terminal's agent title, as the Agents list titles it.
   If starting in an inherited folder fails, new spaces, tabs and splits retry in
   that machine's home. Explicit invalid folders still fail.
 - A **tab** is a piece of work in a space: its terminals and how they're
