@@ -13,8 +13,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SENTINEL: &str = "--herdr-check-job";
-const DIRECT: &str = "HERDR_CHECK_DIRECT";
-static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
+const DIRECT: &str = "HERDR_CHECK_DIRECT";static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn interrupt(signal: libc::c_int) {
     INTERRUPTED.store(signal, Ordering::Relaxed);
@@ -86,9 +85,29 @@ pub fn startup(args: &[String]) {
         Err(error) => {
             let signal = INTERRUPTED.load(Ordering::Relaxed);
             if signal != 0 { std::process::exit(128 + signal); }
+            // The check runs once AppKit finishes launching, which never
+            // happens without window server access (no session, or a sandbox blocking it).
+            if !has_window_server_session() {
+                eprintln!("herdr-app: launchd checker submission failed and this process cannot reach the window server to check in: {error}");
+                std::process::exit(1);
+            }
             eprintln!("herdr-app: launchd checker submission failed; checking in this process (shares the caller's coalition): {error}");
         }
     }
+}
+
+fn has_window_server_session() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
+        fn CFRelease(cf: *const std::ffi::c_void);
+    }
+    let session = unsafe { CGSessionCopyCurrentDictionary() };
+    if session.is_null() {
+        return false;
+    }
+    unsafe { CFRelease(session) };
+    true
 }
 
 struct WorkerJob<'a> {
