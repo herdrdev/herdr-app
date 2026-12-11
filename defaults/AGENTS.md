@@ -573,14 +573,17 @@ The tab block says how each pane of the shown tab is wrapped:
   veiled. Clicks go through it.
 - `header`: a mod drawn on each pane, one copy per pane, with
   `props().pane` and `props().terminal`. It reads its live facts from
-  `panes()` (title, folder, branch, agent status, focused, zoomed, scroll)
+  `panes()` (title, folder, branch, agent status, focused, zoomed, scroll,
+  search)
   and its buttons run pane commands with that pane (`pane.split`, `pane.zoom`,
   `pane.close`). `scroll` is `{ total, offset, len, from_bottom }` for a
   terminal pane's history viewport (`from_bottom` is 0 at the end; `scroll`
   is null on the alternate screen). Reads get current numbers. Mods refresh
   only on transitions between the end, history, and the alternate screen;
   scrolling and output within one of those states do not refresh them just
-  because the numbers changed. Set `"program_background": true` on a header to
+  because the numbers changed. `search` is true while the terminal's find
+  bar is open; opening and closing it refresh readers.
+  Set `"program_background": true` on a header to
   paint the program's resolved solid background under the mod on the
   alternate screen. This works on square tab panes and panes using
   `pane.corners` with a square underlying frame. The mod can choose contrasting text with

@@ -107,6 +107,8 @@ pub enum TerminalEvent {
     SelectionChanged,
     /// History scroll position changed enough for mods that watch `panes().scroll`.
     ScrollChanged,
+    /// The find bar opened or closed, for mods that watch `panes().search`.
+    SearchChanged,
     /// The program ended.
     Ended,
     /// Right-click where the program doesn't take the mouse: the pane menu.
@@ -1142,6 +1144,9 @@ impl TerminalView {
             }
         }
         self.ensure_search_task(cx);
+        if reopening {
+            cx.emit(TerminalEvent::SearchChanged);
+        }
         cx.notify();
     }
 
@@ -1152,11 +1157,14 @@ impl TerminalView {
     }
 
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_open = false;
+        let was_open = std::mem::replace(&mut self.search_open, false);
         self.pending_search_nav = None;
         self.search_task.take();
         self.grid.borrow_mut().vt.clear_search();
         self.focus.focus(window, cx);
+        if was_open {
+            cx.emit(TerminalEvent::SearchChanged);
+        }
         cx.notify();
     }
 
@@ -1298,6 +1306,11 @@ impl TerminalView {
 
     pub fn text_rows(&self, from: u64, count: u64) -> vt::TextRows {
         self.grid.borrow().vt.text_rows(from, count)
+    }
+
+    /// Whether the find bar is open, for mods (`panes().search`).
+    pub fn search_open(&self) -> bool {
+        self.search_open
     }
 
     /// History scroll metrics for mods (`panes().scroll`). None on the alternate screen.
@@ -4138,6 +4151,14 @@ mod tests {
             terminal.grid.borrow_mut().vt.write(b"needle appears here");
             terminal
         })));
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = changes.clone();
+        let terminal = root.read_with(cx, |root, _| root.0.clone());
+        cx.update(|_, app| app.subscribe(&terminal, move |_, event: &super::TerminalEvent, _| {
+            if matches!(event, super::TerminalEvent::SearchChanged) {
+                seen.set(seen.get() + 1);
+            }
+        }).detach());
         cx.run_until_parked();
 
         cx.update(|window, app| {
@@ -4156,9 +4177,12 @@ mod tests {
             assert!(text.starts_with("needle appears here"), "search input leaked into the shell: {text:?}");
         });
 
+        assert_eq!(changes.get(), 1, "opening the find bar is one change");
+
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        root.read_with(cx, |root, cx| assert!(!root.0.read(cx).search_open));
+        root.read_with(cx, |root, cx| assert!(!root.0.read(cx).search_open()));
+        assert_eq!(changes.get(), 2, "closing the find bar is one change");
     }
 
     #[gpui::test]

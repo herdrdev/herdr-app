@@ -953,7 +953,9 @@ fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot)
                     let view = views.get(&format!("{id}#swap")).and_then(|v| v.upgrade())
                         .or_else(|| views.get(id).and_then(|v| v.upgrade()));
                     if let Some(view) = view {
-                        pane["scroll"] = view.read(cx).scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
+                        let view = view.read(cx);
+                        pane["scroll"] = view.scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
+                        pane["search"] = json!(view.search_open());
                     }
                 }
             });
