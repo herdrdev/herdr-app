@@ -1103,7 +1103,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - `match`: other process names (or agents' `app` names) for the entry.
 - `run`: how to start it (`["agent"]` for Cursor), for agents people start
   from a menu: `knownAgents()` lists the entries with one, and whether this
-  machine (or another) has them installed. For example, override
+  machine (or another) has them installed. `hidden: true` keeps an entry
+  out of `knownAgents()` and the + menu; a started tab keeps its name and
+  icon. For example, override
   `"claude": { "run": ["my-claude"] }` or add
   `"claude-alt": { "name": "Claude (alt)", "icon": "icons/claude.svg", "run": ["my-claude-alt"] }`
   inside `programs`. Use programs or shell functions, not aliases (the launcher
