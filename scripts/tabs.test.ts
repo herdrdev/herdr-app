@@ -191,7 +191,7 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
   };
   const path = { move_to: () => path, line_to: () => path, close: () => path, build() {} };
   const globals = {
-    ...values, v_flex: element,
+    ...values, v_flex: element, theme: () => ({ chrome: "chrome" }),
     spaces: () => ids.length ? [{ active: true, tabs: ids.map(id => ({ id, named: true, name: id })) }] : [],
     props: () => ({ hidden }), closeOverlay() {},
     run: (_command: string, { id }: { id: string }) => picked.push(id),

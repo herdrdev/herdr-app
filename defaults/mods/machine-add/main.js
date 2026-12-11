@@ -4,6 +4,13 @@ import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
 import { hc, exec, home, readTextFile, theme, props, closeOverlay } from "herdr";
 import { HerdAdd } from "./herd.js";
 
+// A theme color (#rrggbb or #rrggbbaa) with its alpha scaled by `aa` (two hex digits).
+// The same in every shipped mod and frame that tints a theme color.
+function alpha(color, aa) {
+  const own = parseInt(color.slice(7) || "ff", 16);
+  return color.slice(0, 7) + Math.round(own * parseInt(aa, 16) / 255).toString(16).padStart(2, "0");
+}
+
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
 
@@ -159,7 +166,7 @@ export default class MachineAdd extends View {
   logoutCard(t, m) {
     const command = `sudo loginctl enable-linger -- ${shellArg(m.logout_linger_user ?? "<user>")}`;
     return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8).rounded(10)
-      .bg(t.blocked + "14").border_1().border_color(t.blocked + "40")
+      .bg(alpha(t.blocked, "14")).border_1().border_color(alpha(t.blocked, "40"))
       .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
       .child(div().text_size(12.5).line_height("18px").text_color(t.muted)
         .child("The server ends your programs when your last login closes, for example when your laptop sleeps."))
@@ -180,9 +187,9 @@ export default class MachineAdd extends View {
       .p(12)
       .gap(8)
       .rounded(10)
-      .bg(t.blocked + "14")
+      .bg(alpha(t.blocked, "14"))
       .border_1()
-      .border_color(t.blocked + "40")
+      .border_color(alpha(t.blocked, "40"))
       .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`${mac.name} is a Mac: allow its folders once`))
       .child(
         div()
