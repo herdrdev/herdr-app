@@ -907,6 +907,9 @@ The main ones:
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
   resize mode is a mod that runs it on h/j/k/l).
+  Focus mode is `workspace-status.focus` (`cmd-shift-f` on macOS, `ctrl-shift-enter`
+  elsewhere): it hides the rail, sidebar, tabs and panel and zooms the focused pane,
+  and the same key restores exactly what was there. It needs a layout that shows `workspace-status`.
   `pane.zoom` also makes the pane its tab's focused one (the tab isn't
   selected); on the zoomed pane it unzooms and focus stays. A tab with one
   pane doesn't zoom, and a zoom ends when its tab is back to one pane.

@@ -1,7 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, settings, setBadge, openOverlay, closeOverlay, props, exec, checking, shared, setShared, playSound, appHome, readTextFile, writeTextFile, notify } from "herdr";
+import { spaces, agents, theme, run, window, keys, settings, setBadge, openOverlay, closeOverlay, props, exec, checking, shared, setShared, playSound, appHome, readTextFile, writeTextFile, notify, nextCommand } from "herdr";
 import { sampleCommand, procsCommand, parseSample, parseProcs, pct, gb } from "./system.js";
+import { toggleFocus } from "./focus.js";
 
 // CPU history kept for the bar's mini chart and the System popup's chart.
 const HISTORY = 60;
@@ -120,6 +121,8 @@ export default class WorkspaceStatus extends View {
     this.sample = p.sample ?? null;
     this.procs = [];
     if (checking() || p.waitingList || p.alertsPanel) return;
+    // The bar is the one copy on screen in focus mode, so it takes the focus command.
+    cx.spawn(async (cx) => { for (;;) { if ((await nextCommand()) === "focus") toggleFocus(); cx.notify(); } });
     const panel = Boolean(p.systemPanel);
     const tick = (cx) => {
       // Asked each time: window() can still be empty while the mod starts.
@@ -312,6 +315,9 @@ export default class WorkspaceStatus extends View {
       .when(Boolean(space?.branch), el => el.child(label("branch", space.branch)))
       .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`))
       .child(div().flex_1())
+      .when(Boolean(shared("focus.mode")), (el) => el.child(div().id("focus").cursor_pointer().hover((s) => s.text_color(t.foreground))
+        .on_click(() => toggleFocus())
+        .child(`Focus · ${window()?.platform === "macos" ? "⌘⇧F" : "Ctrl+Shift+Enter"}`)))
       .when(Boolean(this.sample), (el) => el.child(this.stats(t)).child(div().w(1).h(14).bg(t.border)))
       .child(h_flex().id("quiet").gap(5).px(7).py(1).rounded(10).items_center().cursor_pointer()
         .tooltip(off ? "Off hours: only errors and Slack alarms alert you." : quiet ? "Quiet: only errors alert you while Herdr is in front." : slackOff ? "Slack is muted." : "Quiet mode, work hours, Slack mute and tones.")
