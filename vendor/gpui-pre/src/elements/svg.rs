@@ -346,6 +346,7 @@ pub enum Easing {
     Quadratic,
     /// Starts and ends slowly, and speeds up in the middle.
     EaseInOut,
+    // HERDR: cubic easing curves for mod SVG animations.
     /// Starts slowly and accelerates cubically.
     EaseInCubic,
     /// Starts quickly and decelerates cubically.

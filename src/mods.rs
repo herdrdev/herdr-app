@@ -2186,8 +2186,9 @@ mod tests {
         let dir = root.join(format!("herdr-shared-reads-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let _ = std::fs::remove_file(dir.join("shared.json"));
+        let shared_path = dir.join("shared.json");
         std::thread::spawn(move || {
-            SHARED.with_borrow_mut(|s| *s = Some(SharedStore::load(dir.join("shared.json"))));
+            SHARED.with_borrow_mut(|s| *s = Some(SharedStore::load(shared_path)));
             let (theme, list) = (Rc::new(RefCell::new(LiveReads::default())), Rc::new(RefCell::new(LiveReads::default())));
             LIVE_READS.with_borrow_mut(|copies| {
                 copies.insert(1, Rc::downgrade(&theme));
@@ -2206,7 +2207,9 @@ mod tests {
             set_shared("test.theme".into(), json!("dark"));
             assert!(snapshot_changed(1));
             assert!(!snapshot_changed(2));
+            finish_shared();
         }).join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

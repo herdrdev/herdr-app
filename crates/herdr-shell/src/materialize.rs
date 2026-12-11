@@ -794,7 +794,7 @@ fn materialize_node(
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
     apply_motion(motion_identity, &motions, &mut refinement, window, cx);
     let svg_animation = if matches!(component, Component::Svg(_)) {
-        svg_animation(&mut behavior, &mut refinement, cx)
+        svg_animation(&mut behavior, &mut refinement)
     } else {
         None
     };
@@ -3260,7 +3260,6 @@ thread_local! {
 fn svg_animation(
     behavior: &mut Behavior,
     refinement: &mut StyleRefinement,
-    cx: &App,
 ) -> Option<gpui::TimedTransformation> {
     use gpui::{Easing, TimedTransformation, Transformation};
 
@@ -3274,8 +3273,7 @@ fn svg_animation(
 
     // The scene can fade the sprite. Decorations on the SVG still need the
     // ordinary element opacity so they fade with it.
-    if cx.reduce_motion()
-        || refinement.background.is_some()
+    if refinement.background.is_some()
         || refinement.border_color.is_some()
         || refinement.box_shadow.is_some()
     {
