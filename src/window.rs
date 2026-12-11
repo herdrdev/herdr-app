@@ -3562,8 +3562,9 @@ impl AppWindow {
             "tab.new" if Self::arg(args, "mod").is_none() => {
                 let (title, folder, argv, task) = tab_args();
                 let focus = Self::focus(args).ok_or("tab.new focus is true or false")?;
-                // A person's new tab with no space open starts one.
-                if person && args.get("space").is_none() && self.model.active_space().is_none() {
+                // A person's new tab with no space open starts one. Null counts as omitted:
+                // a mod's `{ space: space?.id }` arrives as null when no space is open.
+                if person && Self::arg(args, "space").is_none() && self.model.active_space().is_none() {
                     self.prepare_space("", folder, Some(title), argv, task, None, focus, window)
                 } else {
                     self.prepare_tab(Self::owned(args, "space"), title, folder, argv, task, focus, window)?
