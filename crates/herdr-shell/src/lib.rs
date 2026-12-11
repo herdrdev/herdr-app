@@ -282,6 +282,9 @@ pub fn init(cx: &mut App) {
     // still derives from each paragraph's own text independently.
     gpui_base::LayoutDirection::Ltr.set_global(cx);
     style::init();
+    // HERDR: bind the root keys up front, so a host that snapshots and rebinds
+    // the keymap at start sees them before any root exists.
+    root::install_key_bindings(cx);
 }
 
 /// Initializes the runtime and the catalog it will render.
