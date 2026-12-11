@@ -2357,9 +2357,11 @@ struct BidiRow {
 
 /// Visual order of a row with right-to-left text. The map and direction are
 /// indexed by visual column.
-/// Each paragraph between runs of box-drawing characters has a left-to-right
-/// base direction (as WezTerm's AutoLeftToRight), and those runs never move, so
-/// table frames keep their columns. A wide character moves with its tail cell.
+/// Each paragraph between runs of box-drawing characters takes its base
+/// direction from its first strong letter, left-to-right when it has none
+/// (UAX #9 P2-P3, as WezTerm's AutoLeftToRight). Box-drawing runs never move,
+/// so table frames keep their columns, and nor do the blanks around a
+/// paragraph's text. A wide character moves with its tail cell.
 fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
     if !row.iter().any(|c| c.text.chars().any(|ch| !ch.is_ascii() && starts_right_to_left(ch))) {
         return None;
@@ -2392,6 +2394,11 @@ fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
 /// levels in `cells`, and writes its visual order and directions. Returns
 /// whether the displayed cells changed.
 fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::Range<usize>, map: &mut [usize], rtl: &mut [bool]) -> bool {
+    // A right-to-left paragraph would carry its indent and padding to the other side.
+    let blank = |index: usize| row[index].text.trim().is_empty() && !(index > 0 && row[index - 1].wide);
+    let Some(first) = range.clone().find(|&index| !blank(index)) else { return false };
+    let last = range.clone().rev().find(|&index| !blank(index)).unwrap_or(first);
+    let range = first..last + 1;
     // Each unit is the cell range of one grapheme; a wide tail joins its head.
     let mut units: Vec<(usize, usize)> = Vec::new();
     let mut offsets = Vec::new();
@@ -2408,7 +2415,7 @@ fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::
         text.push_str(if row[index].text.is_empty() { " " } else { &row[index].text });
     }
 
-    let info = unicode_bidi::ParagraphBidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
+    let info = unicode_bidi::ParagraphBidiInfo::new(&text, None);
     if !info.has_rtl() {
         return false;
     }
@@ -2450,6 +2457,12 @@ fn starts_right_to_left(c: char) -> bool {
 
 fn is_box_drawing(cell: &vt::Cell) -> bool {
     cell.text.chars().next().is_some_and(|c| ('\u{2500}'..='\u{259F}').contains(&c))
+}
+
+/// A cell holding one of the brackets `mirrored_bracket` knows.
+fn is_paired_bracket(cell: &vt::Cell) -> bool {
+    let mut chars = cell.text.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if mirrored_bracket(c).is_some())
 }
 
 /// Rule L4 for common paired brackets (Bidi_Mirroring_Glyph).
@@ -2654,8 +2667,10 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
         let fitted_size = fallback_size(c, &text_font, cell.width, window.text_system());
         let mut text = if c.text.is_empty() { " ".to_owned() } else { c.text.clone() };
         let mut positions = vec![(0, px(0.0))];
-        // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature.
-        if !c.wide && fitted_size.is_none() && cursor != Some(start) {
+        // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature,
+        // and each bracket of a reordered row, so the shaper's own bidi can't mirror it back.
+        let alone = |x: usize| cursor == Some(x) || (map.is_some() && is_paired_bracket(&row[x]));
+        if !c.wide && fitted_size.is_none() && !alone(start) {
             while x < row.len() {
                 let d = &row[x];
                 let same = !d.wide
@@ -2667,7 +2682,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.underline == c.underline
                     && d.strike == c.strike;
                 // Bundled fallback icons are fitted separately from the text run.
-                if !same || cursor == Some(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, window.text_system()).is_some() {
+                if !same || alone(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, window.text_system()).is_some() {
                     break;
                 }
                 positions.push((text.len(), cell.width * (x - start) as f32));
@@ -5250,6 +5265,69 @@ mod tests {
     }
 
     #[gpui::test]
+    fn rtl_brackets_reach_the_shaper_alone(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.terminal_rtl = true;
+        crate::settings::set(settings);
+        let row: Vec<_> = "(שלום) abc".chars().map(|ch| vt::Cell { text: ch.to_string(), ..Default::default() }).collect();
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, window, _| {
+            let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
+            let runs: Vec<_> = ops.iter().filter_map(|op| match op {
+                RowOp::Text { line, .. } => Some(line.text.to_string()),
+                _ => None,
+            }).collect();
+            // The brackets are mirrored already; a shaper that saw them beside the
+            // letters would run its own bidi and mirror them back.
+            for run in &runs {
+                let bracket = run.chars().any(|c| "()".contains(c));
+                assert!(!bracket || run.chars().count() == 1, "a bracket shaped with its neighbours: {runs:?}");
+            }
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
+    // A real shaper runs its own bidi over a run and mirrors brackets again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rtl_brackets_are_drawn_mirrored_once() {
+        use super::*;
+        use std::borrow::Cow;
+        let fonts = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+        fonts.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"))]).unwrap();
+        let mut cx = gpui::TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, fonts);
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.terminal_rtl = true;
+        crate::settings::set(settings);
+        let window = cx.add_window(|_, _| Empty);
+        window.update(&mut cx, |_, window, _| {
+            // Wide enough for the fallback Hebrew, which a narrower cell shapes letter by letter.
+            let cell = size(px(12.), px(16.));
+            let ops = |text: &str, window: &mut Window| {
+                let row: Vec<_> = text.chars().map(|ch| vt::Cell { text: ch.to_string(), ..Default::default() }).collect();
+                row_ops(&row, cell, None, window)
+            };
+            let glyphs = |ops: Vec<RowOp>| ops.into_iter().filter_map(|op| match op {
+                RowOp::Text { line, .. } => Some(line.runs.iter().flat_map(|run| &run.glyphs)
+                    .map(|glyph| (line.text[glyph.index..].chars().next().unwrap(), glyph.id)).collect::<Vec<_>>()),
+                _ => None,
+            }).flatten().collect::<Vec<_>>();
+            for text in ["(שלום)", "זה (שלום) עולם", "שלום [א] {ב}"] {
+                for (ch, id) in glyphs(ops(text, window)) {
+                    if mirrored_bracket(ch).is_some() {
+                        let alone = glyphs(ops(&ch.to_string(), window));
+                        assert_eq!(id, alone[0].1, "{text}: {ch} drawn as another glyph");
+                    }
+                }
+            }
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
+    #[gpui::test]
     fn copy_on_select_can_be_turned_off(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
@@ -6608,7 +6686,7 @@ mod tests {
     fn bidi_row_numbers_and_mixed_runs_follow_uax9() {
         assert_eq!(bidi_visual("abc אבג 123"), "abc 123 גבא");
         assert_eq!(bidi_visual("abc שלום 123 עולם xyz"), "abc םלוע 123 םולש xyz");
-        assert_eq!(bidi_visual("קובץ config.toml לא נמצא"), "ץבוק config.toml אצמנ אל");
+        assert_eq!(bidi_visual("קובץ config.toml לא נמצא"), "אצמנ אל config.toml ץבוק");
         assert_eq!(bidi_visual("אב 12"), "12 בא");
         assert_eq!(bidi_visual("שלום     "), "םולש     ");
         assert_eq!(bidi_visual("א 12 ב"), "ב 12 א");
@@ -6648,6 +6726,22 @@ mod tests {
         assert_eq!(bidi_visual("א «ב» ג"), "ג «ב» א");
         assert_eq!(bidi_visual("│ שלום │ עולם │"), "│ םולש │ םלוע │");
         assert_eq!(bidi_visual("─אב─גד─"), "─בא─דג─");
+    }
+
+    #[test]
+    fn bidi_row_reads_a_bracketed_word_opening_a_hebrew_line_first() {
+        assert_eq!(bidi_visual("(הערה) שלום"), "םולש (הרעה)");
+        assert_eq!(bidi_visual("[א] ב"), "ב [א]");
+    }
+
+    #[test]
+    fn bidi_row_ends_a_hebrew_line_with_its_period() {
+        assert_eq!(bidi_visual("שלום."), ".םולש");
+        assert_eq!(bidi_visual("שלום עולם!"), "!םלוע םולש");
+        // The text keeps the columns it takes: indent and padding stay put.
+        assert_eq!(bidi_visual("  שלום.   "), "  .םולש   ");
+        // A line opening with a Latin letter stays left-to-right.
+        assert_eq!(bidi_visual("abc שלום."), "abc םולש.");
     }
 
     #[test]

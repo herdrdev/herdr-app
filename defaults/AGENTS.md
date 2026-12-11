@@ -986,6 +986,8 @@ What's about the user, never a look:
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
 - `terminal_rtl` reorders right-to-left text in terminal panes. Off by default.
+  A line whose first letter is right-to-left reads right to left, within the
+  columns its text takes.
   Programs that already reorder RTL text, such as terminal Emacs, will show it
   reversed. RTL columns separated by spaces can swap, and some Arabic letters
   may stay disconnected.
