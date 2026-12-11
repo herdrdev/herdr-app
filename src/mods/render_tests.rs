@@ -1217,6 +1217,23 @@ fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
     }
 }
 
+/// `pane.zoom` refuses a tab with one pane, so a header there offers no zoom
+/// button: one that is drawn must do something.
+#[gpui::test]
+fn a_one_pane_tab_has_no_zoom_button(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for split in [false, true] {
+        let mut values = fixture(true, props(), updates("current", "current"));
+        if split {
+            values.get_mut("panes").unwrap()[1]["tab"] = json!("tab1");
+        }
+        let tree = describe_with_values(cx, &staged, "mods/terminals-pane", values, None).unwrap();
+        assert!(tree.contains("th-x-p1"), "{tree}");
+        assert_eq!(tree.contains("th-z-p1"), split, "{tree}");
+    }
+}
+
 #[gpui::test]
 fn check_materializes_retained_elements_in_a_rendered_view(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
