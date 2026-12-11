@@ -120,6 +120,7 @@ fn from_host(value: &HostValue) -> Value {
         HostValue::Object(map) => {
             Value::Object(map.iter().map(|(k, v)| (k.clone(), from_host(v))).collect())
         }
+        HostValue::Json(v) => (**v).clone(),
     }
 }
 
