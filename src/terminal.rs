@@ -147,6 +147,26 @@ struct ProgramPadding {
     background: Option<Rgb>,
 }
 
+#[derive(Clone)]
+struct MarkedText {
+    text: String,
+    selection: std::ops::Range<usize>,
+}
+
+impl MarkedText {
+    /// The platform supplies UTF-16 offsets; the shaped line uses UTF-8 bytes.
+    fn caret_byte(&self) -> usize {
+        let mut units = 0;
+        for (byte, ch) in self.text.char_indices() {
+            if units >= self.selection.end {
+                return byte;
+            }
+            units += ch.len_utf16();
+        }
+        self.text.len()
+    }
+}
+
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
     padding: Option<ProgramPadding>,
@@ -177,7 +197,7 @@ struct Grid {
     link_spans: vt::Spans,
     /// Text an input method is still composing ("nihao" before "\u{4f60}\u{597d}"),
     /// drawn at the cursor; the program sees only the finished text.
-    marked: Option<String>,
+    marked: Option<MarkedText>,
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
@@ -3167,22 +3187,28 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     // What an input method is composing, at the cursor (hidden or not):
     // underlined, on the terminal's background so the cells under it don't
     // show through.
-    if let (Some((cx_, cy_)), Some(text)) = (frame.cursor_cell, marked.filter(|t| !t.is_empty())) {
+    if let (Some((cx_, cy_)), Some(marked)) = (frame.cursor_cell, marked) {
         let p = at(visual_column(cx_, cy_), cy_ as usize);
         let fg = hsla(vt::theme().fg);
+        let caret_byte = (cfg!(target_os = "macos") && focused).then(|| marked.caret_byte());
         let run = TextRun {
-            len: text.len(),
+            len: marked.text.len(),
             font: cell_font(false, false),
             color: fg,
             background_color: None,
             underline: None,
             strikethrough: None,
         };
-        let line = window.text_system().shape_line(text.into(), px(crate::settings::font_size()), &[run], None);
+        let line = window.text_system().shape_line(marked.text.into(), px(crate::settings::font_size()), &[run], None);
         window.paint_quad(fill(snap_box(Bounds::new(p, size(line.width, cell.height))), hsla(frame.bg)));
         paint_cell_text(&line, p, metrics, window, cx);
         let underline = Bounds::new(p + point(px(0.0), metrics.underline), size(line.width, metrics.underline_thickness));
         window.paint_quad(fill(snap_box(underline), fg));
+        if let Some(byte) = caret_byte {
+            let origin = p + point(line.x_for_index(byte), px(0.0));
+            let caret = Bounds::new(origin, size(px(2.0), cell.height));
+            window.paint_quad(fill(snap_box(caret), fg));
+        }
     }
     {
         let mut g = grid.borrow_mut();
@@ -3216,20 +3242,21 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
 /// `key_bytes`. The program gets the finished text as it is.
 impl EntityInputHandler for TerminalView {
     fn text_for_range(&mut self, range: std::ops::Range<usize>, adjusted: &mut Option<std::ops::Range<usize>>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<String> {
-        let marked = self.grid.borrow().marked.clone().unwrap_or_default();
-        let units: Vec<u16> = marked.encode_utf16().collect();
+        let grid = self.grid.borrow();
+        let text = grid.marked.as_ref().map_or("", |marked| marked.text.as_str());
+        let units: Vec<u16> = text.encode_utf16().collect();
         let range = range.start.min(units.len())..range.end.min(units.len());
         *adjusted = Some(range.clone());
         Some(String::from_utf16_lossy(&units[range]))
     }
 
     fn selected_text_range(&mut self, _ignore_disabled: bool, _w: &mut Window, _cx: &mut Context<Self>) -> Option<UTF16Selection> {
-        let len = self.grid.borrow().marked.as_ref().map_or(0, |m| m.encode_utf16().count());
-        Some(UTF16Selection { range: len..len, reversed: false })
+        let range = self.grid.borrow().marked.as_ref().map_or(0..0, |marked| marked.selection.clone());
+        Some(UTF16Selection { range, reversed: false })
     }
 
     fn marked_text_range(&self, _w: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
-        self.grid.borrow().marked.as_ref().filter(|m| !m.is_empty()).map(|m| 0..m.encode_utf16().count())
+        self.grid.borrow().marked.as_ref().map(|marked| 0..marked.text.encode_utf16().count())
     }
 
     fn unmark_text(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
@@ -3252,7 +3279,7 @@ impl EntityInputHandler for TerminalView {
         &mut self,
         _range: Option<std::ops::Range<usize>>,
         text: &str,
-        _selected: Option<std::ops::Range<usize>>,
+        selected: Option<std::ops::Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3261,7 +3288,13 @@ impl EntityInputHandler for TerminalView {
         if self.find_field_focused(window, cx) {
             return;
         }
-        self.grid.borrow_mut().marked = (!text.is_empty()).then(|| text.to_owned());
+        self.grid.borrow_mut().marked = (!text.is_empty()).then(|| {
+            let len = text.encode_utf16().count();
+            let selection = selected
+                .filter(|range| cfg!(target_os = "macos") && range.start <= range.end && range.end <= len)
+                .unwrap_or(len..len);
+            MarkedText { text: text.to_owned(), selection }
+        });
         cx.notify();
     }
 
@@ -4553,6 +4586,55 @@ mod tests {
         assert_eq!(selected_row(cx), vec![0], "the second press up is the older match");
         click(cx, "find-down");
         assert_eq!(selected_row(cx), vec![2]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn composing_chinese_paints_the_caret_at_the_ime_selection(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+            let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx);
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?25l");
+            terminal
+        })));
+        cx.run_until_parked();
+
+        let draw = |cx: &mut VisualTestContext, text, selection| {
+            cx.update(|window, app| {
+                let terminal = root.read(app).0.clone();
+                terminal.update(app, |terminal, cx| {
+                    terminal.focus.focus(window, cx);
+                    terminal.replace_and_mark_text_in_range(None, text, selection, window, cx);
+                });
+                let _ = window.draw(app);
+                let grid = terminal.read(app).grid.borrow();
+                let cell = grid.cursor_at.expect("terminal cursor location").scale(window.scale_factor());
+                let width = px(2.).scale(window.scale_factor());
+                window.painted_quads().into_iter().filter(|quad| {
+                    quad.bounds.origin.y == cell.origin.y
+                        && quad.bounds.origin.x >= cell.origin.x
+                        && quad.bounds.size.width == width
+                        && quad.bounds.size.height == cell.size.height
+                }).map(|quad| (quad.bounds.origin.x - cell.origin.x).0).collect::<Vec<_>>()
+            })
+        };
+
+        assert_eq!(draw(cx, "你好", Some(0..0)), vec![0.], "caret at the start of the composition");
+        let middle = draw(cx, "你好", Some(1..1));
+        let end = draw(cx, "你好", Some(2..2));
+        assert_eq!(middle.len(), 1);
+        assert_eq!(end.len(), 1);
+        assert!(0. < middle[0] && middle[0] < end[0], "caret follows the IME between characters");
+        assert!(draw(cx, "", None).is_empty(), "composition caret disappears when text is cleared");
     }
 
     #[gpui::test]
