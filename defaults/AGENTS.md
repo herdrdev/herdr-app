@@ -165,7 +165,7 @@ the highlighted line shows where it will land.
   records the starter as `parent` (see `terminals()`). Parent addresses use
   the app's machine names, or a bare ID for this computer, when they can be
   mapped; otherwise they stay as the core reported them. They belong to their
-  parent's tab without a pane; the `agents` mod shows them,
+  parent's tab without a pane; the default sidebar shows them,
   `terminal.peek` opens one, `terminal.keep` gives one a pane.
   When the shown space is on another machine, the peek's Keep button uses the
   nearest ancestor's space on the terminal's machine, or the first space there
@@ -183,16 +183,31 @@ the highlighted line shows where it will land.
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. Herdr ships `main` ("Herdr": spaces by machine and the
-agents list on the left, `workspace-chrome`; tabs as pills with a + menu
-that starts a terminal or any installed agent, `new-menu`; panes as cards
-with a header; Files and Changes panels on the right, `files` and
-`changes`, opened from the tab bar and remembered per space (which ones:
-shared `"workspace.panels"`, set by the welcome); a status bar,
-`workspace-status`), and as examples `terminals` ("Terminals": tabs in
-the title bar, panes as cards, a space picker) and `win98`
-("Herdr 98": a whole desktop in one mod, `win98`). Add a layout by
-writing a new file. The Files panel supports Windows folder paths with spaces,
+shown one's name. The default is `main` ("Herdr"). Its active tab joins
+the terminal surface, with Files and Changes beside the panes when open.
+`sheet-side` groups spaces by machine and shows agents and their helpers.
+`sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
+Changes panel per space. The welcome sets which panels are available in
+shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
+status row; the agent count sits in the Agents heading (with how many need
+you when agents are grouped by space), and pane headers
+show their folder's git branch.
+
+Under Settings > Look, Pane gaps sets the space between split panes
+(off, 4, 8 or 12), and Sidebar button chooses whether the button folds
+the sidebar to a rail or hides it. Space marks shows each space as a
+color dot or as a colored square with its first letter or leading emoji,
+also on the rail. Helpers sets whether an agent's helpers start shown or
+folded; a person's own fold per agent is kept across restarts, and a
+helper that needs you always shows. These choices are saved under
+`settings.json`'s `layouts.main` as `pane_gaps`, `sidebar_button`,
+`space_marks` and `helpers`. The sidebar remembers its size, and machine
+groups remember their folds. The Idle section remembers whether it is
+open. Other agent groups fold for the current session.
+
+Herdr also ships `terminals` ("Terminals", with tabs in the title bar and
+a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).
+Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
 only when expanded. For either panel, put `bare` in the layout block's
@@ -200,6 +215,9 @@ only when expanded. For either panel, put `bare` in the layout block's
 `"content": { "mod": "files", "props": { "bare": true } }` drops the
 panel's border, rounded corners and background so the layout's surface
 shows through. It uses a 32 pt header without a line beneath it.
+
+Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
+`pane`, `workspace-chrome`, and `workspace-status` mods.
 
 **Herdr's own layouts and mods are read-only.** They are replaced whole
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
@@ -323,12 +341,10 @@ Properties any node can have:
   handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
   shipped layout before adding link handlers.
 - Root only: `"toast": "my-toast"` chooses the mod that shows notifications
-  (Herdr's own and every `notify()`), in place of the shipped `toast`; an
-  unknown mod logs a warning and falls back to `toast`. It gets the same
-  `props()`: `{title, body, level, icon, action, timeout, overlay}` (`timeout`
-  is optional). A mod that hands them to the system instead
-  (`exec("notify-send", ...)`) closes itself at once
-  with `closeOverlay(props().overlay)`.
+  in In-app mode, including Herdr's own alerts and every `notify()` call.
+  An unknown mod logs a warning and falls back to the shipped `toast`.
+  The mod gets `props()` with `{title, body, level, icon, action, timeout, overlay}`
+  (`timeout` is optional).
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
 
 A personal terminal menu replaces the whole menu; it doesn't merge items.
@@ -480,9 +496,9 @@ layout's look and a block can differ:
   screen fill the padding with the terminal's default background unless one
   single color covers at least 80% of the visible cells. That color stays
   while it covers at least 70% of the visible cells or 80% of the perimeter.
-  A different color reaches the padding where it runs for four or more
-  consecutive cells along the edge or straight inward from it. A short colored
-  accent inside that band or at its end leaves the band continuous.
+  A different color reaches the padding when it forms a full-width top or
+  bottom bar or a full-height sidebar. A short colored accent can interrupt
+  that band. Tabs and pills that occupy only part of an edge stay in the grid.
   A terminal also displayed in an agent block keeps its existing padding colors.
 - `terminal_scroll_speed`: wheel and trackpad multiplier (default 1, clamped
   to 0.1..5), including mouse reports to programs. Small moves accumulate.
@@ -612,7 +628,7 @@ side, rows can run edge to edge. It reads `placement()`:
 `vertical` (left/right edges), horizontally otherwise; on the right edge,
 mirror rows so their edge side is on the right.
 
-The default window:
+A small layout using the retained sidebar and tab mods:
 
 ```json
 { "id": "root", "type": "row", "divider": { "width": 1, "color": "border" },
@@ -777,7 +793,9 @@ The main ones:
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
-- New spaces and tabs are shown at once. `focus: false` on `space.new` or
+- New spaces and tabs are shown at once, unless the person moved to another
+  space, tab, or pane while the launch started (use the returned ids rather than
+  assuming focus). `focus: false` on `space.new` or
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
@@ -869,27 +887,36 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
-  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
-  `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
+  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+  `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
-  `app.update` (restart into a downloaded update).
-  Add machine lists all named ssh-config hosts in a scrollable list. Machines
+  `app.update` (restart into a downloaded update),
+  `app.restart` (save layout documents and restart without requiring an update;
+  terminals keep running).
+  Add a machine opens Your herd by default. Sign in to start a herd, paste an
+  invite to join one, or create a one-time QR and join command for another
+  device. Closing an open invite cancels its code. The Over SSH tab lists all
+  named ssh-config hosts in a scrollable list. Machines
   that need a password, a new host key or herdr-core installed show what to run
   in your own terminal; the picker updates once it is added. Other machines are
-  added quietly. Update remote cores older than 0.1.13 from Settings → Machines so children started there end with their parent by default.
+  added quietly. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
   If a Linux server reports that programs stop at logout, its
   added card warns that agents stop when you disconnect and offers the administrator's
   `sudo loginctl enable-linger -- <user>` command with Copy. A warning mark in
-  Settings > Machines and the sidebar opens that card; it clears automatically
+  Settings > Your herd and the sidebar opens that card; it clears automatically
   after the administrator enables lingering. Older cores show no warning.
   Login guidance includes Copy. A machine that needs a login shows
-  `hc machine login <name>` with Copy in Settings > Machines, its sidebar group,
+  `hc machine login <name>` with Copy in Settings > Your herd, its sidebar group,
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this.
+  Settings > Your herd keeps the section id "machines". It shows herd status,
+  machines, and outbound-only members under Other devices. Those devices stay
+  out of the sidebar and machine pickers. When an SSH entry shadows a herd
+  member, Switch to herd removes only the SSH entry.
 - Window: `window.minimize`, `window.maximize` (or back), `window.close`.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
@@ -927,13 +954,19 @@ What's about the user, never a look:
   (0.5 to 3; the zoom keys change it). Write sizes as designed at zoom 1.
 - `sounds`: `{ "enabled": true, "done": "<file>", "blocked": "<file>" }`.
   When an agent needs the person, or finishes while they aren't looking at
-  it, Herdr plays a sound and (unless they're looking) posts a toast that
-  goes there when clicked. `done` / `blocked` replace the bundled MP3s
+  it, Herdr plays a sound and (unless they're looking) posts a notification
+  that goes there when clicked. `done` / `blocked` replace the bundled MP3s
   (path absolute or relative to `~/.config/herdr-app`). Changes apply live,
   including the Play buttons in Settings > Alerts.
+- `notifications`: `"in_app"` (default) shows app and agent notifications as
+  toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
+- `wsl`: Windows only. Choose the distro for **This computer** in Settings → Your herd,
+  then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
+  Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
+  distro running after the window closes and releases it when you switch environments.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or
@@ -952,17 +985,26 @@ What's about the user, never a look:
 - `font_ligatures`: programming ligatures are off by default; set `true` to
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
+- `terminal_rtl` reorders right-to-left text in terminal panes. Off by default.
+  Programs that already reorder RTL text, such as terminal Emacs, will show it
+  reversed. RTL columns separated by spaces can swap, and some Arabic letters
+  may stay disconnected.
 - `theme`: a theme name or `{light, dark}`; used where the layout sets none.
   The theme picker overrides any layout and stays on that layout.
 - `colors`: theme color overrides (`{"accent":"#ff8800"}`), with the same
   precedence as fonts.
 - `appearance`: `"light"` or `"dark"` always; absent, the system's. A layout
   with a light and a dark theme shows the matching one.
-- Updates: an installed app downloads them by itself and offers Restart and
-  What changed. If the app crashes or is killed with a verified newer update
-  waiting, the next launch installs it before opening a window. The first
-  start after an app update also updates herdr-core
-  to the latest release of the same generation, keeping terminals running.
+- `updates`: `"auto"` (default) checks hourly, downloads and stages app updates,
+  and installs them on quit, on Restart to update, or on the next launch after
+  a crash. The first launch after the swap updates herdr-core within the same
+  generation and keeps its terminals running. `"notify"` checks hourly and
+  offers Download when an app update is available. `"off"` checks only on
+  Check now or `app.check_updates`. In both modes, choose Download and then Restart
+  to update. Core updates are manual. A nonempty `HERDR_APP_NO_UPDATE` value
+  other than `0` or `false` overrides the setting and disables in-app updates.
+  On macOS, Finder and Dock launches don’t inherit shell environment variables.
+  Set `"updates": "off"` in `settings.json` for GUI installs, including Homebrew casks.
   Package-managed cores stay with their package manager; Settings shows available releases.
   A core update error can be dismissed with its × or `overlay.close {id:"core-update-error"}`
   until the error changes or the update recovers.
@@ -1126,11 +1168,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every
   mod showing it, including images that were missing or invalid on first load.
-- The defaults are mods too, read them as examples: `spaces`, `agents`,
-  `tabs` (the tab bar), `menu`, `prompt`, `confirm`, `help`, `toast`,
-  Terminals' `picker`, `peek`, and `pane` (an
-  example pane header, not used by the default layouts), and `worktree`
-  (git worktrees as spaces: the space menu's and the + menu's New worktree,
+- Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
+  as examples of sidebar, tab and pane header mods.
+  The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
+  and `workspace-status` are available for personal layouts. Other examples
+  include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
+  `picker`, `peek`, and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
   Open worktree (the repo's checkouts, filtered; one already shown is gone
   to) and Remove worktree open it as a dialog with props `{space, folder?,
   action: "new" | "open" | "remove"}` (the repo: folder, else where the
@@ -1138,7 +1181,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   that first tab; checkouts go to
   `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
   `~/.herdr/worktrees`; see settings.json above); the
-  `spaces` sidebar nests worktree spaces under their repo's and shows each
+  default sidebar nests worktree spaces under their repo's and shows each
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
   are Herdr's; duplicate with `mod.clone` before editing.
 
@@ -1169,8 +1212,10 @@ set `link.line` to the first line. A column needs a valid line. Herdr keeps a
 verified literal filename intact and can report coordinates even when
 `link.path` is null.
 File URIs have no coordinates. Herdr can verify their local paths when the
-host is empty or `localhost`. A link handler starts without opening a view
-and shares `localStorage` with views of the same mod with null props.
+host is empty or `localhost`. With WSL active, verified guest files give the
+handler a Linux path, even if Windows opens the file. A link handler starts
+without opening a view and shares `localStorage` with views of the same mod
+with null props.
 Return `"handled"` when done or `"pass"` to try the next matching mod.
 If all pass, a local terminal uses the usual opener target. A matched file
 from a remote terminal has no opener target. A handler has 30 seconds to
@@ -1267,8 +1312,11 @@ Rules:
   an icon once every 900 ms: a ring spinner, e.g.
   `mods/workspace-chrome/spinner.svg`), or `.loop("opacity", { from:
   0.4, to: 1, period: 1200 })` (also width, height, left, top), and
-  `.transition(...)` for changes: they run without your script and stop
-  when not shown. Timers are for data (a clock, a fetch), and only as often
+  `.transition(...)` for changes. These animations run without your script
+  and stop when hidden. An SVG spin or an opacity loop on a plain SVG can
+  reuse the window's rendered scene. Other loops and active transitions can
+  rebuild the native view every frame, so keep those animated views small.
+  Timers are for data (a clock, a fetch), and only as often
   as what they show changes. Mod timers keep running while the window is
   hidden. To pause a stream or poll, check `window()?.visible` in the timer
   and stop when it turns false. Read it in `render` and restart when true.
@@ -1399,8 +1447,8 @@ All of it is in `herdr.d.ts`. In short:
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops Herdr's border, corners and shadow so the mod draws its own.
-  `notify({ title, body, level, icon, timeout })` posts a notification, drawn
-  by the layout-chosen mod (default: `toast`).
+  `notify({ title, body, level, icon, timeout })` posts a notification using the
+  delivery selected in Settings > Alerts. In-app delivery uses the layout's toast mod.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one
@@ -1429,7 +1477,9 @@ All of it is in `herdr.d.ts`. In short:
 - Files: `readTextFile(path, { on })` (here, or on that machine),
   `writeTextFile(path, text, expected)` (here only), and
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything
-  under `dir` changes. On Linux, Git-ignored directories and Git objects are skipped,
+  under `dir` changes. In WSL, use Linux paths for guest files and watch results.
+  `appHome()` stays on Windows.
+  On Linux, Git-ignored directories and Git objects are skipped,
   and trees above 4096 non-ignored directories reject the watch; use a timer fallback.
   macOS and Windows watch recursively, including ignored directories.
   A returned root path means refresh everything (the pending paths are bounded).
@@ -1448,9 +1498,20 @@ All of it is in `herdr.d.ts`. In short:
 - App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
-- `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
+- System notifications: `systemNotify({ tag, title, body })` posts a native notification
+  (Notification Center on macOS) as Herdr. A newer one from this mod with the same `tag`
+  replaces the older one; other mods' tags never clash with yours. `withdrawSystemNotification(tag)`
+  takes it down. `nextSystemNotificationClick()` resolves with `{ tag }` when the person clicks
+  one this mod posted, after Herdr comes forward; the mod decides what a click does
+  (e.g. `run("agent.focus", { terminal })`). If the OS launches Herdr from a notification,
+  the click waits until a copy of the mod calls `nextSystemNotificationClick()`.
+  Check `window().active` if a mod's notification should only show while the person is away.
+  On macOS, run Herdr from an app bundle and use Send a test notification in Settings > Alerts
+  (`app.test_notification`) to request permission the first time.
+- `notify({ ..., action: { name, args } })` runs the command when clicked. System
+  notification actions for `notify()` are available in the session that posted them.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
-  sees it; setting re-renders all), `nextCommand()` (key commands for this
+  sees it; setting re-renders the copies that read that key), `nextCommand()` (key commands for this
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`).
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
