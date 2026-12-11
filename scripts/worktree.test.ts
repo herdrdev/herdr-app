@@ -379,3 +379,247 @@ test("remove warns about new changes and waits for the space's terminal before r
     expect(fixtureGit(main, "branch", "--list", "linked")).toBe("linked");
   });
 });
+
+// A repo as git would answer for it. `remotes` maps a remote to the branches it
+// has, or to "down" when it can't be reached; `cached` lists tracking refs.
+function branches({ local = [] as string[], remotes = {} as Record<string, string[] | "down" | "hangs">, cached = [] as string[], on = null as string | null, text = "", failAdd = "" } = {}) {
+  const notes: any[] = [];
+  const calls: any[] = [];
+  const exec = async (_command: string, args: string[], options: any) => {
+    calls.push({ args, ...options });
+    const done = (code: number, stdout = "", stderr = "") => ({ code, stdout, stderr });
+    const rest = args[0] === "-c" ? args.slice(2) : args;
+    if (rest[0] === "show-ref") {
+      const ref = rest.at(-1)!;
+      return done(local.some((b) => ref === `refs/heads/${b}`) || cached.some((b) => ref === `refs/remotes/${b}`) ? 0 : 1);
+    }
+    if (rest[0] === "remote") return done(0, Object.keys(remotes).join("\n"));
+    if (rest[0] === "ls-remote") {
+      const [remote, ref] = rest.slice(-2);
+      const has = remotes[remote];
+      if (has === "hangs") throw new Error("git took longer than 20 s and was stopped");
+      if (has === "down") return done(128, "", "fatal: unable to access the remote");
+      return has.some((b) => ref === `refs/heads/${b}`) ? done(0, `abc123\t${ref}\n`) : done(2);
+    }
+    if (rest[0] === "worktree" && failAdd) return done(128, "", failAdd);
+    return done(0);
+  };
+  const h = harness(null, null, { exec, notify: (n: any) => notes.push(n) });
+  Object.assign(h.worktree, { on, text, repo: { name: "repo", main: "/repo", top: "/repo" } });
+  const added = () => calls.find((c) => c.args[0] === "worktree")?.args;
+  return { ...h, notes, calls, added, exec };
+}
+const at = (folder: string) => `/home/user/.herdr/worktrees/repo/${folder}`;
+const tracked = (branch: string, remote = "origin", folder = branch.replaceAll("/", "-")) =>
+  ["worktree", "add", "--track", "-b", branch, at(folder), `refs/remotes/${remote}/${branch}`];
+
+test("a local branch is checked out as it is, without asking a remote", async () => {
+  const h = branches({ text: "x", local: ["x"], remotes: { origin: ["x"] } });
+  expect(await h.worktree.create()).toBe("");
+  expect(h.added()).toEqual(["worktree", "add", at("x"), "x"]);
+  expect(h.calls.some((c) => c.args.includes("ls-remote"))).toBe(false);
+  expect(h.notes).toEqual([]);
+});
+
+for (const text of ["origin/feat/login", "feat/login"]) {
+  test(`${text} is fetched into a tracking feat/login`, async () => {
+    const h = branches({ text, remotes: { origin: ["feat/login"] } });
+    expect(await h.worktree.create()).toBe("");
+    expect(h.added()).toEqual(tracked("feat/login"));
+    expect(h.calls.map((c) => c.args.slice(2)).find((a) => a[0] === "fetch")).toEqual(["fetch", "--no-tags", "origin", "+refs/heads/feat/login:refs/remotes/origin/feat/login"]);
+    expect(h.writes[0][1].folder).toBe(at("feat-login"));
+    expect(h.notes).toEqual([]);
+  });
+}
+
+test("a remote name keeps an existing local branch and says so", async () => {
+  const h = branches({ text: "origin/feat/login", local: ["feat/login"], remotes: { origin: ["feat/login"] } });
+  expect(await h.worktree.create()).toBe("");
+  expect(h.added()).toEqual(["worktree", "add", at("feat-login"), "feat/login"]);
+  expect(h.calls.some((c) => c.args.includes("fetch"))).toBe(false);
+  expect(h.notes[0].title).toBe("Used the local branch feat/login");
+});
+
+test("a stray local origin/x wins over the remote and is named as local", async () => {
+  const h = branches({ text: "origin/x", local: ["origin/x"], remotes: { origin: ["x"] } });
+  expect(await h.worktree.create()).toBe("");
+  expect(h.added()).toEqual(["worktree", "add", at("origin-x"), "origin/x"]);
+  expect(h.notes[0].body).toContain("local branch with that name");
+});
+
+test("a remote name may hold slashes", async () => {
+  const h = branches({ text: "team/fork/x", remotes: { team: [], "team/fork": ["x"] } });
+  expect(await h.worktree.create()).toBe("");
+  expect(h.added()).toEqual(tracked("x", "team/fork"));
+});
+
+test("origin is preferred, one other remote is used, several need naming", async () => {
+  const both = branches({ text: "x", remotes: { upstream: ["x"], origin: ["x"] } });
+  expect(await both.worktree.create()).toBe("");
+  expect(both.added()).toEqual(tracked("x"));
+
+  const one = branches({ text: "x", remotes: { origin: [], upstream: ["x"] } });
+  expect(await one.worktree.create()).toBe("");
+  expect(one.added()).toEqual(tracked("x", "upstream"));
+
+  const two = branches({ text: "x", remotes: { origin: [], upstream: ["x"], fork: ["x"] } });
+  expect(await two.worktree.create()).toBe("Type upstream/x or fork/x to choose a remote.");
+  expect(two.added()).toBeUndefined();
+});
+
+test("an unknown name starts from HEAD; a name missing on its remote creates nothing", async () => {
+  const fresh = branches({ text: "feat/xyz", remotes: { origin: [] } });
+  expect(await fresh.worktree.create()).toBe("");
+  expect(fresh.added()).toEqual(["worktree", "add", "-b", "feat/xyz", at("feat-xyz"), "HEAD"]);
+
+  const typo = branches({ text: "origin/typo", remotes: { origin: ["x"] }, cached: ["origin/typo"] });
+  expect(await typo.worktree.create()).toBe("typo was not found on origin.");
+  expect(typo.added()).toBeUndefined();
+  expect(typo.writes).toEqual([]);
+});
+
+test("a repository without remotes behaves as before", async () => {
+  const h = branches({ text: "origin/x" });
+  expect(await h.worktree.create()).toBe("");
+  expect(h.added()).toEqual(["worktree", "add", "-b", "origin/x", at("origin-x"), "HEAD"]);
+});
+
+test("every git call runs on the space's machine and cannot prompt", async () => {
+  const h = branches({ text: "x", on: "server", remotes: { origin: ["x"] } });
+  expect(await h.worktree.create()).toBe("");
+  expect(h.calls.every((c) => c.on === "server")).toBe(true);
+  for (const c of h.calls.filter((c) => c.args.includes("ls-remote") || c.args.includes("fetch"))) {
+    expect(c.args.slice(0, 2)).toEqual(["-c", "credential.interactive=false"]);
+    expect(c.timeout).toBeGreaterThan(0);
+  }
+});
+
+for (const state of ["down", "hangs"] as const) {
+  for (const text of ["x", "origin/x"]) {
+    test(`a remote that ${state === "down" ? "fails" : "hangs"} uses the cached ${text} with a warning`, async () => {
+      const h = branches({ text, remotes: { origin: state }, cached: ["origin/x"] });
+      expect(await h.worktree.create()).toBe("");
+      expect(h.added()).toEqual(tracked("x"));
+      expect(h.notes[0]).toMatchObject({ level: "warning", title: "origin/x may be out of date" });
+    });
+  }
+
+  test(`a remote that ${state === "down" ? "fails" : "hangs"} shows why for an uncached remote name, every time`, async () => {
+    const h = branches({ text: "origin/x", remotes: { origin: state } });
+    for (let i = 0; i < 2; i++) expect(await h.worktree.create()).toStartWith("Couldn't fetch from origin:");
+    expect(h.added()).toBeUndefined();
+  });
+}
+
+test("an uncached short name needs Enter again while its remote can't be asked", async () => {
+  const h = branches({ text: "x", remotes: { origin: "down" } });
+  expect(await h.worktree.create()).toStartWith("Enter again creates x as a new branch from here.");
+  expect(h.added()).toBeUndefined();
+  expect(await h.worktree.create()).toBe("");
+  expect(h.added()).toEqual(["worktree", "add", "-b", "x", at("x"), "HEAD"]);
+});
+
+test("editing the name asks again", async () => {
+  const h = branches({ remotes: { origin: "down" } });
+  let change: any;
+  const input = { value: () => "x", on: (event: string, fn: any) => { if (event === "change") change = fn; } };
+  const quiet = { on: () => {}, focus: () => {} };
+  const { Worktree } = new Function("View", "InputState", "props", "spaces", "home", `${source}; return { Worktree };`)(
+    class {}, { new: () => Object.assign(input, { focus: () => {} }) }, () => ({ action: "new" }), () => [], () => "/home/user");
+  const view = new Worktree();
+  view.init({}, { focus_handle: () => quiet, spawn: () => {}, notify: () => {} });
+  view.unsure = "x";
+  change(null, { notify: () => {} });
+  expect(view.unsure).toBe("");
+  h.worktree.unsure = "other";
+  Object.assign(h.worktree, { text: "x" });
+  expect(await h.worktree.create()).toStartWith("Enter again");
+});
+
+test("an unreachable origin is not skipped for another remote", async () => {
+  const h = branches({ text: "x", remotes: { origin: "down", upstream: ["x"] } });
+  expect(await h.worktree.create()).toContain("Type upstream/x to choose a remote.");
+  expect(h.added()).toBeUndefined();
+});
+
+test("another remote being down does not hide a branch on origin", async () => {
+  const h = branches({ text: "x", remotes: { origin: ["x"], upstream: "down" } });
+  expect(await h.worktree.create()).toBe("");
+  expect(h.added()).toEqual(tracked("x"));
+});
+
+test("a failed git worktree add posts no notice and opens no space", async () => {
+  const h = branches({ text: "origin/x", local: ["x"], remotes: { origin: ["x"] }, failAdd: "fatal: 'x' is already checked out" });
+  expect(await h.worktree.create()).toBe("fatal: 'x' is already checked out");
+  expect(h.notes).toEqual([]);
+  expect(h.writes).toEqual([]);
+});
+
+for (const [name, remotes, error] of [
+  ["a remote branch", { origin: ["x"] }, ""],
+  ["a missing one", { origin: [] }, "x was not found on origin."],
+] as const) {
+  test(`a branch given to the dialog follows the same rules: ${name}`, async () => {
+    const h = branches({ remotes: remotes as any });
+    const closed: string[] = [];
+    Object.assign(h.worktree, { text: "origin/x", busy: false });
+    h.worktree.close = () => closed.push("closed");
+    await h.worktree.work({ notify: () => {} });
+    expect(h.worktree.error).toBe(error);
+    expect(closed).toHaveLength(error ? 0 : 1);
+  });
+}
+
+for (const [name, remotes, error] of [
+  ["creates it with the given first tab", { origin: ["feat/login"] }, ""],
+  ["stays open to say why not", { origin: [] }, "feat/login was not found on origin."],
+] as const) {
+  test(`a dialog opened with a remote branch ${name}`, async () => {
+    const given = { overlay: "o", action: "new", folder: "/repo", branch: "origin/feat/login", tab: "agent", argv: ["claude"] };
+    const git = branches({ remotes: remotes as any });
+    const closed: string[] = [];
+    const writes: any[] = [];
+    const added: string[][] = [];
+    const exec = async (_c: string, args: string[]) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: args.includes("--show-toplevel") ? "/repo" : "/repo/.git", stderr: "" };
+      if (args[0] === "worktree") added.push(args);
+      return git.exec("git", args, {});
+    };
+    const field = { value: () => given.branch, on: () => {}, focus: () => {} };
+    const globals = { View: class {}, InputState: { new: () => field }, props: () => given, spaces: () => [], panes: () => [], home: () => "/home/user",
+      appHome: () => "/app", readTextFile: async () => null, exec, notify: () => {}, closeOverlay: (id: string) => closed.push(id), run: (...a: any[]) => writes.push(a) };
+    const { Worktree } = new Function(...Object.keys(globals), `${source}; return { Worktree };`)(...Object.values(globals));
+    const view = new Worktree();
+    let work: Promise<unknown> = Promise.resolve();
+    const cx: any = { focus_handle: () => ({ focus: () => {} }), spawn: (fn: any) => { work = fn(cx); }, notify: () => {}, timer: { after: () => {} } };
+    view.init({}, cx);
+    await work;
+    expect(view.error).toBe(error);
+    expect(closed).toEqual(error ? [] : ["o"]);
+    expect(added).toEqual(error ? [] : [tracked("feat/login")]);
+    expect(writes).toEqual(error ? [] : [["space.new", { folder: at("feat-login"), machine: "", tab: "agent", argv: ["claude"] }]]);
+  });
+}
+
+for (const [clone, spec, retried] of [
+  ["a single-branch clone", "+refs/heads/main:refs/remotes/origin/main", true],
+  ["a full clone", "+refs/heads/*:refs/remotes/origin/*", false],
+] as const) {
+  test(`when git refuses the new tracking branch in ${clone}`, async () => {
+    const git = branches({ remotes: { origin: ["x"] } });
+    const calls: string[][] = [];
+    let followed = false;
+    const exec = async (c: string, args: string[], options: any) => {
+      calls.push(args);
+      if (args[0] === "config") return { code: 0, stdout: spec, stderr: "" };
+      if (args[1] === "set-branches") followed = true;
+      if (args[0] === "worktree" && !followed) return { code: 255, stdout: "", stderr: "fatal: no tracking" };
+      return git.exec(c, args, options);
+    };
+    const h = harness(null, null, { exec, notify: () => {} });
+    Object.assign(h.worktree, { text: "x", repo: { name: "repo", main: "/repo", top: "/repo" } });
+    expect(await h.worktree.create()).toBe(retried ? "" : "fatal: no tracking");
+    expect(calls.filter((a) => a[0] === "worktree")).toHaveLength(retried ? 2 : 1);
+    expect(calls.some((a) => a[1] === "set-branches")).toBe(retried);
+  });
+}
