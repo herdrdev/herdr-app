@@ -1052,6 +1052,11 @@ What's about the user, never a look:
   background; this is a threshold, not a guaranteed resulting ratio.
   Box/block, Powerline and sprite glyph colors are never adjusted.
   Changes apply immediately, including text already on screen.
+- `cursor_style`: the terminals' cursor, `"block"` (default), `"bar"`,
+  `"underline"` or `"block_hollow"`; `cursor_blink`: `true` blinks it
+  (default `false`). As in Ghostty, these are defaults: a program that sets
+  its own cursor (DECSCUSR, `CSI q`) wins until it resets it. Changes apply
+  immediately.
 - `clipboard_write`: `false` blocks terminal programs from writing the local
   clipboard (default `true`, including remote terminals attached in this window).
   OSC 52 accepts base64 UTF-8 text up to 1 MiB: `c` writes the system clipboard,

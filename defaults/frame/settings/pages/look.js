@@ -5,6 +5,12 @@ import { run, theme, themes, fonts, settings, layout, layoutOptions, unavailable
 const I = (name) => `frame/settings/${name}.svg`;
 
 const LOOKS = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" };
+const CURSORS = [
+  ["block", "Block"],
+  ["bar", "Bar"],
+  ["underline", "Underline"],
+  ["block_hollow", "Hollow"],
+];
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],
@@ -416,6 +422,16 @@ export const lookPage = {
           key,
         );
       }),
+      this.row(t, "Cursor", "Until a program sets its own.", this.segmented(t, "st-cursor", CURSORS, p.cursor_style ?? "block", (value, cx) =>
+        this.change((q) => {
+          if (value === "block") delete q.cursor_style;
+          else q.cursor_style = value;
+        }, cx, "cursor_style")), "cursor_style"),
+      this.row(t, "Cursor blink", null, this.segmented(t, "st-cursor-blink", [[false, "Steady"], [true, "Blink"]], Boolean(p.cursor_blink), (value, cx) =>
+        this.change((q) => {
+          if (value) q.cursor_blink = true;
+          else delete q.cursor_blink;
+        }, cx, "cursor_blink")), "cursor_blink"),
       fontRow("ui_font", null, "Interface font", s.ui_font_family, DEFAULT_UI_FONT),
     ];
     return v_flex()
