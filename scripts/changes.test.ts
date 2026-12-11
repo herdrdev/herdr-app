@@ -15,39 +15,59 @@ test("Changes keeps tab indentation, to the next 4-column stop", () => {
 const settled = () => new Promise(resolve => setTimeout(resolve));
 const held = () => { let release!: () => void; const wait = new Promise<void>(resolve => { release = resolve; }); return { wait, release }; };
 const never = new Promise<void>(() => {});
-type Answer<T> = T & { wait?: Promise<void>; fail?: boolean };
+type Answer<T> = T & { wait?: Promise<void>; fail?: boolean; raw?: string };
 
 // The panel on a machine with git repos /repo-a and /repo-b; any other folder is not a repo.
 // Each git status in a repo, and each read of a file, takes the next answer queued for it, after its
 // wait; without one, a repo has one untracked file (a.txt, b.txt) and a file reads "text".
-async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50) {
-  const at = { cwd: "/repo-a", active: true };
+async function panel(
+  statuses: Record<string, Answer<{ files: string[] }>[]> = {},
+  reads: Record<string, Answer<{ text: string }>[]> = {},
+  both = false,
+  startDelay = 50,
+  options: { machine?: string | null; layout?: unknown; numstat?: string; diffs?: Record<string, string> } = {},
+) {
+  const at = { cwd: "/repo-a", active: true, visible: true, machine: options.machine ?? null, layout: options.layout ?? null };
   const directoryEntries = new Set(["a.txt"]);
-  const asked: string[] = [], vm = {};
+  const asked: string[] = [], statusArgs: string[][] = [], diffPaths: string[] = [], readPaths: string[] = [], listCalls: string[] = [], vm = {};
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
-  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "globalThis", "Date",
+  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "layout", "globalThis", "Date",
     source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
     class {},
     { new: () => ({ on() {}, value: () => "", set_value() {} }) },
-    () => [{ active: true, folder: at.cwd, machine: null }], () => [], () => null,
+    () => [{ active: true, folder: at.cwd, machine: at.machine }], () => [], () => null,
     async (command: string, args: string[], { cwd }: { cwd: string }) => {
-      if (command === "sh") return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
+      if (command === "sh") {
+        listCalls.push(args.at(-1) ?? "");
+        return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
+      }
       const repo = /^\/repo-[ab]/.exec(cwd)?.[0];
       if (!repo) return { code: 128, stdout: "", stderr: "not a git repository" };
       if (args.includes("--show-toplevel")) return { code: 0, stdout: `${repo}\n`, stderr: "" };
       if (args.includes("status")) {
         asked.push(repo);
+        statusArgs.push([...args]);
         const answer = statuses[repo]?.shift() ?? { files: [`${repo.slice(-1)}.txt`] };
         await answer.wait;
         if (answer.fail) return { code: 128, stdout: "", stderr: "fatal: bad object HEAD" };
-        return { code: 0, stdout: answer.files.map(f => `?? ${f}\0`).join(""), stderr: "" };
+        const stdout = answer.raw ?? answer.files.map(f => (/^[ MARCUD?!]{2} /.test(f) ? f : `?? ${f}`) + "\0").join("");
+        return { code: 0, stdout, stderr: "" };
       }
-      if (args.includes("HEAD")) return { code: 128, stdout: "", stderr: "no HEAD" };
+      if (args.includes("--verify") && args.includes("HEAD")) {
+        return options.numstat !== undefined ? { code: 0, stdout: "deadbeef\n", stderr: "" } : { code: 128, stdout: "", stderr: "no HEAD" };
+      }
+      if (args.includes("--numstat")) return { code: 0, stdout: options.numstat ?? "", stderr: "" };
+      if (args.includes("diff")) {
+        const path = args.at(-1) ?? "";
+        diffPaths.push(path);
+        return { code: 0, stdout: options.diffs?.[path] ?? "", stderr: "" };
+      }
       return { code: 0, stdout: "", stderr: "" };
     },
     async (path: string) => {
+      readPaths.push(path);
       const answer = reads[path]?.shift() ?? { text: "text\n" };
       await answer.wait;
       return answer.text;
@@ -57,7 +77,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
       const promise = new Promise<string[]>(resolve => { deliver = resolve; watches.add(resolve); });
       return Object.assign(promise, { cancel() { watches.delete(deliver); deliver([]); } });
     },
-    () => ({ active: at.active }), vm, { now: () => now },
+    () => ({ active: at.active, visible: at.visible }), () => at.layout, vm, { now: () => now },
   );
   const Changes = define(source), view = new Changes();
   const ticks: ((cx: unknown) => void)[] = [];
@@ -100,7 +120,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
     await settled();
   };
   return {
-    view, files, cx, show, asked, edit, at,
+    view, files, cx, show, asked, statusArgs, diffPaths, readPaths, listCalls, edit, at,
     wait,
     poll: async () => { for (const tick of ticks) tick(cx); await settled(); await wait(50); },
     paths: () => view.files.map((f: { path: string }) => f.path),
@@ -242,6 +262,131 @@ test("Files and Changes space out watch scans, pause while unfocused and catch u
   expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
   expect(h.paths()).toEqual(["a.txt"]);
   expect(h.files.marks).toEqual({ "/repo-a/a.txt": "A" });
+  await h.poll();
+  expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
+});
+
+const panelLayout = (hidden: boolean, active: "files" | "changes") => ({
+  id: "root",
+  type: "row",
+  children: [{
+    id: "panel",
+    type: "column",
+    hidden,
+    children: [{
+      id: "panel-body",
+      type: "stack",
+      active,
+      children: [
+        { id: "files", type: "block", content: { mod: "files", props: { bare: true } } },
+        { id: "changes", type: "block", content: { mod: "changes", props: { bare: true } } },
+      ],
+    }],
+  }],
+});
+
+test("Files and Changes pause remote polling when hidden or inactive in a stack and catch up when shown", async () => {
+  const h = await panel({}, {}, true, 50, { machine: "remote", layout: panelLayout(false, "files") });
+  expect(h.asked).toEqual(["/repo-a"]);
+  const listsAfterInit = h.listCalls.length;
+
+  // Hide the whole panel: neither Files nor Changes should poll while hidden.
+  h.at.layout = panelLayout(true, "files");
+  await h.wait(60000);
+  await h.poll();
+  expect(h.asked).toEqual(["/repo-a"]);
+  expect(h.listCalls.length).toBe(listsAfterInit);
+
+  // Show only Changes: Changes catches up, while Files (inactive stack child) stays paused.
+  h.at.layout = panelLayout(false, "changes");
+  await h.poll();
+  expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
+  expect(h.listCalls.length).toBe(listsAfterInit);
+
+  // Minimizing/hiding the OS window also pauses polling.
+  h.at.visible = false;
+  await h.wait(60000);
+  await h.poll();
+  expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
+
+  // Restoring visibility catches up once.
+  h.at.visible = true;
+  await h.poll();
+  expect(h.asked).toEqual(["/repo-a", "/repo-a", "/repo-a"]);
+});
+
+test("Files and Changes collapse oversized untracked trees and keep folder marks", async () => {
+  const huge = Array.from({ length: 12000 }, (_, i) => `?? big-dir/file-${String(i).padStart(5, "0")}.dat`).join("\0") + "\0";
+  const h = await panel(
+    {
+      "/repo-a": [
+        { files: [], raw: huge },
+        { files: ["big-dir/", "note.txt"] },
+        { files: ["note.txt"] },
+        { files: ["note.txt"] },
+      ],
+    },
+    {},
+    true,
+    50,
+    { machine: "remote" },
+  );
+  expect(h.statusArgs[0]).toContain("--untracked-files=all");
+
+  // Large remote status backs off past the 10-second default interval.
+  await h.wait(15000);
+  await h.poll();
+  expect(h.asked).toEqual(["/repo-a"]);
+
+  // After backoff, the next scan collapses untracked directories.
+  await h.wait(50000);
+  await h.poll();
+  expect(h.statusArgs[1]).toContain("--untracked-files=normal");
+  expect(h.files.markFor("/repo-a/big-dir")).toBe("A");
+  expect(h.files.markFor("/repo-a/big-dir/nested/deep.dat")).toBe("A");
+  expect(h.files.markFor("/repo-a/note.txt")).toBe("A");
+  expect(h.files.markFor("/repo-a/other.txt")).toBeUndefined();
+
+  // Changes prefers previewing a real file over an untracked folder, and explains folders without reading them.
+  expect(h.view.open).toBe("note.txt");
+  const readsBeforePick = h.readPaths.length;
+  h.view.pick("big-dir", h.cx);
+  await settled();
+  expect(h.readPaths.length).toBe(readsBeforePick);
+  expect(h.preview()).toEqual(["Untracked folder · browse individual files in the Files panel"]);
+
+  // Once the untracked folder is gone, scanning recovers to --untracked-files=all.
+  await h.wait(12000);
+  await h.poll();
+  expect(h.statusArgs[2]).toContain("--untracked-files=normal");
+  await h.wait(12000);
+  await h.poll();
+  expect(h.statusArgs[3]).toContain("--untracked-files=all");
+});
+
+test("Changes skips git diff for binary files and backs off remote polling after large diffs", async () => {
+  const bigDiff = "@@ -1,1 +1,1 @@\n+" + "x".repeat(200 * 1024) + "\n";
+  const h = await panel(
+    { "/repo-a": [{ files: [" M big.txt", " M bin.dat"] }, { files: [" M big.txt", " M bin.dat"] }] },
+    {},
+    false,
+    50,
+    { machine: "remote", numstat: "1\t1\tbig.txt\0-\t-\tbin.dat\0", diffs: { "big.txt": bigDiff } },
+  );
+  expect(h.diffPaths).toEqual(["big.txt"]);
+
+  // Picking a binary file skips git diff completely.
+  h.view.pick("bin.dat", h.cx);
+  await settled();
+  expect(h.diffPaths).toEqual(["big.txt"]);
+  expect(h.preview()).toEqual(["Binary file changed"]);
+
+  // Large remote diff (200 KiB -> 30s backoff) holds off past the default 10s poll interval.
+  await h.wait(15000);
+  await h.poll();
+  expect(h.asked).toEqual(["/repo-a"]);
+
+  await h.wait(16000);
   await h.poll();
   expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
 });
