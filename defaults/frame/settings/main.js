@@ -2,14 +2,31 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, openOverlay, notify, window } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
+
+function openHerd(tab, herdSsh) {
+  return openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab, herdSsh } });
+}
+
+async function herdCommand(args) {
+  const r = await hc(["--json", ...args]);
+  let value;
+  try { value = JSON.parse(r.stdout || r.stderr); } catch {}
+  if (r.code === 0 && value) return value;
+  throw Object.assign(new Error(value?.error?.message ?? (r.stderr || r.stdout || "Herdr core didn't answer.").trim()),
+    { kind: value?.error?.kind });
+}
+
+function accessLabel(member) {
+  return member.outbound === "everyone" && !member.expires_at ? "Full access" : "Limited access";
+}
 
 const SECTIONS = [
   { id: "look", title: "Look", icon: "palette" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
-  { id: "machines", title: "Machines", icon: "server" },
+  { id: "machines", title: "Your herd", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
@@ -441,8 +458,7 @@ export default class Settings extends View {
       );
   }
 
-  appearancePicker(t, cx) {
-    const now = this.person.appearance ?? null;
+  segmented(t, id, options, current, select) {
     return h_flex()
       .p(2)
       .gap(2)
@@ -451,25 +467,29 @@ export default class Settings extends View {
       .border_color(t.border)
       .bg(t.background)
       .children(
-        APPEARANCES.map(([value, label]) =>
+        options.map(([value, label]) =>
           div()
-            .id(`st-ap-${label}`)
+            .id(`${id}-${label}`)
             .px(12)
             .py(4)
             .rounded(6)
             .text_size(13)
             .cursor_pointer()
-            .when(now === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
-            .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
-            .on_click((_e, cx) =>
-              this.change((p) => {
-                if (value === null) delete p.appearance;
-                else p.appearance = value;
-              }, cx),
-            )
+            .when(current === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
+            .when(current !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+            .on_click((_e, cx) => select(value, cx))
             .child(label),
         ),
       );
+  }
+
+  appearancePicker(t) {
+    return this.segmented(t, "st-ap", APPEARANCES, this.person.appearance ?? null, (value, cx) =>
+      this.change((p) => {
+        if (value === null) delete p.appearance;
+        else p.appearance = value;
+      }, cx),
+    );
   }
 
   themePicker(t, light) {
@@ -662,7 +682,7 @@ export default class Settings extends View {
       .gap(26)
       .child(this.layoutPicker(t, cx))
       .child(this.group(t, "Theme", [
-        this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)),
+        this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t)),
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
@@ -702,6 +722,7 @@ export default class Settings extends View {
   async loadMachines() {
     if (this.machineLoading) return;
     this.machineLoading = true;
+    const herd = herdCommand(["network", "status"]).catch(error => ({ error }));
     if (window()?.platform === "windows") {
       try {
         const w = await exec("wsl.exe", ["--list", "--quiet"]);
@@ -718,11 +739,12 @@ export default class Settings extends View {
       if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Couldn't read machines.");
       const list = JSON.parse(r.stdout).machines;
       if (!Array.isArray(list)) throw new Error("Couldn't read machines.");
-      this.machineList = list.filter((m) => !m.temporary);
+      this.machineList = list;
       this.machineError = null;
     } catch (e) {
       this.machineError = String(e);
     } finally {
+      this.herd = await herd;
       this.machineLoading = false;
     }
   }
@@ -782,11 +804,23 @@ export default class Settings extends View {
     const state = String(m.state ?? "unknown").replace(/[_-]/g, " ");
     const color = ["connected", "online"].includes(m.state) ? t.ansi2 : ["connecting", "reconnecting"].includes(m.state) ? t.working : t.blocked;
     const result = this.machineResults[m.name];
+    const members = this.herd?.members ?? [];
+    const shadow = m.shadows_network && members.find(member => member.name === m.shadows_network);
     const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center();
     if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
     else {
+      if (shadow) {
+        if (!this.herdBusy) controls.child(this.button(t, `st-switch-${m.name}`, "Switch to herd", (_e, cx) => {
+          this.herdAction(["machine", "rm", "--ssh", m.name], cx);
+        }));
+      } else if (this.herd?.admin && !members.some(member => member.name === m.name)) {
+        controls.child(this.button(t, `st-add-herd-${m.name}`, "Add to herd", () => openHerd("invite", {
+          name: m.name, target: m.target, existing: true,
+        })));
+      }
       if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx)));
       for (const [action, label] of [["rename", "Rename"], ["rm", "Remove"]]) {
+        if (action === "rm" && shadow) continue;
         controls.child(this.button(t, `st-m-${action}-${m.name}`, label, (_e, cx) => {
           this.machineEdit = { machine: m.name, action, name: m.name };
           if (action === "rename") {
@@ -804,10 +838,10 @@ export default class Settings extends View {
         .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
         .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
           .child(div().text_size(13.5).text_color(t.foreground).child(m.name))
-          .child(div().text_size(12).line_height("17px").text_color(t.muted).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
+          .child(div().text_size(12).line_height("17px").text_color(t.muted).child(`SSH · ${m.target ?? ""}${shadow ? " · Also in your herd" : ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
         .when(m.keeps_running_after_logout === false, el => el.child(div().id(`st-m-logout-${m.name}`)
           .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
-          .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
+          .on_click(() => openHerd("ssh")).child("⚠")))
         .child(controls.flex_none()));
     if (m.state === "needs_login") {
       const command = `hc machine login ${m.name}`;
@@ -915,6 +949,176 @@ export default class Settings extends View {
       );
   }
 
+  herdStatus(t) {
+    const status = this.herd;
+    let title = "Reading herd status…";
+    let subtitle = "";
+    let color = t.dim;
+    let cloud = false;
+    let paused = false;
+    let canInvite = false;
+    let canSetup = false;
+    if (status?.error) {
+      const unsupported = ["usage", "unknown_method", "method_not_found"].includes(status.error.kind);
+      title = unsupported ? "Update herdr-core" : "Herd status unavailable";
+      subtitle = unsupported ? "Install the latest herdr-core to use Your herd." : status.error.message;
+    } else if (status?.sync_state === "removed") {
+      title = "Removed";
+      subtitle = "This computer was removed from the herd and needs a new invite to rejoin.";
+      color = t.blocked;
+    } else if (status?.equivocated || status?.sync_state === "equivocated") {
+      title = "Quarantined";
+      subtitle = "Network conflict detected";
+      color = t.blocked;
+    } else if (status?.joined) {
+      if (status.relay_state === "cut" || status.relay_state === "expired") {
+        paused = true;
+        title = "Relay access paused";
+        color = t.working;
+        cloud = true;
+        subtitle = "Check your account to restore relay access.";
+      } else if (status.sync_state === "kx_mismatch") {
+        title = "Update needed";
+        color = t.working;
+        subtitle = "Update herdr-core to sync.";
+      } else if (status.sync_state === "connected") {
+        canInvite = status.admin;
+        title = "Connected";
+        color = t.ansi2;
+        cloud = status.mode === "hosted";
+        const relay = status.relays?.[0]?.replace(/^https?:\/\//, "").replace(/\/$/, "");
+        subtitle = cloud ? "Herdr Cloud" : ["Self-hosted", relay].filter(Boolean).join(" · ");
+      } else {
+        title = "Offline";
+        subtitle = "Reconnecting to herd…";
+      }
+    } else if (status?.joined === false) {
+      canSetup = true;
+      title = "Set up your herd";
+      subtitle = "Connect another computer or your phone.";
+    }
+
+    const controls = h_flex().gap(7).flex_wrap().items_center();
+    if (cloud) controls.child(this.button(t, "st-herd-cloud", "cloud.herdr.dev ↗", (_e, cx) => cx.open_url("https://cloud.herdr.dev")));
+    if (canInvite) controls.child(this.button(t, "st-herd-invite", "+ Invite a device", () => openHerd("invite")));
+    if (canSetup) controls.child(this.button(t, "st-herd-setup", "Set up", () => openHerd()));
+    return v_flex().gap(5).mb(14).rounded(9).border_1().border_color(paused ? t.working + "60" : t.border)
+      .bg(paused ? t.working + "12" : t.background)
+      .child(this.row(t, title, subtitle, h_flex().gap(8).items_center()
+        .child(div().size(8).rounded_full().bg(color)).child(controls)))
+      .when(status?.joined && !status.admin, el => el.child(div().px(16).pb(12).text_size(12).text_color(t.muted).child("Limited access")));
+  }
+
+  herdAction(args, cx) {
+    if (this.herdBusy) return;
+    this.herdBusy = true;
+    this.herdError = null;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        await herdCommand(args);
+        if (args[0] === "network" || args[1] === "rm" && !args.includes("--ssh")) this.herdDevice = null;
+        this.herdConfirm = false;
+        await this.loadMachines();
+      } catch (error) {
+        this.herdError = error.message;
+      } finally {
+        this.herdBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  memberRow(t, member, machines, device = false) {
+    const machine = machines.find(m => m.key === member.key || m.shadows_network === member.name);
+    const online = ["connected", "online"].includes(machine?.state) || Boolean(device && member.core_id);
+    const about = [device ? accessLabel(member) : "Your herd", member.blocked ? "Blocked" : online ? "Online" : "Offline",
+      machine?.version && "hc " + machine.version].filter(Boolean).join(" · ");
+    return this.row(t, member.name, about, h_flex().items_center().gap(10)
+      .child(div().size(7).rounded_full().bg(online && !member.blocked ? t.ansi2 : t.dim))
+      .child(this.button(t, "st-device-" + member.key, "›", (_e, cx) => {
+        this.herdDevice = member.key;
+        this.herdConfirm = false;
+        this.herdError = null;
+        cx.notify();
+      })));
+  }
+
+  deviceDetail(t, member) {
+    const machines = (this.herd.members ?? []).filter(m => !m.blocked && m.inbound !== "nobody");
+    const all = member.outbound === "everyone";
+    const limited = !all || Boolean(member.expires_at);
+    const scope = new Set((member.outbound ?? "").split(","));
+    const selected = machine => all || scope.has(machine.name);
+    const canChange = this.herd.admin && !this.herdBusy;
+    const lastAdmin = member.admin && this.herd.members.filter(m => m.admin && !m.expires_at).length <= 1;
+    const back = this.button(t, "st-device-back", "← Back", (_e, cx) => {
+      this.herdDevice = null; this.herdConfirm = false; this.herdError = null; cx.notify();
+    });
+    const key = member.fingerprint ?? member.key;
+    const admin = !canChange || lastAdmin || limited ? div().text_size(12).text_color(t.muted).child(member.admin ? "On" : "Off")
+      : this.button(t, "st-device-admin", member.admin ? "On" : "Off", (_e, cx) => {
+        this.herdAction(["machine", "access", member.key, "--admin", member.admin ? "off" : "on"], cx);
+      });
+    const accessRows = [
+      this.row(t, limited ? "Limited access" : "Full access", limited ? "" : "Every machine, no end", div()),
+      this.row(t, "Manage the herd", lastAdmin ? "At least one admin is required." : limited ? "Admins need full access with no expiry." : "", admin),
+    ];
+    if (limited) {
+      accessRows.push(v_flex().gap(8).px(16).py(12)
+        .child(div().text_size(12).text_color(t.muted).child("Can reach these machines"))
+        .child(h_flex().gap(5).flex_wrap().children(machines.map(machine => {
+          const on = selected(machine);
+          const label = (on ? "✓ " : "") + machine.name;
+          if (!canChange) return div().px(6).text_size(12).text_color(on ? t.foreground : t.dim).child(label);
+          return this.button(t, "st-device-scope-" + machine.key, label, (_e, cx) => {
+            const keys = machines.filter(other => other.key === machine.key ? !on : selected(other)).map(other => other.key);
+            const outbound = keys.length === machines.length ? "everyone" : keys.join(",") || "off";
+            this.herdAction(["machine", "access", member.key, "--outbound", outbound], cx);
+          });
+        }))));
+      if (member.expires_at) {
+        const days = Math.max(0, Math.ceil((member.expires_at - Date.now() / 1000) / 86400));
+        const expiry = h_flex().gap(6).flex_wrap();
+        if (canChange) {
+          expiry.child(this.button(t, "st-device-extend", "Extend +7d", (_e, cx) => {
+            const seconds = Math.max(0, Math.ceil(member.expires_at - Date.now() / 1000)) + 604800;
+            this.herdAction(["machine", "access", member.key, "--extend", seconds + "s"], cx);
+          }));
+          expiry.child(this.button(t, "st-device-no-expiry", "Remove expiry", (_e, cx) => {
+            this.herdAction(["machine", "access", member.key, "--no-expiry"], cx);
+          }));
+        }
+        accessRows.push(this.row(t, days ? "Access ends in " + days + (days === 1 ? " day" : " days") : "Access expired", "", expiry));
+      }
+    }
+    return v_flex().gap(10)
+      .child(this.row(t, member.name, member.inbound === "nobody" ? "Other devices" : "Your herd", back))
+      .child(this.group(t, "Access", accessRows))
+      .child(this.group(t, "Key", [this.row(t, key, "", this.button(t, "st-device-copy", this.herdCopied === key ? "Copied" : "Copy", (_e, cx) => {
+        cx.write_to_clipboard(key); this.herdCopied = key; cx.notify();
+      }))]))
+      .when(this.herd.admin, el => el.child(this.herdDanger(t, "Remove from herd",
+        "Remove " + member.name + "? This device will need a new invite to rejoin.",
+        ["machine", "rm", member.key])));
+  }
+
+  herdDanger(t, title, about, args) {
+    const buttons = h_flex().gap(6).flex_wrap();
+    if (this.herdConfirm) {
+      buttons.child(this.button(t, "st-herd-cancel", "Cancel", (_e, cx) => { this.herdConfirm = false; cx.notify(); }));
+    }
+    if (!this.herdBusy) {
+      buttons.child(this.button(t, "st-herd-danger", title, (_e, cx) => {
+        if (this.herdConfirm) this.herdAction(args, cx);
+        else { this.herdConfirm = true; cx.notify(); }
+      }).text_color(t.blocked));
+    }
+    return v_flex().mt(9).rounded(8).border_1().border_color(this.herdConfirm ? t.blocked + "66" : t.border)
+      .bg(this.herdConfirm ? t.blocked + "12" : t.background)
+      .child(this.row(t, title, this.herdConfirm ? about : "", buttons));
+  }
+
   machines(t) {
     const version = updates().core.version;
     const activeWsl = settings()?.wsl ?? null;
@@ -945,18 +1149,37 @@ export default class Settings extends View {
           .when(pendingRestart, (el) => el.child(restartBtn))
           .when(connected, (el) => el.child(statusDot))
       : statusDot;
+    const members = this.herd?.members ?? [];
+    const allMachines = this.machineList ?? [];
+    const remote = allMachines.filter(m => !m.temporary);
+    const hidden = new Set(allMachines.filter(m => m.temporary).map(m => m.key));
+    const ssh = remote.filter(m => !m.network);
+    const detail = members.find(m => m.key === this.herdDevice);
+    const error = div().text_size(12.5).text_color(t.blocked).child(this.herdError ?? "");
+    if (detail) return v_flex().gap(8).child(this.deviceDetail(t, detail))
+      .when(Boolean(this.herdError), el => el.child(error));
     const rows = [
-      this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
+      this.row(t, this.herd?.own_name ?? "This computer", this.herd?.own_name ? "This computer · " + localAbout : localAbout, localControl).id("st-local-machine"),
       ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
-      ...(this.machineList ?? []).map((m) => this.machineRow(t, m, version)),
+      ...remote.filter(m => m.network && !members.some(member => member.key === m.key)).map(m => this.row(t, m.name, "Your herd", div())),
+      ...members.filter(m => !m.is_self && m.inbound !== "nobody" && !m.blocked && !hidden.has(m.key)
+        && !ssh.some(s => s.shadows_network === m.name)).map(m => this.memberRow(t, m, remote)),
+      ...ssh.map(m => this.machineRow(t, m, version)),
     ];
     const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
       .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
-      .when(this.machineList?.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
+      .when(this.machineList && remote.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
       .when(Boolean(this.machineError), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.machineError)))
       .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.ansi2).child(this.machineNotice)))
-      .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
-    return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
+      .child(h_flex().child(this.button(t, "st-m-add", "+ Add SSH machine", () => openHerd("ssh"))));
+    const devices = members.filter(m => !m.is_self && m.inbound === "nobody");
+    return v_flex().gap(8).child(this.herdStatus(t))
+      .child(this.group(t, "Machines", [...rows, footer], "Shown in your sidebar"))
+      .when(devices.length > 0, el => el.child(this.group(t, "Other devices",
+        devices.map(m => this.memberRow(t, m, allMachines, true)), "Phones & outbound-only peers · not shown in sidebar")))
+      .when(this.herd?.joined, el => el.child(this.herdDanger(t, "Leave this herd",
+        "This computer will lose access to your herd and need a new invite to rejoin.", ["network", "leave"])))
+      .when(Boolean(this.herdError), el => el.child(error));
   }
 
   // Alerts ---------------------------------------------------------------
@@ -981,57 +1204,87 @@ export default class Settings extends View {
 
   updates(t) {
     const u = updates();
+    const a = u.app;
+    const c = u.core;
+    const checks = !u.off_because && u.checks !== false;
     const at = (secs) => {
       const d = new Date(secs * 1000);
       return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     };
-    const checked = u.checked ? ` Checked at ${at(u.checked)}.` : "";
-    const result = u.checking ? "Checking\u2026" : u.checked
-      ? `Up to date.${checked}`
-      : "No successful check. Check your connection and try again.";
-    // Pressed: "Checking\u2026" while it looks, then "Up to date" for a moment
-    // (a find changes the row instead). One per row: an element shows once.
     const asked = this.asked && Date.now() - this.asked < 3000;
-    const check = (id) =>
-      !u.checks
-        ? null
-        : u.checking && this.asked
-          ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking\u2026")
-          : asked && u.checked && !u.checking
-            ? div().px(12).py(5).text_size(13).text_color(t.ansi2).child("\u2713 Up to date")
-            : this.button(t, id, "Check now", (_e, cx) => {
-                this.asked = Date.now();
-                run("app.check_updates");
-                cx.notify();
-              });
+    const current = !a.ready && !a.available && !c.ready;
+    const result = u.checking ? null : u.checked
+      ? `${current ? `${asked ? "✓ " : ""}Up to date. ` : ""}Checked at ${at(u.checked)}.`
+      : u.check_failed
+        ? "No successful check. Check your connection and try again."
+        : u.mode === "off" ? "Automatic checks are off." : "Checks for updates every hour.";
+    const check = u.checking
+      ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking…")
+      : this.button(t, "st-check-updates", "Check now", (_e, cx) => {
+          this.asked = Date.now();
+          run("app.check_updates");
+          cx.notify();
+        });
     const primary = (id, label, f) =>
       div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
-    const app = !u.app.updates
-      ? ["A build from source: it updates with git, not here.", null]
-      : u.app.ready
-        ? [`${u.app.ready} is ready. Restart to switch now; it also switches when you quit.`, primary("st-app-update", "Restart to update", () => run("app.update"))]
-        : [result, check("st-check-app")];
-    const c = u.core;
-    const core = c.managed
-      ? [`Managed by ${c.managed}: update it there.${c.ready ? ` ${c.ready} is available.` : ""}`, u.checks ? check("st-check-core") : null]
-      : c.updating
-        ? ["Updating\u2026 your terminals keep running.", null]
-        : c.error
-          ? [`The update failed: ${c.error}`, primary("st-core-retry", "Try again", () => run("app.update_core"))]
-          : c.ready
-            ? [`${c.ready} is ready. Your terminals keep running through it.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
-            : u.checks
-              ? [result, check("st-check-core")]
-              : ["Not checked: a build from source looks for no updates.", null];
+    const disabled = "Updates are turned off by HERDR_APP_NO_UPDATE.";
+    const ready = !u.off_because && a.updates && a.ready;
+    const staged = !ready ? null : u.mode === "auto"
+      ? `${ready} is ready. It installs when you quit or restart.`
+      : `${ready} is ready. Restart to install it.`;
+    let app;
+    if (u.off_because) {
+      app = [disabled, null];
+    } else if (!a.updates) {
+      app = ["This build updates with git.", null];
+    } else if (a.downloading) {
+      app = [a.available ? `Downloading ${a.available}…` : "Downloading…", null];
+    } else if (a.available || a.error) {
+      app = [
+        a.error ? `Download failed. ${a.error}` : `${a.available} is available.`,
+        a.available ? primary("st-app-download", a.error ? "Try again" : "Download", () => run("app.download_update")) : null,
+      ];
+    } else {
+      app = [null, null];
+    }
+    const core = u.off_because
+      ? ["In-app core updates are off.", null]
+      : c.managed
+        ? [`Managed by ${c.managed}.${c.ready ? ` ${c.ready} is available.` : ""}`, null]
+        : c.updating
+          ? ["Updating… your terminals keep running.", null]
+          : c.error
+            ? [`The update failed: ${c.error}`, primary("st-core-retry", "Try again", () => run("app.update_core"))]
+            : c.ready
+              ? [`${c.ready} is available. Your terminals keep running through the update.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
+              : checks
+                ? [null, null]
+                : ["This build does not check for new core releases.", null];
+
+    const descriptions = {
+      auto: "Checks hourly and installs downloaded updates when you quit or restart.",
+      notify: "Checks hourly. You choose when to download and restart.",
+      off: "Checks only when you choose Check now.",
+    };
     return v_flex().w_full().gap(26)
+      .when(checks, (el) => el.child(this.group(t, "Update mode", [
+        this.row(t, "App updates", descriptions[u.mode], this.segmented(t, "st-updates", [
+          ["auto", "Automatic"], ["notify", "Notify only"], ["off", "Off"],
+        ], u.mode, (value, cx) => this.change((p) => {
+          if (value === "auto") delete p.updates;
+          else p.updates = value;
+        }, cx))),
+        this.row(t, "Check for updates", result, check),
+      ])))
       .child(this.group(t, "Herdr", [
-        this.row(t, `Herdr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(8)
+        this.row(t, `Herdr ${a.version}`, [app[0], staged].filter(Boolean).join(" "), h_flex().max_w_full().flex_wrap().gap(8)
           .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
-          .when(Boolean(app[1]), (el) => el.child(app[1]))),
+          .when(Boolean(app[1]), (el) => el.child(app[1]))
+          .when(Boolean(ready), (el) => el.child(primary("st-app-update", "Restart to update", () => run("app.update"))))),
       ]))
       .child(this.group(t, "herdr-core", [
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
-      ], "Herdr looks for both every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."));
+      ]));
   }
 
 
@@ -1102,7 +1355,7 @@ export default class Settings extends View {
   render(cx) {
     const t = theme();
     const u = updates();
-    const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
+    const waiting = Boolean(u.app.ready || (u.app.available && !(u.mode === "auto" && u.app.downloading)) || (u.core.ready && !u.core.managed));
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const compact = viewport.width / zoom < 700;
@@ -1128,6 +1381,8 @@ export default class Settings extends View {
               this.section = s.id;
               this.picking = null;
               this.machineEdit = null;
+              this.herdConfirm = false;
+              this.herdDevice = null;
               this.handle.focus();
               if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(); cx.notify(); });
               cx.notify();

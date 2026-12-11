@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { agents, checking, hc, keys, layout, openOverlay, props, run, setShared, shared, spaces, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
@@ -17,6 +17,31 @@ export default class SheetSide extends View {
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
+      if (persist && !shared("herd.discoveryDismissed")) {
+        const refresh = cx => {
+          if (!window()?.visible || this.loadingHerd || this.herdUnsupported || shared("herd.discoveryDismissed")) return;
+          this.loadingHerd = true;
+          cx.spawn(async cx => {
+            try {
+              const result = await hc(["--json", "network", "status"]);
+              let status = null;
+              try { status = JSON.parse(result.stdout || result.stderr); } catch {}
+              if (result.code !== 0) {
+                const kind = status?.error?.kind;
+                if (!status || ["usage", "unknown_method", "method_not_found"].includes(kind)) {
+                  this.herdUnsupported = true;
+                }
+                return;
+              }
+              this.unpaired = status.joined === false && status.sync_state !== "removed";
+              if (status.joined) setShared("herd.discoveryDismissed", true);
+              cx.notify();
+            } catch {} finally { this.loadingHerd = false; }
+          });
+        };
+        refresh(cx);
+        cx.timer.every(60000, refresh);
+      }
     }
   }
 
@@ -73,8 +98,9 @@ export default class SheetSide extends View {
     const label = machine ?? "This computer";
     const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
+    const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
-      .relative().when(Boolean(updates().app.ready), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
+      .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
       .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
       .child(settings.w(22));
@@ -128,6 +154,18 @@ export default class SheetSide extends View {
         .children(spaceRows));
   }
 
+  herdDiscovery(t) {
+    return v_flex().id("herd-discovery").flex_none().mx(8).mb(7).p(8).gap(4).rounded(8)
+      .bg(t.raised).border_1().border_color(t.border)
+      .child(h_flex().items_start().gap(5)
+        .child(div().flex_1().min_w(0).font_medium().text_size(12).text_color(t.foreground).child("Reach your spaces from anywhere"))
+        .child(this.button(t, "herd-discovery-dismiss", "x", "Dismiss herd setup", () => setShared("herd.discoveryDismissed", true)).size(19)))
+      .child(div().text_size(11.5).line_height("15px").text_color(t.muted).child("Pair your phone or other computers without SSH config."))
+      .child(div().id("herd-discovery-setup").self_start().px(7).py(3).rounded(5).bg(t.hover).text_size(11.5)
+        .text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.selected))
+        .on_click(() => run("mod.open", { name: "machine-add" })).child("Set up"));
+  }
+
   agentList(t, narrow) {
     const grouped = groupedBySpace();
     const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
@@ -140,6 +178,7 @@ export default class SheetSide extends View {
         .child("Agents show up here once they report their status.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").children(this.agents.rows(t, narrow)))
+      .when(!narrow && this.unpaired && !shared("herd.discoveryDismissed"), el => el.child(this.herdDiscovery(t)))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
           .on_click(toggleSidebar).child("»"))));

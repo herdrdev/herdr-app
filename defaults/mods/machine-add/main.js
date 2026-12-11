@@ -1,14 +1,8 @@
-// Add a machine: the hosts in ~/.ssh/config to pick from (or type one),
-// each added with one click (`hc machine add`). When the machine needs
-// something first (herdr-core installed there, a password, a new host
-// key), the picker explains what to run in a terminal. Machines that need
-// no answers are added quietly. Opened as a dialog
-// (`mod.open machine-add`); the sidebars' Add machine and the welcome
-// open it.
-
+// Add a device to your herd or connect a machine over SSH.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
 import { hc, exec, home, readTextFile, theme, props, closeOverlay } from "herdr";
+import { HerdAdd } from "./herd.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
@@ -58,6 +52,8 @@ async function parseConfig(text, hosts = [], depth = 0) {
 
 export default class MachineAdd extends View {
   init(_props, cx) {
+    const options = props();
+    this.tab = options?.tab === "ssh" ? "ssh" : "herd";
     this.hosts = null;
     this.added = [];
     this.state = {}; // target -> "adding" | error text
@@ -67,14 +63,15 @@ export default class MachineAdd extends View {
     this.input = InputState.new({ placeholder: "user@host" });
     this.input.on("change", (_e, cx) => { this.typed = this.input.value(); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.add(this.typed, cx));
-    this.inputFocused = true;
+    this.inputFocused = false;
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.inputFocused = false; cx.notify(); });
-    this.input.focus();
-    cx.timer.after(600, () => this.input.focus());
     this.macs = {}; // target -> { name, core } for an added Mac
     this.opened = {};
     this.handle = cx.focus_handle();
+    this.handle.focus();
+    if (this.tab === "herd") this.herd = new HerdAdd(this, options, cx);
+    else cx.timer.after(150, () => { if (this.tab === "ssh") this.input.focus(); });
     cx.spawn(async (cx) => {
       this.hosts = await parseConfig(await readTextFile(`${home()}/.ssh/config`).catch(() => null));
       await this.refresh();
@@ -97,7 +94,7 @@ export default class MachineAdd extends View {
   async refresh() {
     const r = await hc(["machine", "ls", "--json"]).catch(() => null);
     try {
-      this.added = r?.code === 0 ? (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary) : [];
+      this.added = r?.code === 0 ? (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary && !m.network) : [];
     } catch {
       this.added = [];
     }
@@ -120,6 +117,7 @@ export default class MachineAdd extends View {
   add(target, cx) {
     target = target.trim();
     if (!target || this.state[target] === "adding") return;
+    this.tab = "ssh";
     this.pending.delete(target);
     this.state[target] = "adding";
     cx.notify();
@@ -223,12 +221,49 @@ export default class MachineAdd extends View {
       );
   }
 
+  dismiss(cx) {
+    if (this.dismissing) return;
+    const id = props().overlay;
+    if (!this.herd) { closeOverlay(id); return; }
+    this.dismissing = true;
+    cx.spawn(async () => {
+      await this.herd.close();
+      closeOverlay(id);
+    });
+    cx.notify();
+  }
+
   close() {
-    closeOverlay(props().overlay);
+    return this.herd?.close();
+  }
+
+  selectTab(tab, cx) {
+    if (this.tab === tab) return;
+    this.tab = tab;
+    if (tab === "ssh") this.input.focus();
+    else {
+      this.input.blur();
+      this.handle.focus();
+      this.herd ??= new HerdAdd(this, {}, cx);
+    }
+    cx.notify();
+  }
+
+  tabs(t) {
+    return h_flex().gap(3).p(3).rounded(8).bg(t.background)
+      .children([["herd", "Your herd"], ["ssh", "Over SSH"]].map(([tab, label]) =>
+        h_flex().id("ma-tab-" + tab).flex_1().h(29).gap(7).items_center().justify_center().rounded(6)
+          .cursor_pointer().hover(s => s.bg(t.hover))
+          .when(this.tab === tab, el => el.bg(t.raised).text_color(t.foreground))
+          .when(this.tab !== tab, el => el.text_color(t.muted))
+          .on_click((_e, cx) => this.selectTab(tab, cx))
+          .child(div().text_size(13).font_medium().child(label))
+          .when(tab === "herd", el => el.child(div().px(5).rounded(4).bg(t.accent + "24")
+            .text_color(t.accent).text_size(10).child("Recommended")))));
   }
 
   key(e, cx) {
-    if (e.key === "escape") { this.close(); cx.stop_propagation(); }
+    if (e.key === "escape") { this.dismiss(cx); cx.stop_propagation(); }
   }
 
   message(t, target) {
@@ -290,27 +325,9 @@ export default class MachineAdd extends View {
       .when(machine?.keeps_running_after_logout === false, el => el.child(this.logoutCard(t, machine)));
   }
 
-  render() {
-    const t = theme();
+  ssh(t) {
     const hosts = this.hosts ?? [];
-    return v_flex()
-      .id("machine-add")
-      .track_focus(this.handle)
-      .on_key_down((e, cx) => this.key(e, cx))
-      .w_full()
-      .min_h(0)
-      .p(18)
-      .bg(t.popover)
-      .text_color(t.foreground)
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child("Add a machine")).child(div().id("ma-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
-      .child(
-        div()
-          .pt(6)
-          .text_size(12.8)
-          .line_height("19px")
-          .text_color(t.muted)
-          .child("A VPS, a Mac mini, a box at home: Herdr reaches it over ssh, and agents there keep running while your laptop sleeps."),
-      )
+    return v_flex().min_h(0)
       .child(div().pt(16).pb(6).text_size(11.5).font_medium().text_color(t.dim).child(hosts.length ? "From your ssh config" : "Your ssh config lists no hosts"))
       .child(
         v_flex()
@@ -364,5 +381,22 @@ export default class MachineAdd extends View {
           ),
       )
       .when(Boolean(this.typed.trim() && this.state[this.typed.trim()]), (el) => el.child(div().pt(6).child(this.message(t, this.typed.trim()))));
+  }
+
+  render() {
+    const t = theme();
+    const sheet = this.tab === "herd" && this.herd?.inSheet;
+    const title = this.tab === "ssh" ? "Add a machine" : this.herd?.title ?? "Add a machine";
+    return v_flex().id("machine-add").track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .on_action("overlay.close", (_e, cx) => { this.dismiss(cx); cx.stop_propagation(); }).w_full().min_h(0)
+      .max_h(620).overflow_y_scroll().p(16).gap(10).bg(t.popover).text_color(t.foreground)
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_size(16).font_semibold().child(title))
+        .child(div().id("ma-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim)
+          .cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.dismiss(cx)).child("Esc")))
+      .when(this.dismissing, el => el.child(div().text_size(12).text_color(t.muted).child("Closing…")))
+      .when(!this.dismissing, el => el.when(!sheet, row => row.child(this.tabs(t)))
+        .child(this.tab === "ssh" ? this.ssh(t) : this.herd.render(t)));
   }
 }
