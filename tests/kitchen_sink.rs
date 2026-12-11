@@ -20,7 +20,7 @@
 
 use gpui::{
     Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
-    PinchEvent, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext,
+    PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
     WindowBounds, WindowOptions, bounds, point, px, size,
 };
 use herdr_shell::{
@@ -345,6 +345,8 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "setAgentOrder",
         "setWindowTitle",
         "setBadge",
+        "systemNotify",
+        "withdrawSystemNotification",
         "presentUpdateNotes",
         "openOverlay",
         "closeOverlay",
@@ -373,6 +375,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("feedbackPickImages", json!([])),
         ("sendFeedback", Value::Null),
         ("nextCommand", json!("focus")),
+        ("nextSystemNotificationClick", json!({ "tag": "ks" })),
     ];
     for (name, reply) in async_replies {
         let state = state.clone();
@@ -605,11 +608,12 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
 
     // 5. Scroll wheel over the scroll target.
     context.simulate_mouse_move(scroll_pt, None, Modifiers::default());
-    context.simulate_event(ScrollWheelEvent {
+    context.simulate_event(ScrollEvent {
         position: scroll_pt,
         delta: ScrollDelta::Pixels(point(px(0.), px(-24.))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
+        ..Default::default()
     });
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));

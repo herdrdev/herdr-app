@@ -3,68 +3,131 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use futures::StreamExt as _;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{
-    ForegroundExecutor, SharedString, SystemNotification, SystemNotificationResponse, Task,
+    BackgroundExecutor, ForegroundExecutor, SharedString, SystemNotification,
+    SystemNotificationResponse, Task,
 };
+use notify_rust::{Notification, NotificationHandle, NotificationResponse};
 
-/// The XDG action key invoked when the user activates the notification body
-/// rather than a specific action button.
 const DEFAULT_ACTION: &str = "default";
 
 type ResponseCallback = Rc<RefCell<Option<Box<dyn FnMut(SystemNotificationResponse)>>>>;
 
+enum Request {
+    Show(SystemNotification, Option<String>),
+    Dismiss(String, oneshot::Sender<()>),
+    Finished(SharedString, u64, Option<SystemNotificationResponse>),
+}
+
+struct ActiveNotification {
+    generation: u64,
+    handle: Arc<NotificationHandle>,
+    _wait: Task<()>,
+}
+
 pub(crate) struct SystemNotificationState {
-    response_sender: mpsc::UnboundedSender<SystemNotificationResponse>,
-    response_receiver: Option<mpsc::UnboundedReceiver<SystemNotificationResponse>>,
+    requests: mpsc::UnboundedSender<Request>,
     callback: ResponseCallback,
-    _response_task: Option<Task<()>>,
+    _task: Task<()>,
 }
 
 impl SystemNotificationState {
-    pub(crate) fn new() -> Self {
-        let (response_sender, response_receiver) = mpsc::unbounded();
+    pub(crate) fn new(foreground: &ForegroundExecutor, background: &BackgroundExecutor) -> Self {
+        let (requests, receiver) = mpsc::unbounded();
+        let callback = ResponseCallback::default();
+        let task = foreground.spawn(run(
+            receiver,
+            requests.clone(),
+            callback.clone(),
+            background.clone(),
+        ));
         Self {
-            response_sender,
-            response_receiver: Some(response_receiver),
-            callback: Rc::new(RefCell::new(None)),
-            _response_task: None,
+            requests,
+            callback,
+            _task: task,
         }
     }
 
     pub(crate) fn show(&self, app_name: Option<&str>, notification: SystemNotification) {
-        let mut builder = notify_rust::Notification::new();
-        if let Some(app_name) = app_name {
-            builder.appname(app_name);
-        }
-        builder
-            .summary(&notification.title)
-            .body(&notification.body)
-            .action(DEFAULT_ACTION, DEFAULT_ACTION);
-        let mut action_ids = HashMap::new();
-        for (index, action) in notification.actions.iter().enumerate() {
-            let transport_id = format!("gpui-action-{index}");
-            builder.action(&transport_id, &action.label);
-            action_ids.insert(transport_id, action.id.clone());
-        }
-        let built = builder.finalize();
+        let _ = self
+            .requests
+            .unbounded_send(Request::Show(notification, app_name.map(str::to_owned)));
+    }
 
-        let sender = self.response_sender.clone();
-        let tag = notification.tag.clone();
-        // `show` connects to the session bus and `wait_for_action` blocks
-        // until the notification closes, so both run off the UI thread.
-        let spawn_result = std::thread::Builder::new()
-            .name("system-notification".to_string())
-            .spawn(move || match built.show() {
-                Ok(handle) => handle.wait_for_action(|action| {
-                    let action_id = match action {
-                        // Sent by `notify-rust` when the notification closes
-                        // without being activated.
-                        "__closed" => return,
-                        transport_id => {
+    pub(crate) fn dismiss(&self, executor: &ForegroundExecutor, tag: &str) -> Task<()> {
+        let (done, wait) = oneshot::channel();
+        let _ = self
+            .requests
+            .unbounded_send(Request::Dismiss(tag.to_owned(), done));
+        executor.spawn(async move {
+            let _ = wait.await;
+        })
+    }
+
+    pub(crate) fn on_response(&mut self, callback: Box<dyn FnMut(SystemNotificationResponse)>) {
+        *self.callback.borrow_mut() = Some(callback);
+    }
+}
+
+async fn run(
+    mut receiver: mpsc::UnboundedReceiver<Request>,
+    requests: mpsc::UnboundedSender<Request>,
+    callback: ResponseCallback,
+    background: BackgroundExecutor,
+) {
+    let mut active = HashMap::<SharedString, ActiveNotification>::new();
+    let mut generation = 0;
+    // Process posts and withdrawals in call order, including a withdrawal
+    // made before D-Bus has assigned an id to the corresponding post.
+    while let Some(request) = receiver.next().await {
+        match request {
+            Request::Show(notification, app_name) => {
+                let tag = notification.tag;
+                let mut builder = Notification::new();
+                if let Some(app_name) = &app_name {
+                    builder.appname(app_name);
+                }
+                if let Some(previous) = active.get(&tag) {
+                    builder.id(previous.handle.id());
+                }
+                builder
+                    .summary(&notification.title)
+                    .body(&notification.body)
+                    .action(DEFAULT_ACTION, DEFAULT_ACTION);
+                let mut action_ids = HashMap::new();
+                for (index, action) in notification.actions.into_iter().enumerate() {
+                    let transport_id = format!("gpui-action-{index}");
+                    builder.action(&transport_id, &action.label);
+                    action_ids.insert(transport_id, action.id);
+                }
+                let handle = match builder.show_async().await {
+                    Ok(handle) => Arc::new(handle),
+                    Err(error) => {
+                        log::warn!("failed to show system notification: {error}");
+                        continue;
+                    }
+                };
+                generation += 1;
+                let current = generation;
+                let wait = background.spawn({
+                    let requests = requests.clone();
+                    let handle = handle.clone();
+                    let tag = tag.clone();
+                    async move {
+                        let mut response = None;
+                        // notify-rust can panic when a disappearing session bus rejects its match rules.
+                        let wait = handle.wait_for_action_async(|action| {
+                            let transport_id = match action {
+                                NotificationResponse::Default => DEFAULT_ACTION,
+                                NotificationResponse::Action(transport_id) => transport_id,
+                                _ => return,
+                            };
                             let Some(action_id) = response_action_id(transport_id, &action_ids)
                             else {
                                 log::warn!(
@@ -72,48 +135,48 @@ impl SystemNotificationState {
                                 );
                                 return;
                             };
-                            action_id
+                            response = Some(SystemNotificationResponse {
+                                tag: tag.clone(),
+                                action_id,
+                            });
+                        });
+                        if AssertUnwindSafe(wait).catch_unwind().await.is_err() {
+                            log::warn!("system notification action listener stopped unexpectedly");
                         }
-                    };
-                    sender
-                        .unbounded_send(SystemNotificationResponse { tag, action_id })
-                        .ok();
-                }),
-                Err(error) => log::warn!("failed to show system notification: {error}"),
-            });
-        if let Err(error) = spawn_result {
-            log::warn!("failed to spawn system notification thread: {error}");
-        }
-    }
-
-    pub(crate) fn dismiss(&self, _tag: &str) {
-        // The XDG notifications protocol only allows closing via the
-        // server-assigned id on a live handle, which `wait_for_action`
-        // consumes; stale notifications simply age out of the shade.
-    }
-
-    pub(crate) fn on_response(
-        &mut self,
-        executor: &ForegroundExecutor,
-        callback: Box<dyn FnMut(SystemNotificationResponse)>,
-    ) {
-        *self.callback.borrow_mut() = Some(callback);
-
-        // Responses arrive from per-notification threads; this task hands
-        // them to the registered callback on the main thread.
-        if let Some(mut receiver) = self.response_receiver.take() {
-            let callback = self.callback.clone();
-            self._response_task = Some(executor.spawn(async move {
-                while let Some(response) = receiver.next().await {
-                    // Take the callback out for the call: it may re-enter the
-                    // platform or replace itself.
-                    let taken = callback.borrow_mut().take();
-                    if let Some(mut taken) = taken {
-                        taken(response);
-                        callback.borrow_mut().get_or_insert(taken);
+                        let _ = requests.unbounded_send(Request::Finished(tag, current, response));
+                    }
+                });
+                active.insert(
+                    tag,
+                    ActiveNotification {
+                        generation,
+                        handle,
+                        _wait: wait,
+                    },
+                );
+            }
+            Request::Dismiss(tag, done) => {
+                if let Some(previous) = active.remove(tag.as_str()) {
+                    previous.handle.close_async().await;
+                }
+                let _ = done.send(());
+            }
+            Request::Finished(tag, generation, response) => {
+                if active
+                    .get(&tag)
+                    .is_some_and(|current| current.generation == generation)
+                {
+                    active.remove(&tag);
+                    if let Some(response) = response {
+                        // The callback can call on_response again.
+                        let handler = callback.borrow_mut().take();
+                        if let Some(mut handler) = handler {
+                            handler(response);
+                            callback.borrow_mut().get_or_insert(handler);
+                        }
                     }
                 }
-            }));
+            }
         }
     }
 }
