@@ -324,10 +324,13 @@ Properties any node can have:
   Windows' shipped tab bar and system strip use vector window icons, with a
   restore icon when maximized, rather than font glyphs.
 - Root only: `"window_blur": true` blurs what's behind the window where the
-  system can (macOS, Windows, some Wayland compositors). Colors with alpha
-  then show the desktop through frosted glass: make `background` and
-  `canvas` transparent and give the sidebar a translucent `chrome`
-  (`"#0b102466"`). Nodes with solid colors stay solid.
+  system can (macOS, Windows, some Wayland compositors); an integer `1..100`
+  sets the blur radius in px where supported (macOS; `true` uses 50 on
+  macOS 26+) and uses standard blur elsewhere, while `0` makes the window
+  transparent without blur. Colors with alpha then show the desktop through:
+  make `background` and `canvas` transparent and give the sidebar a translucent
+  `chrome` (`"#0b102466"`). Nodes with solid colors stay solid. Can also be set
+  on the root node from layout `options` `set`.
 - Root only: `"title"` is the name Settings shows for this layout (else its file name).
 - Root only: `"preview": "layouts/<name>.svg"` (or png): the picture the
   settings screen shows for this layout. Draw one when you make a layout;

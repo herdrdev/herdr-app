@@ -589,10 +589,83 @@ pub struct Node {
     /// Dragging this node moves the window; a double-click maximizes it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub window_drag: bool,
-    /// Root only: blur what's behind the window where the system can, so
-    /// colors with alpha show the desktop through frosted glass.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub window_blur: bool,
+    /// Root only: how the desktop shows behind translucent layout colors.
+    /// `false` (default) is opaque, `true` uses platform default blur, `0` is
+    /// unblurred alpha transparency, and `1..=100` sets the blur radius in px
+    /// where supported (macOS; standard blur elsewhere).
+    #[serde(default, skip_serializing_if = "WindowBlur::is_off")]
+    pub window_blur: WindowBlur,
+}
+
+/// Maximum blur radius in px accepted by `window_blur`.
+pub const MAX_WINDOW_BLUR_RADIUS: u8 = 100;
+
+/// Root-only window backing mode for `"window_blur"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowBlur {
+    /// Opaque window backing (default).
+    #[default]
+    Off,
+    /// Platform default frosted glass (`true`).
+    Default,
+    /// Explicit blur radius in px (`0..=100`; `0` is unblurred transparency).
+    Radius(u8),
+}
+
+impl WindowBlur {
+    pub fn is_off(&self) -> bool {
+        matches!(self, Self::Off)
+    }
+}
+
+impl Serialize for WindowBlur {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Off => serializer.serialize_bool(false),
+            Self::Default => serializer.serialize_bool(true),
+            Self::Radius(radius) => serializer.serialize_u8(radius),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WindowBlur {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = WindowBlur;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "a boolean or an integer from 0 to {MAX_WINDOW_BLUR_RADIUS}")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(if value { WindowBlur::Default } else { WindowBlur::Off })
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                if value <= u64::from(MAX_WINDOW_BLUR_RADIUS) {
+                    Ok(WindowBlur::Radius(value as u8))
+                } else {
+                    Err(E::custom(format!(
+                        "window_blur must be a boolean or an integer from 0 to {MAX_WINDOW_BLUR_RADIUS}"
+                    )))
+                }
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                if (0..=i64::from(MAX_WINDOW_BLUR_RADIUS)).contains(&value) {
+                    Ok(WindowBlur::Radius(value as u8))
+                } else {
+                    Err(E::custom(format!(
+                        "window_blur must be a boolean or an integer from 0 to {MAX_WINDOW_BLUR_RADIUS}"
+                    )))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 impl Serialize for Node {
@@ -654,7 +727,7 @@ impl Node {
             link_handlers: Vec::new(),
             toast: None,
             window_drag: false,
-            window_blur: false,
+            window_blur: WindowBlur::Off,
         }
     }
 
@@ -1184,10 +1257,44 @@ mod tests {
             { "id": "main", "type": "block", "content": {"tab": "active"} } ] }"#;
         let n: Node = serde_json::from_str(json).unwrap();
         assert_eq!(n.find("sidebar").unwrap().size, Some(Size::Px { px: 260.0 }));
-        assert!(n.window_blur && !n.find("sidebar").unwrap().window_blur);
+        assert_eq!(n.window_blur, WindowBlur::Default);
+        assert_eq!(n.find("sidebar").unwrap().window_blur, WindowBlur::Off);
         assert_eq!(n.find("main").unwrap().content(), Some(&Content::Context { tab: "active".into(), pane: None }));
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
+    }
+
+    #[test]
+    fn window_blur_accepts_booleans_and_integer_radii() {
+        for (raw, expected, serialized) in [
+            (serde_json::json!(false), WindowBlur::Off, None),
+            (serde_json::json!(true), WindowBlur::Default, Some(serde_json::json!(true))),
+            (serde_json::json!(0), WindowBlur::Radius(0), Some(serde_json::json!(0))),
+            (serde_json::json!(24), WindowBlur::Radius(24), Some(serde_json::json!(24))),
+            (serde_json::json!(100), WindowBlur::Radius(100), Some(serde_json::json!(100))),
+        ] {
+            let source = serde_json::json!({
+                "id": "root", "type": "block", "window_blur": raw, "content": {"tab": "active"}
+            });
+            let node: Node = serde_json::from_value(source).unwrap();
+            assert_eq!(node.window_blur, expected);
+            let out = serde_json::to_value(&node).unwrap();
+            assert_eq!(out.get("window_blur"), serialized.as_ref());
+            let back: Node = serde_json::from_value(out).unwrap();
+            assert_eq!(back, node);
+        }
+        for invalid in [
+            serde_json::json!(-1),
+            serde_json::json!(101),
+            serde_json::json!(12.5),
+            serde_json::json!("soft"),
+            serde_json::json!(null),
+        ] {
+            let source = serde_json::json!({
+                "id": "root", "type": "block", "window_blur": invalid, "content": {"tab": "active"}
+            });
+            assert!(serde_json::from_value::<Node>(source).is_err());
+        }
     }
 
     #[test]

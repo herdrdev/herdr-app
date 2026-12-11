@@ -134,7 +134,8 @@ fn read_fields(raw: &Value, path: &mut Vec<String>, fields: &mut Vec<Field>) -> 
                 | "terminal_scroll_speed"
                 | "ui_font"
                 | "terminal_padding"
-                | "terminal_opacity",
+                | "terminal_opacity"
+                | "window_blur",
             ) => true,
             (
                 ["content", "pane"],
@@ -157,6 +158,18 @@ fn read_fields(raw: &Value, path: &mut Vec<String>, fields: &mut Vec<Field>) -> 
             if value.is_null() && matches!(name.as_str(), "hidden" | "lone" | "program_background")
             {
                 return Err(format!("{} must be a boolean", path.join(".")));
+            }
+            if name == "window_blur"
+                && !value.is_boolean()
+                && !value
+                    .as_u64()
+                    .is_some_and(|radius| radius <= u64::from(super::MAX_WINDOW_BLUR_RADIUS))
+            {
+                return Err(format!(
+                    "{}: must be a boolean or an integer from 0 to {}",
+                    path.join("."),
+                    super::MAX_WINDOW_BLUR_RADIUS
+                ));
             }
             validate_literal(path, value)
                 .map_err(|error| format!("{}: {error}", path.join(".")))?;
@@ -841,5 +854,44 @@ mod tests {
         assert!(shown.tree.find("side").unwrap().hidden);
         assert!(shown.binds("side", "hidden"));
         assert!(!clicked.find("side").unwrap().hidden);
+    }
+
+    #[test]
+    fn option_sets_can_project_window_blur_and_reject_invalid_values() {
+        let mut source = layout();
+        source["options"]["glass"] = json!({
+            "kind": "choice",
+            "label": "Glass",
+            "default": "off",
+            "choices": [
+                {"value": "off", "label": "Opaque"},
+                {"value": "clear", "label": "Clear"},
+                {"value": "soft", "label": "Soft"},
+                {"value": "default", "label": "Default"}
+            ],
+            "set": {
+                "off": {"root": {"window_blur": false}},
+                "clear": {"root": {"window_blur": 0}},
+                "soft": {"root": {"window_blur": 20}},
+                "default": {"root": {"window_blur": true}}
+            }
+        });
+        let authored: Node = serde_json::from_value(source.clone()).unwrap();
+        for (choice, expected) in [
+            ("off", super::super::WindowBlur::Off),
+            ("clear", super::super::WindowBlur::Radius(0)),
+            ("soft", super::super::WindowBlur::Radius(20)),
+            ("default", super::super::WindowBlur::Default),
+        ] {
+            let values = authored.resolve_options(&json!({"glass": choice}));
+            let shown = authored.project_options(&authored, &values, |_| true).unwrap();
+            assert_eq!(shown.tree.window_blur, expected);
+        }
+        for bad in [json!(101), json!(-1), json!(12.5), json!(null)] {
+            let mut invalid = source.clone();
+            invalid["options"]["glass"]["set"]["soft"]["root"]["window_blur"] = bad;
+            let error = serde_json::from_value::<Node>(invalid).unwrap_err().to_string();
+            assert!(error.contains("window_blur"), "{error}");
+        }
     }
 }
