@@ -14,13 +14,13 @@ struct Closing {
 
 impl Closing {
     fn pending(&self, runtime: &Rc<ShellRuntime>, window: &mut Window, cx: &mut App) -> bool {
+        let Some(promise) = &self.promise else { return false };
         let (_scope, _) = scope::enter_with_application(
             runtime, window, cx, ScopePhase::Task, Some(self.view.clone()),
             self.policy.clone(), Some(self.application.clone()),
         );
         scheduler::poll_synchronous_close(runtime);
         scheduler::drain_runtime_jobs(runtime, window, cx);
-        let Some(promise) = &self.promise else { return false };
         match runtime.with_js(|ctx| {
             let promise = promise.clone().restore(ctx)?;
             match promise.state() {
@@ -57,11 +57,13 @@ impl ShellRuntime {
             self, window, cx, ScopePhase::Task, Some(view.clone()),
             policy.clone(), Some(application.clone()),
         );
+        let mut called_close = false;
         let promise = if Instant::now() < deadline {
             self.with_js(|ctx| {
                 let instance = object.restore(ctx)?;
                 let close: Value = instance.get("close")?;
                 let Some(close) = close.into_function() else { return Ok(None) };
+                called_close = true;
                 let binding = ContextBinding::Task(Rc::new(TaskBinding {
                     owner: Some(view.downgrade()),
                     application: Some(Rc::downgrade(&application)),
@@ -73,7 +75,9 @@ impl ShellRuntime {
         if let Err(error) = &promise {
             tracing::warn!("error in View.close: {error}");
         }
-        scheduler::drain_runtime_jobs(self, window, cx);
+        if called_close {
+            scheduler::drain_runtime_jobs(self, window, cx);
+        }
         Some(Closing { root: root.clone(), view, policy, application, promise: promise.ok().flatten() })
     }
 
