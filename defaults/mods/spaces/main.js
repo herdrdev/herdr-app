@@ -19,11 +19,15 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
-// Where a space is now: its first terminal's live folder, else where it was made.
-// `ps`: panes(), read once by the caller (each read copies every pane).
-function place(s, ps) {
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
+// Keep each space's first live folder in pane order, regardless of tab order.
+function indexPlaces(sp, ps) {
+  const spaceOf = new Map(), cwdOf = new Map();
+  for (const s of sp) for (const t of s.tabs ?? []) spaceOf.set(t.id, s);
+  for (const p of ps) {
+    const s = spaceOf.get(p.tab);
+    if (s && p.cwd && !cwdOf.has(s.id)) cwdOf.set(s.id, p.cwd);
+  }
+  return { spaceOf, cwdOf };
 }
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
 const RAIL_CELL = 32;
@@ -31,7 +35,7 @@ const RAIL_CELL = 32;
 // stays readable instead of turning into an ellipsis next to a long branch.
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
+const placeKey = (machine, cwd) => JSON.stringify([machine ?? null, cwd]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // A repo's name from its git folder: the folder holding .git, a bare repo's own
 // name, or the folder holding a hidden bare repo (<project>/.bare).
@@ -79,13 +83,13 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
-    this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
-    this.checked = {}; // where() -> when it was last looked at
-    this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
-    this.pending = new Set(); // where()s to look at next
+    this.git = {}; // place key -> { name, branch, ahead, behind, repo, linked }, null: not a repo
+    this.checked = {}; // place key -> when it was last looked at
+    this.unsure = new Set(); // places git couldn't answer for (a machine away)
+    this.pending = new Set(); // places to look at next
     this.busy = {}; // pane -> an agent working or a program in front of its shell
     this.ready = {}; // machine -> its layout was readable at the last look
-    this.at = {}; // space -> its where() at the last look
+    this.at = {}; // space -> its place key at the last look
     this.watching = new Map(); // local repos' pending folder watches
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
@@ -111,51 +115,73 @@ export default class Spaces extends View {
   checkNew(cx) {
     const now = Date.now();
     const sp = spaces();
-    for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
+    let unshown = false;
+    for (const s of sp) if (!this.shown.has(s.id)) {
+      this.born[s.id] ??= now;
+      unshown = true;
+    }
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
-    if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
+    if (unshown || this.orderingDue(now)) cx.notify();
   }
 
   // Places whose git could have changed: new ones (a new space, a cd), where a
   // command or an agent's turn just ended (a checkout, a commit, edits), those on
   // a machine that is back, and repos in view whose fallback is due.
   due(now, sp, ps) {
-    // Moved there: what it knew of that place may be old.
-    const at = {};
-    for (const s of sp) at[s.id] = where(s, ps);
-    const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
+    const { spaceOf, cwdOf } = indexPlaces(sp, ps);
+    const places = this.places ??= new Map();
+    const at = Object.create(null), keys = new Map();
+    for (const s of sp) {
+      const machine = s.machine ?? null, cwd = cwdOf.get(s.id) ?? s.folder;
+      let place = places.get(s.id);
+      if (!place || place.machine !== machine || place.cwd !== cwd) {
+        place = { machine, cwd, key: placeKey(machine, cwd) };
+        places.set(s.id, place);
+      }
+      at[s.id] = place.key;
+      if (cwd) keys.set(place.key, machine);
+    }
+    for (const id of places.keys()) if (!(id in at)) places.delete(id);
     for (const k of Object.keys(this.git)) if (!keys.has(k)) {
       delete this.git[k];
       delete this.checked[k];
       this.unsure.delete(k);
     }
-    const repos = new Set(Object.values(this.git).filter(Boolean).map((g) => g.repo));
-    for (const [repo, pending] of this.watching) if (!repos.has(JSON.stringify([null, repo]))) {
-      this.watching.delete(repo);
-      pending.cancel();
+    if (this.watching.size) {
+      const repos = new Set();
+      for (const g of Object.values(this.git)) if (g) repos.add(g.repo);
+      for (const [repo, watch] of this.watching) if (!repos.has(watch.key)) {
+        this.watching.delete(repo);
+        watch.pending.cancel();
+      }
     }
-    const due = new Set([...keys].filter((k) => !(k in this.git)));
-    for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
+    const due = new Set();
+    for (const k of keys.keys()) if (!(k in this.git)) due.add(k);
+    // Moved there: what it knew of that place may be old.
+    for (const { id } of sp) {
+      const k = at[id], before = this.at[id];
+      if (before && before !== k && keys.has(k)) due.add(k);
+    }
     this.at = at;
-    const spaceOf = {};
-    for (const s of sp) for (const t of s.tabs ?? []) spaceOf[t.id] = s;
     const busy = {};
     for (const p of ps) {
-      if (!p.terminal || !spaceOf[p.tab]) continue;
+      if (!p.terminal) continue;
+      const s = spaceOf.get(p.tab);
+      if (!s) continue;
       busy[p.pane] = p.status === "working" || !(p.program?.shell || p.program?.agent);
-      if (this.busy[p.pane] && !busy[p.pane]) this.sameRepo(at[spaceOf[p.tab].id], keys).forEach((k) => due.add(k));
+      if (this.busy[p.pane] && !busy[p.pane]) this.sameRepo(at[s.id], keys).forEach((k) => due.add(k));
     }
     this.busy = busy;
     for (const m of machines()) {
       const ready = m.layout === "ready";
-      if (ready && this.ready[m.name] === false) for (const k of keys) if (JSON.parse(k)[0] === m.name) due.add(k);
+      if (ready && this.ready[m.name] === false) for (const [k, machine] of keys) if (machine === m.name) due.add(k);
       this.ready[m.name] = ready;
     }
     if (window().active) {
-      for (const k of keys) {
+      for (const [k, machine] of keys) {
         const asks = this.git[k] || this.unsure.has(k);
-        if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > FALLBACK) due.add(k);
+        if (asks && !this.folded.has(machine) && now - (this.checked[k] ?? 0) > FALLBACK) due.add(k);
       }
     }
     return due;
@@ -164,12 +190,19 @@ export default class Spaces extends View {
   // `key` and the other places in its repo (a commit there moves their ahead/behind).
   sameRepo(key, keys) {
     const repo = this.git[key]?.repo;
-    return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
+    return [key, ...(repo ? [...keys.keys()].filter((k) => this.git[k]?.repo === repo) : [])];
   }
 
   refreshMachines(cx) {
     cx.spawn(async cx => {
-      try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
+      let next;
+      try {
+        const r = await hc(["machine", "ls", "--json"]);
+        if (r.code !== 0) return;
+        next = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary);
+      } catch { return; }
+      if (JSON.stringify(next) === JSON.stringify(this.machines)) return;
+      this.machines = next;
       cx.notify();
     });
   }
@@ -280,23 +313,20 @@ export default class Spaces extends View {
 
   watch(repo, cx) {
     if (this.watching.has(repo)) return;
-    const pending = watchFolder(repo);
-    this.watching.set(repo, pending);
+    const watch = { key: placeKey(null, repo), pending: watchFolder(repo) };
+    this.watching.set(repo, watch);
     cx.spawn(async (cx) => {
-      let current = pending;
       try {
         for (;;) {
-          await current;
-          if (this.watching.get(repo) !== current) return;
-          const mine = JSON.stringify([null, repo]);
-          const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
+          await watch.pending;
+          if (this.watching.get(repo) !== watch) return;
+          const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === watch.key);
           if (!keys.length) break;
           this.refreshGit(keys, cx);
-          current = watchFolder(repo);
-          this.watching.set(repo, current);
+          watch.pending = watchFolder(repo);
         }
       } catch {}
-      if (this.watching.get(repo) === current) this.watching.delete(repo);
+      if (this.watching.get(repo) === watch) this.watching.delete(repo);
     });
   }
 
@@ -311,11 +341,13 @@ export default class Spaces extends View {
   }
 
   // Spaces in order, each worktree space moved under its main checkout's.
-  ordered() {
-    const sp = spaces(), ps = panes();
-    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
-    for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
+  ordered(sp = spaces(), ps = panes()) {
+    const { cwdOf } = indexPlaces(sp, ps);
+    const list = sp.map((w, i) => {
+      const key = placeKey(w.machine, cwdOf.get(w.id) ?? w.folder);
+      if (!this.shown.has(w.id) && (key in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500)) this.shown.add(w.id);
+      return { w, i, g: this.git[key] ?? null };
+    });
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
     const out = [];
@@ -351,9 +383,10 @@ export default class Spaces extends View {
   }
 
   // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed) {
-    const rows = this.ordered();
-    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
+  grouped(t, collapsed, sp = spaces()) {
+    const rows = this.ordered(sp);
+    const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
+    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t, fromIndex));
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
@@ -362,7 +395,7 @@ export default class Spaces extends View {
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
-        || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
+        || sp.some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
@@ -462,9 +495,8 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t) {
+  row({ w, i, g, tree }, t, fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed)) {
     const on = w.active;
-    const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
@@ -550,7 +582,7 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
-    const list = this.grouped(t, collapsed);
+    const list = this.grouped(t, collapsed, sp);
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;
     if (active !== this.revealed || this.activeAt !== this.revealedAt) {
