@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const source = await readFile(new URL("../defaults/mods/machine-add/main.js", import.meta.url), "utf8");
+const source = (await readFile(new URL("../defaults/mods/machine-add/main.js", import.meta.url), "utf8"))
+  .replace("export function surfaces", "function surfaces");
 
 function setup(result: any) {
   const calls: string[][] = [];
@@ -15,7 +16,7 @@ function setup(result: any) {
   const values = {
     View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {},
     InputState: { new: () => ({ on() {}, focus() {}, set_value() {} }) }, Input: {},
-    home: () => "/home/test", readTextFile: async () => null,
+    home: () => "/home/test", readTextFile: async () => null, shared: () => false,
     theme() {}, props: () => ({ tab: "ssh" }), closeOverlay() {},
     openOverlay: (...args: unknown[]) => overlays.push(args),
     exec: async (_cmd: string, _args: string[], options: any) => {
@@ -167,6 +168,7 @@ const herdSource = await readFile(new URL("../defaults/mods/machine-add/herd.js"
 function herdSetup(respond: (args: string[], options: { on?: string }) => unknown, status = { joined: true, admin: true }) {
   const calls: string[][] = [];
   const closed: string[] = [];
+  const returned: unknown[][] = [];
   const saved = new Map();
   const tasks: Promise<void>[] = [];
   const timers: ((cx: any) => void)[] = [];
@@ -210,15 +212,16 @@ function herdSetup(respond: (args: string[], options: { on?: string }) => unknow
     },
   };
   const HerdAdd = new Function(...Object.keys(values), herdSource.replace(/^import .*;\n/gm, "").replace("export class HerdAdd", "return class HerdAdd"))(...Object.values(values));
-  const MachineAdd = new Function("View", "props", "closeOverlay", source.replace(/^import .*;\n/gm, "").replace("export default class MachineAdd", "return class MachineAdd"))(
+  const MachineAdd = new Function("View", "props", "closeOverlay", "run", source.replace(/^import .*;\n/gm, "").replace("export default class MachineAdd", "return class MachineAdd"))(
     values.View, () => ({ overlay: "add" }), (id: string) => closed.push(id),
+    (command: string, args: unknown) => returned.push([command, args]),
   );
   const view = new MachineAdd();
   view.herd = new HerdAdd(view, {}, cx);
   async function settled() {
     while (tasks.length) await Promise.all(tasks.splice(0));
   }
-  return { view, herd: view.herd, calls, closed, saved, cx, buttons, polygons, settled,
+  return { view, herd: view.herd, calls, closed, returned, saved, cx, buttons, polygons, settled,
     setVisible(value: boolean) { visible = value; },
     tick() { timers.forEach(timer => timer(cx)); },
   };
@@ -229,9 +232,12 @@ const herdTheme = { muted: "#ccc", accent: "#abc", foreground: "#eee" };
 
 test("dismissing waits for a slow invite to be created and cancels it before closing", async () => {
   const creation = Promise.withResolvers<typeof fullInvite>();
-  const screen = herdSetup(args => args.length === 1 ? creation.promise : { cancelled: 1 });
-  await screen.settled();
-  screen.herd.invite(screen.cx);
+  const started = Promise.withResolvers<void>();
+  const screen = herdSetup(args => {
+    if (args.length === 1) { started.resolve(); return creation.promise; }
+    return { cancelled: 1 };
+  });
+  await started.promise;
   screen.view.key({ key: "escape" }, screen.cx);
   expect(screen.closed).toEqual([]);
   expect(screen.calls).toEqual([["network", "status"], ["invite"]]);
@@ -290,8 +296,6 @@ test("a limited invite replaces the old code and pauses polling while hidden", a
     ...fullInvite, qr_svg: '<svg viewBox="0 0 48 48"><path fill="black" d="M4 5h1v1h-1z"/></svg>',
   } : args[1] === "--no-admin" ? { ...fullInvite, id: "limited", admin: false } : { invites: [] });
   await screen.settled();
-  screen.herd.invite(screen.cx);
-  await screen.settled();
   expect(screen.polygons).toEqual([[[16, 20], [20, 20], [20, 24], [16, 24]]]);
   screen.herd.scope.add("local-key");
   screen.herd.expiry = "2h";
@@ -339,4 +343,25 @@ test("failed login cancellation clears the pending approval and permits another 
   expect(screen.herd.loginPending).toBe(false);
   expect(screen.herd.approval).toBeNull();
   expect(screen.herd.error).toBe("no pending login");
+});
+
+test("Escape from the Settings hand-off cancels the invite and returns to Your herd", async () => {
+  const cancelled = Promise.withResolvers<{ cancelled: number }>();
+  const started = Promise.withResolvers<void>();
+  const screen = herdSetup(args => {
+    if (args.length === 1) return fullInvite;
+    started.resolve();
+    return cancelled.promise;
+  });
+  screen.view.fromSettings = true;
+  await screen.settled();
+  screen.view.key({ key: "escape" }, screen.cx);
+  await started.promise;
+  expect(screen.calls.at(-1)).toEqual(["invite", "--cancel", "full"]);
+  expect(screen.closed).toEqual([]);
+  expect(screen.returned).toEqual([]);
+  cancelled.resolve({ cancelled: 1 });
+  await screen.settled();
+  expect(screen.closed).toEqual(["add"]);
+  expect(screen.returned).toEqual([["app.settings", { section: "machines" }]]);
 });

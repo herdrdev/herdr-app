@@ -15,17 +15,19 @@ function text(t, content) {
   return div().text_size(12.5).line_height("18px").text_color(t.muted).child(content);
 }
 
-function button(t, id, label, action, { primary = false, disabled = false } = {}) {
+function button(t, id, label, action, { primary = false, selected = false, disabled = false } = {}) {
   return div().id(id).h(30).px(10).flex_none().flex().items_center().rounded(7)
-    .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+    .bg(primary ? t.accent : t.control).text_color(primary ? t.accent_foreground : t.foreground)
+    .when(!primary, el => el.border_1().border_color(selected ? t.accent : t.border))
+    .when(selected, el => el.text_color(t.accent))
     .text_size(12).font_medium()
     .when(disabled, el => el.opacity(0.45))
-    .when(!disabled, el => el.cursor_pointer().hover(s => s.opacity(0.84)).on_click(action))
+    .when(!disabled, el => el.cursor_pointer().hover(s => primary ? s.opacity(0.9) : s.bg(t.controlHover)).on_click(action))
     .child(label);
 }
 
 function card(t) {
-  return v_flex().gap(8).p(12).rounded(9).border_1().border_color(t.border).bg(t.background);
+  return v_flex().gap(8).p(12).rounded(9).border_1().border_color(t.border).bg(t.card);
 }
 
 function field(t, label, state) {
@@ -82,8 +84,7 @@ export class HerdAdd {
       this.status = status;
       this.scope = new Set(this.machines().map(m => m.key));
       cx.notify();
-      if (this.ssh && status.admin) this.invite(cx, false, this.ssh);
-      else if (options?.tab === "invite" && status.admin) this.invite(cx);
+      if (status.joined && status.admin) this.invite(cx, false, this.ssh);
     });
     cx.timer.every(1000, cx => {
       if (!window()?.visible || this.closed || !this.ticket || this.busy || this.polling) return;
@@ -122,7 +123,6 @@ export class HerdAdd {
   }
 
   get title() {
-    if (this.inSheet) return "Invite a device";
     return this.status?.joined === false ? "Set up your herd" : "Add a machine";
   }
 
@@ -275,8 +275,14 @@ export class HerdAdd {
       }
       if (this.closed) return;
       const result = await exec("hc", ["--json", "join", this.ticket.token, "--name", ssh.name], { on: machine, timeout: 30000 });
-      if (result.code !== 0) this.sshFallback = ssh.name;
-    } catch {
+      if (result.code !== 0) {
+        let parsed;
+        try { parsed = JSON.parse(result.stdout || result.stderr); } catch {}
+        this.sshError = (parsed?.error?.message ?? (result.stderr || result.stdout || "").trim()) || null;
+        this.sshFallback = ssh.name;
+      }
+    } catch (error) {
+      this.sshError = error?.message || null;
       this.sshFallback = ssh.name;
     } finally {
       await this.removeTempSsh();
@@ -316,29 +322,8 @@ export class HerdAdd {
     }
     if (!this.status) return text(t, "Reading herd status…");
     if (!this.status.joined) return this.setup(t);
-    const members = this.status.members ?? [];
-    const hosts = (this.owner.hosts ?? []).filter(h => !this.owner.isAdded(h.alias)
-      && !members.some(m => m.name === h.alias));
-    const devices = members.filter(m => m.inbound === "nobody").length;
-    const hosted = this.status.mode === "hosted";
-    return v_flex().gap(10)
-      .when(this.status.admin, el => el.child(card(t).border_color(t.accent + "55")
-        .child(h_flex().gap(10).items_center()
-          .child(svg("mods/workspace-chrome/server.svg").size(22).text_color(t.accent))
-          .child(v_flex().flex_1().gap(4).child(div().font_semibold().child("Invite a computer or phone"))
-            .child(text(t, "Create a one-time QR code and join command.")))
-          .child(button(t, "herd-invite", "Create invite", (_e, cx) => this.invite(cx), { primary: true })))))
-      .when(!this.status.admin, el => el.child(text(t, "Limited access")))
-      .when(this.status.admin && hosts.length > 0, el => el.child(card(t)
-        .child(div().font_semibold().child("Add an SSH host to your herd"))
-        .children(hosts.map(h => h_flex().justify_between().items_center().gap(8).child(text(t, h.alias))
-          .child(button(t, "herd-ssh-" + h.alias, "Add to herd", (_e, cx) => this.invite(cx, false, { name: h.alias, target: h.alias })))))))
-      .child(h_flex().gap(8).items_center().justify_between()
-        .child(text(t, (hosted ? "Connected to Herdr Cloud" : "Self-hosted") + " · " + (members.length - devices) + " machines, " + devices + " devices"))
-        .child(button(t, "herd-settings", "Your herd settings →", (_e, cx) => {
-          this.owner.dismiss(cx);
-          run("app.settings", { section: "machines" });
-        })));
+    if (!this.status.admin) return text(t, "Limited access — only herd admins can invite devices.");
+    return this.inviteSheet(t);
   }
 
   inviteSheet(t) {
@@ -359,27 +344,27 @@ export class HerdAdd {
     }
     const ticket = this.ticket;
     if (!ticket) return this.busy ? text(t, "Creating an invite…")
-      : button(t, "herd-retry", "Create invite", (_e, cx) => this.invite(cx));
+      : button(t, "herd-retry", "Create invite", (_e, cx) => this.invite(cx), { primary: true });
     const command = "hc join " + ticket.token + (this.sshFallback ? " --name " + quote(this.sshFallback) : "");
     return v_flex().gap(12)
-      .child(text(t, this.sshFallback ? fallbackMessage : "Scan with Herdr on iOS or Android, or paste the command on another computer."))
-      .child(h_flex().gap(14).items_center()
+      .when(this.sshFallback, el => el.child(text(t, this.sshError ? this.sshError + " — run this command on that machine instead." : fallbackMessage)))
+      .child(card(t).child(h_flex().gap(14).items_center().flex_wrap()
         .when(Boolean(ticket.qr), row => row.child(div().size(ticket.qr.side).flex_none().bg("#ffffff")
           .child(globalThis.window.paint_path(ticket.qr.path, "#000000").size_full())))
-        .child(v_flex().flex_1().min_w(0).gap(8)
-          .child(div().font_semibold().child("On another laptop or server"))
-          .child(text(t, "Paste this code in Herdr, or run the command in a terminal."))
-          .child(h_flex().gap(6).items_center().p(7).rounded(7).bg(t.background)
-            .child(div().flex_1().min_w(0).truncate().text_size(12).child(command))
+        .child(v_flex().flex_grow(1).flex_basis(230).min_w(0).gap(8)
+          .child(div().font_semibold().child("Invite a computer or phone"))
+          .child(text(t, "Scan with Herdr on your phone, or paste the code in Herdr on another computer."))
+          .child(h_flex().gap(6).items_center().p(7).rounded(7).border_1().border_color(t.border).bg(t.canvas)
+            .child(div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(12).child(command))
             .child(button(t, "herd-copy", this.copied ? "Copied" : "Copy", (_e, cx) => {
               cx.write_to_clipboard(command); this.copied = true; cx.notify();
-            })))
+            }, { primary: true })))
           .child(h_flex().gap(8).justify_between()
             .child(text(t, this.sshRunning ? "Connecting over SSH…" : "Waiting for device to join…"))
             .child(text(t, remaining(ticket.expires_at))))
           .child(h_flex().gap(8).justify_between().items_center()
             .child(text(t, (ticket.admin ? "Full access" : "Limited access") + " · One-time code"))
-            .child(button(t, "herd-invite-cancel", "Cancel invite", (_e, cx) => this.owner.dismiss(cx))))))
+            .child(button(t, "herd-invite-cancel", "Cancel invite", (_e, cx) => this.owner.dismiss(cx)))))))
       .child(card(t)
         .child(h_flex().items_center().gap(8)
           .child(button(t, "herd-limited", (this.limited ? "⌄" : "›") + "  Limited access", (_e, cx) => { this.limited = !this.limited; cx.notify(); }))
@@ -389,17 +374,17 @@ export class HerdAdd {
             (this.scope.has(m.key) ? "✓ " : "") + m.name, (_e, cx) => {
               if (!this.scope.delete(m.key)) this.scope.add(m.key);
               cx.notify();
-            }, { primary: this.scope.has(m.key) }))))
+            }, { selected: this.scope.has(m.key) }))))
           .child(text(t, "Access ends after"))
           .child(h_flex().gap(5).flex_wrap().children(["2h", "24h", "7d", "No end"].map(expiry => button(t, "herd-expiry-" + expiry, expiry, (_e, cx) => {
             this.expiry = expiry; cx.notify();
-          }, { primary: this.expiry === expiry }))))
+          }, { selected: this.expiry === expiry }))))
           .child(h_flex().justify_end().child(button(t, "herd-update", "Update code", (_e, cx) => this.invite(cx, true), { disabled: this.busy })))));
   }
 
   render(t) {
     return v_flex().gap(10)
       .child(this.inSheet ? this.inviteSheet(t) : this.overview(t))
-      .when(Boolean(this.error), el => el.child(text(t, this.error).text_color(t.blocked)));
+      .when(Boolean(this.error), el => el.child(text(t, this.error).text_color(t.danger)));
   }
 }
