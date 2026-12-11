@@ -407,6 +407,36 @@ mod tests {
         assert!(Keystroke::default().unshifted_key.is_none());
     }
 
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn mac_control_keys_edit_inputs(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        use gpui_base::input::{Input, InputState};
+
+        struct Root(Entity<InputState>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().key_context("Herdr").size_full().child(Input::new(&self.0))
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            super::install(super::parse(super::DEFAULTS, cx).unwrap(), cx);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| Root(cx.new(|cx| InputState::new(window, cx))));
+        let input = root.read_with(cx, |root, _| root.0.clone());
+        for (keys, value, cursor) in [("ctrl-f", "abcd", 3), ("ctrl-b", "abcd", 1), ("ctrl-h", "acd", 1), ("ctrl-k", "ab", 2)] {
+            input.update_in(cx, |input, window, cx| {
+                input.focus(window, cx);
+                input.set_value("abcd", window, cx);
+                input.set_selected_range(2..2, cx);
+            });
+            cx.simulate_keystrokes(keys);
+            input.read_with(cx, |input, _| assert_eq!((input.value().as_ref(), input.cursor()), (value, cursor), "{keys}"));
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn linux_help_binding_matches_shifted_slash(cx: &mut gpui::TestAppContext) {
