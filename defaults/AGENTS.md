@@ -1151,6 +1151,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 
 - The first time Herdr sees a folder, it docks one copy per `mod.json` into
   the shown layout (`"none"`: only where a layout or another mod puts it).
+  Herdr's own layouts are read-only, so there it waits: the mod is docked
+  when a personal layout (a `layout.clone`) is shown.
   After that, the layouts decide. Saving any file reloads every copy in place
   (not files the app writes: `jsconfig.json`, `.d.ts`, hidden ones,
   `node_modules`). The old build's tasks and timers stop: a loop ends at its
