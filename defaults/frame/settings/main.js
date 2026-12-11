@@ -623,13 +623,24 @@ export default class Settings extends View {
       );
   }
 
+  // A layout's own font_size wins over settings.json's: step that one there.
+  stepFontSize(d, cx) {
+    const l = layout();
+    if (typeof l?.font_size !== "number") {
+      const now = settings().font_size;
+      return this.change((q) => (q.font_size = Math.max(8, Math.min(32, (q.font_size ?? now) + d))), cx);
+    }
+    l.font_size = Math.max(8, Math.min(32, l.font_size + d));
+    run("layout.set", { layout: l });
+    cx.notify();
+  }
+
   look(t, cx) {
     const s = settings();
     const p = this.person;
     // Numbers come back from the host as 32-bit floats: 1.1 reads as 1.100000023841858.
     const same = (a, b) => (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) < 1e-4 : a === b);
     const own = (key, composed, def) => !same(p[key] ?? def, composed);
-    const size = (key, value, d, cx) => this.change((q) => (q[key] = Math.max(8, Math.min(32, (q[key] ?? value) + d))), cx);
     const step = (key, value, d, lo, hi, cx) => this.change((q) => (q[key] = Math.round(Math.max(lo, Math.min(hi, (q[key] ?? value) + d)) * 100) / 100), cx);
     const fontRow = (which, sizeKey, title, family, def, sizeNow) =>
       this.row(
@@ -643,7 +654,7 @@ export default class Settings extends View {
           .items_center()
           .child(this.fontButton(t, which, family, def))
           // The panels' text follows zoom: they size their rows to it.
-          .when(Boolean(sizeKey), (el) => el.child(this.stepper(t, `st-${sizeKey}`, `${Math.round(sizeNow)}`, (_e, cx) => size(sizeKey, sizeNow, -1, cx), (_e, cx) => size(sizeKey, sizeNow, 1, cx)))),
+          .when(Boolean(sizeKey), (el) => el.child(this.stepper(t, `st-${sizeKey}`, `${Math.round(sizeNow)}`, (_e, cx) => this.stepFontSize(-1, cx), (_e, cx) => this.stepFontSize(1, cx)))),
       );
     const typography = [
       this.row(
