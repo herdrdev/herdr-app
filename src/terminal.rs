@@ -187,8 +187,8 @@ struct Grid {
     track: Option<Bounds<Pixels>>,
     /// Each row's drawing, kept while the row is the same `Rc`, wherever it moved.
     painted: Vec<PaintedRow>,
-    /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
-    painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, `terminal_rtl` and thickening settings used to draw.
+    painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool, gpui::GlyphThicken),
 }
 
 pub struct TerminalView {
@@ -441,7 +441,7 @@ impl TerminalView {
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
-                painted_with: (0, Size::default(), font(""), 0, 0, false, false),
+                painted_with: (0, Size::default(), font(""), 0, 0, false, false, gpui::GlyphThicken::Auto),
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -2750,6 +2750,14 @@ fn find_input_style() -> InputEditorStyle {
     }
 }
 
+/// font_thicken: on, the terminal's glyphs thicken alike whatever their
+/// color, as Ghostty's do, and off they aren't smoothed at all, where macOS
+/// otherwise thickens light text on dark more than dark text on light.
+fn glyph_thicken() -> gpui::GlyphThicken {
+    let s = crate::settings::get();
+    s.font_thicken.glyph(s.font_thicken_strength)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GridEdge {
     Top,
@@ -2997,7 +3005,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let ligatures = settings.font_ligatures;
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font and the bold weight, so a weight change redraws kept rows too.
-    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl);
+    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl, glyph_thicken());
     let mut last = std::mem::take(&mut grid.borrow_mut().painted);
     if grid.borrow().painted_with != with {
         last.clear();
@@ -3466,7 +3474,7 @@ impl Render for TerminalView {
                     },
                     move |bounds, (frame, content, foreign), window, cx| {
                         window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
-                            paint_grid(content, &grid_paint, focused, frame, window, cx);
+                            window.with_glyph_thicken(glyph_thicken(), |window| paint_grid(content, &grid_paint, focused, frame, window, cx));
                         });
                         if foreign {
                             paint_size_hatch(bounds, content, window);
