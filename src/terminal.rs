@@ -189,6 +189,8 @@ struct Grid {
     painted: Vec<PaintedRow>,
     /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    /// A blink redraw is already set for this grid.
+    blink_due: bool,
 }
 
 pub struct TerminalView {
@@ -442,6 +444,7 @@ impl TerminalView {
                 track: None,
                 painted: Vec::new(),
                 painted_with: (0, Size::default(), font(""), 0, 0, false, false),
+                blink_due: false,
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -2887,7 +2890,18 @@ fn paint_size_hatch(pane: Bounds<Pixels>, content: Bounds<Pixels>, window: &mut 
     }
 }
 
-fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) {
+/// Half a blink: the cursor shows, then hides, for this long.
+const BLINK: Duration = Duration::from_millis(600);
+
+/// Whether a cursor blinking since `since` (the last key, so it stays solid
+/// while typing) shows at `now`, and how long until that changes.
+fn blink_phase(since: Instant, now: Instant) -> (bool, Duration) {
+    let (ms, half) = (now.saturating_duration_since(since).as_millis() as u64, BLINK.as_millis() as u64);
+    ((ms / half) % 2 == 0, Duration::from_millis(half - ms % half))
+}
+
+/// Returns, for a blinking cursor, how long until it shows or hides next.
+fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, blink_since: Instant, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) -> Option<Duration> {
     #[derive(PartialEq)]
     enum ImageLayer {
         BelowBackground,
@@ -3128,7 +3142,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
 
     paint_images(ImageLayer::AboveText, window);
 
-    if let Some(cur) = frame.cursor {
+    let blink = (focused && frame.cursor.is_some_and(|c| c.blinking)).then(|| blink_phase(blink_since, Instant::now()));
+    if let Some(cur) = frame.cursor.filter(|_| blink.is_none_or(|(shown, _)| shown)) {
         let (x, y) = (cur.x as usize, cur.y as usize);
         // The cursor stays on its logical cell, wherever that shows.
         let shown = visual_row(y);
@@ -3209,6 +3224,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             g.track = Some(lane);
         }
     }
+    blink.map(|(_, next)| next)
 }
 
 /// OS text input (AltGr, Pinyin, Japanese, Korean, dead keys) types here.
@@ -3317,6 +3333,10 @@ impl Render for TerminalView {
         let grid_paint = self.grid.clone();
         let fit_view = cx.entity().downgrade();
         let selection_view = fit_view.clone();
+        let blink_view = fit_view.clone();
+        // Before any key, one clock for every pane, so they blink in step.
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let blink_since = self.typed_at.get().unwrap_or_else(|| *START.get_or_init(Instant::now));
         let (input_focus, input_view) = (self.focus.clone(), cx.entity());
         let ended = self.ended.clone().or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
         let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
@@ -3466,7 +3486,19 @@ impl Render for TerminalView {
                     },
                     move |bounds, (frame, content, foreign), window, cx| {
                         window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
-                            paint_grid(content, &grid_paint, focused, frame, window, cx);
+                            if let Some(next) = paint_grid(content, &grid_paint, focused, blink_since, frame, window, cx)
+                                && !std::mem::replace(&mut grid_paint.borrow_mut().blink_due, true)
+                            {
+                                let view = blink_view.clone();
+                                cx.spawn(async move |cx| {
+                                    cx.background_executor().timer(next).await;
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.grid.borrow_mut().blink_due = false;
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }
                         });
                         if foreign {
                             paint_size_hatch(bounds, content, window);
@@ -4982,7 +5014,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let grid = self.0.clone();
                 canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-                    paint_grid(bounds, &grid, false, None, window, cx);
+                    paint_grid(bounds, &grid, false, Instant::now(), None, window, cx);
                 }).size_full()
             }
         }
@@ -5220,6 +5252,19 @@ mod tests {
             assert_eq!(runs, vec![(0, "a=>b 42")]);
         }).unwrap();
         crate::settings::set((*original).clone());
+    }
+
+    #[test]
+    fn a_blinking_cursor_stays_shown_while_typing_then_blinks() {
+        use super::{BLINK, blink_phase};
+        use std::time::{Duration, Instant};
+        let typed = Instant::now();
+        let at = |ms| blink_phase(typed, typed + Duration::from_millis(ms));
+        // Shown for a whole phase after a key, then off, then on again.
+        assert_eq!(at(0), (true, BLINK));
+        assert_eq!(at(599), (true, Duration::from_millis(1)));
+        assert_eq!(at(600), (false, BLINK));
+        assert_eq!(at(1300), (true, Duration::from_millis(500)));
     }
 
     #[gpui::test]
