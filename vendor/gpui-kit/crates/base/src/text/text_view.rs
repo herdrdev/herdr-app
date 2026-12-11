@@ -4985,41 +4985,95 @@ mod tests {
         }
 
         #[gpui::test]
-        fn multi_click_drag_leaves_selection_unchanged_and_shift_click_matches_master(
+        fn double_click_drag_extends_the_selection_by_words(cx: &mut TestAppContext) {
+            let (first, second) = ("alpha beta gamma", "delta epsilon zeta");
+            let (state, cx) = setup(&format!("{first}\n\n{second}"), cx);
+
+            press(position(&state, first, 7, cx), 2, false, cx);
+            assert_eq!(selected(&state, cx), "beta");
+            drag(position(&state, first, 8, cx), cx);
+            assert_eq!(selected(&state, cx), "beta");
+            drag(position(&state, first, 13, cx), cx);
+            assert_eq!(selected(&state, cx), "beta gamma");
+            // Backward, the whole of the word the drag started from stays.
+            drag(position(&state, first, 1, cx), cx);
+            assert_eq!(selected(&state, cx), "alpha beta");
+            let end = position(&state, second, 8, cx);
+            drag(end, cx);
+            assert_eq!(selected(&state, cx), "beta gamma\ndelta epsilon");
+            release(end, 2, cx);
+            assert_eq!(selected(&state, cx), "beta gamma\ndelta epsilon");
+        }
+
+        #[gpui::test]
+        fn triple_click_drag_extends_the_selection_by_paragraphs(cx: &mut TestAppContext) {
+            let (state, cx) = setup("first one\n\nsecond one\n\nthird one", cx);
+
+            press(position(&state, "second one", 2, cx), 3, false, cx);
+            assert_eq!(selected(&state, cx), "second one");
+            drag(position(&state, "third one", 2, cx), cx);
+            assert_eq!(selected(&state, cx), "second one\nthird one");
+            let end = position(&state, "first one", 2, cx);
+            drag(end, cx);
+            assert_eq!(selected(&state, cx), "first one\nsecond one");
+            release(end, 3, cx);
+            assert_eq!(selected(&state, cx), "first one\nsecond one");
+        }
+
+        /// A hard break adds a line to a paragraph without ending that paragraph.
+        #[gpui::test]
+        fn triple_click_drag_keeps_hard_break_paragraphs_whole(
             cx: &mut TestAppContext,
         ) {
-            // HERDR (B20): measured 1ccf011 behavior in TextView — dragging before
-            // releasing a double/triple-click leaves the word/paragraph selected,
-            // and Shift-click afterwards clears the local multi-click selection.
+            let first = "first top\nfirst bottom";
+            let last = "last top\nlast bottom";
+            let (state, cx) = setup(
+                "first top  \nfirst bottom\n\nmiddle\n\nlast top  \nlast bottom",
+                cx,
+            );
+
+            press(position(&state, "middle", 2, cx), 3, false, cx);
+            assert_eq!(selected(&state, cx), "middle");
+            let after = position(&state, last, 2, cx);
+            drag(after, cx);
+            assert_eq!(selected(&state, cx), format!("middle\n{last}"));
+            let before = position(&state, first, "first top\n".len() + 2, cx);
+            drag(before, cx);
+            assert_eq!(selected(&state, cx), format!("{first}\nmiddle"));
+            release(before, 3, cx);
+        }
+
+        /// Inline code lays a paragraph out in pieces; the drag snaps the same.
+        #[gpui::test]
+        fn multi_click_drag_snaps_across_inline_code(cx: &mut TestAppContext) {
+            let (state, cx) = setup("plain words\n\nuse `code` in here", cx);
+
+            press(position(&state, "plain words", 8, cx), 2, false, cx);
+            drag(position(&state, " in here", 6, cx), cx);
+            assert_eq!(selected(&state, cx), "words\nuse code in here");
+            release(position(&state, " in here", 6, cx), 2, cx);
+
+            press(position(&state, "plain words", 2, cx), 3, false, cx);
+            assert_eq!(selected(&state, cx), "plain words");
+            drag(position(&state, "use ", 1, cx), cx);
+            assert_eq!(selected(&state, cx), "plain words\nuse code in here");
+        }
+
+        #[gpui::test]
+        fn shift_click_after_a_double_click_matches_master(cx: &mut TestAppContext) {
+            // HERDR (B20): measured 1ccf011 behavior in TextView — Shift-click
+            // after a double-click clears the local multi-click selection.
             let first = "alpha beta gamma";
             let (state, cx) = setup(first, cx);
 
             let word = position(&state, first, 7, cx);
             press(word, 2, false, cx);
-            assert_eq!(selected(&state, cx), "beta");
-            let wiggle = position(&state, first, 8, cx);
-            drag(wiggle, cx);
+            release(word, 2, cx);
             assert_eq!(selected(&state, cx), "beta");
             let mid_next = position(&state, first, 13, cx);
-            drag(mid_next, cx);
-            assert_eq!(selected(&state, cx), "beta");
-            release(mid_next, 2, cx);
-            assert_eq!(selected(&state, cx), "beta");
-
             press(mid_next, 1, true, cx);
             release(mid_next, 1, cx);
             assert_eq!(selected(&state, cx), "");
-
-            // Triple-click drag also leaves the paragraph selected.
-            let (p_state, p_cx) = setup("first one\n\nsecond one\n\nthird one", cx);
-            let p2 = position(&p_state, "second one", 2, p_cx);
-            let p3 = position(&p_state, "third one", 2, p_cx);
-            press(p2, 3, false, p_cx);
-            assert_eq!(selected(&p_state, p_cx), "second one");
-            drag(p3, p_cx);
-            assert_eq!(selected(&p_state, p_cx), "second one");
-            release(p3, 3, p_cx);
-            assert_eq!(selected(&p_state, p_cx), "second one");
         }
     }
 
