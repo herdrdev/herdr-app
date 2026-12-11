@@ -1311,11 +1311,17 @@ impl AppWindow {
         self.float_reveal.clear();
         self.float_hover.clear();
         let other = next != self.layout_name;
+        let carried = self.picked_theme.clone();
         if other {
             self.close_windows(window, cx);
             self.drop_layout_copies(window, cx);
         }
         self.load_layout(&next);
+        if carried.is_some() && self.picked_theme.is_none() {
+            self.chrome_mut().look.theme = carried.clone();
+            self.picked_theme = carried;
+            self.save();
+        }
         #[cfg(target_os = "macos")]
         crate::macos::refresh_menus(cx);
         self.apply_look(window, cx);
@@ -7247,6 +7253,46 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn switching_layouts_keeps_the_picked_theme() {
+        in_own_process("layout_switch_keeps_theme");
+    }
+
+    #[gpui::test]
+    fn layout_switch_keeps_theme(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("layout_switch_keeps_theme") { return; }
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", json!({"id":"root","type":"row","children":[]}));
+        let home = crate::mods::app_dir();
+        std::fs::write(home.join("layouts/plain.json"), json!({"id":"root","type":"row","children":[]}).to_string()).unwrap();
+        std::fs::write(home.join("layouts/themed.json"), json!({"id":"root","type":"row","theme":"moss","children":[]}).to_string()).unwrap();
+        std::fs::write(home.join("layouts/own.json"), json!({"id":"root","type":"row","children":[]}).to_string()).unwrap();
+        let picked = || Some(crate::layout::ThemeChoice::Pair { light: "paper".into(), dark: "ink".into() });
+        let own = || Some(crate::layout::ThemeChoice::One("graphite".into()));
+        view.update_in(cx, |this, window, cx| {
+            this.switch_layout(Some("own"), window, cx);
+            this.chrome_mut().look.theme = own();
+            this.picked_theme = own();
+            this.save();
+            this.switch_layout(Some("test"), window, cx);
+            this.chrome_mut().look.theme = picked();
+            this.picked_theme = picked();
+            this.save();
+            for next in ["plain", "themed"] {
+                this.switch_layout(Some(next), window, cx);
+                assert_eq!(this.picked_theme, picked(), "{next} keeps the pick");
+                assert_eq!(this.chrome.look.theme, picked(), "{next} shows the pick over its own theme");
+                assert_eq!(super::read_state(next).theme, picked(), "{next} saves the pick");
+            }
+            assert_eq!(super::read_state("test").theme, picked(), "the layout left keeps its pick");
+            this.switch_layout(Some("own"), window, cx);
+            assert_eq!(this.picked_theme, own(), "a layout with its own pick keeps it");
+            assert_eq!(this.chrome.look.theme, own());
+            this.switch_layout(Some("test"), window, cx);
+            assert_eq!(this.picked_theme, picked());
+        });
     }
 
     #[test]
