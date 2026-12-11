@@ -1704,7 +1704,12 @@ fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities
         read_roots.push(os_home());
     }
     if read_mods {
-        read_roots.push(app.join("mods"));
+        // `mods` first: every fs check walks the roots in order and resolves each one, and a
+        // link target can be slow to resolve (a folder in the WSL distro, from Windows).
+        let mods = app.join("mods");
+        let linked = linked_mod_targets(&mods);
+        read_roots.push(mods);
+        read_roots.extend(linked);
     }
     Capabilities::new()
         .read_roots(read_roots)
@@ -1714,6 +1719,19 @@ fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities
         .storage(true)
         .clipboard_read(true)
         .clipboard_write(true)
+}
+
+/// Where the entries of `mods` lead when that is outside `mods`: folders that are links
+/// (symlinks or junctions). Herdr loads those mods from there already; the palette needs to read
+/// their manifests too, and a read through a link must end inside a granted root (#1551).
+fn linked_mod_targets(mods: &Path) -> Vec<PathBuf> {
+    let Ok(base) = std::fs::canonicalize(mods) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(mods) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|e| std::fs::canonicalize(e.path()).ok())
+        .filter(|target| target.is_dir() && !target.starts_with(&base))
+        .collect()
 }
 
 /// Checks exercise shared state in memory, without reading or writing the person's
