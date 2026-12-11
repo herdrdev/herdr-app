@@ -10,18 +10,20 @@ Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see
 curl -fsSL https://releases.herdr.dev/app/install.sh | sh
 ```
 
-Linux needs a desktop session and a working Vulkan driver. macOS builds are available for Apple Silicon; Intel Mac users can [build from source](#build-from-source). Linux builds are x86-64 and ARM64.
+Linux needs a desktop session and a working Vulkan driver. macOS needs a compatible Metal GPU; native Intel packaging requires macOS 13.0 or newer. Official Intel installers are not available yet; Intel users can [build from source](#build-from-source). Apple Silicon keeps the existing upstream build and installer policy. Linux builds are x86-64 and ARM64.
 
 The installer adds Herdr to your apps and puts the command in `~/.local/bin`.
 Add that folder to your PATH if the installer asks.
 On macOS the app lives in `~/Applications/Herdr.app`.
-For drag-and-drop installation on Apple Silicon, download [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) and drag Herdr to Applications.
+For drag-and-drop installation on Apple Silicon, download [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) and drag Herdr to Applications. This patch proposes an Intel DMG release path; it does not make an official Intel download available before publication and verification.
 
 On macOS (Apple Silicon), you can also install with [Homebrew](https://brew.sh/):
 
 ```sh
 brew install --cask herdr-app
 ```
+
+The [Homebrew cask](https://github.com/Homebrew/homebrew-cask/blob/master/Casks/h/herdr-app.rb) is maintained separately and currently admits Apple Silicon only. [Intel cask release coordination](distribution/macos/homebrew.md) follows the availability of both official DMGs.
 
 ### Windows
 
@@ -127,6 +129,37 @@ For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTI
 
 Clone this repo with its submodules. Use Rust 1.95.0 and Zig 0.16.0, the versions used in [CI](.github/workflows/ci.yml).
 Linux needs the development packages listed in that workflow.
+Intel release packaging enforces macOS 13.0, matching the pinned libghostty-vt declaration.
+ARM retains upstream compiler/dependency defaults and has no new bundle or installer gate;
+this does not establish runtime support on older macOS versions.
+`scripts/package` defaults to the Rust compiler's host target;
+pass an explicit Rust target triple to package for the other architecture.
+Desktop packaging accepts `x86_64`/`aarch64` with `unknown-linux-gnu`,
+`unknown-linux-musl` or `apple-darwin`, and `pc-windows-msvc`/
+`pc-windows-gnullvm` (also `x86_64-pc-windows-gnu`). Other targets, including
+Android, OpenHarmony, UWP and Apple mobile platforms, are rejected before any
+existing archive/receipt is replaced. A similar ELF/PE format is not evidence
+that a binary targets the desktop OS. This selection is not a claim that every
+cross-target Herdr build or runtime has been tested.
+Packaging requires Python 3. Each invocation builds in fresh private Cargo target
+and build directories, stages that build's executable and verifies its source package
+and version before signing or packing; configured shared outputs are not reused.
+Native binaries also answer `--version`. Cross-target binaries are not executed:
+their version comes from matching Cargo package metadata and a fresh isolated
+build. The Cargo artifact must be in the requested target's output path;
+Linux ELF/Windows PE headers and macOS Mach-O architecture are checked too.
+The receipt distinguishes this source/version check from a runtime version test;
+cross-target runtime/ABI behavior still needs a target machine.
+A `dist/herdr-app-<target>.build.json` receipt records this check and the artifact hashes.
+Packaging the same target in the same output directory is exclusive: a concurrent
+invocation fails with the lock path and can be retried after the first exits. The
+archive and receipt are verified privately before replacing the existing pair;
+replacement failure restores the previous files. If recovery cannot be verified,
+the lock and backups remain for inspection. Wait for a successful command exit
+before consuming the pair; two regular filenames do not provide an atomic read.
+Release CI caches downloaded Cargo sources, not compiled outputs. All five targets'
+45-minute/disk budgets still require hosted CI validation before an official release;
+local build measurements do not establish hosted performance.
 
 ```sh
 git clone --recurse-submodules https://github.com/herdrdev/herdr-app.git
