@@ -166,6 +166,9 @@ set). It is the installed guide to settings, layouts, commands and mods.
 Read the generated `.d.ts` files beside it for full API details; do not edit
 those files or the generated guide. The app rewrites them on start.
 
+- Settings > Alerts chooses In-app or System delivery for app and agent
+  notifications (`notifications` in settings.json). Use
+  `herdr-app do app.test_notification` to send a test system notification.
 - `terminal_line_height` (default 1, 0.8..2) adjusts terminal rows;
   `terminal_cell_width` (default 1, 0.8..2) adjusts terminal columns;
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad

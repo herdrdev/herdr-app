@@ -143,9 +143,15 @@ impl LinuxCommon {
         #[cfg(not(any(feature = "wayland", feature = "x11")))]
         let appearance = WindowAppearance::Light;
 
+        let foreground_executor = ForegroundExecutor::new(dispatcher);
+        let system_notifications =
+            crate::linux::system_notifications::SystemNotificationState::new(
+                &foreground_executor,
+                &background_executor,
+            );
         let common = LinuxCommon {
             background_executor,
-            foreground_executor: ForegroundExecutor::new(dispatcher),
+            foreground_executor,
             text_system,
             appearance,
             auto_hide_scrollbars: false,
@@ -154,8 +160,7 @@ impl LinuxCommon {
             signal,
             menus: Vec::new(),
             app_name: None,
-            system_notifications: crate::linux::system_notifications::SystemNotificationState::new(
-            ),
+            system_notifications,
             power_sender,
             power_listener_started: false,
             power_mode: PowerMode::Unknown,
@@ -1012,8 +1017,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
-        self.with_common(|common| common.system_notifications.dismiss(tag));
-        Task::ready(())
+        self.with_common(|common| {
+            common.system_notifications.dismiss(&common.foreground_executor, tag)
+        })
     }
 
     fn on_system_notification_response(
@@ -1021,8 +1027,7 @@ impl Platform for LinuxPlatform {
         callback: Box<dyn FnMut(gpui::SystemNotificationResponse)>,
     ) {
         self.with_common(|common| {
-            let executor = common.foreground_executor.clone();
-            common.system_notifications.on_response(&executor, callback)
+            common.system_notifications.on_response(callback)
         });
     }
 

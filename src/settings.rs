@@ -370,6 +370,8 @@ pub struct Person {
     /// How big the whole app is drawn (1 = as designed). The zoom keys change it.
     pub zoom: f32,
     pub sounds: Sounds,
+    #[serde(skip_serializing_if = "NotificationDelivery::is_in_app")]
+    pub notifications: NotificationDelivery,
     /// The herdr-core to use, when it isn't where Herdr looks (core_bin.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
@@ -486,6 +488,7 @@ impl Default for Person {
         Person {
             zoom: 1.0,
             sounds: Sounds::default(),
+            notifications: NotificationDelivery::default(),
             core: None,
             wsl: None,
             font: None,
@@ -510,6 +513,20 @@ impl Default for Person {
             colors: BTreeMap::new(),
             layouts: serde_json::Value::Null,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationDelivery {
+    #[default]
+    InApp,
+    System,
+}
+
+impl NotificationDelivery {
+    fn is_in_app(&self) -> bool {
+        *self == Self::InApp
     }
 }
 
@@ -1342,12 +1359,25 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn notification_delivery_round_trips_and_defaults_to_in_app() {
+        let default = parse_person("{}").unwrap();
+        assert_eq!(default.notifications, NotificationDelivery::InApp);
+        assert_eq!(serde_json::to_value(default).unwrap().get("notifications"), None);
+
+        let in_app = parse_person(r#"{"notifications":"in_app"}"#).unwrap();
+        assert_eq!(in_app.notifications, NotificationDelivery::InApp);
+        let system = parse_person(r#"{"notifications":"system"}"#).unwrap();
+        assert_eq!(system.notifications, NotificationDelivery::System);
+        assert_eq!(serde_json::to_value(system).unwrap()["notifications"], "system");
     }
 
     #[test]
