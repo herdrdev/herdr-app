@@ -147,7 +147,7 @@ export default class Settings extends View {
             .on_click((_e, cx) => this.selectSection(id, cx))
             .child(svg("frame/settings/" + icon + ".svg").size(14).flex_none().text_color(selected ? t.foreground : t.dim))
             .child(div().flex_1().min_w(0).truncate().text_size(13).child(title))
-            .when(id === "updates" && waiting, el => el.child(div().w(6).h(6).flex_none().rounded_full().bg(t.accent)));
+            .when(id === "updates" && waiting, el => el.child(div().w(7).h(7).flex_none().rounded_full().bg(t.accent)));
         }))
         .child(div().flex_1())
         .child(div().mt(8).pt(6).border_t(1).border_color(t.subtleBorder)
