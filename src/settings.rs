@@ -808,6 +808,16 @@ pub fn updates_setting(person: &Result<Person, String>) -> Option<UpdateMode> {
     }
 }
 
+/// A switch as settings.json writes it (`/sounds/enabled`), read even when
+/// another field keeps the file from applying.
+pub fn raw_switch(pointer: &str) -> Option<bool> {
+    switch_in(&std::fs::read_to_string(path()).ok()?, pointer)
+}
+
+fn switch_in(text: &str, pointer: &str) -> Option<bool> {
+    serde_json::from_str::<serde_json::Value>(text).ok()?.pointer(pointer)?.as_bool()
+}
+
 fn read_updates_setting(path: &std::path::Path) -> Option<UpdateMode> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -1082,6 +1092,17 @@ mod tests {
         let restored: Person = serde_json::from_str(&saved).unwrap();
         assert!(Settings::compose(&restored, &crate::layout::Look::default(), true).font_ligatures);
         assert!(serde_json::from_str::<Person>(r#"{"font_ligatures":"yes"}"#).is_err());
+    }
+
+    #[test]
+    fn switches_read_from_a_file_that_does_not_apply() {
+        use super::*;
+        let text = r#"{"sounds":{"enabled":false},"telemetry":false,"font_ligatures":"yes"}"#;
+        assert!(serde_json::from_str::<Person>(text).is_err());
+        assert_eq!(switch_in(text, "/sounds/enabled"), Some(false));
+        assert_eq!(switch_in(text, "/telemetry"), Some(false));
+        assert_eq!(switch_in(r#"{"sounds":{}}"#, "/sounds/enabled"), None);
+        assert_eq!(switch_in("{ mid-edit", "/sounds/enabled"), None);
     }
 
     use super::*;
