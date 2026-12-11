@@ -299,6 +299,15 @@ impl A11y {
     }
 }
 
+impl Window {
+    /// HERDR: turn accessibility on in a test window, as an assistive client would;
+    /// test windows have no platform adapter to do it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn activate_a11y_for_test(&self) {
+        self.a11y.active_flag.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Builder API for synthetic children. See the docs for
 /// [`Element::a11y_synthetic_children`].
 pub struct A11ySubtreeBuilder<'a> {

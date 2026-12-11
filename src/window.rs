@@ -596,6 +596,8 @@ pub struct AppWindow {
     core_update_error_dismissed: Option<String>,
     update_success: bool,
     update_status: String,
+    /// An assistive app reads this frame: terminals draw uncached (`shown_terminal`).
+    a11y_active: bool,
     focus: FocusHandle,
     _tasks: Vec<Task<()>>,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
@@ -714,6 +716,7 @@ impl AppWindow {
             core_update_error_dismissed: None,
             update_success: false,
             update_status: String::new(),
+            a11y_active: false,
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
             _focus_lost: None,
@@ -5327,7 +5330,7 @@ impl AppWindow {
                                 cx.notify();
                             }
                         }))
-                        .child(shown_terminal(&t.view, cx))
+                        .child(shown_terminal(&t.view, self.a11y_active, cx))
                         .into_any_element()
                 }
                 None => div().into_any_element(),
@@ -5335,7 +5338,7 @@ impl AppWindow {
             Content::Mod { .. } => self.render_slot(&n.id, cx),
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
-                    Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),
+                    Some(t) => div().size_full().child(shown_terminal(&t.view, self.a11y_active, cx)).into_any_element(),
                     None => div().into_any_element(),
                 },
                 None => div()
@@ -5916,9 +5919,11 @@ pub(crate) fn cached<V: Render>(view: &Entity<V>) -> AnyElement {
     view.clone().cached(StyleRefinement::default().size_full()).into_any_element()
 }
 
-pub(crate) fn shown_terminal(view: &Entity<TerminalView>, cx: &App) -> AnyElement {
+pub(crate) fn shown_terminal(view: &Entity<TerminalView>, accessible: bool, cx: &App) -> AnyElement {
     view.read(cx).mark_shown();
-    cached(view)
+    // A view drawn from cache leaves its accessibility nodes out of the frame,
+    // so assistive apps would lose an idle terminal whenever another pane redraws.
+    if accessible { view.clone().into_any_element() } else { cached(view) }
 }
 
 fn remember_pane(history: &mut Vec<String>, id: &str) {
@@ -6379,6 +6384,7 @@ impl Render for AppWindow {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
+        self.a11y_active = window.is_a11y_active();
         window.set_rem_size(px(settings::ui_font_size()));
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
