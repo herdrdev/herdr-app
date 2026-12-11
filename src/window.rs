@@ -3951,6 +3951,9 @@ impl AppWindow {
                 }
                 return;
             }
+            // A marker for the block-select drag: the binding's modifiers make a
+            // drag select a rectangle, so the command itself does nothing.
+            "terminal.block_select" => return,
             "terminal.select" | "terminal.adjust_selection" | "terminal.clear_selection" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),

@@ -201,6 +201,9 @@ pub struct TerminalView {
     selecting: bool,
     /// That drag began with Shift+click on a selection: it moves the selection's end.
     extending: bool,
+    /// The current drag selects a rectangular block (the bound block-select
+    /// modifiers are held), not the flowing lines.
+    block_select: bool,
     published_selection: Option<vt::SelectionPositions>,
     /// A scroll thumb drag is: the px into the thumb it was grabbed at.
     scrollbar_grab: Option<f32>,
@@ -404,6 +407,7 @@ impl TerminalView {
             lost: false,
             selecting: false,
             extending: false,
+            block_select: false,
             published_selection: None,
             scrollbar_grab: None,
             selection_pointer: Point::default(),
@@ -1326,13 +1330,14 @@ impl TerminalView {
     }
 
     /// Sends a mouse event to a program that tracks the mouse. Returns whether it did
-    /// (shift keeps the mouse for Herdr: selecting, the menu).
+    /// (shift, or the block-select modifiers, keep the mouse for Herdr: selecting,
+    /// the menu).
     fn mouse(&mut self, action: GhosttyMouseAction, button: Option<MouseButton>, pos: Point<Pixels>, mods: Modifiers) -> bool {
         let mut g = self.grid.borrow_mut();
         if !track_mouse_button(&mut g.buttons_down, action, button) {
             return false;
         }
-        if !g.vt.mouse_tracking() || mods.shift {
+        if !g.vt.mouse_tracking() || mods.shift || block_select_mods(mods) {
             return false;
         }
         let b = button.map(|b| match b {
@@ -1513,11 +1518,13 @@ impl TerminalView {
     }
 
     /// Starts a mouse selection. With `extend` (a single Shift+click) and a selection on
-    /// screen, the press moves that selection's end instead, as in Terminal.app.
-    fn start_selection(&mut self, pos: Point<Pixels>, extend: bool, cx: &mut Context<Self>) {
+    /// screen, the press moves that selection's end instead, as in Terminal.app. `block`
+    /// (the bound block-select modifiers are held) makes the drag select a rectangle.
+    fn start_selection(&mut self, pos: Point<Pixels>, extend: bool, block: bool, cx: &mut Context<Self>) {
         self.selecting = true;
         self.selection_pointer = pos;
         self.extending = extend && self.selection().is_some();
+        self.block_select = block && !self.extending;
         if self.extending {
             // This press bypasses the normal gesture, so end its click sequence.
             self.grid.borrow_mut().vt.reset_selection_gesture();
@@ -1550,6 +1557,7 @@ impl TerminalView {
 
     fn finish_selection(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         self.selecting = false;
+        self.block_select = false;
         let mut g = self.grid.borrow_mut();
         g.buttons_down.retain(|b| *b != MouseButton::Left);
         if let Some(pos) = pos {
@@ -1586,7 +1594,7 @@ impl TerminalView {
         if self.extending {
             g.vt.extend_selection(col, row);
         } else {
-            g.vt.select(step, col, row, x, y, cw, height);
+            g.vt.select(step, col, row, x, y, cw, height, self.block_select);
         }
         drop(g);
         self.selection_changed(cx);
@@ -1858,6 +1866,16 @@ fn mouse_mods(m: Modifiers) -> GhosttyMods {
 fn link_mods(m: &Modifiers) -> bool {
     let key = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
     key && !m.alt && !m.shift
+}
+
+/// Whether the held modifiers are the terminal.block_select ones: a drag under
+/// them selects a rectangle, as the bound key (e.g. `cmd-alt-drag`) says.
+fn block_select_mods(m: Modifiers) -> bool {
+    crate::keys::block_select_modifiers().is_some_and(|bound| block_mods_equal(bound, m))
+}
+
+fn block_mods_equal(bound: Modifiers, held: Modifiers) -> bool {
+    (bound.control == held.control) && (bound.alt == held.alt) && (bound.shift == held.shift) && (bound.platform == held.platform)
 }
 
 fn local(g: &Grid, p: Point<Pixels>) -> (f32, f32) {
@@ -3404,7 +3422,7 @@ impl Render for TerminalView {
                     // The program took the click: Herdr's old selection ends, so a copy can't repeat it.
                     this.clear_selection(cx);
                 } else {
-                    this.start_selection(ev.position, ev.modifiers.shift && ev.click_count <= 1, cx);
+                    this.start_selection(ev.position, ev.modifiers.shift && ev.click_count <= 1, block_select_mods(ev.modifiers), cx);
                 }
             }))
             // Right-click is Herdr's menu, even when the program tracks the mouse
@@ -3496,6 +3514,7 @@ impl Render for TerminalView {
                                     if this.selecting {
                                         this.selection_pointer = ev.position;
                                         if ev.pressed_button == Some(MouseButton::Left) {
+                                            this.block_select = block_select_mods(ev.modifiers);
                                             this.select(Select::Drag, ev.position, cx);
                                         } else {
                                             this.selection_scroll = None;
@@ -5347,9 +5366,9 @@ mod tests {
             let mut g = t.grid.borrow_mut();
             // The program tracks the mouse, and a Shift+drag selected some text.
             g.vt.write(b"\x1b[?1000hold text");
-            g.vt.select(super::Select::Press, 0, 0, 0., 5., 10., 60.);
-            g.vt.select(super::Select::Drag, 2, 0, 25., 5., 10., 60.);
-            g.vt.select(super::Select::Release, 2, 0, 25., 5., 10., 60.);
+            g.vt.select(super::Select::Press, 0, 0, 0., 5., 10., 60., false);
+            g.vt.select(super::Select::Drag, 2, 0, 25., 5., 10., 60., false);
+            g.vt.select(super::Select::Release, 2, 0, 25., 5., 10., 60., false);
             assert!(g.vt.mouse_tracking());
             assert!(g.vt.selection_text().is_some());
         });
@@ -5367,9 +5386,9 @@ mod tests {
         crate::settings::set(settings);
         let mut vt = Vt::new(30, 2);
         vt.write(b"a=>b");
-        vt.select(Select::Press, 2, 0, 25., 5., 10., 60.);
-        vt.select(Select::Drag, 3, 0, 30., 5., 10., 60.);
-        vt.select(Select::Release, 3, 0, 30., 5., 10., 60.);
+        vt.select(Select::Press, 2, 0, 25., 5., 10., 60., false);
+        vt.select(Select::Drag, 3, 0, 30., 5., 10., 60., false);
+        vt.select(Select::Release, 3, 0, 30., 5., 10., 60., false);
         assert_eq!(vt.selection_text().as_deref(), Some(">"));
         let window = cx.add_window(|_, _| Empty);
 
@@ -5382,6 +5401,18 @@ mod tests {
             assert_eq!(runs, vec![(0, "a="), (2, ">"), (3, "b")]);
         }).unwrap();
         crate::settings::set((*original).clone());
+    }
+
+    #[test]
+    fn block_select_mods_match_only_the_bound_modifiers() {
+        use gpui::Modifiers;
+        // cmd+alt (macOS) / ctrl+alt elsewhere: the drag-select gate compares
+        // the held modifiers exactly, so an extra or missing one keeps the mouse.
+        let bound = Modifiers { platform: true, alt: true, ..Modifiers::default() };
+        assert!(super::block_mods_equal(bound, bound));
+        assert!(!super::block_mods_equal(bound, Modifiers { platform: true, ..Modifiers::default() }));
+        assert!(!super::block_mods_equal(bound, Modifiers { alt: true, shift: true, ..Modifiers::default() }));
+        assert!(!super::block_mods_equal(bound, Modifiers::default()));
     }
 
     #[gpui::test]
@@ -6561,7 +6592,7 @@ mod tests {
         let row = vt.viewport_row(0).unwrap();
         for (step, x) in [(super::Select::Press, 208.0), (super::Select::Drag, 182.0)] {
             let x = super::bidi_shift_x(&row, x, 10.0, true);
-            vt.select(step, (x / 10.0) as u16, 0, x, 5.0, 10.0, 10.0);
+            vt.select(step, (x / 10.0) as u16, 0, x, 5.0, 10.0, 10.0, false);
         }
         assert_eq!(vt.selection_text().as_deref(), Some("בגד"));
 
