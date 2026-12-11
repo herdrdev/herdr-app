@@ -6480,6 +6480,26 @@ mod tests {
         assert_eq!(notifies.get(), 1, "subsequent 33ms tick must not emit a duplicate notification");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "creates the native text system off the main thread; run with --ignored"]
+    fn italic_gets_a_synthetic_face_when_the_family_has_none() {
+        use gpui::{Font, FontStyle, PlatformTextSystem, font, px};
+        use std::borrow::Cow;
+
+        let system = gpui_macos::AppleTextSystem::new();
+        system.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/Geist.ttf"))]).unwrap();
+        let normal = font("Geist");
+        let italic = Font { style: FontStyle::Italic, ..normal.clone() };
+        let normal_id = system.font_id(&normal).unwrap();
+        let italic_id = system.font_id(&italic).unwrap();
+        assert_ne!(normal_id, italic_id);
+        for (font_id, want) in [(normal_id, normal_id), (italic_id, italic_id)] {
+            let layout = system.layout_line("italic", px(14.), &[gpui::FontRun { font_id, len: 6 }]);
+            assert_eq!(layout.runs[0].font_id, want);
+        }
+    }
+
     fn bidi_cell(text: &str) -> crate::vt::Cell {
         crate::vt::Cell { text: text.into(), ..Default::default() }
     }

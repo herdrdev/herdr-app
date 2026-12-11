@@ -42,6 +42,9 @@ pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 pub(crate) use window::*;
 
+// HERDR: for the synthetic italic test in herdr-app.
+#[cfg(feature = "font-kit")]
+pub use gpui_apple::AppleTextSystem;
 pub use events::{OptionAsAlt, option_as_alt, set_option_as_alt};
 pub use platform::MacPlatform;
 
