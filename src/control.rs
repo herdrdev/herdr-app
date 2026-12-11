@@ -105,7 +105,7 @@ pub fn client(args: &[String]) -> i32 {
         [verb] if verb == "status" => json!({ "status": true }),
         [verb] if verb == "ls" => json!({ "ls": true }),
         [verb, message] if verb == "feedback" => json!({ "do": "app.feedback", "args": { "message": message, "from": "agent" } }),
-        [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
+        [verb, command, rest @ ..] if verb == "do" => match parse_args(command, rest) {
             Ok(a) => json!({ "do": command, "args": a }),
             Err(e) => return fail(&e),
         },
@@ -141,18 +141,29 @@ pub fn client(args: &[String]) -> i32 {
     if reply.get("error").is_some() { 1 } else { 0 }
 }
 
-/// `--name api --argv '["pi"]'` (values that parse as JSON are JSON), or one JSON object.
-fn parse_args(rest: &[String]) -> Result<Value, String> {
+/// `--name api --argv '["pi"]'` (string arguments stay strings; JSON arguments
+/// and unknown/mod commands parse JSON values), or one JSON object.
+fn parse_args(command: &str, rest: &[String]) -> Result<Value, String> {
     match rest {
         [] => Ok(Value::Null),
         [raw] if raw.trim_start().starts_with('{') => serde_json::from_str(raw).map_err(|e| format!("args are not JSON: {e}")),
         _ => {
+            let name = crate::keys::current(command);
+            let action = name.split_once(':').map_or(name.as_str(), |(action, _)| action);
+            let cmd = crate::commands::find(action);
             let mut out = serde_json::Map::new();
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
                 let key = flag.strip_prefix("--").ok_or_else(|| format!("expected --<arg>, got {flag:?}"))?;
                 let value = it.next().ok_or_else(|| format!("--{key} needs a value"))?;
-                let v = serde_json::from_str::<Value>(value).ok().filter(|v| !v.is_string()).unwrap_or_else(|| Value::String(value.clone()));
+                let is_string = cmd
+                    .and_then(|c| c.args.iter().find(|a| a.name == key))
+                    .is_some_and(|a| a.kind == crate::commands::ArgKind::String);
+                let v = if is_string {
+                    Value::String(value.clone())
+                } else {
+                    serde_json::from_str::<Value>(value).ok().filter(|v| !v.is_string()).unwrap_or_else(|| Value::String(value.clone()))
+                };
                 out.insert(key.to_owned(), v);
             }
             Ok(Value::Object(out))
@@ -196,16 +207,75 @@ fn fail(message: &str) -> i32 {
     2
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn flag_values_that_parse_as_json_are_json() {
-        let args: Vec<String> = ["--name", "eng-123", "--focus", "false", "--argv", r#"["claude"]"#].map(String::from).into();
-        assert_eq!(parse_args(&args).unwrap(), json!({ "name": "eng-123", "focus": false, "argv": ["claude"] }));
+    fn flags(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    #[test]
+    fn flag_values_that_parse_as_json_are_json() {
+        let args = flags(&["--name", "eng-123", "--focus", "false", "--argv", r#"["claude"]"#]);
+        assert_eq!(parse_args("space.new", &args).unwrap(), json!({ "name": "eng-123", "focus": false, "argv": ["claude"] }));
+    }
+
+    #[test]
+    fn string_arguments_stay_strings_when_values_look_like_json() {
+        assert_eq!(parse_args("terminal.send_key", &flags(&["--keys", "1"])).unwrap(), json!({ "keys": "1" }));
+        assert_eq!(parse_args("terminal.send_key", &flags(&["--keys", "true"])).unwrap(), json!({ "keys": "true" }));
+        assert_eq!(parse_args("terminal.send_key", &flags(&["--keys", "null"])).unwrap(), json!({ "keys": "null" }));
+        assert_eq!(parse_args("terminal.send_key", &flags(&["--keys", "[1]"])).unwrap(), json!({ "keys": "[1]" }));
+        assert_eq!(parse_args("terminal.send_key", &flags(&["--keys", "{}"])).unwrap(), json!({ "keys": "{}" }));
+        assert_eq!(
+            parse_args("space.new", &flags(&["--name", "1234", "--tab", "0", "--task", "42", "--focus", "false"])).unwrap(),
+            json!({ "name": "1234", "tab": "0", "task": "42", "focus": false })
+        );
+        assert_eq!(parse_args("pane.rename", &flags(&["--pane", "10", "--name", "42"])).unwrap(), json!({ "pane": "10", "name": "42" }));
+        assert_eq!(parse_args("space.rename", &flags(&["--id", "1", "--name", "true"])).unwrap(), json!({ "id": "1", "name": "true" }));
+        assert_eq!(parse_args("tab.rename", &flags(&["--id", "2", "--name", "null"])).unwrap(), json!({ "id": "2", "name": "null" }));
+        assert_eq!(parse_args("app.feedback", &flags(&["--message", "404"])).unwrap(), json!({ "message": "404" }));
+    }
+
+    #[test]
+    fn json_arguments_and_per_command_overloads_keep_json_parsing() {
+        assert_eq!(parse_args("space.close", &flags(&["--id", "123", "--confirmed", "true"])).unwrap(), json!({ "id": "123", "confirmed": true }));
+        assert_eq!(parse_args("terminal.pin", &flags(&["--terminal", "1", "--pinned", "true"])).unwrap(), json!({ "terminal": "1", "pinned": true }));
+        assert_eq!(parse_args("tab.move", &flags(&["--id", "9", "--index", "2", "--by", "-1"])).unwrap(), json!({ "id": "9", "index": 2, "by": -1 }));
+        assert_eq!(parse_args("layout.resize", &flags(&["--id", "7", "--px", "240", "--weight", "0.5"])).unwrap(), json!({ "id": "7", "px": 240, "weight": 0.5 }));
+        assert_eq!(
+            parse_args("tab.new", &flags(&["--mod", "board", "--props", r#"{"filter":1}"#, "--focus", "true"])).unwrap(),
+            json!({ "mod": "board", "props": { "filter": 1 }, "focus": true })
+        );
+        // `to` is an object on `terminal.select` and a string on `terminal.scroll` / `terminal.right_click`.
+        assert_eq!(
+            parse_args("terminal.select", &flags(&["--at", "cursor", "--to", r#"{"row":0,"col":5}"#, "--mode", "line"])).unwrap(),
+            json!({ "at": "cursor", "to": { "row": 0, "col": 5 }, "mode": "line" })
+        );
+        assert_eq!(parse_args("terminal.select", &flags(&["--at", r#"{"row":1,"col":2}"#])).unwrap(), json!({ "at": { "row": 1, "col": 2 } }));
+        assert_eq!(parse_args("terminal.scroll", &flags(&["--lines", "-5"])).unwrap(), json!({ "lines": -5 }));
+        assert_eq!(parse_args("terminal.scroll", &flags(&["--pages", "0.5"])).unwrap(), json!({ "pages": 0.5 }));
+        assert_eq!(parse_args("terminal.scroll", &flags(&["--to", "top"])).unwrap(), json!({ "to": "top" }));
+        assert_eq!(parse_args("terminal.scroll", &flags(&["--to", "1"])).unwrap(), json!({ "to": "1" }));
+        assert_eq!(parse_args("terminal.right_click", &flags(&["--to", "1"])).unwrap(), json!({ "to": "1" }));
+    }
+
+    #[test]
+    fn aliases_shorthand_mod_commands_and_raw_json_behave_as_expected() {
+        assert_eq!(parse_args("project.new", &flags(&["--name", "1234", "--focus", "false"])).unwrap(), json!({ "name": "1234", "focus": false }));
+        assert_eq!(parse_args("space.new:work", &flags(&["--name", "123"])).unwrap(), json!({ "name": "123" }));
+        assert_eq!(
+            parse_args("mymod.action", &flags(&["--count", "3", "--enabled", "true", "--label", "hi", "--items", "[1,2]"])).unwrap(),
+            json!({ "count": 3, "enabled": true, "label": "hi", "items": [1, 2] })
+        );
+        assert_eq!(parse_args("space.new", &flags(&[r#"{"name":"eng","focus":false}"#])).unwrap(), json!({ "name": "eng", "focus": false }));
+        assert_eq!(parse_args("space.new", &[]).unwrap(), Value::Null);
+        assert!(parse_args("space.new", &flags(&["name", "eng"])).is_err());
+        assert!(parse_args("space.new", &flags(&["--name"])).is_err());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_second_launch_raises_the_running_window() {
         let dir = std::env::temp_dir().join(format!("herdr-app-raise-{}", std::process::id()));
