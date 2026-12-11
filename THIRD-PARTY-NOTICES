@@ -2,7 +2,7 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: 409fb1039a52180aa64f22f8d3ed66aa8cff441efaf0f470002f1806d9fef4e6 Cargo.lock
+Input-SHA256: aad7a641e9b5dca9afba10c00912f4c3a05263fb8c6351a9d0c878b516d738d3 Cargo.lock
 Input-SHA256: 1e272a77f595cc7b6d7a345cf71ed57a78ae2fafe3e31fd39c05c79ee59a1be7 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -2751,7 +2751,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
+  herdr-app 0.1.21
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2957,7 +2957,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
+  herdr-app 0.1.21
   codespan-reporting 0.13.1 — https://github.com/brendanzab/codespan
   crypto-primes 0.7.2 — https://github.com/entropyxyz/crypto-primes
   self_cell 1.3.0 — https://github.com/Voultapher/self_cell
@@ -5679,7 +5679,7 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  ecdsa 0.17.0 — https://github.com/RustCrypto/signatures
+  ecdsa 0.17.1 — https://github.com/RustCrypto/signatures
   ed25519 3.0.0 — https://github.com/RustCrypto/signatures
   rfc6979 0.6.0 — https://github.com/RustCrypto/signatures
 
@@ -8396,7 +8396,7 @@ Apache License 2.0 (Apache-2.0)
   der_derive 0.8.0 — https://github.com/RustCrypto/formats
   digest 0.10.7 — https://github.com/RustCrypto/traits
   digest 0.11.3 — https://github.com/RustCrypto/traits
-  elliptic-curve 0.14.1 — https://github.com/RustCrypto/traits
+  elliptic-curve 0.14.3 — https://github.com/RustCrypto/traits
   ghash 0.6.0 — https://github.com/RustCrypto/universal-hashes
   hmac 0.12.1 — https://github.com/RustCrypto/MACs
   hmac 0.13.0 — https://github.com/RustCrypto/MACs
@@ -8407,7 +8407,7 @@ Apache License 2.0 (Apache-2.0)
   md-5 0.11.0 — https://github.com/RustCrypto/hashes
   p256 0.14.0 — https://github.com/RustCrypto/elliptic-curves
   p384 0.14.0 — https://github.com/RustCrypto/elliptic-curves
-  p521 0.14.0 — https://github.com/RustCrypto/elliptic-curves
+  p521 0.14.1 — https://github.com/RustCrypto/elliptic-curves
   pbkdf2 0.12.2 — https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2
   pbkdf2 0.13.0 — https://github.com/RustCrypto/password-hashes
   pem-rfc7468 1.0.0 — https://github.com/RustCrypto/formats
@@ -11986,12 +11986,12 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
   gpui-pre 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-apple 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-linux 0.3.14 — https://github.com/zed-industries/zed
@@ -12239,9 +12239,9 @@ Apache License
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
   herdr-shell 0.7.1
   gpui-base 0.11.0 — https://github.com/longbridge/gpui-kit
 

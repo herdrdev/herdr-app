@@ -16,7 +16,7 @@ function setup(result: any) {
     View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {},
     InputState: { new: () => ({ on() {}, focus() {}, set_value() {} }) }, Input: {},
     home: () => "/home/test", readTextFile: async () => null,
-    theme() {}, props: () => ({}), closeOverlay() {},
+    theme() {}, props: () => ({ tab: "ssh" }), closeOverlay() {},
     openOverlay: (...args: unknown[]) => overlays.push(args),
     exec: async (_cmd: string, _args: string[], options: any) => {
       probes.push(options.on);
@@ -34,7 +34,7 @@ function setup(result: any) {
   const MachineAdd = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class MachineAdd", "return class MachineAdd"))(...Object.values(values));
   const view = new MachineAdd();
   const cx = {
-    notify() {}, focus_handle() {}, spawn(fn: any) { task = fn(cx); },
+    notify() {}, focus_handle: () => ({ focus() {} }), spawn(fn: any) { task = fn(cx); },
     timer: { after() {}, every(_ms: number, fn: any) { timers.push(fn); } },
   };
   view.init({}, cx);
@@ -138,7 +138,7 @@ async function hostsUnder(prefix: string) {
     await writeFile(join(home, ".ssh", "config.d", "b-lab"), "Host lab\n");
     const values = {
       View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {}, InputState: {}, Input: {},
-      hc() {}, theme() {}, props: () => ({}), closeOverlay() {}, openOverlay() {},
+      hc() {}, theme() {}, props: () => ({ tab: "ssh" }), closeOverlay() {}, openOverlay() {},
       home: () => home,
       readTextFile: (file: string) => readFile(file, "utf8"),
       exec: async (program: string, args: string[]) => {
@@ -160,4 +160,183 @@ test("every file a wildcard Include matches is listed", async () => {
 
 test("a wildcard Include is listed under a home with a space", async () => {
   expect(await hostsUnder("herdr ssh ")).toEqual([["work", "10.0.0.1"], ["lab", null], ["direct", null]]);
+});
+
+const herdSource = await readFile(new URL("../defaults/mods/machine-add/herd.js", import.meta.url), "utf8");
+
+function herdSetup(respond: (args: string[], options: { on?: string }) => unknown, status = { joined: true, admin: true }) {
+  const calls: string[][] = [];
+  const closed: string[] = [];
+  const saved = new Map();
+  const tasks: Promise<void>[] = [];
+  const timers: ((cx: any) => void)[] = [];
+  const buttons = new Map<string, () => void>();
+  const polygons: number[][][] = [];
+  let visible = true;
+  const cx = {
+    notify() {}, stop_propagation() {}, write_to_clipboard(_value: string) {},
+    open_url() {},
+    spawn(task: (cx: any) => Promise<void>) { tasks.push(task(cx)); },
+    timer: { every(_ms: number, tick: (cx: any) => void) { timers.push(tick); } },
+  };
+  function element() {
+    let id = "";
+    const el: any = new Proxy({}, {
+      get: (_, method) => {
+        if (method === "id") return (value: string) => { id = value; return el; };
+        if (method === "on_click") return (click: any) => { buttons.set(id, () => click(null, cx)); return el; };
+        if (method === "when") return (show: boolean, build: any) => show ? build(el) : el;
+        return () => el;
+      },
+    });
+    return el;
+  }
+  const values = {
+    View: class {}, div: element, h_flex: element, v_flex: element, svg: element,
+    PathBuilder: { fill: () => ({ add_polygon: (points: number[][]) => polygons.push(points), build: () => polygons }) },
+    Input: { new: element },
+    InputState: { new: () => {
+      let value = "";
+      return { on() {}, set_value(next: string) { value = next; }, value: () => value };
+    } },
+    setShared: (key: string, value: unknown) => saved.set(key, value),
+    window: () => ({ visible }),
+    exec: async (_program: string, [_, ...args]: string[], options: { on?: string }) => {
+      calls.push(args);
+      const data = await (args.join(" ") === "network status" ? status
+        : args.join(" ") === "server status" ? { core: { name: "desktop" } }
+          : respond(args, options));
+      return { code: (data as any)?.error ? 1 : 0, stdout: JSON.stringify(data) };
+    },
+  };
+  const HerdAdd = new Function(...Object.keys(values), herdSource.replace(/^import .*;\n/gm, "").replace("export class HerdAdd", "return class HerdAdd"))(...Object.values(values));
+  const MachineAdd = new Function("View", "props", "closeOverlay", source.replace(/^import .*;\n/gm, "").replace("export default class MachineAdd", "return class MachineAdd"))(
+    values.View, () => ({ overlay: "add" }), (id: string) => closed.push(id),
+  );
+  const view = new MachineAdd();
+  view.herd = new HerdAdd(view, {}, cx);
+  async function settled() {
+    while (tasks.length) await Promise.all(tasks.splice(0));
+  }
+  return { view, herd: view.herd, calls, closed, saved, cx, buttons, polygons, settled,
+    setVisible(value: boolean) { visible = value; },
+    tick() { timers.forEach(timer => timer(cx)); },
+  };
+}
+
+const fullInvite = { id: "full", token: "herdr-invite/2:full", expires_at: 4_000_000_000, admin: true };
+const herdTheme = { muted: "#ccc", accent: "#abc", foreground: "#eee" };
+
+test("dismissing waits for a slow invite to be created and cancels it before closing", async () => {
+  const creation = Promise.withResolvers<typeof fullInvite>();
+  const screen = herdSetup(args => args.length === 1 ? creation.promise : { cancelled: 1 });
+  await screen.settled();
+  screen.herd.invite(screen.cx);
+  screen.view.key({ key: "escape" }, screen.cx);
+  expect(screen.closed).toEqual([]);
+  expect(screen.calls).toEqual([["network", "status"], ["invite"]]);
+  creation.resolve(fullInvite);
+  await screen.settled();
+  expect(screen.calls.at(-1)).toEqual(["invite", "--cancel", "full"]);
+  expect(screen.closed).toEqual(["add"]);
+});
+
+test("dismissing waits for the temporary SSH add and removes it without joining", async () => {
+  const adding = Promise.withResolvers<{ name: string }>();
+  const started = Promise.withResolvers<void>();
+  const screen = herdSetup(args => {
+    if (args.length === 1) return fullInvite;
+    if (args[1] === "add") { started.resolve(); return adding.promise; }
+    return {};
+  });
+  await screen.settled();
+  screen.herd.invite(screen.cx, false, { name: "lab", target: "lab" });
+  await started.promise;
+  screen.view.key({ key: "escape" }, screen.cx);
+  expect(screen.closed).toEqual([]);
+  expect(screen.calls).not.toContainEqual(["machine", "rm", "--ssh", "herd-setup-full"]);
+  adding.resolve({ name: "herd-setup-full" });
+  await screen.settled();
+  expect(screen.calls.filter(args => args[0] === "machine")).toEqual([
+    ["machine", "add", "--temp", "--name", "herd-setup-full", "--", "lab"],
+    ["machine", "rm", "--ssh", "herd-setup-full"],
+  ]);
+  expect(screen.calls.some(args => args[0] === "join")).toBe(false);
+  expect(screen.closed).toEqual(["add"]);
+});
+
+test("failed SSH joining removes the temporary route and retains a copyable fallback", async () => {
+  const screen = herdSetup((args, options) => {
+    if (args.length === 1) return fullInvite;
+    if (args[0] === "join") {
+      expect(options.on).toBe("herd-setup-full");
+      return { error: { message: "unreachable" } };
+    }
+    return {};
+  });
+  await screen.settled();
+  screen.herd.invite(screen.cx, false, { name: "lab", target: "lab" });
+  await screen.settled();
+  expect(screen.calls.at(-1)).toEqual(["machine", "rm", "--ssh", "herd-setup-full"]);
+  screen.herd.inviteSheet(herdTheme);
+  let copied = "";
+  screen.cx.write_to_clipboard = (value: string) => { copied = value; };
+  screen.buttons.get("herd-copy")?.();
+  expect(copied).toBe("hc join herdr-invite/2:full --name lab");
+});
+
+test("a limited invite replaces the old code and pauses polling while hidden", async () => {
+  const screen = herdSetup(args => args[0] === "invite" && args.length === 1 ? {
+    ...fullInvite, qr_svg: '<svg viewBox="0 0 48 48"><path fill="black" d="M4 5h1v1h-1z"/></svg>',
+  } : args[1] === "--no-admin" ? { ...fullInvite, id: "limited", admin: false } : { invites: [] });
+  await screen.settled();
+  screen.herd.invite(screen.cx);
+  await screen.settled();
+  expect(screen.polygons).toEqual([[[16, 20], [20, 20], [20, 24], [16, 24]]]);
+  screen.herd.scope.add("local-key");
+  screen.herd.expiry = "2h";
+  screen.herd.limited = true;
+  // The replaced code must be cancelled before the next one is minted.
+  screen.herd.invite(screen.cx, true);
+  await screen.settled();
+  expect(screen.calls.slice(-2)).toEqual([
+    ["invite", "--cancel", "full"], ["invite", "--no-admin", "--outbound", "local-key", "--ttl", "2h"],
+  ]);
+  screen.setVisible(false);
+  screen.tick();
+  expect(screen.calls.at(-1)?.[1]).toBe("--no-admin");
+  screen.setVisible(true);
+  screen.tick();
+  await screen.settled();
+  expect(screen.calls.at(-1)).toEqual(["invite", "--list"]);
+});
+
+test("non-admin members dismiss discovery without starting the invite or reading the hostname", async () => {
+  const screen = herdSetup(() => { throw new Error("unexpected command"); }, { joined: true, admin: false });
+  await screen.settled();
+  screen.herd.overview(herdTheme);
+  expect(screen.buttons.has("herd-invite")).toBe(false);
+  screen.herd.invite(screen.cx);
+  expect(screen.calls).toEqual([["network", "status"]]);
+  expect(screen.saved.get("herd.discoveryDismissed")).toBe(true);
+});
+
+test("failed login cancellation clears the pending approval and permits another login", async () => {
+  const wait = Promise.withResolvers<unknown>();
+  const waiting = Promise.withResolvers<void>();
+  const screen = herdSetup(args => {
+    if (args[2] === "start") return { url: "http://127.0.0.1/approve", user_code: "TEST" };
+    if (args[2] === "wait") { waiting.resolve(); return wait.promise; }
+    return { error: { message: "no pending login" } };
+  }, { joined: false, admin: false });
+  await screen.settled();
+  expect(screen.herd.startName.value()).toBe("desktop");
+  screen.herd.login(screen.cx);
+  await waiting.promise;
+  screen.herd.cancelApproval(screen.cx);
+  wait.resolve({ error: { message: "cancelled" } });
+  await screen.settled();
+  expect(screen.herd.loginPending).toBe(false);
+  expect(screen.herd.approval).toBeNull();
+  expect(screen.herd.error).toBe("no pending login");
 });

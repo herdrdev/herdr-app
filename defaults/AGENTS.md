@@ -897,21 +897,28 @@ The main ones:
   `app.update` (restart into a downloaded update),
   `app.restart` (save layout documents and restart without requiring an update;
   terminals keep running).
-  Add machine lists all named ssh-config hosts in a scrollable list. Machines
+  Add a machine opens Your herd by default. Sign in to start a herd, paste an
+  invite to join one, or create a one-time QR and join command for another
+  device. Closing an open invite cancels its code. The Over SSH tab lists all
+  named ssh-config hosts in a scrollable list. Machines
   that need a password, a new host key or herdr-core installed show what to run
   in your own terminal; the picker updates once it is added. Other machines are
-  added quietly. Update remote cores older than 0.1.13 from Settings → Machines so children started there end with their parent by default.
+  added quietly. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
   If a Linux server reports that programs stop at logout, its
   added card warns that agents stop when you disconnect and offers the administrator's
   `sudo loginctl enable-linger -- <user>` command with Copy. A warning mark in
-  Settings > Machines and the sidebar opens that card; it clears automatically
+  Settings > Your herd and the sidebar opens that card; it clears automatically
   after the administrator enables lingering. Older cores show no warning.
   Login guidance includes Copy. A machine that needs a login shows
-  `hc machine login <name>` with Copy in Settings > Machines, its sidebar group,
+  `hc machine login <name>` with Copy in Settings > Your herd, its sidebar group,
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this.
+  Settings > Your herd keeps the section id "machines". It shows herd status,
+  machines, and outbound-only members under Other devices. Those devices stay
+  out of the sidebar and machine pickers. When an SSH entry shadows a herd
+  member, Switch to herd removes only the SSH entry.
 - Window: `window.minimize`, `window.maximize` (or back), `window.close`.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
@@ -956,7 +963,7 @@ What's about the user, never a look:
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
-- `wsl`: Windows only. Choose the distro for **This computer** in Settings → Machines,
+- `wsl`: Windows only. Choose the distro for **This computer** in Settings → Your herd,
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
   distro running after the window closes and releases it when you switch environments.
