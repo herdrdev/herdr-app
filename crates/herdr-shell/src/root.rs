@@ -610,10 +610,18 @@ impl ShellRoot {
     }
 
     fn on_action_tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if focus_outside_tab_order(window, cx) {
+            cx.propagate();
+            return;
+        }
         cycle_focus(true, window, cx);
     }
 
     fn on_action_tab_prev(&mut self, _: &TabPrev, window: &mut Window, cx: &mut Context<Self>) {
+        if focus_outside_tab_order(window, cx) {
+            cx.propagate();
+            return;
+        }
         cycle_focus(false, window, cx);
     }
 
@@ -1181,6 +1189,10 @@ fn restore_focus(handle: Option<WeakFocusHandle>, window: &mut Window, cx: &mut 
     if let Some(handle) = handle.and_then(|handle| handle.upgrade()) {
         window.focus(&handle, cx);
     }
+}
+
+fn focus_outside_tab_order(window: &Window, cx: &App) -> bool {
+    window.focused(cx).is_some_and(|focused| !focused.tab_stop)
 }
 
 /// Moves focus one step, staying inside the active focus trap.
