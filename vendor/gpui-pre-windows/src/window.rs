@@ -928,7 +928,7 @@ impl PlatformWindow for WindowsWindow {
             WindowBackgroundAppearance::Transparent => {
                 set_window_composition_attribute(hwnd, None, 2);
             }
-            WindowBackgroundAppearance::Blurred => {
+            WindowBackgroundAppearance::Blurred | WindowBackgroundAppearance::BlurredRadius(_) => {
                 set_window_composition_attribute(hwnd, Some((0, 0, 0, 0)), 4);
             }
             WindowBackgroundAppearance::MicaBackdrop => {

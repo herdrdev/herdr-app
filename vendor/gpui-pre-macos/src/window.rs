@@ -1986,42 +1986,62 @@ impl PlatformWindow for MacWindow {
 
             // HERDR: On macOS 26 Liquid Glass, NSVisualEffectView lost desktop frost;
             // keep the CoreGraphics window-server blur until real macOS 26 hardware
-            // verifies 0.3.14's UnderWindowBackground material.
-            if is_macos_version_at_least(NSOperatingSystemVersion {
-                majorVersion: 26,
-                minorVersion: 0,
-                patchVersion: 0,
-            }) {
-                let blurred = background_appearance == WindowBackgroundAppearance::Blurred;
-                let window_number: NSInteger = msg_send![this.native_window, windowNumber];
-                CGSSetWindowBackgroundBlurRadius(
-                    CGSMainConnectionID(),
-                    window_number,
-                    if blurred { WINDOW_SERVER_BLUR_RADIUS } else { 0 },
-                );
-                if let Some(blur_view) = this.blurred_view.take() {
-                    let _: () = msg_send![blur_view, removeFromSuperview];
+            // verifies 0.3.14's UnderWindowBackground material. Explicit numeric radii
+            // also use the window-server blur across macOS versions.
+            match background_appearance {
+                WindowBackgroundAppearance::BlurredRadius(radius) => {
+                    let window_number: NSInteger = msg_send![this.native_window, windowNumber];
+                    CGSSetWindowBackgroundBlurRadius(
+                        CGSMainConnectionID(),
+                        window_number,
+                        i64::from(radius),
+                    );
+                    if let Some(blur_view) = this.blurred_view.take() {
+                        let _: () = msg_send![blur_view, removeFromSuperview];
+                    }
                 }
-            } else if background_appearance != WindowBackgroundAppearance::Blurred {
-                if let Some(blur_view) = this.blurred_view {
-                    let _: () = msg_send![blur_view, removeFromSuperview];
-                    this.blurred_view = None;
+                _ if is_macos_version_at_least(NSOperatingSystemVersion {
+                    majorVersion: 26,
+                    minorVersion: 0,
+                    patchVersion: 0,
+                }) =>
+                {
+                    let blurred = background_appearance == WindowBackgroundAppearance::Blurred;
+                    let window_number: NSInteger = msg_send![this.native_window, windowNumber];
+                    CGSSetWindowBackgroundBlurRadius(
+                        CGSMainConnectionID(),
+                        window_number,
+                        if blurred { WINDOW_SERVER_BLUR_RADIUS } else { 0 },
+                    );
+                    if let Some(blur_view) = this.blurred_view.take() {
+                        let _: () = msg_send![blur_view, removeFromSuperview];
+                    }
                 }
-            } else if this.blurred_view.is_none() {
-                let content_view: *mut AnyObject = msg_send![this.native_window, contentView];
-                let frame: NSRect = msg_send![content_view, bounds];
-                let blur_view: *mut AnyObject = msg_send![BLURRED_VIEW_CLASS, alloc];
-                let blur_view: *mut AnyObject = msg_send![blur_view, initWithFrame: frame];
-                let _: () = msg_send![blur_view, setAutoresizingMask: NSAutoresizingMaskOptions::ViewWidthSizable
-                        | NSAutoresizingMaskOptions::ViewHeightSizable];
+                appearance => {
+                    let window_number: NSInteger = msg_send![this.native_window, windowNumber];
+                    CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), window_number, 0);
+                    if appearance != WindowBackgroundAppearance::Blurred {
+                        if let Some(blur_view) = this.blurred_view.take() {
+                            let _: () = msg_send![blur_view, removeFromSuperview];
+                        }
+                    } else if this.blurred_view.is_none() {
+                        let content_view: *mut AnyObject =
+                            msg_send![this.native_window, contentView];
+                        let frame: NSRect = msg_send![content_view, bounds];
+                        let blur_view: *mut AnyObject = msg_send![BLURRED_VIEW_CLASS, alloc];
+                        let blur_view: *mut AnyObject = msg_send![blur_view, initWithFrame: frame];
+                        let _: () = msg_send![blur_view, setAutoresizingMask: NSAutoresizingMaskOptions::ViewWidthSizable
+                                | NSAutoresizingMaskOptions::ViewHeightSizable];
 
-                let _: () = msg_send![
-                    content_view,
-                    addSubview: blur_view,
-                    positioned: NSWindowOrderingMode::Below,
-                    relativeTo: ptr::null_mut::<AnyObject>()
-                ];
-                this.blurred_view = Some(msg_send![blur_view, autorelease]);
+                        let _: () = msg_send![
+                            content_view,
+                            addSubview: blur_view,
+                            positioned: NSWindowOrderingMode::Below,
+                            relativeTo: ptr::null_mut::<AnyObject>()
+                        ];
+                        this.blurred_view = Some(msg_send![blur_view, autorelease]);
+                    }
+                }
             }
         }
     }

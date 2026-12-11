@@ -62,14 +62,21 @@ impl AppWindow {
         });
     }
 
-    /// The root's `window_blur`: frosted glass behind the window, else opaque.
+    /// The root's `window_blur`: frosted glass, explicit blur radius, unblurred transparency (`0`), or opaque.
     pub(super) fn apply_blur(&mut self, window: &mut Window) {
-        let want = self.chrome.window_blur;
+        let want = self.shown_chrome().window_blur;
         if self.blur_applied == want {
             return;
         }
         self.blur_applied = want;
-        window.set_background_appearance(if want { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque });
+        window.set_background_appearance(match want {
+            crate::layout::WindowBlur::Off => gpui::WindowBackgroundAppearance::Opaque,
+            crate::layout::WindowBlur::Default => gpui::WindowBackgroundAppearance::Blurred,
+            crate::layout::WindowBlur::Radius(0) => gpui::WindowBackgroundAppearance::Transparent,
+            crate::layout::WindowBlur::Radius(radius) => {
+                gpui::WindowBackgroundAppearance::BlurredRadius(u16::from(radius))
+            }
+        });
     }
 
     /// What mods know about the window: `window()`.

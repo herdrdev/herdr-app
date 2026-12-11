@@ -596,7 +596,7 @@ pub struct AppWindow {
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
-    blur_applied: bool,
+    blur_applied: crate::layout::WindowBlur,
     focused_pane: Option<String>,
     /// The mod block holding the keyboard for directional navigation.
     focused_block: Option<String>,
@@ -724,7 +724,7 @@ impl AppWindow {
             drag_from: None,
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
-            blur_applied: false,
+            blur_applied: crate::layout::WindowBlur::Off,
             focused_pane: None,
             focused_block: None,
             synced_model_pane: None,
@@ -6481,7 +6481,7 @@ impl Render for AppWindow {
         let focused = self.focused_path(window, cx);
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
-        let scope = corners::Scope::root(self.chrome.window_blur, background);
+        let scope = corners::Scope::root(!self.shown_chrome().window_blur.is_off(), background);
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
