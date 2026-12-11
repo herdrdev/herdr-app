@@ -250,8 +250,6 @@ impl<'a> ChildSpecs<'a> {
             );
         }
         let inherited = refinement.text.color.unwrap_or(self.inherited);
-        // HERDR: for hosted spinners (see `Spin`).
-        let _fade = Fade::enter(&refinement, &states);
         let children: Children = node
             .children()
             .iter()
@@ -792,23 +790,15 @@ fn materialize_node(
         return div().into_any_element();
     };
 
-    let (mut refinement, behavior, states, motions, slot_specs) = resolve_ops(arena, node);
+    let (mut refinement, mut behavior, states, motions, slot_specs) = resolve_ops(arena, node);
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
     apply_motion(motion_identity, &motions, &mut refinement, window, cx);
+    let svg_animation = if matches!(component, Component::Svg(_)) {
+        svg_animation(&mut behavior, &mut refinement, cx)
+    } else {
+        None
+    };
     let frame_text = apply_loops(&behavior, &mut refinement, window, cx);
-    // HERDR: for hosted spinners (see `Spin`).
-    let _fade = Fade::enter(&refinement, &states);
-    if matches!(
-        component,
-        Component::Popover(_)
-            | Component::HoverCard(_)
-            | Component::Popup(_)
-            | Component::Select(_)
-            | Component::Combobox(_)
-            | Component::DatePicker(..)
-    ) {
-        KEEP_INLINE.with(|o| o.set(true));
-    }
     let inherited = refinement.text.color.unwrap_or(inherited);
 
     // `SmallVec` rather than `Vec`: this runs per node, per frame, and the
@@ -913,6 +903,7 @@ fn materialize_node(
                 children,
                 slots,
                 slot_specs,
+                svg_animation,
             }),
             window,
             cx,
@@ -1060,6 +1051,7 @@ struct MaterializeParts {
     children: Children,
     slots: Slots,
     slot_specs: SlotSpecs,
+    svg_animation: Option<gpui::TimedTransformation>,
 }
 
 /// Dispatches a built-in component through small `#[inline(never)]` helpers
@@ -1135,7 +1127,7 @@ fn materialize_component(
         | Component::Combobox(_)
         | Component::DatePicker(..) => materialize_overlay_component(runtime, component, parts),
         Component::Svg(_) | Component::Image(_) | Component::Path { .. } => {
-            materialize_media_component(node, id, component, inherited, parts, window, cx)
+            materialize_media_component(node, id, component, inherited, parts)
         }
         Component::Accordion(_)
         | Component::AccordionItem
@@ -1759,12 +1751,11 @@ fn materialize_media_component(
     component: Component,
     inherited: gpui::Hsla,
     parts: Box<MaterializeParts>,
-    window: &mut Window,
-    cx: &mut App,
 ) -> AnyElement {
     let MaterializeParts {
         refinement,
         behavior,
+        svg_animation,
         ..
     } = *parts;
     match component {
@@ -1777,21 +1768,11 @@ fn materialize_media_component(
             // still wins and an icon in a dark button comes out light.
             warn_unhonoured_a11y(&behavior, "svg", &[]);
             let path = crate::AppAssets::cache_key(&path);
-            // HERDR: `spin`.
-            if let Some(ms) = behavior.spin
-                && HOSTED.with(|h| h.get())
-                && !checking()
-            {
-                return spin_slot(window.current_view(), path, inherited, ms, &refinement);
-            }
             let mut image = gpui::svg().path(path);
             image.style().refine(&refinement);
             image.style().text.color = Some(inherited);
-            if let Some(ms) = behavior.spin {
-                let turn = (loop_clock_ms() % ms) / ms;
-                image = image.with_transformation(gpui::Transformation::rotate(gpui::radians((turn * std::f64::consts::TAU) as f32)));
-                // ~10 fps: a small spinner looks the same, and each step redraws its whole view.
-                wake_view_after(Duration::from_millis(100), window, cx);
+            if let Some(animation) = svg_animation {
+                image = image.with_timed_transformation(animation);
             }
             image.into_any_element()
         }
@@ -3255,10 +3236,8 @@ pub(in crate::materialize) fn resolve_ops(
     (refinement, behavior, states, motions, slots)
 }
 
-// HERDR: looping animation, run here and never in the script. A view with a
-// loop asks to be drawn again when its next value is due (the next frame of
-// `frames`, ~30 fps for `loop`), so a spinner costs one native redraw of its
-// view per step and nothing while the view isn't drawn.
+// Loops that cannot run in the scene sample their values during a native
+// redraw. The view requests its next redraw when the loop needs another step.
 struct Loop {
     property: MotionProperty,
     from: f32,
@@ -3267,7 +3246,7 @@ struct Loop {
     easing: String,
 }
 
-/// One clock for every view, so spinners in different mods turn together.
+/// Shared phase for loops that sample their values during materialization.
 fn loop_clock_ms() -> f64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
@@ -3278,142 +3257,54 @@ thread_local! {
         RefCell::new(std::collections::HashMap::new());
 }
 
-// HERDR: a spinner in a view a ShellRoot shows is drawn by that ShellRoot.
-// The view lays out an empty slot that says where it is; ShellRoot paints it
-// turned, on top of its cached content, and wakes only itself. A step then
-// redraws ShellRoot's thin layers instead of rebuilding the whole view: GPUI
-// rebuilds everything under a cached view that changed, so a spinner that
-// woke its view cost the view's whole materialize, layout and paint 10 times
-// a second.
-// Painted above the whole view, a spinner would show through anything in the
-// view drawn over it, and keeps only the opacity it was built with: a view with
-// a popover, a select or the like, opacity that changes on hover, press or
-// focus (or an error banner, see ScriptView) keeps its spinners inline.
-#[derive(Clone)]
-struct Spin {
-    bounds: Bounds<Pixels>,
-    mask: gpui::ContentMask<Pixels>,
-    path: SharedString,
-    color: gpui::Hsla,
-    ms: f64,
-}
+fn svg_animation(
+    behavior: &mut Behavior,
+    refinement: &mut StyleRefinement,
+    cx: &App,
+) -> Option<gpui::TimedTransformation> {
+    use gpui::{Easing, TimedTransformation, Transformation};
 
-thread_local! {
-    static SPINS: RefCell<std::collections::HashMap<gpui::EntityId, Vec<Spin>>> =
-        RefCell::new(std::collections::HashMap::new());
-    /// Views ShellRoots show as their content.
-    static SHOWN: RefCell<std::collections::HashSet<gpui::EntityId>> =
-        RefCell::new(std::collections::HashSet::new());
-    /// Views whose last build had something that may cover a spinner.
-    static INLINE: RefCell<std::collections::HashSet<gpui::EntityId>> =
-        RefCell::new(std::collections::HashSet::new());
-    static HOSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static KEEP_INLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The opacity the node being built is painted with (its ancestors' and its own).
-    static FADE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
-}
-
-/// A ShellRoot shows `view` as its content (and draws its spinners).
-pub(crate) fn show_spins_of(view: gpui::EntityId) {
-    SHOWN.with(|s| s.borrow_mut().insert(view));
-}
-
-pub(crate) fn forget_spins(view: gpui::EntityId) {
-    SPINS.with(|s| s.borrow_mut().remove(&view));
-    SHOWN.with(|s| s.borrow_mut().remove(&view));
-    INLINE.with(|s| s.borrow_mut().remove(&view));
-}
-
-/// Materializes `view`; `may_host`: its spinners may be left to its ShellRoot's
-/// [`spin_layer`]. True when it must be built again at once: something that
-/// may cover a spinner appeared, so they go back inline.
-pub(crate) fn build_view<T>(view: gpui::EntityId, may_host: bool, build: impl FnOnce() -> T) -> (T, bool) {
-    let hosted = may_host
-        && SHOWN.with(|s| s.borrow().contains(&view))
-        && !INLINE.with(|s| s.borrow().contains(&view));
-    SPINS.with(|s| s.borrow_mut().remove(&view));
-    HOSTED.with(|h| h.set(hosted));
-    KEEP_INLINE.with(|o| o.set(false));
-    let built = build();
-    HOSTED.with(|h| h.set(false));
-    let inline = KEEP_INLINE.with(|o| o.get());
-    INLINE.with(|s| if inline { s.borrow_mut().insert(view) } else { s.borrow_mut().remove(&view) });
-    (built, hosted && inline)
-}
-
-/// Builds the view being rendered again on the next frame.
-pub(crate) fn wake_view_now(window: &Window, cx: &mut App) {
-    wake_view_after(Duration::ZERO, window, cx);
-}
-
-/// While a node is built: the opacity it's painted with, for a spinner in it.
-struct Fade(f32);
-
-impl Fade {
-    fn enter(refinement: &StyleRefinement, states: &StateStyles) -> Self {
-        let changes = |s: &Option<StyleRefinement>| s.as_ref().is_some_and(|s| s.opacity.is_some() || s.visibility.is_some());
-        if changes(&states.hover) || changes(&states.active) || changes(&states.focus) {
-            KEEP_INLINE.with(|o| o.set(true));
-        }
-        let hidden = refinement.visibility == Some(gpui::Visibility::Hidden);
-        let own = if hidden { 0.0 } else { refinement.opacity.unwrap_or(1.0) };
-        Fade(FADE.with(|f| f.replace(f.get() * own)))
+    if checking() {
+        return None;
     }
-}
-
-impl Drop for Fade {
-    fn drop(&mut self) {
-        FADE.with(|f| f.set(self.0));
+    if let Some(period) = behavior.spin.and_then(checked_milliseconds) {
+        let rotation = TimedTransformation::rotation(period, Transformation::default());
+        return Some(rotation.with_max_fps(10.0));
     }
-}
 
-fn spin_slot(
-    view: gpui::EntityId,
-    path: SharedString,
-    color: gpui::Hsla,
-    ms: f64,
-    refinement: &StyleRefinement,
-) -> AnyElement {
-    let color = color.opacity(FADE.with(|f| f.get()));
-    let mut slot = gpui::canvas(
-        move |bounds, window, _| {
-            let spin = Spin { bounds, mask: window.content_mask(), path, color, ms };
-            SPINS.with(|s| s.borrow_mut().entry(view).or_default().push(spin));
-        },
-        |_, _, _, _| {},
-    );
-    slot.style().refine(refinement);
-    slot.into_any_element()
-}
+    // The scene can fade the sprite. Decorations on the SVG still need the
+    // ordinary element opacity so they fade with it.
+    if cx.reduce_motion()
+        || refinement.background.is_some()
+        || refinement.border_color.is_some()
+        || refinement.box_shadow.is_some()
+    {
+        return None;
+    }
+    let index = behavior
+        .loops
+        .iter()
+        .position(|animation| animation.property == MotionProperty::Opacity)?;
+    let fade = &behavior.loops[index];
+    if !(0.0..=1.0).contains(&fade.from) || !(0.0..=1.0).contains(&fade.to) {
+        return None;
+    }
 
-/// `view`'s spinners, turned to now; while there are any, the view this is
-/// drawn in (a ShellRoot) is woken for the next step.
-pub(crate) fn spin_layer(view: gpui::EntityId) -> AnyElement {
-    gpui::canvas(
-        |_, _, _| {},
-        move |_, _, window, cx| {
-            let spins = SPINS.with(|s| s.borrow().get(&view).cloned()).unwrap_or_default();
-            if spins.is_empty() || INLINE.with(|s| s.borrow().contains(&view)) {
-                return;
-            }
-            let scale = window.scale_factor();
-            for s in spins {
-                let turn = (loop_clock_ms() % s.ms) / s.ms;
-                let center = s.bounds.center();
-                let matrix = gpui::TransformationMatrix::unit()
-                    .translate(center.scale(scale))
-                    .rotate(gpui::radians((turn * std::f64::consts::TAU) as f32))
-                    .translate(center.scale(-scale));
-                window.with_content_mask(Some(s.mask), |window| {
-                    let _ = window.paint_svg(s.bounds, s.path, None, matrix, s.color, cx);
-                });
-            }
-            wake_view_after(Duration::from_millis(100), window, cx);
-        },
-    )
-    .absolute()
-    .size_full()
-    .into_any_element()
+    let easing = match fade.easing.as_str() {
+        "linear" => Easing::Linear,
+        "ease-in" => Easing::EaseInCubic,
+        "ease-out" => Easing::EaseOutCubic,
+        _ => Easing::EaseInOutCubic,
+    };
+    let animation = TimedTransformation::new(checked_milliseconds(fade.period)?)
+        .from(Transformation::alpha(fade.from))
+        .to(Transformation::alpha(fade.to))
+        .with_alpha_easing(easing)
+        .alternate()
+        .with_max_fps(30.0);
+    refinement.opacity = None;
+    behavior.loops.remove(index);
+    Some(animation)
 }
 
 /// Draws the view being rendered again after `delay`, once, however many of

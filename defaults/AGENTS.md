@@ -1311,8 +1311,11 @@ Rules:
   an icon once every 900 ms: a ring spinner, e.g.
   `mods/workspace-chrome/spinner.svg`), or `.loop("opacity", { from:
   0.4, to: 1, period: 1200 })` (also width, height, left, top), and
-  `.transition(...)` for changes: they run without your script and stop
-  when not shown. Timers are for data (a clock, a fetch), and only as often
+  `.transition(...)` for changes. These animations run without your script
+  and stop when hidden. An SVG spin or an opacity loop on a plain SVG can
+  reuse the window's rendered scene. Other loops and active transitions can
+  rebuild the native view every frame, so keep those animated views small.
+  Timers are for data (a clock, a fetch), and only as often
   as what they show changes. Mod timers keep running while the window is
   hidden. To pause a stream or poll, check `window()?.visible` in the timer
   and stop when it turns false. Read it in `render` and restart when true.
