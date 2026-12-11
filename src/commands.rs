@@ -52,6 +52,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("space.next", &[], "Show the next space."),
     cmd("space.prev", &[], "Show the previous space."),
     cmd("tab.select", &[opt("index"), opt("id")], "Show a tab (by position in the space, or id)."),
+    cmd("tab.select_or_create", &[req("index")], "Show a tab by position (1 = first, 1 to 9, skipping settled tabs), creating any missing tabs in the focused space with tab.new defaults first."),
     cmd("tab.settle", &[opt("id")], "Put a tab away on this screen (default: the shown one): out of the lists, still running. It comes back when shown or when an agent in it needs you."),
     cmd("tab.unsettle", &[opt("id")], "Bring a settled tab back to the lists."),
     cmd("tab.next", &[], "Show the next tab."),
@@ -228,6 +229,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), COMMANDS.len());
         assert_eq!(shorthand(find("tab.select").unwrap(), "3"), json!({ "index": 3 }));
+        assert_eq!(shorthand(find("tab.select_or_create").unwrap(), "2"), json!({ "index": 2 }));
         assert_eq!(shorthand(find("agent.select").unwrap(), "3"), json!({ "index": 3 }));
         assert_eq!(shorthand(find("pane.split").unwrap(), "right"), json!({ "direction": "right" }));
         let move_ = find("space.move").unwrap();

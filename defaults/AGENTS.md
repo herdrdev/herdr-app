@@ -736,7 +736,9 @@ shortcuts must then be added by hand.
   `command` names an app command; `args` is an object (optional, defaults to `{}`).
   It can pass several arguments, numbers, booleans, arrays or nested objects.
   String actions keep their literal first-argument shorthand, including numeric
-  indexes. `agent.select:2` selects the second agent in navigation order.
+  indexes. `agent.select:2` selects the second agent in navigation order, and
+  `tab.select_or_create:2` selects the second tab (creating missing tabs in the
+  focused space if needed).
   `space.new:{work}` names a space `{work}`, and `space.new:{}` names it `{}`.
   Invalid binding objects or rejected arguments show an error toast when pressed;
   the key does not go to the terminal program.
@@ -792,7 +794,9 @@ The main ones:
   in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
   closes its space and asks first unless confirmed),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
-  `tab.select {index | id}`, `tab.next`, `tab.prev`,
+  `tab.select {index | id}`, `tab.select_or_create {index}` (1 to 9; selects
+  an existing tab or appends missing tabs in the focused space with `tab.new`
+  defaults and selects it), `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
 - New spaces and tabs are shown at once, unless the person moved to another
