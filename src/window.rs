@@ -4182,14 +4182,17 @@ impl AppWindow {
                 return;
             }
             "app.settings" => {
-                // Once: a second press doesn't stack another; asking for a section opens it there.
                 let section = Self::owned(a, "section");
-                let open = self.overlays.iter().any(|o| o.id == "settings");
-                if open && section.is_some() {
-                    self.close_overlay("settings", window, cx);
-                }
-                if !open || section.is_some() {
-                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 880, "props": { "section": section } });
+                if self.overlays.iter().any(|o| o.id == "settings") {
+                    self.raise_window("settings", cx);
+                    if let Some(copy) = self.copies.get("overlay:settings") {
+                        let command = section.map_or_else(|| "focus".into(), |section| format!("section:{section}"));
+                        mods::send_command_to(copy.id, &command);
+                    }
+                } else {
+                    let width = (f32::from(window.viewport_size().width) / settings::zoom() - 24.0).clamp(1.0, 920.0);
+                    let spec = json!({ "mod": "frame-settings", "kind": "window", "key": "settings", "frame": true,
+                        "width": width, "props": { "section": section } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
                 return;
@@ -4517,7 +4520,7 @@ impl AppWindow {
         let slot = format!("overlay:{id}");
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
-        if kind.modal_keys() {
+        if kind.modal_keys() || id == "settings" {
             focus.focus(window, cx);
         }
         if layout.is_none() {

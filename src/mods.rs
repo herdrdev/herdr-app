@@ -1625,6 +1625,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let reads = reads.clone();
             move |a| {
                 let k = a.string(0)?;
+                if k == "herd.enabled" {
+                    return Ok(HostValue::Bool(std::env::var_os("HERDR_HERD").is_some_and(|v| v == "1")));
+                }
                 record(&reads, &shared_key(k));
                 Ok(with_shared(|s| s.values.get(k).map(to_host).unwrap_or(HostValue::Null)))
             }

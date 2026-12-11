@@ -86,6 +86,10 @@ Use `commands` to confirm the command's exact shape:
 herdr-app do pane.split '{"direction":"right","pane":"p12"}'
 ```
 
+`app.settings {section?}` opens or raises the movable Settings window. With a
+section, it selects that page. Escape backs out of the current picker, edit,
+or device page before it closes Settings.
+
 `pane.swap {pane?, direction | target}` trades the places of `pane` (default:
 the focused one) and its neighbor in a direction, or `target`, another pane of
 the same tab. Give `direction` or `target`, not both. Focus stays with the same pane:
