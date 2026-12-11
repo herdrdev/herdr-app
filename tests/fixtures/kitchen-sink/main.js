@@ -302,6 +302,16 @@ export default class KitchenSink extends View {
       soft_wrap: false,
       tab_size: 2,
       hard_tabs: false,
+      lsp: {
+        hover: () => null,
+        completion: () => [],
+        completion_triggers: ["."],
+        completion_accepted: () => {},
+        definition: () => null,
+        code_actions: () => [],
+        perform_code_action: () => {},
+        show_document: () => false,
+      },
     });
     this.editor.set_tab_size(2, false);
     this.editor.set_soft_wrap(true);
@@ -311,6 +321,18 @@ export default class KitchenSink extends View {
     this.editor.set_value("const x = 1;\n");
     this.editor.value();
     this.editor.on("change", (_ev, cx) => cx.notify());
+    this.editor.on("cursor", (_ev, cx) => cx.notify());
+    const word = { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } };
+    this.editor.set_cursor({ line: 0, character: 0 });
+    this.editor.cursor();
+    this.editor.set_selection(word);
+    this.editor.selection();
+    this.editor.set_diagnostics([{ range: word, severity: 2, message: "unused" }]);
+    this.editor.set_semantic_tokens([{ range: word, type: "keyword" }]);
+    this.editor.apply_edits([{ range: word, newText: "let" }]);
+    this.editor.show_completions();
+    this.editor.show_code_actions();
+    this.editor.go_to_definition();
 
     this.slider = SliderState.new({ min: 0, max: 100, step: 5, scale: "linear", value: 40 });
     this.slider.set_value(50);
