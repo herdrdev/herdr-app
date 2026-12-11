@@ -58,6 +58,7 @@ export default class Tabs extends View {
       return;
     }
     this.pressed = null;
+    this.hoveredTab = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.shown = [];
@@ -268,7 +269,9 @@ export default class Tabs extends View {
     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
-    const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
+    // SVG colors are resolved before paint, so parent hover styles cannot color the feet.
+    const footColor = sheetColor ?? (this.hoveredTab === selected ? t.hover : t.background);
+    const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(footColor);
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
       const program = lead?.program;
@@ -281,6 +284,13 @@ export default class Tabs extends View {
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
         .text_color(ink)
+        // Track inactive tabs too: selection can change without the pointer moving.
+        .on_hover((hovered, cx) => {
+          const next = hovered ? c.id : this.hoveredTab === c.id ? null : this.hoveredTab;
+          if (next === this.hoveredTab) return;
+          this.hoveredTab = next;
+          cx.notify();
+        })
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
@@ -311,6 +321,7 @@ export default class Tabs extends View {
     };
     this.shown = shown;
     const ids = new Set(shown.map(tab => tab.id));
+    if (!ids.has(this.hoveredTab)) this.hoveredTab = null;
     for (const id of this.widths.keys()) if (!ids.has(id)) this.widths.delete(id);
     if (!shown.length) {
       this.measuring?.cancel();
