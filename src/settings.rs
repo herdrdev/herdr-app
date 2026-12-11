@@ -718,8 +718,26 @@ pub fn path() -> std::path::PathBuf {
 }
 
 thread_local! {
-    static CURRENT: RefCell<(Rc<Settings>, Rc<Theme>)> =
-        RefCell::new((Rc::new(Settings::default()), Rc::new(resolve(&GRAPHITE, &BTreeMap::new()))));
+    static CURRENT: RefCell<(Rc<Settings>, Rc<Theme>, Rgb)> = RefCell::new({
+        let theme = resolve(&GRAPHITE, &BTreeMap::new());
+        let background = opaque_background(&GRAPHITE, &theme);
+        (Rc::new(Settings::default()), Rc::new(theme), background)
+    });
+}
+
+/// The terminal's background: `background`, or the theme's own when a layout
+/// or settings.json makes it see-through. Programs draw with it (reversed
+/// text), and so does the pane veil, so it has to stay a real color.
+fn opaque_background(p: &Palette, theme: &Theme) -> Rgb {
+    match theme.get("background") {
+        Some(v) if parse_hex(v).is_none_or(|c| c.a >= 1.0) => rgb(v),
+        _ => rgb(&hex(p.background)),
+    }
+}
+
+/// See [`opaque_background`].
+pub fn terminal_background() -> Rgb {
+    CURRENT.with(|c| c.borrow().2)
 }
 
 const ZOOM_MIN: f32 = 0.5;
@@ -935,11 +953,12 @@ pub fn set(s: Settings) -> bool {
         let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
         colors.extend(s.colors.clone());
         let theme = resolve(&p, &colors);
-        if *c.borrow().0 == s && *c.borrow().1 == theme {
+        let background = opaque_background(&p, &theme);
+        if *c.borrow().0 == s && *c.borrow().1 == theme && c.borrow().2 == background {
             return false;
         }
         herdr_shell::set_pixel_scale(s.zoom);
-        *c.borrow_mut() = (Rc::new(s), Rc::new(theme));
+        *c.borrow_mut() = (Rc::new(s), Rc::new(theme), background);
         true
     })
 }
@@ -1136,6 +1155,21 @@ mod tests {
 
         let overrides = BTreeMap::from([("dim".into(), "#123456".into())]);
         assert_eq!(resolve(&PAPER, &overrides)["dim"], "#123456");
+    }
+
+    #[test]
+    fn a_see_through_background_leaves_the_terminal_the_theme_background() {
+        let paper = rgb(&hex(PAPER.background));
+        let with = |background: &str| {
+            let theme = resolve(&PAPER, &BTreeMap::from([("background".into(), background.into())]));
+            opaque_background(&PAPER, &theme)
+        };
+        // Reversed text and the pane veil draw with it: black would be unreadable on a light theme.
+        assert_eq!(with("#00000000"), paper);
+        assert_eq!(with("#f8efe780"), paper);
+        assert_eq!(with("#123456"), rgb("#123456"));
+        assert_eq!(with("#123456ff"), rgb("#123456"));
+        assert_eq!(opaque_background(&PAPER, &resolve(&PAPER, &BTreeMap::new())), paper);
     }
 
     #[test]
