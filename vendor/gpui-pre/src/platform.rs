@@ -1407,6 +1407,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         _callback: Box<dyn FnMut(crate::KeyDownEvent) -> bool>,
     ) {
     }
+    /// Ask the windowing system to route system shortcuts (e.g. Super, Alt+Tab) to this window
+    /// while a remote surface has focus. No-op on platforms without a shortcut-inhibit protocol.
+    fn set_keyboard_shortcuts_inhibited(&self, _inhibited: bool) {}
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
     fn draw(&self, scene: &Scene);

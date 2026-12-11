@@ -2837,6 +2837,12 @@ impl Window {
         }
     }
 
+    /// Requests that the compositor inhibit global system shortcuts for this window
+    /// (used while an embedded remote surface owns keyboard focus).
+    pub fn set_keyboard_shortcuts_inhibited(&self, inhibited: bool) {
+        self.platform_window.set_keyboard_shortcuts_inhibited(inhibited);
+    }
+
     /// Blur the window and don't allow anything in it to be focused again.
     pub fn disable_focus(&mut self, cx: &mut App) {
         self.blur(cx);
@@ -5851,7 +5857,26 @@ impl Window {
             order: 0,
             bounds,
             content_mask,
-            image_buffer,
+            image_buffer: Some(image_buffer),
+            frame: None,
+        });
+    }
+
+    /// HERDR: Paint a CPU-backed BGRA8 frame into the scene for the next frame.
+    pub fn paint_external_surface(&mut self, bounds: Bounds<Pixels>, frame: crate::ExternalFrame) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            image_buffer: None,
+            frame: Some(frame),
         });
     }
 

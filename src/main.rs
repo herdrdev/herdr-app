@@ -24,6 +24,7 @@ mod macos;
 mod macos_check;
 mod mods;
 mod mod_files;
+mod native_views;
 mod process_cwd;
 mod programs;
 mod remote_shell;
@@ -132,7 +133,7 @@ fn main() {
                 }
             }
         }
-        herdr_shell::host::main_with_components(herdr_shell::FrozenComponentRegistry::default());
+        herdr_shell::host::main_with_components(native_views::components());
         return;
     }
     if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")) {

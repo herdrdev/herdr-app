@@ -19,6 +19,7 @@ use wayland_client::{
     protocol::{wl_callback, wl_output, wl_seat, wl_surface},
 };
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1;
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1;
 use wayland_protocols::xdg::shell::client::xdg_popup;
@@ -143,6 +144,7 @@ pub struct WaylandWindowState {
     client_inset: Option<Pixels>,
     client_corner_radii: Corners<Pixels>,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
+    shortcuts_inhibitor: Option<zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1>,
 }
 
 pub enum WaylandSurfaceState {
@@ -645,6 +647,7 @@ impl WaylandWindowState {
             client_inset: None,
             client_corner_radii: Corners::default(),
             accesskit_adapter: None,
+            shortcuts_inhibitor: None,
         })
     }
 
@@ -811,6 +814,10 @@ impl Drop for WaylandWindow {
         // See https://wayland.app/protocols/viewporter#wp_viewport
         if let Some(viewport) = &state.viewport {
             viewport.destroy();
+        }
+
+        if let Some(inhibitor) = state.shortcuts_inhibitor.take() {
+            inhibitor.destroy();
         }
 
         // The wl_surface itself should always be destroyed last.
@@ -2170,6 +2177,21 @@ impl PlatformWindow for WaylandWindow {
             // Commit to apply it immediately, otherwise it only takes effect
             // on the next frame.
             state.surface.commit();
+        }
+    }
+
+    fn set_keyboard_shortcuts_inhibited(&self, inhibited: bool) {
+        let mut state = self.borrow_mut();
+        if inhibited {
+            if state.shortcuts_inhibitor.is_none() {
+                if let Some(mgr) = state.globals.keyboard_shortcuts_inhibit_manager.as_ref() {
+                    let inhibitor =
+                        mgr.inhibit_shortcuts(&state.surface, &state.globals.seat, &state.globals.qh, ());
+                    state.shortcuts_inhibitor = Some(inhibitor);
+                }
+            }
+        } else if let Some(inhibitor) = state.shortcuts_inhibitor.take() {
+            inhibitor.destroy();
         }
     }
 
