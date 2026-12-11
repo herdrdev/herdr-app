@@ -1,7 +1,7 @@
 # Build and test every supported platform; release.yml handles packaging.
 #
-# Rust caches use one pinned toolchain and only master pushes save, so PR
-# caches can't evict the ones everybody restores. setup-zig caches separately.
+# Toolchains come from mise.toml. Only master pushes save Rust caches, so PR
+# caches can't evict the ones everybody restores.
 name: ci
 
 on:
@@ -20,9 +20,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RUST_TOOLCHAIN: 1.95.0
-  # In the cache key: ghostty-sys can't tell when Zig changes.
-  ZIG_VERSION: 0.16.0
   # File/line backtraces without full debug info: smaller target, faster cache.
   CARGO_PROFILE_DEV_DEBUG: "1"
   CARGO_PROFILE_TEST_DEBUG: "1"
@@ -38,11 +35,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: versions
+        run: |
+          rust=$(sed -n 's/^rust = "\([^"]*\)"$/\1/p' mise.toml)
+          test -n "$rust"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           command: check
           arguments: --locked
-          rust-version: ${{ env.RUST_TOOLCHAIN }}
+          rust-version: ${{ steps.versions.outputs.rust }}
       - name: Prepare locked GPUI test workspace
         run: bash scripts/test-base --prepare
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
@@ -50,7 +52,7 @@ jobs:
           command: check
           arguments: --locked --config deny.toml
           manifest-path: target/gpui-base-test-ws/Cargo.toml
-          rust-version: ${{ env.RUST_TOOLCHAIN }}
+          rust-version: ${{ steps.versions.outputs.rust }}
 
   platform-tests:
     strategy:
@@ -71,12 +73,7 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: ${{ env.ZIG_VERSION }}
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
       # The whole target/, like release.yml: rust-cache drops the vendored crates.
       # Keyed by what the dependencies build from, so a source-only push
       # restores an exact hit and saves nothing (no cache per commit).
@@ -89,8 +86,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ci-v2-${{ matrix.platform }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'crates/**', 'scripts/gpui-base.Cargo.lock', '.github/workflows/ci.yml') }}
-          restore-keys: ci-v2-${{ matrix.platform }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+          key: ci-v2-${{ matrix.platform }}-mise${{ hashFiles('mise.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'crates/**', 'scripts/gpui-base.Cargo.lock', '.github/workflows/ci.yml') }}
+          restore-keys: ci-v2-${{ matrix.platform }}-mise${{ hashFiles('mise.toml') }}-
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         # A stuck package mirror fails here in minutes, not at the job's limit.
@@ -176,11 +173,6 @@ jobs:
       - name: Check release packaging
         if: matrix.platform == 'linux-x86_64'
         run: python3 -m unittest discover -s scripts -p test_distribution.py
-      - name: Install Bun
-        if: matrix.platform == 'linux-x86_64'
-        run: |
-          curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.4"
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
       - name: Test Bun scripts
         if: matrix.platform == 'linux-x86_64'
         run: |

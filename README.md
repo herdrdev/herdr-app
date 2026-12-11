@@ -125,8 +125,8 @@ See the [command reference](docs/commands.md) for arguments.
 
 For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTING.md).
 
-Clone this repo with its submodules. Use Rust 1.95.0 and Zig 0.16.0, the versions used in [CI](.github/workflows/ci.yml).
-Linux needs the development packages listed in that workflow.
+Clone this repo with its submodules. Install [mise](https://mise.jdx.dev/), then run `mise install` for the pinned Rust, Zig, Python, Bun and just versions in `mise.toml`.
+Linux needs the development packages listed in [CI](.github/workflows/ci.yml).
 
 ```sh
 git clone --recurse-submodules https://github.com/herdrdev/herdr-app.git
@@ -136,12 +136,12 @@ just test
 just install
 ```
 
-Install [just](https://github.com/casey/just) to use these recipes.
+CI and release workflows use the same `mise.toml` through the pinned mise action.
 The platform installer builds a release and adds the app to your desktop.
 On Linux it links to this checkout, so keep the checkout in place.
 Quit and reopen Herdr to use the new build.
 
-Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks generated pages and CLI examples; `just docs-generate` refreshes the reference pages.
+`just test` runs the Rust and script tests. `just docs-check` checks generated pages and CLI examples; `just docs-generate` refreshes the reference pages.
 
 To compare drawing changes on Windows, Linux or macOS, run the same fixed workloads against each build:
 
