@@ -2167,16 +2167,24 @@ fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
     Some((code, shifted, Some(base)))
 }
 
-fn ligature_features(enabled: bool) -> FontFeatures {
+fn ligature_features(family: &str, enabled: bool) -> FontFeatures {
     static FEATURES: std::sync::LazyLock<[FontFeatures; 2]> = std::sync::LazyLock::new(|| {
         [0, 1].map(|value| FontFeatures(Arc::new(vec![("calt".into(), value), ("liga".into(), value), ("dlig".into(), 0)])))
     });
+    // Geist Mono's standard ligatures collapse several columns into one cluster.
+    // Its stylistic set keeps each column's advance, placing the joined glyph in the last column.
+    if enabled && family.eq_ignore_ascii_case("Geist Mono") {
+        static GEIST_FEATURES: std::sync::LazyLock<FontFeatures> = std::sync::LazyLock::new(|| {
+            FontFeatures(Arc::new(vec![("calt".into(), 1), ("liga".into(), 0), ("dlig".into(), 0), ("ss11".into(), 1)]))
+        });
+        return GEIST_FEATURES.clone();
+    }
     FEATURES[usize::from(enabled)].clone()
 }
 
 fn cell_font(bold: bool, italic: bool) -> Font {
     let mut f = font(crate::settings::terminal_font());
-    f.features = ligature_features(false);
+    f.features = ligature_features(f.family.as_ref(), false);
     let s = crate::settings::get();
     let weight = if bold { s.font_weight_bold } else { s.font_weight }.clamp(100, 900);
     f.weight = FontWeight(weight as f32);
@@ -2662,7 +2670,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             continue;
         }
         if ligatures && needs_ligatures(&text, &text_font) {
-            text_font.features = ligature_features(true);
+            text_font.features = ligature_features(text_font.family.as_ref(), true);
         }
         let run = TextRun {
             len: text.len(),
@@ -4814,7 +4822,7 @@ mod tests {
                     settings.font_ligatures = enabled;
                     crate::settings::set(settings.clone());
                     let mut font = cell_font(false, false);
-                    font.features = ligature_features(enabled);
+                    font.features = ligature_features(font.family.as_ref(), enabled);
                     let font_id = text_system.resolve_font(&font);
                     let width = text_system.advance(font_id, font_size, 'M').unwrap().width;
                     let run = TextRun { len: text.len(), font, ..Default::default() };
@@ -4837,6 +4845,35 @@ mod tests {
             }
         }
         crate::settings::set((*original).clone());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn geist_mono_ligatures_keep_their_terminal_columns() {
+        use super::*;
+        use std::borrow::Cow;
+
+        let family = "Geist Mono";
+        let system = Arc::new(TextSystem::new(Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(family))));
+        system.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/GeistMono-Variable.ttf"))]).unwrap();
+        let text_system = WindowTextSystem::new(system);
+        let font_size = px(14.0);
+        let mut font = font(family);
+        let cell = text_system.advance(text_system.resolve_font(&font), font_size, 'M').unwrap().width;
+
+        for text in ["a--b", "a->b", "a==b", "a===b"] {
+            let mut variants = Vec::new();
+            for enabled in [false, true] {
+                font.features = ligature_features(font.family.as_ref(), enabled);
+                let run = TextRun { len: text.len(), font: font.clone(), ..Default::default() };
+                let line = text_system.shape_line(text.into(), font_size, &[run], None);
+                assert!(f32::from(line.width() - cell * text.len() as f32).abs() < 0.1, "{text}: width drift");
+                let glyphs: Vec<_> = line.runs.iter().flat_map(|run| &run.glyphs).collect();
+                assert!(glyphs.iter().map(|glyph| glyph.index).eq(0..text.len()), "{text}: one glyph per cell");
+                variants.push(glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>());
+            }
+            assert_ne!(variants[0], variants[1], "{text}: ligatures must change the glyphs");
+        }
     }
 
     #[cfg(target_os = "linux")]
