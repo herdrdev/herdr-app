@@ -24,9 +24,13 @@ export default class SheetSide extends View {
           cx.spawn(async cx => {
             try {
               const result = await hc(["--json", "network", "status"]);
-              const status = JSON.parse(result.stdout || result.stderr);
+              let status = null;
+              try { status = JSON.parse(result.stdout || result.stderr); } catch {}
               if (result.code !== 0) {
-                this.herdUnsupported = ["unknown_method", "method_not_found"].includes(status.error?.kind);
+                const kind = status?.error?.kind;
+                if (!status || ["usage", "unknown_method", "method_not_found"].includes(kind)) {
+                  this.herdUnsupported = true;
+                }
                 return;
               }
               this.unpaired = status.joined === false && status.sync_state !== "removed";
@@ -36,7 +40,7 @@ export default class SheetSide extends View {
           });
         };
         refresh(cx);
-        cx.timer.every(5000, refresh);
+        cx.timer.every(60000, refresh);
       }
     }
   }

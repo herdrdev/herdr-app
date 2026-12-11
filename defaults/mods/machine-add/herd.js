@@ -276,7 +276,6 @@ export class HerdAdd {
       if (this.closed) return;
       const result = await exec("hc", ["--json", "join", this.ticket.token, "--name", ssh.name], { on: machine, timeout: 30000 });
       if (result.code !== 0) this.sshFallback = ssh.name;
-      else if (ssh.existing) await core(["machine", "rm", "--ssh", ssh.name]);
     } catch {
       this.sshFallback = ssh.name;
     } finally {
@@ -311,7 +310,10 @@ export class HerdAdd {
   }
 
   overview(t) {
-    if (this.status?.error) return text(t, this.status.error.kind === "unknown_method" ? "Update herdr-core to set up your herd." : this.status.error.message);
+    if (this.status?.error) {
+      const unsupported = ["usage", "unknown_method", "method_not_found"].includes(this.status.error.kind);
+      return text(t, unsupported ? "Update herdr-core to set up your herd." : this.status.error.message);
+    }
     if (!this.status) return text(t, "Reading herd status…");
     if (!this.status.joined) return this.setup(t);
     const members = this.status.members ?? [];

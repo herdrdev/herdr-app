@@ -959,7 +959,7 @@ export default class Settings extends View {
     let canInvite = false;
     let canSetup = false;
     if (status?.error) {
-      const unsupported = ["unknown_method", "method_not_found"].includes(status.error.kind);
+      const unsupported = ["usage", "unknown_method", "method_not_found"].includes(status.error.kind);
       title = unsupported ? "Update herdr-core" : "Herd status unavailable";
       subtitle = unsupported ? "Install the latest herdr-core to use Your herd." : status.error.message;
     } else if (status?.sync_state === "removed") {
