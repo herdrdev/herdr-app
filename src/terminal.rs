@@ -2001,12 +2001,7 @@ fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
     let modifiers = keystroke.modifiers;
     if !(modifiers.control || cfg!(target_os = "macos") && modifiers.platform) {
         keystroke.key_char = base.map(|base| {
-            let text = if shifted || modifiers.shift {
-                SHIFTED_KEYS.iter().find(|(_, unshifted)| *unshifted == base)
-                    .map_or_else(|| base.to_ascii_uppercase(), |(shifted, _)| *shifted)
-            } else {
-                base
-            };
+            let text = if shifted || modifiers.shift { shifted_char(base) } else { base };
             text.to_string()
         });
     }
@@ -2097,6 +2092,25 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
     if m.alt && !option_as_alt && text.as_deref().is_some_and(|t| !t.is_empty() && (cfg!(target_os = "macos") || !t.is_ascii())) {
         consumed |= GHOSTTY_MODS_ALT as GhosttyMods;
     }
+    // Kitty's report_alternates reads the shifted codepoint from utf8, while
+    // preventsText suppresses associated text for non-text modifier chords.
+    // GPUI and synthetic_key leave key_char absent (or a control byte) on
+    // Ctrl/Super chords, so supply the shifted character for libghostty.
+    let has_printable_text = text.as_deref().is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control));
+    let prevents_text = m.control || m.platform || (m.alt && (!cfg!(target_os = "macos") || option_as_alt));
+    let text = if !has_printable_text
+        && prevents_text
+        && (m.shift || shifted)
+        && (vt.kitty_keyboard_flags() & GHOSTTY_KITTY_KEY_REPORT_ALTERNATES as u8) != 0
+    {
+        unshifted
+            .map(shifted_char)
+            .filter(|&c| Some(c) != unshifted)
+            .map(|c| c.to_string())
+            .or(text)
+    } else {
+        text
+    };
     Some(vt.encode_key_with_alt_override(key, mods, consumed, text.as_deref(), unshifted, force_alt))
 }
 
@@ -2113,6 +2127,11 @@ const SHIFTED_KEYS: &[(char, char)] = &[
     ('*', '8'), ('(', '9'), (')', '0'), ('_', '-'), ('+', '='), ('{', '['), ('}', ']'), ('|', '\\'),
     (':', ';'), ('"', '\''), ('<', ','), ('>', '.'), ('?', '/'),
 ];
+
+fn shifted_char(base: char) -> char {
+    SHIFTED_KEYS.iter().find(|(_, unshifted)| *unshifted == base)
+        .map_or_else(|| base.to_ascii_uppercase(), |(shifted, _)| *shifted)
+}
 
 fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
     let named = match key {
@@ -6231,6 +6250,43 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn kitty_report_alternates_includes_shifted_control_chords() {
+        for setup in [b"\x1b[>5u".as_slice(), b"\x1b[>13u", b"\x1b[>21u", b"\x1b[>31u"] {
+            for (spec, typed, expected) in [
+                ("ctrl-_", None, b"\x1b[45:95;6u".as_slice()),
+                ("ctrl-_", Some("\x1f"), b"\x1b[45:95;6u"),
+                ("ctrl-shift--", None, b"\x1b[45:95;6u"),
+                ("ctrl-shift--", Some("\x1f"), b"\x1b[45:95;6u"),
+                ("ctrl-shift-a", None, b"\x1b[97:65;6u"),
+                ("ctrl-:", None, b"\x1b[59:58;6u"),
+                ("ctrl--", None, b"\x1b[45;5u"),
+            ] {
+                let mut vt = Vt::new(20, 3);
+                vt.write(setup);
+                assert_eq!(
+                    key_bytes(&mut vt, &press(spec, typed)).as_deref(),
+                    Some(expected),
+                    "{spec}, typed={typed:?}, setup={setup:?}",
+                );
+            }
+            for (spec, expected) in [
+                ("ctrl-_", b"\x1b[45:95;6u".as_slice()),
+                ("ctrl-shift--", b"\x1b[45:95;6u"),
+                ("ctrl-shift-a", b"\x1b[97:65;6u"),
+            ] {
+                let mut vt = Vt::new(20, 3);
+                vt.write(setup);
+                let event = super::synthetic_key(spec).unwrap();
+                assert_eq!(
+                    super::key_bytes_with_alt_override(&mut vt, &event, true).as_deref(),
+                    Some(expected),
+                    "synthetic {spec}, setup={setup:?}",
+                );
+            }
+        }
     }
 
     #[test]
