@@ -920,6 +920,7 @@ The main ones:
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
   member, Switch to herd removes only the SSH entry.
 - Window: `window.minimize`, `window.maximize` (or back), `window.close`.
+  On macOS, `window.emoji` opens the Emoji & Symbols picker (ctrl-cmd-space).
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
 When the user runs a command without a required name (a key, a click), Herdr
