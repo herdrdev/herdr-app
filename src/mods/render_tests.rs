@@ -682,6 +682,25 @@ fn brand_leaves_room_for_macos_traffic_lights_only_outside_full_screen(cx: &mut 
 }
 
 #[gpui::test]
+fn win98_desktop_leaves_room_for_macos_traffic_lights_only_outside_full_screen(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (platform, titlebar, fullscreen, pt) in [
+        ("macos", "none", false, 32),
+        ("macos", "none", true, 6),
+        ("macos", "system", false, 6),
+        ("linux", "none", false, 6),
+        ("windows", "none", false, 6),
+    ] {
+        let mut values = fixture(true, json!({"role": "desktop"}), updates("current", "current"));
+        values.insert("window".into(), json!({"platform":platform,"titlebar":titlebar,"fullscreen":fullscreen,"buttons":false}));
+        let tree = describe_with_values(cx, &staged, "mods/win98", values, None).unwrap();
+        let root = tree.lines().next().unwrap();
+        assert!(root.contains(&format!(".pt[Number({pt}.0)]")), "{platform}/{titlebar}/{fullscreen}: {tree}");
+    }
+}
+
+#[gpui::test]
 fn tabs_leave_room_for_macos_traffic_lights(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
