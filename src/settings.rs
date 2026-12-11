@@ -1324,7 +1324,6 @@ mod tests {
         let main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         assert!(main.look.theme.is_none() && main.look.colors.is_none() && main.look.font.is_none() && main.look.font_size.is_none() && main.look.ui_font.is_none());
         assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, 14.0);
-        assert_eq!(main.look.terminal_padding, Some([6.0, 18.0]));
         let terminals: Node = serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
         assert_eq!(Settings::compose(&person, &terminals.look, true).font_size, 15.0);
         let main_settings = Settings::compose(&person, &main.look, true);
@@ -1336,6 +1335,25 @@ mod tests {
         let clicks = crate::layout_sync::State { theme: Some(ThemeChoice::One("ink".into())), ..Default::default() };
         clicks.apply(&mut win98);
         assert_eq!(Settings::compose(&person, &win98.look, true).theme, "ink");
+    }
+
+    #[test]
+    fn main_layout_applies_vertical_terminal_padding_choices() {
+        let main: crate::layout::Node =
+            serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        let person = Person::default();
+        for (saved, expected) in [
+            (serde_json::json!({}), 0.0),
+            (serde_json::json!({"vertical_terminal_padding": "0"}), 0.0),
+            (serde_json::json!({"vertical_terminal_padding": "6"}), 6.0),
+            (serde_json::json!({"vertical_terminal_padding": "18"}), 18.0),
+            (serde_json::json!({"vertical_terminal_padding": "12"}), 0.0),
+        ] {
+            let values = main.resolve_options(&saved);
+            let projection = main.project_options(&main, &values, |_| true).unwrap();
+            let settings = Settings::compose(&person, &projection.tree.look, true);
+            assert_eq!(settings.terminal_padding, [6.0, expected]);
+        }
     }
 
     /// The guide agents read (written to the home folder) explains every

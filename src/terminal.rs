@@ -57,6 +57,15 @@ pub(crate) fn grid_size(bounds: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) 
     (cols, rows)
 }
 
+fn grid_top_inset(height: Pixels, grid_height: Pixels, padding: f32) -> Pixels {
+    if padding == 0.0 {
+        return px(0.0);
+    }
+    // With vertical padding, split any space that cannot fit a whole row.
+    let spare = (f32::from(height) - 2.0 * padding - f32::from(grid_height)).max(0.0);
+    px(padding + (spare / 2.0).floor())
+}
+
 pub fn hsla(c: Rgb) -> Hsla {
     Rgba { r: c.0 as f32 / 255.0, g: c.1 as f32 / 255.0, b: c.2 as f32 / 255.0, a: 1.0 }.into()
 }
@@ -2900,13 +2909,12 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let cell = g.cell;
     let metrics = cell_metrics(window);
     let (pad_x, pad_y) = pad();
-    // Rows rarely fill the height exactly: split what's left above and below.
-    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
+    let top = grid_top_inset(bounds.size.height, cell.height * f32::from(g.vt.rows), pad_y);
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
+    let origin = bounds.origin + point(px(pad_x), top);
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
     let held = g.vt.render_hold_deadline().is_some();
@@ -3729,6 +3737,16 @@ impl Focusable for TerminalView {
 mod tests {
     use super::{ScrollTarget, pages_to_lines, scroll_target, scroll_state_changed};
     use serde_json::{Value, json};
+
+    #[test]
+    fn zero_vertical_padding_places_spare_space_below_the_grid() {
+        use super::grid_top_inset;
+        use gpui::px;
+
+        assert_eq!(grid_top_inset(px(115.0), px(108.0), 0.0), px(0.0));
+        assert_eq!(grid_top_inset(px(115.0), px(90.0), 6.0), px(12.0));
+        assert_eq!(grid_top_inset(px(115.0), px(108.0), 6.0), px(6.0));
+    }
 
     #[test]
     fn scroll_refreshes_only_when_leaving_or_reaching_end_or_alternate_screen() {
