@@ -996,6 +996,226 @@ fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
     ]))
 }
 
+// Shaping text not drawn recently costs about 0.1 ms an item on macOS, so a full batch stays near a frame.
+const MAX_MEASURE_ITEMS: usize = 100;
+const MAX_MEASURE_BYTES: usize = 32 * 1024;
+const MEASURE_KEYS: &[&str] = &["size", "width", "font", "weight", "italic", "line_height"];
+
+#[derive(Debug, PartialEq)]
+enum LineHeight {
+    Mul(f32),
+    /// In the px a mod writes.
+    Px(f32),
+}
+
+#[derive(Debug, PartialEq)]
+struct MeasureOpts {
+    size: f32,
+    width: Option<f32>,
+    font: Option<String>,
+    weight: f32,
+    italic: bool,
+    line_height: Option<LineHeight>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Piece {
+    text: String,
+    weight: Option<f32>,
+    italic: Option<bool>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Measured {
+    lines: usize,
+    line_height: f64,
+    height: f64,
+    width: f64,
+}
+
+fn shown(v: &HostValue) -> String {
+    match v {
+        HostValue::Number(n) => n.to_string(),
+        HostValue::Str(s) => format!("{s:?}"),
+        other => other.describe().into(),
+    }
+}
+
+fn measure_weight(v: &HostValue, what: &str) -> Result<f32, HostError> {
+    match v.as_number() {
+        Some(n) if n.is_finite() && (100. ..=900.).contains(&n) => Ok(n as f32),
+        _ => Err(HostError::new(format!("{what} must be a number between 100 and 900, got {}", shown(v)))),
+    }
+}
+
+/// Checks a measureText call, caps included, before anything is shaped.
+fn parse_measure(items: &HostValue, opts: Option<&HostValue>) -> Result<(Vec<Vec<Piece>>, MeasureOpts), HostError> {
+    let items = items.as_array().ok_or_else(|| HostError::new("argument 1 must be an array of strings or { runs }"))?;
+    if items.len() > MAX_MEASURE_ITEMS {
+        return Err(HostError::new(format!("at most {MAX_MEASURE_ITEMS} items per call; got {} (measure in batches)", items.len())));
+    }
+    let mut bytes = 0;
+    let mut parsed = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let n = i + 1;
+        let pieces = match item {
+            HostValue::Str(s) => vec![Piece { text: s.clone(), weight: None, italic: None }],
+            HostValue::Object(fields) => {
+                let runs = match fields.as_slice() {
+                    [(key, HostValue::Array(runs))] if key == "runs" => runs,
+                    _ => return Err(HostError::new(format!("item {n} must be a string or {{ runs: [...] }}"))),
+                };
+                let mut pieces = Vec::with_capacity(runs.len());
+                for (j, run) in runs.iter().enumerate() {
+                    let what = format!("item {n} run {}", j + 1);
+                    let fields = run.as_object().ok_or_else(|| HostError::new(format!("{what} must be {{ text, weight?, italic? }}")))?;
+                    if let Some((key, _)) = fields.iter().find(|(k, _)| !["text", "weight", "italic"].contains(&k.as_str())) {
+                        return Err(HostError::new(format!("{what} has unknown key `{key}`; a run takes text, weight, italic")));
+                    }
+                    let text = run.get("text").and_then(HostValue::as_str)
+                        .ok_or_else(|| HostError::new(format!("{what} text must be a string")))?;
+                    let weight = run.get("weight").filter(|v| !v.is_null()).map(|v| measure_weight(v, &format!("{what} weight"))).transpose()?;
+                    let italic = run.get("italic").filter(|v| !v.is_null()).map(|v| {
+                        v.as_bool().ok_or_else(|| HostError::new(format!("{what} italic must be a boolean, got {}", shown(v))))
+                    }).transpose()?;
+                    pieces.push(Piece { text: text.to_owned(), weight, italic });
+                }
+                pieces
+            }
+            _ => return Err(HostError::new(format!("item {n} must be a string or {{ runs: [...] }}"))),
+        };
+        bytes += pieces.iter().map(|p| p.text.len()).sum::<usize>();
+        parsed.push(pieces);
+    }
+    if bytes > MAX_MEASURE_BYTES {
+        return Err(HostError::new(format!("at most {MAX_MEASURE_BYTES} bytes of text per call; got {bytes} (measure in batches)")));
+    }
+
+    let fields = match opts {
+        None | Some(HostValue::Null) => &[][..],
+        Some(HostValue::Object(fields)) => fields.as_slice(),
+        Some(other) => return Err(HostError::new(format!("argument 2 must be an options object, got {}", other.describe()))),
+    };
+    if let Some((key, _)) = fields.iter().find(|(k, _)| !MEASURE_KEYS.contains(&k.as_str())) {
+        return Err(HostError::new(format!("unknown option `{key}`; measureText takes {}", MEASURE_KEYS.join(", "))));
+    }
+    // A key set to null or undefined counts as left out.
+    let field = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v).filter(|v| !v.is_null());
+    let size = match field("size") {
+        None => return Err(HostError::new("size is required: the text_size you draw with")),
+        Some(HostValue::Number(n)) if (*n as f32).is_finite() && *n as f32 > 0. => *n as f32,
+        Some(v) => return Err(HostError::new(format!("size must be a positive number, got {}", shown(v)))),
+    };
+    let width = match field("width") {
+        None => None,
+        Some(HostValue::Number(n)) if (*n as f32).is_finite() && *n >= 0. => Some(*n as f32),
+        Some(v) => return Err(HostError::new(format!("width must be a number >= 0 or null, got {}", shown(v)))),
+    };
+    let font = match field("font") {
+        None => None,
+        Some(HostValue::Str(s)) if !s.is_empty() => Some(s.clone()),
+        Some(v) => return Err(HostError::new(format!("font must be a font family name, got {}", shown(v)))),
+    };
+    let weight = field("weight").map(|v| measure_weight(v, "weight")).transpose()?.unwrap_or(400.);
+    let italic = match field("italic") {
+        None => false,
+        Some(HostValue::Bool(b)) => *b,
+        Some(v) => return Err(HostError::new(format!("italic must be a boolean, got {}", shown(v)))),
+    };
+    let line_height = match field("line_height") {
+        None => None,
+        Some(HostValue::Number(m)) if (*m as f32).is_finite() && *m as f32 > 0. => Some(LineHeight::Mul(*m as f32)),
+        Some(HostValue::Str(s)) => match s.strip_suffix("px").and_then(|n| n.trim().parse::<f32>().ok()) {
+            Some(n) if n.is_finite() && n > 0. => Some(LineHeight::Px(n)),
+            _ => return Err(HostError::new("line_height must be a number (a multiple of size) or \"<n>px\"")),
+        },
+        Some(_) => return Err(HostError::new("line_height must be a number (a multiple of size) or \"<n>px\"")),
+    };
+    Ok((parsed, MeasureOpts { size, width, font, weight, italic, line_height }))
+}
+
+/// Window px to the px a mod writes, to 0.01: herdr-shell's script_px, which is crate-private there.
+fn written_px(v: gpui::Pixels, zoom: f32) -> f64 {
+    (f64::from(f32::from(v)) / f64::from(zoom) * 100.).round() / 100.
+}
+
+/// TextLayout::layout (gpui elements/text.rs) for plain runs. `snap` is window.pixel_snap.
+fn measure_items(
+    ts: &gpui::WindowTextSystem,
+    snap: &dyn Fn(gpui::Pixels) -> gpui::Pixels,
+    rem: gpui::Pixels,
+    zoom: f32,
+    family: gpui::SharedString,
+    items: &[Vec<Piece>],
+    o: &MeasureOpts,
+) -> Result<Vec<Measured>, HostError> {
+    use gpui::{AbsoluteLength, DefiniteLength, Font, FontFeatures, FontStyle, FontWeight, TextRun, px};
+    // The same f32 as a script's text_size(n), so drawing it later hits the line cache.
+    let font_px = px(o.size * zoom);
+    let wrap = o.width.map(|w| px(w * zoom));
+    let len: DefiniteLength = match o.line_height {
+        None => gpui::phi(),
+        Some(LineHeight::Mul(m)) => gpui::relative(m),
+        Some(LineHeight::Px(n)) => AbsoluteLength::Pixels(px(n * zoom)).into(),
+    };
+    let lh = snap(len.to_pixels(font_px.into(), rem));
+    let run = |len: usize, weight: f32, italic: bool| TextRun {
+        len,
+        font: Font {
+            family: family.clone(),
+            features: FontFeatures::default(),
+            fallbacks: None,
+            weight: FontWeight(weight),
+            style: if italic { FontStyle::Italic } else { FontStyle::Normal },
+        },
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    items.iter().enumerate().map(|(i, pieces)| {
+        let mut text = String::new();
+        let mut runs: Vec<TextRun> = pieces.iter().filter(|p| !p.text.is_empty()).map(|p| {
+            text.push_str(&p.text);
+            run(p.text.len(), p.weight.unwrap_or(o.weight), p.italic.unwrap_or(o.italic))
+        }).collect();
+        if runs.is_empty() {
+            runs.push(run(0, o.weight, o.italic));
+        }
+        let lines = ts.shape_text(text.into(), font_px, &runs, wrap, None)
+            .map_err(|e| HostError::new(format!("could not lay out item {}: {e}", i + 1)))?;
+        // Summed in the order text.rs sums them.
+        let (mut h, mut w, mut n) = (px(0.), px(0.), 0);
+        for line in &lines {
+            let size = line.size(lh);
+            h += size.height;
+            w = w.max(size.width).ceil();
+            n += line.wrap_boundaries().len() + 1;
+        }
+        // The element ceils past a fractional wrap width, but its box is held to the container.
+        if let Some(wrap) = wrap {
+            w = w.min(wrap);
+        }
+        Ok(Measured { lines: n, line_height: written_px(lh, zoom), height: written_px(h, zoom), width: written_px(w, zoom) })
+    }).collect()
+}
+
+fn measure_text(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    let (items, opts) = parse_measure(args.value(0)?, args.get(1))?;
+    let zoom = crate::settings::zoom();
+    let family: gpui::SharedString = opts.font.clone().unwrap_or_else(|| crate::settings::get().ui_font_family.clone()).into();
+    let measured = herdr_shell::with_current(|window, _| {
+        let window = &*window;
+        measure_items(window.text_system(), &|v| window.pixel_snap(v), window.rem_size(), zoom, family, &items, &opts)
+    }).ok_or_else(|| HostError::new("needs a live host call; call it from render, init, an event handler or a task"))??;
+    Ok(HostValue::Array(measured.into_iter().map(|m| HostValue::Object(vec![
+        ("lines".into(), HostValue::Number(m.lines as f64)),
+        ("line_height".into(), HostValue::Number(m.line_height)),
+        ("height".into(), HostValue::Number(m.height)),
+        ("width".into(), HostValue::Number(m.width)),
+    ])).collect()))
+}
+
 fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
     move |_| Ok(read(&reads, key, f))
 }
@@ -1424,6 +1644,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
+        .function("measureText", measure_text)
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {
             crate::update_notes::presented(&strings(a.get(0)));
@@ -2046,6 +2267,154 @@ mod tests {
         let picked = picked_files(Some(vec![exact.into()])).unwrap();
         assert_eq!(from_host(&picked), json!([exact]));
         assert!(picked_files(Some(vec![exact.into(), invalid.into()])).is_err());
+    }
+
+    fn measure_error(items: Value, opts: HostValue) -> String {
+        parse_measure(&to_host(&items), Some(&opts)).unwrap_err().message().to_owned()
+    }
+
+    #[test]
+    fn measure_text_checks_items_and_options_before_shaping() {
+        let size = to_host(&json!({ "size": 13 }));
+        let (items, opts) = parse_measure(&to_host(&json!(["a", { "runs": [{ "text": "b", "weight": 700, "italic": true }] }])), Some(&size)).unwrap();
+        assert_eq!(items, vec![
+            vec![Piece { text: "a".into(), weight: None, italic: None }],
+            vec![Piece { text: "b".into(), weight: Some(700.), italic: Some(true) }],
+        ]);
+        assert_eq!(opts, MeasureOpts { size: 13., width: None, font: None, weight: 400., italic: false, line_height: None });
+        let opts = |o: Value| parse_measure(&to_host(&json!(["a"])), Some(&to_host(&o))).map(|(_, o)| o);
+        assert_eq!(opts(json!({ "size": 13, "width": 0 })).unwrap().width, Some(0.));
+        assert_eq!(opts(json!({ "size": 13, "width": null })).unwrap().width, None);
+        assert_eq!(opts(json!({ "size": 13, "line_height": 1.4 })).unwrap().line_height, Some(LineHeight::Mul(1.4)));
+        assert_eq!(opts(json!({ "size": 13, "line_height": "18px" })).unwrap().line_height, Some(LineHeight::Px(18.)));
+
+        for items in [json!(3), json!(null), json!({ "runs": [] })] {
+            assert!(measure_error(items, size.clone()).starts_with("argument 1 must be"));
+        }
+        assert_eq!(measure_error(json!([{}]), size.clone()), "item 1 must be a string or { runs: [...] }");
+        assert_eq!(measure_error(json!(["a", { "runs": [], "extra": 1 }]), size.clone()), "item 2 must be a string or { runs: [...] }");
+        assert_eq!(measure_error(json!([{ "runs": [{ "text": 1 }] }]), size.clone()), "item 1 run 1 text must be a string");
+        assert!(measure_error(json!([{ "runs": [{ "text": "a", "mono": true }] }]), size.clone()).contains("unknown key `mono`"));
+        assert!(measure_error(json!([{ "runs": [{ "text": "a", "weight": 50 }] }]), size.clone()).contains("between 100 and 900"));
+
+        let bad = |o: Value| measure_error(json!(["a"]), to_host(&o));
+        assert_eq!(bad(json!({})), "size is required: the text_size you draw with");
+        assert!(parse_measure(&to_host(&json!(["a"])), None).is_err());
+        for size in [json!(0), json!(-1), json!(1e39), json!(1e-50)] {
+            assert!(bad(json!({ "size": size })).starts_with("size must be a positive number"));
+        }
+        let nan = HostValue::Object(vec![("size".into(), HostValue::Number(f64::NAN))]);
+        assert!(measure_error(json!(["a"]), nan).starts_with("size must be"));
+        assert!(bad(json!({ "size": 13, "width": -1 })).starts_with("width must be"));
+        assert_eq!(bad(json!({ "size": 13, "weight": 50 })), "weight must be a number between 100 and 900, got 50");
+        assert!(bad(json!({ "size": 13, "weight": 1000 })).starts_with("weight must be"));
+        for lh in ["120%", "1rem", "1.5em"] {
+            assert!(bad(json!({ "size": 13, "line_height": lh })).starts_with("line_height must be"));
+        }
+        assert_eq!(bad(json!({ "size": 13, "lineHeight": 1.4 })), "unknown option `lineHeight`; measureText takes size, width, font, weight, italic, line_height");
+        assert!(bad(json!({ "size": 13, "runs": [] })).starts_with("unknown option `runs`"));
+        assert!(bad(json!({ "size": 13, "font": "" })).starts_with("font must be"));
+
+        assert!(parse_measure(&to_host(&json!(vec![""; MAX_MEASURE_ITEMS])), Some(&size)).is_ok());
+        assert!(measure_error(json!(vec![""; MAX_MEASURE_ITEMS + 1]), size.clone()).starts_with("at most 100 items"));
+        let half = "a".repeat(MAX_MEASURE_BYTES / 2);
+        assert!(parse_measure(&to_host(&json!([half, half])), Some(&size)).is_ok());
+        assert!(measure_error(json!([half, half, "a"]), size.clone()).starts_with("at most 32768 bytes"));
+    }
+
+    #[test]
+    fn written_px_divides_by_zoom_to_hundredths() {
+        assert_eq!(written_px(gpui::px(26.5), 1.25), 21.2);
+        assert_eq!(written_px(gpui::px(1200.), 1.2), 1000.);
+    }
+
+    /// Lays out with the fake monospace text system: every BMP char is 0.6 em, on every OS.
+    fn measured(items: Value, opts: Value, zoom: f32, scale: f32) -> Vec<Measured> {
+        let ts = gpui::WindowTextSystem::new(std::sync::Arc::new(gpui::TextSystem::new(std::sync::Arc::new(gpui::NoopTextSystem))));
+        let snap = move |v: gpui::Pixels| gpui::px(((f32::from(v) * scale).abs() - 0.5).ceil().copysign(f32::from(v) * scale) / scale);
+        let (items, opts) = parse_measure(&to_host(&items), Some(&to_host(&opts))).unwrap();
+        measure_items(&ts, &snap, gpui::px(13. * zoom), zoom, "Sans".into(), &items, &opts).unwrap()
+    }
+
+    #[test]
+    fn measure_text_lays_out_as_the_text_element_does() {
+        let wrapped = json!({ "size": 10, "width": 30 });
+        assert_eq!(measured(json!(["aaaa bbbb"]), wrapped.clone(), 1., 1.), vec![Measured { lines: 2, line_height: 16., height: 32., width: 30. }]);
+        // 12 * 1.618 = 19.416 snaps to the device pixel at 2x, not to a whole px.
+        assert_eq!(measured(json!(["a"]), json!({ "size": 12 }), 1., 2.)[0].line_height, 19.5);
+        let even = json!({ "size": 10, "width": 32 });
+        assert_eq!(measured(json!(["aaaa bbbb"]), even.clone(), 1.25, 1.), measured(json!(["aaaa bbbb"]), even, 1., 1.));
+        // A wrapped line is as wide as the wrap width, even when that is not a whole window px.
+        assert_eq!(measured(json!(["aaaa bbbb"]), wrapped.clone(), 1.25, 1.)[0].width, 30.);
+
+        let lines = |text: &str| measured(json!([text]), json!({ "size": 10 }), 1., 1.)[0].lines;
+        assert_eq!((lines(""), lines("a\n"), lines("\n\n")), (1, 2, 3));
+        assert_eq!(measured(json!([""]), json!({ "size": 10 }), 1., 1.)[0].width, 0.);
+        assert_eq!(measured(json!([{ "runs": [] }]), json!({ "size": 10 }), 1., 1.)[0].lines, 1);
+
+        let joined = measured(json!(["ab\ncd"]), json!({ "size": 10 }), 1., 1.);
+        assert_eq!(joined[0].lines, 2);
+        for runs in [json!(["ab", "\ncd"]), json!(["ab\n", "cd"])] {
+            let runs: Vec<Value> = runs.as_array().unwrap().iter().map(|t| json!({ "text": t })).collect();
+            assert_eq!(measured(json!([{ "runs": runs }]), json!({ "size": 10 }), 1., 1.), joined);
+        }
+        assert_eq!(
+            measured(json!([{ "runs": [{ "text": "bold ", "weight": 700 }, { "text": "x", "italic": true }] }]), wrapped.clone(), 1., 1.),
+            measured(json!(["bold x"]), wrapped.clone(), 1., 1.),
+        );
+
+        assert_eq!(measured(json!(["aaaaaaaaaa"]), wrapped, 1., 1.)[0].width, 30.);
+        // Three chars at 18.5 are 33.3 wide; the element ceils that.
+        assert_eq!(measured(json!(["aaa"]), json!({ "size": 18.5 }), 1., 1.)[0].width, 34.);
+        assert_eq!(
+            measured(json!(["a b c"]), json!({ "size": 13, "line_height": 1.0 }), 1., 1.),
+            measured(json!(["a b c"]), json!({ "size": 13, "line_height": "13px" }), 1., 1.),
+        );
+    }
+
+    /// Run in release: cargo test --release --locked -p herdr-app measure_text_cost -- --ignored --nocapture
+    /// Linux only: the macOS platform must be created on the main thread, which libtest does not run tests on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn measure_text_cost() {
+        let system = std::sync::Arc::new(gpui::TextSystem::new(gpui_platform::current_platform(true).text_system()));
+        system.add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Geist.ttf"))]).unwrap();
+        let ts = gpui::WindowTextSystem::new(system);
+        let snap = |v: gpui::Pixels| gpui::px((f32::from(v) * 2.).round() / 2.);
+        let words = [
+            "the", "build", "passed", "on", "main", "and", "I", "pushed", "a", "fix", "for", "flaky", "test", "please",
+            "review", "when", "you", "can", "thanks", "deploy", "looks", "good", "👍", "🎉", "🚀", "こんにちは", "日本語",
+            "测试", "完成了", "café", "naïve", "`cargo test`", "https://example.com/pr/1234", "...", "(ok)",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |n: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % n };
+        let mut batch = || -> Vec<Value> {
+            (0..MAX_MEASURE_ITEMS).map(|_| {
+                let len = 40 + next(341) as usize;
+                let mut text = String::new();
+                while text.chars().count() < len {
+                    text.push_str(words[next(words.len() as u64) as usize]);
+                    text.push(if next(12) == 0 { '\n' } else { ' ' });
+                }
+                Value::String(text)
+            }).collect()
+        };
+        let opts = to_host(&json!({ "size": 13, "width": 600 }));
+        let run = |label: &str, items: &[Value]| {
+            let (items, opts) = parse_measure(&to_host(&json!(items)), Some(&opts)).unwrap();
+            let start = std::time::Instant::now();
+            let out = measure_items(&ts, &snap, gpui::px(16.), 1., "Geist".into(), &items, &opts).unwrap();
+            let took = start.elapsed();
+            let lines: usize = out.iter().map(|m| m.lines).sum();
+            println!("{label}: {:.2} ms, {:.1} us/item, {lines} lines", took.as_secs_f64() * 1e3, took.as_secs_f64() * 1e6 / items.len() as f64);
+        };
+        let (first, second) = (batch(), batch());
+        let bytes: usize = second.iter().map(|v| v.as_str().unwrap().len()).sum();
+        println!("{} items, {bytes} bytes per batch", second.len());
+        run("cold, first call (font load)", &first);
+        run("cold", &second);
+        run("warm", &second);
     }
 
     #[test]
