@@ -1099,6 +1099,8 @@ fn opt_str(v: Option<&HostValue>, key: &str) -> Option<String> {
 const EXEC_LIMIT: Duration = Duration::from_secs(30);
 const EXEC_MAX: Duration = Duration::from_secs(600);
 const EXEC_OUTPUT: u64 = 8 << 20;
+/// How long exec still reads the pipes after the child exited.
+const EXEC_DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
 
 fn exec_limit(options: Option<&HostValue>) -> Result<Duration, HostError> {
     match options.and_then(|o| o.get("timeout")) {
@@ -1148,23 +1150,51 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {command}: {e}"))?;
-    // Bounded: a chatty command can't fill memory; the rest is drained and dropped.
-    let drain = move |r: Box<dyn Read + Send>| {
+    // Bounded: a chatty command can't fill memory; the rest is drained and dropped. The reader fills a shared
+    // buffer and says when it reached the end, so exec can stop waiting for a pipe that a grandchild keeps open
+    // after the child exited (`sleep &`, a daemon, an ssh control master).
+    let drain = |r: Box<dyn Read + Send>| {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let shared = buf.clone();
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
             let mut r = r;
-            let _ = (&mut r).take(EXEC_OUTPUT).read_to_end(&mut buf);
-            let _ = std::io::copy(&mut r, &mut std::io::sink());
-            exec_output(&buf, wsl_list)
-        })
+            let mut chunk = [0u8; 8192];
+            loop {
+                match r.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut b = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        let room = (EXEC_OUTPUT as usize).saturating_sub(b.len());
+                        b.extend_from_slice(&chunk[..n.min(room)]);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = done.send(());
+        });
+        (buf, finished)
     };
     let out = drain(Box::new(child.stdout.take().unwrap()));
     let err = drain(Box::new(child.stderr.take().unwrap()));
+    // After the exit the output already written is in the pipe: a short grace reads it, then exec returns.
+    let collect = |(buf, finished): (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>), until: std::time::Instant| {
+        let _ = finished.recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
+        let b = buf.lock().unwrap_or_else(|p| p.into_inner());
+        exec_output(&b, wsl_list)
+    };
     let start = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if start.elapsed() > limit => {
+                // detached_command made the child a session (and group) leader with setsid: stop the whole
+                // group, or a grandchild (ssh, a shell pipeline) keeps running after the limit.
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("{command} took longer than {} s and was stopped", limit.as_secs_f64()));
@@ -1173,7 +1203,9 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
             Err(e) => return Err(e.to_string()),
         }
     };
-    Ok((status.code().unwrap_or(-1), out.join().unwrap_or_default(), err.join().unwrap_or_default()))
+    let until = std::time::Instant::now() + EXEC_DRAIN_AFTER_EXIT;
+    let (out, err) = (collect(out, until), collect(err, until));
+    Ok((status.code().unwrap_or(-1), out, err))
 }
 
 /// Runs a program on another machine through the core's exec: its exact output.
@@ -2144,6 +2176,41 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "background job: {}\n{}{}", output.status, String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
+
+    // The child exits, a grandchild keeps its stdout and stderr open. Exec returns the child's output
+    // soon after the exit, not when the grandchild ends.
+    #[cfg(unix)]
+    #[test]
+    fn exec_returns_when_the_child_exits_even_if_a_grandchild_keeps_the_pipes() {
+        let args = ["-c".into(), "sleep 20 & printf done; printf err >&2".into()];
+        let start = std::time::Instant::now();
+        let (code, stdout, stderr) = run_blocking("sh", &args, None, Duration::from_secs(30)).unwrap();
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "done", "err"));
+        assert!(start.elapsed() < Duration::from_secs(8), "exec waited {:?} for the grandchild", start.elapsed());
+    }
+
+    // At the limit exec stops the child's whole process group, not only the child: a grandchild
+    // must not outlive the limit.
+    #[cfg(unix)]
+    #[test]
+    fn exec_limit_stops_the_grandchildren_too() {
+        let pid_file = std::env::temp_dir().join(format!("herdr-exec-group-{}", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
+        let args = ["-c".into(), format!("sleep 30 & echo $! > '{}'; wait", pid_file.display())];
+        assert!(run_blocking("sh", &args, None, Duration::from_millis(500)).is_err());
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_file(&pid_file);
+        // The orphaned grandchild is reaped by init shortly after the kill.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        if alive {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!alive, "the grandchild {pid} outlived the exec limit");
     }
 
     #[cfg(unix)]
