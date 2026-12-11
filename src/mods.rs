@@ -827,7 +827,7 @@ pub fn publish_program_backgrounds(backgrounds: HashMap<String, crate::vt::Rgb>)
         true
     });
     if changed {
-        REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
+        bump_revision("panes");
     }
     changed
 }
@@ -845,7 +845,7 @@ pub fn publish_pane_program_background(pane: &str, color: Option<crate::vt::Rgb>
         true
     });
     if changed {
-        REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
+        bump_revision("panes");
     }
     changed
 }
