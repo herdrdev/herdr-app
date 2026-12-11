@@ -38,7 +38,7 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     protocol::{
         wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_shm_pool, wl_surface, wl_touch,
     },
 };
 use wayland_protocols::ext::background_effect::v1::client::{
@@ -107,8 +107,8 @@ use gpui::{
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
-    WindowParams, point, px, size,
+    ScrollEvent, ScrollSource, SharedString, Size, TouchEvent, TouchId, TouchPhase,
+    WindowButtonLayout, WindowKind, WindowParams, point, px, size,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -357,6 +357,27 @@ pub struct Output {
     pub refresh_interval: Option<Duration>,
 }
 
+#[derive(Clone)]
+struct WaylandTouchContact {
+    surface: ObjectId,
+    id: TouchId,
+    position: Point<Pixels>,
+}
+
+impl WaylandTouchContact {
+    fn dispatch(self, client: &RefCell<WaylandClientState>, phase: TouchPhase) {
+        let window = client.borrow().windows.get(&self.surface).cloned();
+        if let Some(window) = window {
+            window.handle_input(PlatformInput::Touch(TouchEvent {
+                id: self.id,
+                position: self.position,
+                phase,
+                ..TouchEvent::default()
+            }));
+        }
+    }
+}
+
 pub(crate) struct WaylandClientState {
     serial_tracker: SerialTracker,
     globals: Globals,
@@ -367,6 +388,9 @@ pub(crate) struct WaylandClientState {
     pinch_gesture: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
     pinch_scale: f32,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
+    wl_touch: Option<wl_touch::WlTouch>,
+    touch_contacts: HashMap<i32, WaylandTouchContact>,
+    next_touch_id: u64,
     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
     data_device: Option<wl_data_device::WlDataDevice>,
     primary_selection: Option<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1>,
@@ -806,6 +830,9 @@ impl WaylandClientStatePtr {
         let client = self.get_client();
         let mut state = client.borrow_mut();
         let closed_window = state.windows.remove(surface_id).unwrap();
+        state
+            .touch_contacts
+            .retain(|_, contact| &contact.surface != surface_id);
         if let Some(window) = state.mouse_focused_window.take()
             && !window.ptr_eq(&closed_window)
         {
@@ -901,6 +928,9 @@ impl Drop for WaylandConnection {
 
         if let Some(wl_pointer) = &state.wl_pointer {
             wl_pointer.release();
+        }
+        if let Some(wl_touch) = &state.wl_touch {
+            wl_touch.release();
         }
         if let Some(cursor_shape_device) = &state.cursor_shape_device {
             cursor_shape_device.destroy();
@@ -1071,6 +1101,9 @@ impl WaylandConnection {
             wl_seat: seat,
             wl_pointer: None,
             wl_keyboard: None,
+            wl_touch: None,
+            touch_contacts: HashMap::default(),
+            next_touch_id: 0,
             pinch_gesture: None,
             pinch_scale: 1.0,
             cursor_shape_device: None,
@@ -2000,7 +2033,85 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
 
                 state.wl_pointer = Some(pointer);
             }
+            if capabilities.contains(wl_seat::Capability::Touch) {
+                if state.wl_touch.is_none() {
+                    state.wl_touch = Some(seat.get_touch(qh, ()));
+                }
+            } else if let Some(touch) = state.wl_touch.take() {
+                touch.release();
+                drop(state);
+                cancel_touch_contacts(&client);
+            }
         }
+    }
+}
+
+fn cancel_touch_contacts(client: &RefCell<WaylandClientState>) {
+    let contacts = std::mem::take(&mut client.borrow_mut().touch_contacts);
+    for contact in contacts.into_values() {
+        contact.dispatch(client, TouchPhase::Cancelled);
+    }
+}
+
+// HERDR: forward native Wayland touch to GPUI's existing gesture recognizer.
+impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        touch: &wl_touch::WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let client = this.get_client();
+        let mut state = client.borrow_mut();
+        if state.wl_touch.as_ref() != Some(touch) {
+            return;
+        }
+
+        let (contact, phase) = match event {
+            wl_touch::Event::Down {
+                surface, id, x, y, ..
+            } => {
+                let surface = surface.id();
+                if !state.windows.contains_key(&surface) {
+                    return;
+                }
+                // Wayland can reuse a slot immediately after a contact ends.
+                state.next_touch_id += 1;
+                let contact = WaylandTouchContact {
+                    surface,
+                    id: TouchId(state.next_touch_id),
+                    position: point(px(x as f32), px(y as f32)),
+                };
+                state.touch_contacts.insert(id, contact.clone());
+                (contact, TouchPhase::Started)
+            }
+            wl_touch::Event::Motion { id, x, y, .. } => {
+                let Some(contact) = state.touch_contacts.get_mut(&id) else {
+                    return;
+                };
+                contact.position = point(px(x as f32), px(y as f32));
+                (contact.clone(), TouchPhase::Moved)
+            }
+            wl_touch::Event::Up { id, .. } => {
+                let Some(contact) = state.touch_contacts.remove(&id) else {
+                    return;
+                };
+                // Up has no position, and some compositors omit the following frame.
+                (contact, TouchPhase::Ended)
+            }
+            wl_touch::Event::Cancel => {
+                drop(state);
+                cancel_touch_contacts(&client);
+                return;
+            }
+            _ => return,
+        };
+
+        // Input callbacks can re-enter the backend.
+        drop(state);
+        contact.dispatch(&client, phase);
     }
 }
 
