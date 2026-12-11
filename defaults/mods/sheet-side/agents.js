@@ -10,7 +10,20 @@ export const groupedBySpace = () => shared("agents.sort") === "grouped";
 // Keep the same title rules as the shipped Agents list.
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
 
-function labelsFor(list) {
+function isGenericCommand(live, lead) {
+  if (!live || lead?.program?.key !== "antigravity") return false;
+  const lower = live.toLowerCase();
+  return lower === "agy" || lower.startsWith("agy ") || lower === "antigravity" || lower.startsWith("antigravity ");
+}
+
+function reportTitle(msg) {
+  if (typeof msg !== "string") return "";
+  const trimmed = msg.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return "";
+  return clean(trimmed);
+}
+
+function labelsFor(list, reports = new Map()) {
   const leads = new Map();
   for (const pane of panes()) {
     if (!pane.terminal) continue;
@@ -27,10 +40,18 @@ function labelsFor(list) {
     const many = counts.get(a.tab) > 1;
     const lead = many ? a : leads.get(a.tab);
     const program = lead?.program?.name;
+    const isTelling = (raw, cleaned) => Boolean(cleaned)
+      && cleaned !== (lead?.terminal ?? lead?.address)
+      && cleaned !== program
+      && !/^[~/]|^[A-Za-z]:\\/.test((raw ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""))
+      && !cleaned.includes("@")
+      && cleaned.toLowerCase() !== lead?.program?.key
+      && !isGenericCommand(cleaned, lead);
     const live = clean(lead?.title);
-    const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-    const telling = live && live !== (lead?.terminal ?? lead?.address) && live !== program && !path && !live.includes("@") && live.toLowerCase() !== lead?.program?.key;
-    const label = tab ? ((tab.name === program || !tab.named || many) && telling ? live : tab.name) : a.title || a.program?.name || "";
+    const reportMsg = reports.get(lead?.terminal ?? lead?.address);
+    const fallback = lead?.program?.key === "antigravity" ? reportTitle(reportMsg) : "";
+    const chosen = isTelling(lead?.title, live) ? live : isTelling(reportMsg, fallback) ? fallback : "";
+    const label = tab ? ((tab.name === program || !tab.named || many) && chosen ? chosen : tab.name) : a.title || a.program?.name || "";
     const detail = /^\d+$/.test(label) ? null : label;
     const key = JSON.stringify([a.space_name, detail]);
     seen.set(key, (seen.get(key) ?? 0) + 1);
@@ -295,7 +316,8 @@ export class AgentList {
       .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
       .child(mark(t, a.status, true))));
 
-    const titles = labelsFor(ordered.map(({ agent }) => agent));
+    const reports = new Map(all.map(term => [term.address, term.report?.msg]));
+    const titles = labelsFor(ordered.map(({ agent }) => agent), reports);
     const shown = focused()?.agent;
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
     for (const item of rest) {
