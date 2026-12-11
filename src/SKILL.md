@@ -264,3 +264,17 @@ Never experiment with pointer/key automation on the person's real display.
 When developing the app on Linux, its `scripts/sandbox` provides an isolated
 home, core and display: `up`, `do`, `status`, `shot`, then `down` when done.
 Never stop a server or session you didn't start.
+
+## Embedded web panes (macOS, Fyso build)
+
+Open a web page as an actual pane of an existing space, not a separate browser window:
+
+```sh
+herdr-app do web.open '{"url":"https://example.com","name":"Docs","key":"docs"}'
+```
+
+`space` targets a specific local space. Repeating a key in that space selects its existing
+tab. HTTP(S) only; never put credentials in a URL or bootstrap script. This build uses native
+WKWebView on macOS; other platforms return an unsupported error.
+
+The optional `cookieJar` argument imports matching, unexpired Netscape cookies before navigation. Only the file path is stored; cookie values stay in native WebKit storage and never enter mod props.

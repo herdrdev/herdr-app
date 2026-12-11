@@ -504,6 +504,7 @@ pub struct AppWindow {
     model: Model,
     /// Terminal views by block id (panes and chrome terminal blocks).
     terms: HashMap<String, Term>,
+    web_panes: HashMap<String, Entity<crate::web::Pane>>,
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
@@ -646,6 +647,7 @@ impl AppWindow {
             divider_window_hovered: true,
             model: Model::default(),
             terms: HashMap::new(),
+            web_panes: HashMap::new(),
             copies: HashMap::new(),
             overlays: Vec::new(),
             toast_scroll: ScrollHandle::new(),
@@ -2088,6 +2090,7 @@ impl AppWindow {
 
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
         self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
+            .or_else(|| self.web_panes.get(pane).and_then(|view| view.read(cx).focus(cx)))
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -3674,6 +3677,34 @@ impl AppWindow {
                 }
             }
             // ---- tabs
+            "web.open" => {
+                if !cfg!(target_os = "macos") { return self.fail("embedded web pages require macOS"); }
+                let Some(url) = Self::owned(a, "url") else { return self.fail("web.open needs url") };
+                let config = crate::web::Config { url, cookie_jar: Self::owned(a, "cookieJar"), key: Self::owned(a, "key"), script: Self::owned(a, "script") };
+                if let Err(error) = config.validate() { return self.fail(error); }
+                let Some(space) = Self::owned(a, "space").or_else(|| self.model.active_space().map(|s| s.id.clone())) else {
+                    return self.fail("web.open needs an existing space");
+                };
+                let Some(owner) = self.model.space(&space) else { return self.fail("no such space") };
+                if owner.machine.is_some() { return self.fail("web.open currently requires a local space"); }
+                let existing = owner.tabs.iter().find_map(|tab| tab.root.walk().into_iter().find_map(|node| {
+                    let Some(Content::Web { web }) = node.content() else { return None };
+                    let same = match config.key.as_ref() { Some(key) => web.key.as_ref() == Some(key), None => web.url == config.url };
+                    same.then(|| (tab.id.clone(), node.id.clone()))
+                }));
+                if let Some((tab, pane)) = existing {
+                    self.model.active = Some(space.clone());
+                    self.model.select_tab(&tab);
+                    self.model.focus_pane(&pane);
+                    self.answer(Ok(json!({"space":space,"tab":tab,"pane":pane,"reused":true})));
+                } else {
+                    if let Err(error) = self.require_document(None) { return self.fail(error); }
+                    let (tab, pane) = (self.model.fresh_id("tb"), self.model.fresh_id("p"));
+                    let name = Self::arg(a, "name").unwrap_or("Web");
+                    self.add_new_tab(&space, Tab::with_pane(&tab, name, Node::block(pane.clone(), Content::Web { web: config })), true);
+                    self.answer(Ok(json!({"space":space,"tab":tab,"pane":pane,"reused":false})));
+                }
+            }
             "tab.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
@@ -5332,6 +5363,10 @@ impl AppWindow {
                 }
                 None => div().into_any_element(),
             },
+            Content::Web { .. } => match self.web_panes.get(&n.id) {
+                Some(view) => div().size_full().child(view.clone()).into_any_element(),
+                None => div().into_any_element(),
+            },
             Content::Mod { .. } => self.render_slot(&n.id, cx),
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
@@ -6379,13 +6414,24 @@ impl Render for AppWindow {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
+        // Keep hidden tabs alive; dropping a closed pane releases its native NSView.
+        let wanted: Vec<_> = self.model.spaces.iter().flat_map(|space| space.tabs.iter()).flat_map(|tab| tab.root.walk())
+            .filter_map(|node| match node.content() { Some(Content::Web { web }) => Some((node.id.clone(), web.clone())), _ => None }).collect();
+        self.web_panes.retain(|id, _| wanted.iter().any(|(live, _)| live == id));
+        for (id, config) in wanted {
+            if self.web_panes.get(&id).is_none_or(|pane| pane.read(cx).config() != &config) {
+                self.web_panes.insert(id, cx.new(|_| crate::web::Pane::new(config)));
+            }
+        }
+
         window.set_rem_size(px(settings::ui_font_size()));
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
             .iter()
             .find(|(_, t)| t.focus.is_focused(window))
-            .map(|(id, _)| id.clone());
+            .map(|(id, _)| id.clone())
+            .or_else(|| self.web_panes.iter().find(|(_, pane)| pane.read(cx).focus(cx).is_some_and(|focus| focus.is_focused(window))).map(|(id, _)| id.clone()));
         if clicked.is_some() && self.focused_block.take().is_some() {
             self.publish(cx);
         }
