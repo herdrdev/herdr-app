@@ -101,6 +101,16 @@ Move a tab (the active one if no id) to a position in its space (1 = first), or 
 | `index` | no |
 | `by` | no |
 
+## `tab.merge`
+
+Merge a tab into another tab in the same space (default target: the current tab). Put its existing panes to the "right" or "down", keeping their layout and running terminals.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `direction` | yes |
+| `target` | no |
+
 ## `pane.split`
 
 Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.
