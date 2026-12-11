@@ -851,15 +851,17 @@ The main ones:
   `terminal.right_click {to: "program" | "menu", terminal?}` (where right-clicks go
   when the program takes the mouse; kept as its label `herdr.right-click=program`;
   Shift+right-click is always Herdr's menu),
-  `terminal.scroll {lines | pages | to: "top" | "bottom", terminal?}` (moves Herdr's view of the
-  history, not the program: negative lines or pages go up, toward history; pages may be
-  fractional, one page is the terminal's rows; on the alternate screen, such as vim or less,
-  there is no history, so nothing moves),
-  `terminal.select {terminal?, at?: {row, col} | "cursor", to?: {row, col}, mode?: "cell" | "word" | "line"}`
+  `terminal.scroll {lines | pages | prompts | to: "top" | "bottom", terminal?}` (moves Herdr's view of the
+  history, not the program: negative lines, pages or prompts go up, toward history; pages may be
+  fractional, one page is the terminal's rows; `prompts` jumps between shell prompts marked with OSC 133;
+  on the alternate screen, such as vim or less, there is no history, so nothing moves),
+  `terminal.select {terminal?, at?: {row, col} | "cursor", to?: {row, col}, mode?: "cell" | "word" | "line" | "output", prompts?}`
   replaces the selection, starting at the program's cursor by default.
   With `to`, the view follows the exact moving end. Line mode with `to` covers whole screen
   rows, including blank and soft-wrapped rows. Without `to`, word and line still act like
-  double and triple click.
+  double and triple click; `output` selects a command's output when marked with OSC 133 (or the
+  previous command's at the live prompt cursor), and `prompts` steps across non-empty command
+  outputs and follows them in the view.
   `terminal.adjust_selection {terminal?, direction}` (left, right, up, down, page_up, page_down,
   home, end, line_start, line_end; moves the selection's end and follows it in the view;
   fails with no selection), `terminal.clear_selection {terminal?}`.
