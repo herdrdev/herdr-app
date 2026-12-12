@@ -344,6 +344,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "setAgentOrder",
         "setWindowTitle",
         "setBadge",
+        "requestAttention",
         "systemNotify",
         "withdrawSystemNotification",
         "presentUpdateNotes",

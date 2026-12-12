@@ -552,6 +552,8 @@ pub enum Request {
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
+    /// Flashes the taskbar button / bounces the Dock icon while the window is inactive.
+    RequestAttention,
     /// A native notification a mod posts (alert.rs); the same tag replaces it.
     SystemNotify(gpui::SystemNotification),
     /// Takes down the notification with this system tag (alert.rs).
@@ -1573,6 +1575,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 _ => None,
             };
             request(Request::SetBadge(text));
+            Ok(HostValue::Null)
+        })
+        .function("requestAttention", |_| {
+            request(Request::RequestAttention);
             Ok(HostValue::Null)
         })
         .function("systemNotify", move |a| {
