@@ -356,6 +356,12 @@ export function setWindowTitle(title: string | null): null;
  *  when the text changes, not on every render. */
 export function setBadge(text: string | null): null;
 
+/** Asks the OS to point at Herdr's window: the taskbar button flashes on Windows, the window is
+ *  marked urgent on X11, the Dock icon bounces once on macOS. Does nothing while the window is
+ *  active, and on Wayland. Call it when something starts needing the person (e.g. an agent turns
+ *  blocked), not on every render: each call asks again. */
+export function requestAttention(): null;
+
 /** Posts a native notification (Notification Center on macOS) as Herdr. A newer one from this mod
  *  with the same `tag` replaces the older one; another mod's tags never clash with yours. Nothing
  *  decides for you when to post: check `window().active` yourself if it should only show while

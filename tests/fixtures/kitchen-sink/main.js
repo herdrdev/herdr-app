@@ -120,6 +120,7 @@ import {
   window as herdrWindow,
   setWindowTitle,
   setBadge,
+  requestAttention,
   systemNotify,
   withdrawSystemNotification,
   nextSystemNotificationClick,
@@ -451,6 +452,7 @@ export default class KitchenSink extends View {
     void herdrWindow();
     setWindowTitle("Kitchen Sink");
     setBadge("1");
+    requestAttention();
     systemNotify({ tag: "ks", title: "Kitchen Sink", body: "Loaded" });
     withdrawSystemNotification("ks");
     void placement();
