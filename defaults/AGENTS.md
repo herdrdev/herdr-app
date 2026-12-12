@@ -880,7 +880,7 @@ The main ones:
   started, including its release outside the pane; other panes don't receive it.
   Shift+click with a selection moves its end to the clicked cell, keeping its start.
   Ctrl+Alt+drag (Option+drag on macOS) selects a block of columns instead of whole
-  lines. A terminal's `selection` gives a block only as its two opposite corners.
+  lines; `block_select_modifiers` changes the keys. A terminal's `selection` gives a block only as its two opposite corners.
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
@@ -1039,6 +1039,11 @@ What's about the user, never a look:
   apps' links alone. Disk-image and translocated launches don't create it.
   Finder launches load the login shell's PATH, with the usual install
   folders as a fallback.
+- `block_select_modifiers`: the keys held while dragging in a terminal to select
+  a block, joined by `-` as in keys.json: `ctrl`, `alt`, `cmd`/`super`/`win`.
+  Default `"ctrl-alt"` (`"alt"` on macOS); `"alt"` suits window managers that
+  leave Alt+drag alone. Extra keys don't matter, so add Shift to block-select in a
+  program that takes the mouse. Shift itself isn't allowed: Shift+drag extends.
 - `option_as_alt`: macOS only, `"auto"` (default), `"on"`, `"off"`, `"left"`, or `"right"`.
   Available in Settings → Keyboard.
   `"auto"` sends Option as Alt on US, US International, ABC and ABC-India;

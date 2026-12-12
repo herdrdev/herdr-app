@@ -419,6 +419,9 @@ pub struct Person {
     /// macOS Option sends Alt shortcuts, or follows the keyboard layout.
     #[serde(skip_serializing_if = "OptionAsAlt::is_auto")]
     pub option_as_alt: OptionAsAlt,
+    /// Held while dragging in a terminal, these select a block instead of lines.
+    #[serde(skip_serializing_if = "BlockSelectModifiers::is_default")]
+    pub block_select_modifiers: BlockSelectModifiers,
     /// Light or dark: the system's, or one always.
     #[serde(skip_serializing_if = "Appearance::is_system")]
     pub appearance: Appearance,
@@ -479,6 +482,71 @@ impl OptionAsAlt {
     }
 }
 
+/// The modifiers that turn a terminal drag into a block selection, written as in
+/// keys.json (`"ctrl-alt"`). A drag selects a block while all of them are held;
+/// other modifiers don't matter, so Shift still takes the mouse from a program.
+/// Never empty, and never Shift: Shift+drag already extends a selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct BlockSelectModifiers {
+    control: bool,
+    alt: bool,
+    platform: bool,
+}
+
+impl BlockSelectModifiers {
+    /// Ghostty's choice: Option on macOS; Ctrl+Alt elsewhere, as many Linux window
+    /// managers move windows with Alt+drag.
+    const DEFAULT: Self = if cfg!(target_os = "macos") {
+        Self { control: false, alt: true, platform: false }
+    } else {
+        Self { control: true, alt: true, platform: false }
+    };
+
+    fn is_default(&self) -> bool {
+        *self == Self::DEFAULT
+    }
+
+    pub fn held(&self, m: &gpui::Modifiers) -> bool {
+        (!self.control || m.control) && (!self.alt || m.alt) && (!self.platform || m.platform)
+    }
+}
+
+impl Default for BlockSelectModifiers {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl TryFrom<String> for BlockSelectModifiers {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let mut out = Self { control: false, alt: false, platform: false };
+        for name in text.split('-') {
+            match name {
+                "ctrl" => out.control = true,
+                "alt" => out.alt = true,
+                "cmd" | "super" | "win" => out.platform = true,
+                "shift" => return Err("block_select_modifiers can't use shift: shift+drag extends a selection".into()),
+                _ => return Err(format!("block_select_modifiers {text:?}: use ctrl, alt and cmd/super/win joined by -, e.g. \"ctrl-alt\"")),
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl From<BlockSelectModifiers> for String {
+    fn from(m: BlockSelectModifiers) -> String {
+        let platform = if cfg!(target_os = "macos") { "cmd" } else { "super" };
+        [(m.control, "ctrl"), (m.alt, "alt"), (m.platform, platform)]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+}
+
 fn is_true(b: &bool) -> bool {
     *b
 }
@@ -507,6 +575,7 @@ impl Default for Person {
             pane_scrollbars: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
+            block_select_modifiers: BlockSelectModifiers::DEFAULT,
             appearance: Appearance::System,
             updates: UpdateMode::Auto,
             theme: None,
@@ -572,6 +641,7 @@ pub struct Settings {
     pub copy_on_select: bool,
     pub minimum_contrast: f32,
     pub option_as_alt: OptionAsAlt,
+    pub block_select_modifiers: BlockSelectModifiers,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wsl: Option<String>,
     pub sounds: Sounds,
@@ -623,6 +693,7 @@ impl Default for Settings {
             copy_on_select: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
+            block_select_modifiers: BlockSelectModifiers::DEFAULT,
             wsl: crate::wsl::active().map(str::to_owned),
             sounds: Sounds::default(),
         }
@@ -670,6 +741,7 @@ impl Settings {
             copy_on_select: person.copy_on_select,
             minimum_contrast: person.minimum_contrast,
             option_as_alt: person.option_as_alt,
+            block_select_modifiers: person.block_select_modifiers,
             wsl: d.wsl,
         }
     }
@@ -1266,6 +1338,41 @@ mod tests {
             assert_eq!(serde_json::to_value(settings).unwrap()["option_as_alt"], value);
         }
         assert!(serde_json::from_value::<Person>(serde_json::json!({"option_as_alt": "invalid"})).is_err());
+    }
+
+    #[test]
+    fn block_select_modifiers_default_per_platform_and_parse_keys_json_names() {
+        use gpui::Modifiers;
+        let mods = |control, alt, platform, shift| Modifiers { control, alt, platform, shift, ..Default::default() };
+        let parse = |v: &str| serde_json::from_value::<Person>(serde_json::json!({"block_select_modifiers": v})).map(|p| p.block_select_modifiers);
+
+        let default: Person = serde_json::from_str("{}").unwrap();
+        let block = default.block_select_modifiers;
+        assert!(serde_json::to_value(&default).unwrap().get("block_select_modifiers").is_none());
+        assert!(!block.held(&mods(false, false, false, false)));
+        if cfg!(target_os = "macos") {
+            assert!(block.held(&mods(false, true, false, false)));
+        } else {
+            // Alt alone stays free for window managers that move windows with Alt+drag.
+            assert!(!block.held(&mods(false, true, false, false)));
+            assert!(block.held(&mods(true, true, false, false)));
+        }
+
+        let alt = parse("alt").unwrap();
+        assert!(alt.held(&mods(false, true, false, false)));
+        // Extra modifiers don't matter: Shift on top takes the mouse from a program.
+        assert!(alt.held(&mods(false, true, false, true)));
+        assert!(!alt.held(&mods(true, false, false, false)));
+        assert_eq!(parse("super-alt").unwrap(), parse("alt-cmd").unwrap());
+        assert!(parse("win-alt").unwrap().held(&mods(false, true, true, false)));
+        assert!(!parse("win-alt").unwrap().held(&mods(false, true, false, false)));
+
+        let settings = Settings::compose(&Person { block_select_modifiers: parse("alt-ctrl").unwrap(), ..Person::default() }, &crate::layout::Look::default(), true);
+        assert_eq!(serde_json::to_value(settings).unwrap()["block_select_modifiers"], "ctrl-alt");
+
+        for bad in ["", "ctrl-", "shift-alt", "hyper", "Alt"] {
+            assert!(parse(bad).is_err(), "{bad:?} should be rejected");
+        }
     }
 
     #[test]

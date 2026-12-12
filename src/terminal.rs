@@ -1868,10 +1868,9 @@ fn link_mods(m: &Modifiers) -> bool {
     key && !m.alt && !m.shift
 }
 
-/// Dragging with these selects a block, as in Ghostty: Option on macOS; Ctrl+Alt
-/// elsewhere, as Linux window managers take Alt+drag to move windows.
+/// Whether a drag with these modifiers selects a block (`block_select_modifiers`).
 fn rectangle_mods(m: &Modifiers) -> bool {
-    if cfg!(target_os = "macos") { m.alt } else { (m.control || m.platform) && m.alt }
+    crate::settings::get().block_select_modifiers.held(m)
 }
 
 fn local(g: &Grid, p: Point<Pixels>) -> (f32, f32) {
@@ -4811,23 +4810,6 @@ mod tests {
         assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, left));
         assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, left));
         assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, None));
-    }
-
-    #[test]
-    fn block_selection_takes_option_on_macos_and_ctrl_alt_elsewhere() {
-        use gpui::Modifiers;
-        let mods = |control, alt, platform| Modifiers { control, alt, platform, ..Default::default() };
-        let block = |m: Modifiers| super::rectangle_mods(&m);
-        assert!(!block(mods(false, false, false)));
-        assert!(!block(mods(true, false, false)));
-        if cfg!(target_os = "macos") {
-            assert!(block(mods(false, true, false)));
-        } else {
-            // Alt alone stays free for window managers that move windows with Alt+drag.
-            assert!(!block(mods(false, true, false)));
-            assert!(block(mods(true, true, false)));
-            assert!(block(mods(false, true, true)));
-        }
     }
 
     #[test]
