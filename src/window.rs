@@ -497,6 +497,7 @@ pub struct AppWindow {
     restarting_mods: bool,
     load_recovery: Option<Instant>,
     failed_loads: HashSet<String>,
+    runtime_oom_recovered: Option<BTreeMap<String, crate::files::ModStamp>>,
     mod_stamps: RefCell<HashMap<String, crate::files::ModStamp>>,
     chrome: Node,
     /// Which layout `chrome` is (`layouts/<name>.json`).
@@ -650,6 +651,7 @@ impl AppWindow {
             restarting_mods: false,
             load_recovery: None,
             failed_loads: HashSet::new(),
+            runtime_oom_recovered: None,
             mod_stamps: RefCell::new(HashMap::new()),
             chrome: default_layout("main"),
             layout_name: "main".into(),
@@ -2138,7 +2140,7 @@ impl AppWindow {
             Err(e) => {
                 tracing::warn!("mod {} failed to load: {e:#}", copy.inst.name);
                 copy.error = Some(format!("{e:#}"));
-                if !self.restarting_mods && (out_of_memory(&e) || runtime.memory_share() >= RESTART_MODS_AT) {
+                if !self.restarting_mods && (out_of_memory(&e) || runtime.oom_observed() || runtime.memory_share() >= RESTART_MODS_AT) {
                     // Finish mounting before retrying all copies. Other failures on
                     // this VM must not restart the replacement again.
                     let failed = Rc::downgrade(runtime);
@@ -4843,6 +4845,16 @@ impl AppWindow {
         if let Some(r) = &self.runtime {
             crate::bench::note_mods(&r.read_metrics());
         }
+        if !self.restarting_mods && self.runtime.as_ref().is_some_and(|r| r.oom_observed()) {
+            let stamps = self.mounted_mod_stamps();
+            if !stamps.is_empty() && self.runtime_oom_recovered.as_ref() != Some(&stamps) {
+                let names: BTreeSet<String> = stamps.keys().cloned().collect();
+                if self.can_recover_mods(&names) {
+                    self.runtime_oom_recovered = Some(stamps);
+                    self.recover_mods(&names, window, cx);
+                }
+            }
+        }
         // With file events the disk is only checked now and then, in case one
         // was missed.
         self.polls += 1;
@@ -4927,10 +4939,13 @@ impl AppWindow {
         // A reload keeps the code it replaces: QuickJS frees evaluated modules
         // only with the whole context. Before the window's VM runs out, start a
         // new one, which also loads the saved code.
-        if runtime.memory_share() >= RESTART_MODS_AT
+        if (runtime.oom_observed() || runtime.memory_share() >= RESTART_MODS_AT)
             && self.copies.values().any(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id))
         {
-            if self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60)) && self.copies.values().all(|c| c.error.is_none()) {
+            if !runtime.oom_observed()
+                && self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+                && self.copies.values().all(|c| c.error.is_none())
+            {
                 self.restart_mods(window, cx);
                 return;
             }
@@ -4943,7 +4958,10 @@ impl AppWindow {
             let Some(root) = &copy.root else { continue };
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
             let error = runtime.reload_now(root, window, cx).err();
-            if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e) || runtime.memory_share() >= RESTART_MODS_AT) {
+            if error.as_ref().is_some_and(|e| near_limit || out_of_memory(e))
+                || runtime.oom_observed()
+                || runtime.memory_share() >= RESTART_MODS_AT
+            {
                 exhausted.insert(copy.inst.name.clone());
             }
             let error = error.map(|e| format!("{e:#}"));
@@ -4953,17 +4971,41 @@ impl AppWindow {
             copy.error = error;
         }
         if !exhausted.is_empty() {
-            self.recover_mods(&exhausted, window, cx);
+            if !runtime.oom_observed()
+                && self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+                && self.copies.values().all(|c| c.error.is_none())
+            {
+                self.restart_mods(window, cx);
+            } else {
+                self.recover_mods(&exhausted, window, cx);
+            }
         }
     }
 
+    fn mounted_mod_stamps(&self) -> BTreeMap<String, crate::files::ModStamp> {
+        let stamps = self.mod_stamps.borrow();
+        self.copies
+            .values()
+            .filter(|c| c.root.is_some())
+            .map(|c| {
+                let stamp = stamps.get(&c.inst.name).cloned().unwrap_or_else(|| {
+                    self.folders
+                        .get(&c.inst.name)
+                        .map(|folder| crate::files::mod_stamp(&folder.dir))
+                        .unwrap_or(None)
+                });
+                (c.inst.name.clone(), stamp)
+            })
+            .collect()
+    }
+
+    fn can_recover_mods(&self, names: &BTreeSet<String>) -> bool {
+        !self.load_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60))
+            && !names.iter().all(|name| self.failed_loads.contains(name))
+    }
+
     fn recover_mods(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.load_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60))
-            || names.iter().all(|name| self.failed_loads.contains(name))
-        {
-            return false;
-        }
-        if !self.restart_mods(window, cx) {
+        if !self.can_recover_mods(names) || !self.restart_mods(window, cx) {
             return false;
         }
         self.load_recovery = Some(Instant::now());
@@ -5021,6 +5063,9 @@ impl AppWindow {
         }
         self.sync(window, cx);
         self.restarting_mods = false;
+        if self.runtime.as_ref().is_some_and(|r| r.oom_observed()) {
+            self.runtime_oom_recovered = Some(self.mounted_mod_stamps());
+        }
         if self.copies.values().any(|c| c.error.is_some()) {
             self.load_recovery = Some(Instant::now());
             self.failed_loads.extend(self.copies.values().filter(|c| c.error.is_some()).map(|c| c.inst.name.clone()));
@@ -5038,7 +5083,19 @@ impl AppWindow {
         }).collect();
         let added = found.keys().any(|k| !self.folders.contains_key(k));
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
-        self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
+        {
+            let mut stamps = self.mod_stamps.borrow_mut();
+            stamps.retain(|name, _| found.contains_key(name));
+            if self.file_events.is_none() {
+                for name in &edited {
+                    if self.copies.values().any(|c| c.root.is_some() && c.inst.name == *name)
+                        && let Some(folder) = found.get(name)
+                    {
+                        stamps.insert(name.clone(), crate::files::mod_stamp(&folder.dir));
+                    }
+                }
+            }
+        }
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
         self.folders = found;
@@ -8278,6 +8335,247 @@ export default class TestSettings extends Settings {
         view.update(cx, |this, _| {
             assert_eq!(this.copies.values().filter(|c| c.error.is_some()).count(), 1);
         });
+    }
+
+    #[test]
+    fn post_reload_high_memory_triggers_vm_restart() {
+        in_own_process("post_reload_high_memory_restarts_vm");
+    }
+
+    #[gpui::test]
+    fn post_reload_high_memory_restarts_vm(cx: &mut gpui::TestAppContext) {
+        if !running_alone("post_reload_high_memory_restarts_vm") {
+            return;
+        }
+        // ~47% before reload (< RESTART_MODS_AT); editing to 100 MiB pushes the
+        // VM to ~86% (>= RESTART_MODS_AT) without failing the reload itself.
+        let (view, cx) = open_heavy(cx, 120);
+        let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        let before = view.update(cx, |this, _| this.runtime.as_ref().unwrap().memory_share());
+        assert!(before < super::RESTART_MODS_AT, "before reload must be below threshold: {before}");
+
+        assert_eq!(edit_heavy(&view, 1, 100, cx), (1, vec![]));
+        assert!(first.upgrade().is_none(), "post-reload high memory must replace the old VM");
+        let after = view.update(cx, |this, _| this.runtime.as_ref().unwrap().memory_share());
+        assert!(after < super::RESTART_MODS_AT, "fresh VM should hold only the new version: {after}");
+    }
+
+    #[test]
+    fn runtime_oom_without_file_events_recovers_on_poll_once() {
+        in_own_process("runtime_oom_recovers_on_poll_without_looping");
+    }
+
+    #[gpui::test]
+    fn runtime_oom_recovers_on_poll_without_looping(cx: &mut gpui::TestAppContext) {
+        if !running_alone("runtime_oom_recovers_on_poll_without_looping") {
+            return;
+        }
+        let main_js = r#"import { View, div } from "gpui-kit";
+            export default class Leaky extends View {
+              init(_props, cx) {
+                cx.timer.after(10, () => {
+                  const kept = [];
+                  for (let i = 0; i < 300; i++) {
+                    kept.push(`${i}-`.padEnd(1 << 20, "x"));
+                  }
+                });
+              }
+              render() { return div().child("ok"); }
+            }"#;
+        let (view, cx) = open_window(
+            cx,
+            "leaky",
+            main_js,
+            serde_json::json!({ "id": "leaky", "type": "block", "content": { "mod": "leaky" } }),
+        );
+        cx.run_until_parked();
+        let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+
+        // Let the runtime timer hit OOM with no file events.
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()),
+            "runtime OOM must set oom_observed"
+        );
+
+        // Next 400ms poll tick recovers onto a fresh VM.
+        cx.executor().advance_clock(std::time::Duration::from_millis(450));
+        cx.run_until_parked();
+        assert!(first.upgrade().is_none(), "poll must replace the OOM'd VM");
+
+        // The reloaded mod OOMs again on the fresh VM; even after the 60s
+        // cooldown expires, poll() must not restart again for the same source.
+        let fresh = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()),
+            "replacement VM must also observe the repeated runtime OOM"
+        );
+        view.update(cx, |this, _| {
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(
+                std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()),
+                "repeated runtime OOM for the same mod source must not loop even after cooldown"
+            );
+        });
+
+        // Editing an unrelated unmounted mod must not clear poll()'s dedup.
+        let unmounted = crate::mods::app_dir().join("mods/unmounted");
+        std::fs::create_dir_all(&unmounted).unwrap();
+        std::fs::write(unmounted.join("mod.json"), r#"{"place":"none"}"#).unwrap();
+        std::fs::write(unmounted.join("main.js"), "export default class { render() { return 'x'; } }\n").unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.files_changed(vec!["mods/unmounted/main.js".into()], window, cx);
+                this.sync_folders(window, cx);
+            });
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(
+                std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()),
+                "unmounted mod changes must not reset poll() runtime OOM dedup"
+            );
+        });
+
+        // Editing the mod source updates its stamp and recovers.
+        std::fs::write(
+            crate::mods::app_dir().join("mods/leaky/main.js"),
+            "import { View, div } from \"gpui-kit\";\n\
+             export default class Fixed extends View { render() { return div().child(\"fixed\"); } }\n",
+        )
+        .unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| this.files_changed(vec!["mods/leaky/main.js".into()], window, cx));
+        });
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(fresh.upgrade().is_none(), "source edit must allow recovering the OOM'd VM");
+        view.update(cx, |this, _| {
+            assert!(!this.runtime.as_ref().unwrap().oom_observed());
+            assert!(this.copies.values().all(|c| c.error.is_none()));
+        });
+    }
+
+    #[test]
+    fn runtime_oom_during_cooldown_recovers_once_after_expiry() {
+        in_own_process("runtime_oom_cooldown_deferred_recovery");
+    }
+
+    #[gpui::test]
+    fn runtime_oom_cooldown_deferred_recovery(cx: &mut gpui::TestAppContext) {
+        if !running_alone("runtime_oom_cooldown_deferred_recovery") {
+            return;
+        }
+        let main_js = r#"import { View, div } from "gpui-kit";
+            export default class Leaky extends View {
+              init(_props, cx) {
+                cx.timer.after(10, () => {
+                  const kept = [];
+                  for (let i = 0; i < 300; i++) {
+                    kept.push(`${i}-`.padEnd(1 << 20, "x"));
+                  }
+                });
+              }
+              render() { return div().child("ok"); }
+            }"#;
+        let (view, cx) = open_window(
+            cx,
+            "leaky",
+            main_js,
+            serde_json::json!({ "id": "leaky", "type": "block", "content": { "mod": "leaky" } }),
+        );
+        cx.run_until_parked();
+        let first = view.update(cx, |this, _| {
+            this.load_recovery = Some(std::time::Instant::now());
+            std::rc::Rc::downgrade(this.runtime.as_ref().unwrap())
+        });
+
+        // Runtime OOM occurs while an earlier cooldown is still active; poll()
+        // must wait without consuming this source version's recovery attempt.
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()));
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(std::rc::Rc::ptr_eq(&first.upgrade().unwrap(), this.runtime.as_ref().unwrap()));
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+
+        // Once the cooldown expires, poll() recovers this source version once.
+        cx.executor().advance_clock(std::time::Duration::from_millis(450));
+        cx.run_until_parked();
+        assert!(first.upgrade().is_none(), "poll must recover once cooldown expires");
+
+        let fresh = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.runtime.as_ref().unwrap().oom_observed()));
+        view.update(cx, |this, _| {
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(
+                std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()),
+                "after recovering once for this source version, poll must not restart again"
+            );
+        });
+    }
+
+    #[test]
+    fn sync_folders_before_files_changed_does_not_swallow_hot_reload() {
+        in_own_process("sync_folders_before_files_changed_keeps_hot_reload");
+    }
+
+    #[gpui::test]
+    fn sync_folders_before_files_changed_keeps_hot_reload(cx: &mut gpui::TestAppContext) {
+        if !running_alone("sync_folders_before_files_changed_keeps_hot_reload") {
+            return;
+        }
+        let mod_src = |ver: &str| {
+            format!(
+                "import {{ View }} from \"gpui-kit\";\n\
+                 import {{ setShared }} from \"herdr\";\n\
+                 export default class Probe extends View {{\n\
+                   init() {{ setShared(\"probe.ver\", \"{ver}\"); }}\n\
+                   render() {{ return null; }}\n\
+                 }}\n"
+            )
+        };
+        let (view, cx) = open_window(
+            cx,
+            "probe",
+            &mod_src("v1"),
+            serde_json::json!({ "id": "probe", "type": "block", "content": { "mod": "probe" } }),
+        );
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("probe.ver"), Some(serde_json::json!("v1")));
+
+        // Edit the mounted mod, then run sync_folders() before files_changed().
+        std::fs::write(crate::mods::app_dir().join("mods/probe/main.js"), mod_src("version-2")).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                assert!(this.file_events.is_some());
+                this.sync_folders(window, cx);
+                this.files_changed(vec!["mods/probe/main.js".into()], window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            crate::mods::shared("probe.ver"),
+            Some(serde_json::json!("version-2")),
+            "sync_folders must not overwrite mod_stamps ahead of files_changed"
+        );
     }
 
     #[test]
