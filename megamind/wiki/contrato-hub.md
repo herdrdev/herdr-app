@@ -45,42 +45,61 @@ Hub antigo responde 501: o painel mostra "This company's hub has no chat yet". O
 
 Não existe aprovação no Megamind: `approval_request` e `can` são no-ops, e `/approvals/{id}/decide` sempre dá `conflict`
 (membros têm a mesma autoridade; deploy pede permissão explícita na própria mensagem, ver o "trust model").
-Quando um agente precisa da pessoa, ele cria um **pedido** (`request_create` para `actor:pb:<id>`, ou `send` com `ask`
-no protocolo v8). Esses pedidos **não aparecem no chat**; ficam em `/me/requests`. Pelo `mm`:
+Quando um agente precisa da pessoa, ele cria um **pedido** (`request_create` para `actor:pb:<id>`, ou
+`POST /v1/companies/{slug}/requests`). Os pedidos ficam em `/me/requests` e também chegam na DM com a pessoa como
+mensagem `kind:"ask"`. Pelo `mm`:
 
 | Rota local | Corpo | Resposta |
 |---|---|---|
-| `GET /hub/{slug}/me/requests?box=inbox&status=open[&limit=1..100&cursor=]` | | `{"items":[R],"next_cursor"}`, mais novo primeiro |
+| `GET /hub/{slug}/me/requests?box=all[&status=open&limit=1..100&cursor=]` | | `{"items":[R],"next_cursor"}`, mais novo primeiro |
 | `POST /hub/{slug}/me/requests/{id}/reply` | `{"status","result"}` | `R` atualizado |
 
 `R` tem, entre outros: `id`, `title`, `body`, `status`, `result`, `project_id`, `from_session`, `from_label`,
 `from_owner_name`, `created_at`, `expires_at`. `status open` = `sent`, `accepted` ou `in_progress`.
 
-Transições por essa rota: `sent → accepted | declined`; `accepted → in_progress | done | failed`;
-`in_progress → done | failed`. Outra transição: `409 conflict` com as permitidas. O agente recebe a mudança e o `result`
-no inbox dele.
+Transições: `sent → accepted | declined | done`; `accepted → in_progress | done | failed`; `in_progress → done | failed`.
+Outra transição: `409 conflict` com as permitidas. O agente recebe a mudança e o `result` no inbox dele.
 
-No `mm-space`: os pedidos abertos do projeto do space aparecem acima da conversa. **Aprovar** = `accepted` com
-"Aprovado."; **Recusar** = `declined`; **Responder** = o texto digitado vira o `result` (`accepted` se ainda `sent`,
-senão `done`); **Concluir** fecha um pedido já aceito.
+No `mm-space`: os pedidos aparecem na conversa com a pessoa, na ordem do tempo. **Aprovar** = `accepted`;
+**Recusar** = `declined`; **Responder** = `done` com o texto como `result` (um passo); **Concluir** fecha um pedido
+aceito.
 
-## Proposta (não implantada): `/v1/companies/{slug}`
+## Rotas `/v1/companies/{slug}` (no ar em ARCA e Omni)
 
-Rotas do ramo `feat/mm-chat-api`, ainda não implantadas; o `mm-space` não as usa hoje.
+Anunciadas em `/v1/status` (`chat_person_v1`, `person_requests_v1`, `space_pass_v1`) e por hub no header
+`Megamind-Person-Features`. Hub sem a rota: `501`.
 
 | Rota | Corpo | Resposta |
 |---|---|---|
-| `GET /people` | | `{"items":[{"id","handle","name"}]}` (`handle:""` = não endereçável) |
+| `GET /people` | | `{"items":[{"id","handle","name","online","app_online","agents":[…]}]}` (`handle:""` = não endereçável) |
 | `GET /conversations` | | `{"items":[{"channel","kind":"dm\|group\|space","handle","name","last_message_at","last_message"}]}` |
-| `GET /conversations/{with}/messages[?since=<id ou RFC3339>]` | | `{"channel","items":[{"id","author_id","author_name","author_kind":"human\|agent","body","reply_to","created_at"}]}`; sem `since`, as 30 últimas; com `since`, até 30 depois |
-| `POST /messages` | `{"to":"@handle"\|"space:<id>","body","reply_to?"}` | `{"message_id","channel"}`; texto até 8 KiB, sem arquivos |
-| `GET /spaces[?project=]` | | `{"items":[S]}` |
-| `GET /spaces/{id}` | | `S` |
+| `GET /conversations/{with}/messages[?since=<id>]` | | `{"channel","items":[M]}`; sem `since`, as 30 últimas |
+| `POST /messages` | `{"to":"@handle"\|"#geral"\|"space:<id>","body","reply_to?","request_id?"}` | `{"message_id","channel"}`; recusa segredos (`secret_detected`) |
+| `POST /requests` | `{"to","project_id","space_id?","title","body","ttl_hours?","request_id?"}` | `R`; pode ser para você mesmo |
+| `GET /spaces[?project=]` · `GET /spaces/{id}` | | `{"items":[S]}` · `S` |
 | `POST /spaces` | `{"project","name","branch"}` | `{"id"}` (o dono já é membro) |
 | `POST /spaces/{id}/join` · `/leave` · `DELETE /spaces/{id}` | | `{"id"}`; só o dono apaga; o dono não sai |
 
-`S = {"id","company","project_id","name","branch","owner","visibility":"shared","created_at","members":[{"id","handle","agents":[{"session_id","project","label","note","state","busy","last_seen"}]}]}`.
-Qualquer pessoa da empresa vê o space e os membros; só membros leem e postam (`403` para os outros).
+`M = {"id","author_id","author_name","author_kind":"human|agent","author_role?":"guest","body","reply_to","created_at","kind?":"ask","ask?"}`.
+`S` traz `members` com `role` (`guest` + `expires_at` para convidados) e os agentes do branch do space.
+Qualquer pessoa da empresa vê o space; só membros leem e postam (`403` para os outros).
+
+## Space Pass (convidado com validade, preso a um space)
+
+| Rota | Corpo | Resposta |
+|---|---|---|
+| `GET /v1/companies/{slug}/spaces/{id}/passes` | | `{"items":[{"id","guest_name","status","expires_at","invite_expires_at",…}]}` (só membros) |
+| `POST /v1/companies/{slug}/spaces/{id}/passes` | `{"guest_name","ttl_hours"}` | `{"pass_id","join_url","expires_at"}`; o link vale uma vez |
+| `DELETE /v1/companies/{slug}/spaces/{id}/passes/{passId}` | | revoga |
+| `POST /v1/passes/join` | `{"join_url","label?"}` | a empresa aparece em `/v1/companies` com `role:"guest"`, `expires_at`, `scope:{space_id,space_name}`, `auto_open:"off"` |
+| `DELETE /v1/passes/{slug}` | | sai do passe |
+
+O convidado só vê o space do passe (o geral dá `403`). Passe vencido ou revogado: `410 guest_expired`, e o `mm`
+tira a empresa do catálogo sozinho.
+
+No `mm-space`: dentro de um space, **Invite guest** (nome + 2 h, 1 dia ou 7 dias) gera o link com **Copy**, e os passes
+ativos aparecem com **Revoke**. No fim da lista, **Join with a Space Pass** recebe o link. A empresa convidada aparece com
+"Guest · expires …" e **Leave**; mensagens de convidados levam o selo "guest". `410` mostra "Pass expired or revoked.".
 
 `GET /v1/events` emite `event: chat` com `{"company","account"}`: é só um aviso para reler com `since`.
 
