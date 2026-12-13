@@ -38,6 +38,9 @@ export class Hub {
   async load(cat, full) {
     if (!this.api || this.email !== cat.email || Date.now() - this.at > 6e4) Object.assign(this, { api: await connect(cat.email), email: cat.email, at: Date.now() });
     if (full) this.fullAt = Date.now();
+    // Answers my agents wrote to other people wait in mm's outbox (outbox_v1) and go out by themselves after a while.
+    if (this.outbox === undefined) this.outbox = (await this.api("/v1/status").catch(() => null))?.features?.includes("outbox_v1") ? { items: [] } : null;
+    if (this.outbox) this.outbox = await this.api("/v1/outbox").catch(() => this.outbox);
     this.companies = await Promise.all((cat.companies ?? []).map(async (c) => {
       const d = { asks: [], people: [], convs: [], ...this.company(c.slug), slug: c.slug, name: c.name || c.slug, me: c.user, error: "",
         // Space Pass: a guest company scoped to one space until expires_at; the hub returns only that space.
@@ -102,6 +105,14 @@ export class Hub {
     return this.act(cx, async () => { const r = await this.call(slug, "/spaces/" + esc(space) + "/passes", "POST", { guest_name, ttl_hours }); await this.passes(slug, space); this.pass.made = r; });
   }
   revoke(cx, slug, space, id) { return this.act(cx, async () => { await this.call(slug, "/spaces/" + esc(space) + "/passes/" + esc(id), "DELETE"); await this.passes(slug, space); }); }
+  // One click: a one-day guest link to this space, copied.
+  share(cx, slug, space, copy) {
+    return this.act(cx, async () => { const r = await this.call(slug, "/spaces/" + esc(space) + "/passes", "POST", { guest_name: "Guest", ttl_hours: 24 }); copy(r.join_url); await this.passes(slug, space); this.pass.made = r; });
+  }
+  outboxDo(cx, id, verb, data) {
+    return this.act(cx, async () => { await this.api("/v1/outbox/" + esc(id) + (verb ? "/" + verb : ""), verb ? "POST" : "DELETE", data); this.outbox = await this.api("/v1/outbox"); });
+  }
+  autoReply(cx, auto) { return this.act(cx, async () => { await this.api("/v1/outbox/settings", "PUT", { auto }); this.outbox = await this.api("/v1/outbox"); }); }
   join(cx, join_url, done) { return this.act(cx, async () => { await this.api("/v1/passes/join", "POST", { join_url }); this.joined = true; done(); }); }
   leave(cx, slug) { return this.act(cx, () => this.api("/v1/passes/" + esc(slug), "DELETE")); }
 

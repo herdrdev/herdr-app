@@ -34,13 +34,13 @@ export default class MegamindChat extends View {
     this.compose = InputState.new({ placeholder: "Write a message…" });
     this.compose.on("submit", (_e, cx) => { const v = this.compose.value(); this.hub.send(cx, v, () => this.compose.value() === v && this.compose.set_value("")); });
     this.scroll = ScrollHandle.new();
-    this.guest = InputState.new({ placeholder: "Guest name" });
     this.joinUrl = InputState.new({ placeholder: "Paste the Space Pass link" });
     this.joinUrl.on("submit", (_e, cx) => this.hub.join(cx, this.joinUrl.value().trim(), () => { this.joinUrl.set_value(""); this.joining = false; }));
     if (checking()) return;
     const tick = (cx, full) => { this.hub.cat = shared("mm.catalog"); this.hub.refresh(cx, this.hub.cat, full); this.listen(cx); };
     cx.timer.after(0, (cx) => tick(cx, true));
     cx.timer.every(5000, (cx) => tick(cx));
+    cx.timer.every(1000, (cx) => this.hub.outbox?.items?.some((o) => o.send_at) && cx.notify()); // countdowns
   }
 
   async close() { this.stream?.close(); }
@@ -54,7 +54,7 @@ export default class MegamindChat extends View {
         const api = await endpoint();
         this.stream = api && await openEvents(api, "inbox_open", (kind, ev) => {
           if (kind === "inbox_open") this.inbox(cx, api, ev);
-          if (kind === "chat" || kind === "hub_inbox" || kind === "inbox_open") this.hub.refresh(cx, this.hub.cat, kind !== "chat");
+          if (["chat", "hub_inbox", "inbox_open", "outbox"].includes(kind)) this.hub.refresh(cx, this.hub.cat, kind !== "chat");
         });
         await this.stream?.run();
       } catch (e) { console.warn("mm-space events", e); }
@@ -92,7 +92,7 @@ export default class MegamindChat extends View {
   row(t, id, o) {
     this.rows++;
     return h_flex().id(id).mx(8).px(8).h(46).gap(10).items_center().rounded(7).cursor_pointer().flex_none()
-      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.compose.set_value(""); this.inviting = this.copied = false; this.hub.show(cx, o.open); cx.notify(); }).child(o.icon)
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.compose.set_value(""); this.hub.show(cx, o.open); cx.notify(); }).child(o.icon)
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(h_flex().gap(6).child(div().flex_1().truncate().when(o.unread, (el) => el.font_semibold()).child(o.name)).child(text(11.5, t.dim, when(o.time))))
         .child(h_flex().gap(6).items_center().child(text(12, o.unread ? t.foreground : t.muted, o.last).flex_1().truncate())
@@ -146,18 +146,44 @@ export default class MegamindChat extends View {
   // Members of a space invite guests: a one-time link, valid for a while; active passes can be revoked.
   passPanel(t, o) {
     const h = this.hub, space = o.with.slice(6), made = h.pass.made, live = h.pass.items.filter((p) => !["revoked", "expired"].includes(p.status));
-    const ttl = (n, label) => this.button(t, "ttl-" + n, label, (cx) => this.guest.value().trim() && h.invite(cx, o.slug, space, this.guest.value().trim(), n), n === 24);
     return v_flex().px(14).pb(8).gap(6)
-      .when(!this.inviting, (el) => el.child(h_flex().gap(6).child(this.button(t, "invite", "Invite guest", (cx) => { this.inviting = true; this.guest.focus(); cx.notify(); }))))
-      .when(Boolean(this.inviting), (el) => el.child(h_flex().h(30).px(8).rounded(6).bg(t.raised).items_center().child(Input.new(this.guest).flex_1().text_color(t.foreground)))
-        .child(h_flex().gap(6).items_center().child(text(12, t.muted, "Valid for")).child(ttl(2, "2 h")).child(ttl(24, "1 day")).child(ttl(168, "7 days"))))
-      .when(Boolean(made?.join_url), (el) => el.child(v_flex().p(8).gap(4).rounded(6).border(1).border_color(t.border)
-        .child(text(12, t.muted, "One-time link for " + (made.guest_name ?? "the guest") + ", until " + when(made.expires_at)))
-        .child(h_flex().gap(6).items_center().child(text(12, t.foreground, made.join_url).flex_1().truncate())
-          .child(this.button(t, "copy-pass", this.copied ? "Copied" : "Copy", (cx) => { cx.write_to_clipboard(made.join_url); this.copied = true; cx.notify(); }, true)))))
+      .child(h_flex().gap(8).items_center().child(this.button(t, "share", "Share", (cx) => h.share(cx, o.slug, space, (url) => cx.write_to_clipboard(url)), true))
+        .child(text(12, t.dim, made?.join_url ? "Link copied · one guest, until " + when(made.expires_at) : "Copies a one-day guest link to this space").flex_1().truncate()))
       .children(live.map((p) => h_flex().gap(8).items_center().text_size(12.5).child(this.face(t, 18, p.guest_name))
         .child(div().flex_1().truncate().child(p.guest_name)).child(text(11.5, t.dim, (p.status === "active" ? "until " : "invite until ") + when(p.status === "active" ? p.expires_at : p.invite_expires_at)))
         .child(this.button(t, "revoke-" + p.id, "Revoke", (cx) => h.revoke(cx, o.slug, space, p.id)))));
+  }
+
+  // What needs me, on top: answers my agents are about to send, and asks waiting for me.
+  forYou(t, shown) {
+    const h = this.hub, box = h.outbox, drafts = (box?.items ?? []).filter((o) => shown.has(o.company));
+    const asks = h.companies.filter((d) => shown.has(d.slug)).flatMap((d) => d.asks.filter((a) => h.toMe(d, a) && ACTIVE.includes(a.status) && a.from_owner !== d.me
+      && !drafts.some((o) => o.request_id === a.id)).map((a) => ({ d, a }))).sort((x, y) => y.a.created_at.localeCompare(x.a.created_at)).slice(0, 5);
+    if (!drafts.length && !asks.length && !box) return null;
+    const card = (id) => v_flex().id(id).mx(12).p(10).gap(6).rounded(9).bg(t.background).border(1).border_color(t.border).flex_none();
+    const head = (who, d, at) => h_flex().gap(7).items_center().child(this.face(t, 18, who)).child(div().text_size(12.5).font_semibold().truncate().child(who))
+      .child(text(12, t.muted, d)).child(div().flex_1()).child(text(11.5, t.dim, at));
+    const left = (o) => Math.max(0, Math.ceil((Date.parse(o.send_at) - Date.now()) / 1000));
+    return v_flex().gap(8).pb(4)
+      .child(h_flex().px(16).pt(14).gap(6).items_center().child(text(12.5, t.muted, "For you"))
+        .child(div().flex_1()).when(Boolean(box), (el) => el.child(stop(h_flex().id("mm-auto").gap(6).items_center().cursor_pointer()
+          .on_click((_e, cx) => h.autoReply(cx, !box.auto))
+          .child(text(12, t.muted, "Auto-reply"))
+          .child(div().w(26).h(15).p(2).rounded(8).flex().when(box.auto, (el) => el.justify_end()).bg(box.auto ? t.done : t.border).child(div().size(11).rounded(6).bg(t.background)))))))
+      .children(drafts.map((o) => card("ob-" + o.id).child(head(o.to_name || "Someone", "· answer ready", ""))
+        .child(text(12.5, t.foreground, o.title).truncate())
+        .child(text(12.5, t.muted, lines(o.result).join(" ")).px(8).py(6).rounded(6).bg(t.raised))
+        .child(stop(h_flex().gap(6).items_center()
+          .child(this.button(t, "obs-" + o.id, "Send", (cx) => h.outboxDo(cx, o.id, "send"), true))
+          .child(o.send_at ? this.button(t, "obh-" + o.id, "Stop", (cx) => h.outboxDo(cx, o.id, "hold")) : this.button(t, "obd-" + o.id, "Discard", (cx) => h.outboxDo(cx, o.id)))
+          .child(div().flex_1()).when(Boolean(o.send_at), (el) => el.child(text(11.5, t.dim, "sends in " + left(o) + "s")))))))
+      .children(asks.map(({ d, a }) => card("fy-" + a.id).cursor_pointer().hover((s) => s.border_color(t.muted))
+        .on_click((_e, cx) => { const p = d.people.find((p) => p.id === a.from_owner); if (p) { this.hub.show(cx, { slug: d.slug, kind: "dm", title: p.name, with: "@" + p.handle, person: p.handle, project: here(d.slug) }); cx.notify(); } })
+        .child(head(a.from_owner_name || a.from_label || "Someone", "asked · " + d.name, when(a.created_at)))
+        .child(text(13, t.foreground, a.title))
+        .child(h_flex().gap(6).items_center().child(a.status === "sent" ? div().size(7).rounded(4).bg(t.done) : svg(ICON("spinner")).size(11).text_color(t.working).spin(900))
+          .child(text(12, a.status === "sent" ? t.muted : t.working, a.status === "sent" ? "Waiting · open to answer" : "Your agent is on it")))))
+      .when(!drafts.length && !asks.length, (el) => el.child(text(12.5, t.dim, "Nothing waiting for you.").px(16)));
   }
 
   list(t) {
@@ -171,6 +197,7 @@ export default class MegamindChat extends View {
 
     this.rows = 0;
     const body = v_flex().id("mm-list").flex_1().min_h(0).overflow_y_scrollbar().pb(8);
+    if (!q) body.child(this.forYou(t, new Set(h.companies.filter((d) => this.filter === "all" || d.slug === this.filter).map((d) => d.slug))) ?? div());
     for (const d of h.companies.filter((d) => this.filter === "all" || d.slug === this.filter)) {
       body.child(h_flex().px(16).pr(12).pt(16).pb(4).gap(6).items_center().child(text(12.5, t.muted, d.name).truncate())
         .when(d.guest != null, (el) => el.child(text(11.5, t.working, "Guest" + (d.guest && " · expires " + when(d.guest)))).child(div().flex_1())

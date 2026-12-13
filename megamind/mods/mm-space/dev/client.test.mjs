@@ -50,8 +50,9 @@ await until(async () => { await hub.load(cat, true); return hub.company(env.slug
 const { id: space } = await hub.call(env.slug, "/spaces", "POST", { project: "hello-world", name: "Revisão", branch: "main" });
 await until(async () => { await hub.load(cat, false); return hub.company(env.slug).convs.some((c) => c.channel === "space:" + space); }, "space conversation");
 await hub.show(cx, { slug: env.slug, kind: "space", title: "Revisão", with: "space:" + space });
-await hub.invite(cx, env.slug, space, "Convidada", 2);
-assert(hub.pass?.made?.join_url && hub.pass.items.some((p) => p.guest_name === "Convidada"), "pass created: " + JSON.stringify(hub.pass) + hub.error);
+let copied = ""; await hub.share(cx, env.slug, space, (url) => (copied = url));
+assert(copied && copied === hub.pass?.made?.join_url && hub.pass.items.some((p) => p.guest_name === "Guest"), "shared: " + JSON.stringify(hub.pass) + hub.error);
+assert(hub.outbox === null, "no outbox on this mm");
 await hub.revoke(cx, env.slug, space, hub.pass.made.pass_id ?? hub.pass.items[0].id);
 assert(hub.pass.items.every((p) => p.status === "revoked"), "pass revoked: " + JSON.stringify(hub.pass.items));
 
