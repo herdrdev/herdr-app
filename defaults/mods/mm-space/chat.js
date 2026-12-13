@@ -3,7 +3,7 @@
 // (one call per company); people and asks every 30 s or when mm says something changed.
 // Shown from a local cache first.
 import { checking, window as appWindow } from "herdr";
-import { connect } from "./api.js";
+import { connect, endpoint } from "./api.js";
 import { randomUUID } from "crypto";
 
 export const ACTIVE = ["sent", "accepted", "in_progress"];
@@ -102,6 +102,10 @@ export class Hub {
   // Space Pass: guests of a space (members revoke), and joining or leaving one (guests).
   async passes(slug, space) { this.pass = { space, items: (await this.call(slug, "/spaces/" + esc(space) + "/passes")).items }; }
   revoke(cx, slug, space, id) { return this.act(cx, async () => { await this.call(slug, "/spaces/" + esc(space) + "/passes/" + esc(id), "DELETE"); await this.passes(slug, space); }); }
+  // mm's site session ended: sign in again in the browser.
+  signIn(cx) { return cx.spawn(async (cx) => { const ep = await endpoint(); ep && await fetch(ep.url + "/v1/account/login", { method: "POST",
+    headers: { Authorization: "Bearer " + ep.token, "Content-Type": "application/json" }, body: JSON.stringify({ open_browser: true }) }).catch(() => null);
+    this.hint = "Finish signing in in the browser."; cx.notify(); }); }
   outboxDo(cx, id, verb, data) {
     return this.act(cx, async () => { await this.api("/v1/outbox/" + esc(id) + (verb ? "/" + verb : ""), verb ? "POST" : "DELETE", data); this.outbox = await this.api("/v1/outbox"); });
   }

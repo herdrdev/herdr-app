@@ -79,7 +79,7 @@ export default class MegamindProjects extends View {
           this.signedOut = api ? "signin" : "install";
           throw Error(api ? "You are not signed in to Megamind yet." : "Megamind (mm) is not installed.");
         }
-        const get = (path) => mmCall(api, "GET", path);
+        const get = (path, account) => mmCall(api, "GET", path, undefined, account);
         const [companies, sessions] = await Promise.all([get("/v1/companies"), get("/v1/local/sessions")]);
         this.companies = companies.filter((c) => c.enrolled);
         const mark = JSON.stringify([this.companies.map((c) => c.slug), shared("mm.onboard")]);
@@ -91,6 +91,9 @@ export default class MegamindProjects extends View {
         }
         if (this.company !== PERSONAL.slug && !this.projects[this.company]) this.company = this.companies[0]?.slug ?? null;
         await Promise.all(this.companies.map((c) => this.fetchAvatar(c)));
+        // Who is in each shared space (members and guests), for the initials under it in the Spaces list.
+        const hub = await Promise.all(this.companies.map((c) => get("/v1/companies/" + c.slug + "/spaces", status.account?.id).then((r) => r.items ?? [], () => null)));
+        this.hubSpaces = Object.fromEntries(this.companies.map((c, i) => [c.slug, hub[i] ?? this.hubSpaces?.[c.slug] ?? []]));
         const { email = "", name = "" } = status.account ?? {};
         const initials = (name || email).split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
         this.me = { initials: initials || "?", name: name || email, color: "#0f6f74", fg: "#ffffff" };
@@ -146,9 +149,27 @@ export default class MegamindProjects extends View {
     const company = dirs(Object.values(this.projects).flat());
     const personal = dirs(this.personal);
     const inCompany = (sp) => (meta[sp.dir] ?? meta[sp.folder])?.company || company.some((p) => under(sp.dir, p.dir));
-    if (this.me) this.publish("space.people", Object.fromEntries(local.filter(inCompany).map((sp) => [sp.id, [this.me]])));
+    if (this.me) this.publish("space.people", Object.fromEntries(local.filter(inCompany).map((sp) => [sp.id, this.people(sp, meta[sp.dir] ?? meta[sp.folder])])));
     const unlinked = local.filter((sp) => !inCompany(sp) && !personal.some((p) => under(sp.dir, p.dir)));
     return { views, unlinked };
+  }
+
+  // The space's members on the hub (me first, guests last), matched by the id recorded when it was
+  // made or shared, else by project and name; only me while it is not on the hub.
+  people(sp, m) {
+    const slug = m?.company ?? Object.keys(this.projects).find((k) => this.projects[k].some((p) => p.folder && under(sp.dir, norm(p.folder))));
+    const pid = m?.project ?? this.projects[slug]?.find((p) => p.folder && under(sp.dir, norm(p.folder)))?.id;
+    const list = this.hubSpaces?.[slug] ?? [], hub = list.find((h) => h.id === m?.hub?.id) ?? list.find((h) => h.project_id === pid && h.name === sp.name);
+    const me = this.companies.find((c) => c.slug === slug)?.user;
+    if (!hub?.members?.length) return [this.me];
+    const face = (x) => {
+      if (x.id && x.id === me) return this.me;
+      const label = x.name || x.handle || "?", [bg, fg] = PALETTE[[...label].reduce((n, ch) => n + ch.charCodeAt(0), 0) % PALETTE.length].split(":");
+      const initials = label.split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
+      return x.role === "guest" ? { initials, name: label + " (guest)", color: "#45391c", fg: "#f2d27a" } : { initials, name: label, color: bg, fg };
+    };
+    const rank = (x) => (x.id === me ? 0 : x.role === "guest" ? 2 : 1);
+    return [...hub.members].sort((a, b) => rank(a) - rank(b)).map(face);
   }
 
   // Company chips at full strength; the selected one is lifted. The badge counts what needs you.

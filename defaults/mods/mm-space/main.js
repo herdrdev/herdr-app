@@ -3,7 +3,7 @@ import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import { run, theme, shared, setShared, checking, spaces, closeOverlay, props } from "herdr";
 import { shareSpace } from "./share.js";
 import { Hub, ACTIVE } from "./chat.js";
-import { endpoint } from "./api.js";
+import { endpoint, signedOut } from "./api.js";
 import { openEvents } from "./events.js";
 import { openInbox, projectOf } from "./inbox.js";
 
@@ -246,7 +246,9 @@ export default class MegamindChat extends View {
       : h_flex().id("mm-join").mx(16).mt(14).gap(6).items_center().cursor_pointer().text_size(12.5).text_color(t.muted).hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => { this.joining = true; h.error = ""; this.joinUrl.focus(); cx.notify(); })
         .child(svg(ICON("plus")).size(12)).child(h.joined ? "Joined. The space shows up in a moment." : "Join with a Space Pass"));
-    if (!this.rows) body.child(text(12.5, t.dim, h.companies.length ? q ? "No one found for “" + q + "”." : "" : h.hint || "No companies in Megamind.").px(16).py(10));
+    if (h.hint === signedOut) body.child(h_flex().px(16).pt(14).gap(8).items_center().child(text(12.5, t.blocked, signedOut).flex_1())
+      .child(this.button(t, "mm-signin", "Sign in again", (cx) => h.signIn(cx), true)));
+    else if (!this.rows) body.child(text(12.5, t.dim, h.companies.length ? q ? "No one found for “" + q + "”." : "" : h.hint || "No companies in Megamind.").px(16).py(10));
 
     return v_flex().size_full().child(this.header(t, "Megamind"))
       .child(stop(v_flex().flex_1().min_h(0))

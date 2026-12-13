@@ -3,6 +3,7 @@ import { exec, home, readTextFile, window as appWindow } from "herdr";
 import { join } from "path";
 
 let root;
+export const signedOut = "Megamind signed you out.";
 export const old = "This company's hub has no chat yet. Update the hub.";
 export async function endpoint() {
   if (!root) {
@@ -25,10 +26,11 @@ export async function connect(email) {
   const request = async (path, method = "GET", data, account) => {
     const r = await fetch(ep.url + path, { method, body: data && JSON.stringify(data), headers: { Authorization: "Bearer " + ep.token,
       ...(account && { "Megamind-Account": account }), ...(data && { "Content-Type": "application/json" }) } });
-    if (!r.ok) throw Error(r.status === 501 ? old : r.status === 410 ? "Pass expired or revoked." : r.status === 409 ? "Conflict on the hub. Refresh and try again." : `mm could not finish the request (${r.status}).`);
+    if (!r.ok) throw Error(r.status === 501 ? old : r.status === 410 ? "Pass expired or revoked." : r.status === 409 ? "Megamind is reconnecting. Try again in a moment." : `mm could not finish the request (${r.status}).`);
     return r.json();
   };
   const st = await request("/v1/status");
-  if (!st.signed_in || !st.account?.id || st.account.email !== email) throw Error("The account changed. Wait for the catalog to refresh.");
+  if (!st.signed_in) throw Error(signedOut);
+  if (!st.account?.id || st.account.email !== email) throw Error("The account changed. Wait for the catalog to refresh.");
   return (path, method, data) => request(path, method, data, st.account.id);
 }
