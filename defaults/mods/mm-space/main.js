@@ -1,193 +1,250 @@
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Input } from "gpui-base";
-import { run, spaces, agents, theme, shared, openOverlay } from "herdr";
-import { Chat } from "./chat.js";
-import { norm, projectOf } from "./spaces.js";
+import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
+import { run, theme, shared, setShared, checking, spaces } from "herdr";
+import { Hub, ACTIVE } from "./chat.js";
+import { endpoint } from "./api.js";
+import { openEvents } from "./events.js";
+import { openInbox, projectOf } from "./inbox.js";
 
-// Right panel: the shown space, who is working in it, and its conversation.
-const RANK = { blocked: 0, working: 1, done: 2, idle: 3 };
-const ICON = (name) => "mods/workspace-chrome/" + name + ".svg";
+// Right column: the Megamind chat (prototype: megamind/prototypes/megamind-chat.html).
+const ICON = (n) => n === "agent" ? "icons/pi.svg" : (/^(chat|hash|enter)$/.test(n) ? "mods/mm-space/" : "mods/workspace-chrome/") + n + ".svg";
+const FACES = ["#b9d6f5", "#f4cfa4", "#c4e5b7", "#dcc6f1", "#f3c1c1", "#c9e3e6"];
+const STEPS = { sent: "sent", accepted: "accepted", in_progress: "in progress", done: "done" };
+const ENDED = { declined: "declined", failed: "failed", expired: "expired" };
+const ANSWER = { accepted: "Approved.", declined: "Declined.", done: "Done." };
+const lines = (s) => (s || "").replace(/\*\*/g, "").split(/\n+/).map((l) => l.trim()).filter(Boolean);
+const agents = (n) => n + (n === 1 ? " agent" : " agents");
+const text = (size, color, s) => div().text_size(size).text_color(color).child(s ?? "");
+const stop = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()); // the column moves the window (main.json)
+// The shown space's project in that company: where "Ask the agent" asks.
+const here = (slug) => { const s = spaces().find((s) => s.active && !s.machine); return (s && projectOf(s, slug)) || undefined; };
 
-function ago(ms) {
-  if (!ms) return "";
-  const m = Math.floor((Date.now() - ms) / 60000);
-  if (m < 1) return "<1m";
-  if (m < 60) return m + "m";
-  const h = Math.floor(m / 60);
-  return h < 24 ? h + "h" : Math.floor(h / 24) + "d";
+function when(iso) {
+  const d = new Date(iso), now = new Date(), pad = (n) => String(n).padStart(2, "0");
+  if (!iso || isNaN(d)) return "";
+  if (d.toDateString() === now.toDateString()) return pad(d.getHours()) + ":" + pad(d.getMinutes());
+  return new Date(now - 864e5).toDateString() === d.toDateString() ? "yesterday" : pad(d.getDate()) + "/" + pad(d.getMonth() + 1);
 }
 
-export function newSpace(props) {
-  openOverlay({ mod: "mm-new-space", kind: "dialog", width: 500, height: 540, props });
-}
-
-export default class MegamindSpace extends View {
+export default class MegamindChat extends View {
   init(_props, cx) {
-    cx.timer.every(5000, cx => this.chat?.refresh(cx));
+    this.hub = new Hub(); this.filter = localStorage.getItem("filter") || "all"; this.expanded = new Set();
+    this.search = InputState.new({ placeholder: "Search people or conversations" });
+    this.search.on("change", (_e, cx) => cx.notify());
+    this.compose = InputState.new({ placeholder: "Write a message…" });
+    this.compose.on("submit", (_e, cx) => { const v = this.compose.value(); this.hub.send(cx, v, () => this.compose.value() === v && this.compose.set_value("")); });
+    this.scroll = ScrollHandle.new();
+    this.guest = InputState.new({ placeholder: "Guest name" });
+    this.joinUrl = InputState.new({ placeholder: "Paste the Space Pass link" });
+    this.joinUrl.on("submit", (_e, cx) => this.hub.join(cx, this.joinUrl.value().trim(), () => { this.joinUrl.set_value(""); this.joining = false; }));
+    if (checking()) return;
+    const tick = (cx, full) => { this.hub.cat = shared("mm.catalog"); this.hub.refresh(cx, this.hub.cat, full); this.listen(cx); };
+    tick(cx, true);
+    cx.timer.every(5000, (cx) => tick(cx));
   }
 
-  status(t, s) {
-    if (s === "working") return svg(ICON("spinner")).size(12).mx(1).flex_none().text_color(t.working).spin(900);
-    if (s === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
-    return div().size(7).mx(3).flex_none().rounded(4).bg(t[s] ?? t.dim);
+  async close() { this.stream?.close(); }
+
+  // The App that opens agents (inbox_open); chat and hub_inbox say something changed.
+  listen(cx) {
+    if (this.stream) return;
+    this.stream = true;
+    cx.spawn(async (cx) => {
+      try {
+        const api = await endpoint();
+        this.stream = api && await openEvents(api, "inbox_open", (kind, ev) => {
+          if (kind === "inbox_open") this.inbox(cx, api, ev);
+          if (kind === "chat" || kind === "hub_inbox" || kind === "inbox_open") this.hub.refresh(cx, this.hub.cat, kind !== "chat");
+        });
+        await this.stream?.run();
+      } catch (e) { console.warn("mm-space events", e); }
+      this.stream = null;
+    });
   }
 
-  icon(t, a) {
-    const p = a.program;
-    if (!p?.icon) return div().size(13).flex_none();
-    return p.tint ? svg(p.icon).size(13).flex_none().text_color(t.foreground) : image(p.icon).w(13).h(13).flex_none();
+  inbox(cx, api, ev) {
+    const done = shared("mm.inbox") ?? []; // several copies of this panel may listen; the first claims it
+    if (done.includes(ev.id)) return;
+    setShared("mm.inbox", [ev.id, ...done].slice(0, 30));
+    let result;
+    try { result = { ok: true, terminal_handle: openInbox(ev) }; } catch (e) { console.warn("inbox_open", e); result = { ok: false, error_code: "app_failed" }; }
+    cx.spawn(() => fetch(api.url + "/v1/inbox-open/" + encodeURIComponent(ev.id) + "/result", { method: "POST",
+      headers: { Authorization: "Bearer " + api.token, "Content-Type": "application/json" }, body: JSON.stringify(result) }).catch(() => null));
   }
 
-  label(a, cat) {
-    const s = (cat?.sessions ?? []).find((x) => x.note && norm(x.cwd) && a.title && a.title.includes(x.note));
-    return s?.note || a.pane_name || a.tab_name || a.title || "sessão";
+  button(t, id, title, action, primary) {
+    const busy = this.hub.busy;
+    return stop(div().id(id).h(24).px(9).flex().items_center().rounded(6).flex_none().text_size(12)
+      .bg(primary ? t.solid ?? t.foreground : t.raised).text_color(primary ? t.solid_foreground ?? t.background : t.foreground)
+      .when(busy, (el) => el.opacity(0.5)).when(!busy, (el) => el.cursor_pointer().hover((s) => s.opacity(0.85))))
+      .on_click((_e, cx) => busy || action(cx)).child(title);
   }
 
-  choose(cx, selection) {
-    const c = this.chat;
-    c.dispose();
-    this.chat = new Chat(c.space, c.info, c.email, c.meta, selection);
-    this.chat.refresh(cx); cx.notify();
+  // A person's initials (with a presence dot), or an icon.
+  face(t, size, name, icon, online) {
+    const hue = FACES[[...(name || "")].reduce((n, c) => n + c.charCodeAt(0), 0) % FACES.length];
+    return div().relative().size(size).rounded(size / 2).flex_none().flex().items_center().justify_center().font_semibold().text_size(size * 0.38)
+      .bg(icon ? t.raised : hue).text_color("#1b1b1e")
+      .child(icon ? svg(ICON(icon)).size(size / 2).text_color(t.foreground) : (name || "?").trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase())
+      .when(online, (el) => el.child(div().absolute().right(-1).bottom(-1).size(8).rounded(4).bg("#3aa76d").border(1.5).border_color(t.chrome)));
   }
 
-  button(t, id, title, action, primary = false) {
-    return div().id(id).px(7).py(3).rounded(5).cursor_pointer().bg(primary ? t.selected : t.raised)
-      .hover(s => s.bg(t.hover)).text_size(12).child(title).on_click((_, cx) => action(cx));
+  row(t, id, o) {
+    this.rows++;
+    return h_flex().id(id).mx(8).px(8).h(46).gap(10).items_center().rounded(7).cursor_pointer().flex_none()
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.compose.set_value(""); this.inviting = this.copied = false; this.hub.show(cx, o.open); cx.notify(); }).child(o.icon)
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(h_flex().gap(6).child(div().flex_1().truncate().when(o.unread, (el) => el.font_semibold()).child(o.name)).child(text(11.5, t.dim, when(o.time))))
+        .child(h_flex().gap(6).items_center().child(text(12, o.unread ? t.foreground : t.muted, o.last).flex_1().truncate())
+          .when(o.unread, (el) => el.child(div().size(7).rounded(4).flex_none().bg(t.done)))));
   }
 
-  person(t, name, self) {
-    const initials = name.trim().split(/\s+/).map(s => s[0]).slice(0, 2).join("").toUpperCase();
-    return h_flex().mx(8).px(8).h(29).gap(10).items_center()
-      .child(div().size(20).rounded(10).flex_none().bg(t.raised).flex().items_center().justify_center().text_size(9).font_semibold().child(initials))
-      .child(div().flex_1().truncate().child(name)).when(self, el => el.child(div().text_color(t.dim).child("você")));
+  preview(d, c) {
+    const m = c?.last_message, who = m?.author_name && (d.mine?.includes(m.author_name) ? "You" : m.author_name);
+    return m ? (who ? who + ": " : "") + (m.body_placeholder ? "Attachment" : m.body) : "";
   }
 
-  picker(t, c) {
-    const pick = (id, name, selection) => this.button(t, id, name, cx => this.choose(cx, selection));
-    return v_flex().id("mm-picker").max_h(190).mx(12).gap(3).overflow_y_scrollbar()
-      .child(pick("here", "Neste space", {}))
-      .children(c.rooms.filter(r => r.id !== c.meta?.hub?.id).map(r => pick("room-" + r.id, r.name + " · " + r.branch, { room: r.id })))
-      .children(c.dms.map(d => pick("dm-" + d.channel, "@" + d.handle + " · " + d.name, { dm: "@" + d.handle })))
-      .children(c.people.filter(p => p.handle && !c.dms.some(d => d.handle === p.handle)).map(p => pick("p-" + p.id, "@" + p.handle, { dm: "@" + p.handle })));
+  header(t, title, sub, back) {
+    const icon = (id, name, click) => stop(div().id(id).p(4).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(click)).child(svg(ICON(name)).size(14).text_color(t.muted));
+    return h_flex().h(46).flex_none().pl(back ? 8 : 14).pr(8).gap(8).items_center()
+      .child(back ? icon("mm-back", "chevron-left", back) : svg(ICON("chat")).size(15).text_color(t.muted))
+      .child(div().flex_none().max_w(170).truncate().font_semibold().child(title)).child(text(12, t.muted, sub).flex_1().min_w(0).truncate())
+      .child(icon("mm-space-x", "panel-right", () => run("layout.hide", { id: "space-side" })));
   }
 
-  message(t, c, m) {
-    const agent = m.author_kind === "agent", who = m.author_name || (agent ? "Agente" : "Pessoa");
-    const time = new Date(m.created_at);
-    return h_flex().gap(7).items_start().flex_none().py(4)
-      .child(div().size(20).rounded(agent ? 5 : 10).bg(t.raised).flex_none().flex().justify_center().items_center().text_size(10).child(agent ? "π" : who.slice(0, 1).toUpperCase()))
-      .child(v_flex().flex_1().min_w(0).gap(3)
-        .child(h_flex().items_center().gap(6).child(div().truncate().font_semibold().child(who))
-          .child(div().text_size(11).text_color(t.dim).child(isNaN(time.getTime()) ? "" : [time.getHours(), time.getMinutes()].map(n => String(n).padStart(2, "0")).join(":"))))
-        .child(div().child(m.body)));
+  field(t, state, lead, tail) {
+    return h_flex().m(8).h(36).px(10).gap(8).rounded(8).bg(t.raised).items_center().flex_none()
+      .child(lead ?? div()).child(Input.new(state).flex_1().min_w(0).text_color(t.foreground)).child(tail ?? div());
   }
 
-  // An agent's open request to me in this project (GET /me/requests): the server's "ask".
-  ask(t, c, q) {
-    const fresh = q.status === "sent";
-    return v_flex().mx(8).p(8).gap(4).rounded(8).bg(t.raised).flex_none()
-      .child(h_flex().gap(6).items_center().child("π").child(div().flex_1().truncate().font_semibold().child(q.from_label || "Agente"))
-        .child(div().text_size(11).text_color(t.dim).child((q.from_owner_name || "") + (fresh ? "" : " · aceito"))))
-      .child(div().font_semibold().child(q.title))
-      .when(Boolean(q.body), el => el.child(div().text_color(t.muted).child(q.body)))
-      .child(h_flex().gap(6)
-        .when(fresh, el => el.child(this.button(t, "approve-" + q.id, "Aprovar", cx => c.answer(cx, q, "accepted", "Aprovado."), true))
-          .child(this.button(t, "decline-" + q.id, "Recusar", cx => c.answer(cx, q, "declined", "Recusado."))))
-        .when(!fresh, el => el.child(this.button(t, "done-" + q.id, "Concluir", cx => c.answer(cx, q, "done", "Concluído."), true)))
-        .child(this.button(t, "reply-" + q.id, "Responder", cx => { c.reply = q; c.input.focus(); cx.notify(); })));
+  // A request in the conversation (prototype "Pedido ao agente"): progress, and answers when it is mine.
+  ask(t, d, q) {
+    const h = this.hub, mine = h.toMe(d, q), open = this.expanded.has(q.id), at = Object.keys(STEPS).indexOf(q.status);
+    const replying = h.reply?.ask.id === q.id, body = lines(q.body);
+    const b = (title, status, primary) => this.button(t, status + q.id, title, (cx) => h.answer(cx, d.slug, q, status, ANSWER[status]), primary);
+    return h_flex().gap(9).items_start().flex_none().child(this.face(t, 22, "", "agent"))
+      .child(v_flex().flex_1().min_w(0).gap(4)
+        .child(h_flex().gap(6).child(div().flex_1().text_size(12.5).font_semibold().truncate().child(mine ? q.from_label || "agent" : "Request to the agent of " + q.to_owner_name))
+          .child(text(11.5, t.dim, when(q.created_at))))
+        .child(v_flex().id("ask-" + q.id).p(9).gap(4).rounded(8).cursor_pointer().bg(t.background).border(1).border_color(replying ? t.accent : t.border)
+          .on_click((_e, cx) => { open ? this.expanded.delete(q.id) : this.expanded.add(q.id); cx.notify(); })
+          .child(div().text_size(13).font_semibold().when(!open, (el) => el.truncate()).child(q.title))
+          .children((open ? body : body.slice(0, 1)).map((l) => text(12.5, t.muted, l).when(!open, (el) => el.truncate())))
+          .child(h_flex().pt(2).gap(4).items_center().flex_wrap().text_size(11.5).children(ENDED[q.status] ? [text(11.5, t.blocked, ENDED[q.status])]
+            : Object.values(STEPS).flatMap((l, i) => [i && svg(ICON("chevron-right")).size(10).text_color(t.dim),
+              text(11.5, i === at && i < 3 ? t.working : i <= at ? t.foreground : t.dim, l)]).filter(Boolean))))
+        .when(Boolean(q.result), (el) => el.child(text(12, t.muted, "Answer: " + q.result)))
+        .when(mine && ACTIVE.includes(q.status), (el) => el.child(h_flex().gap(6).flex_wrap()
+          .children(q.status === "sent" ? [b("Approve", "accepted", true), b("Decline", "declined")] : [b("Done", "done", true)])
+          .child(this.button(t, "re-" + q.id, replying ? "Cancel" : "Reply", (cx) => {
+            h.reply = replying ? null : { slug: d.slug, ask: q };
+            if (h.reply) this.compose.focus();
+            cx.notify();
+          })))));
   }
 
-
-  section(t, title, count, action) {
-    return h_flex().px(16).pt(12).pb(6).gap(6).items_center().text_size(12.5).text_color(t.muted)
-      .child(title)
-      .when(count !== undefined, (el) => el.child(div().text_color(t.dim).child(String(count))))
-      .child(div().flex_1())
-      .when(Boolean(action), (el) => el.child(div().id("sec-" + title).p(2).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click(action).child(svg(ICON("plus")).size(14).text_color(t.muted))));
+  // Members of a space invite guests: a one-time link, valid for a while; active passes can be revoked.
+  passPanel(t, o) {
+    const h = this.hub, space = o.with.slice(6), made = h.pass.made, live = h.pass.items.filter((p) => !["revoked", "expired"].includes(p.status));
+    const ttl = (n, label) => this.button(t, "ttl-" + n, label, (cx) => this.guest.value().trim() && h.invite(cx, o.slug, space, this.guest.value().trim(), n), n === 24);
+    return v_flex().px(14).pb(8).gap(6)
+      .when(!this.inviting, (el) => el.child(h_flex().gap(6).child(this.button(t, "invite", "Invite guest", (cx) => { this.inviting = true; this.guest.focus(); cx.notify(); }))))
+      .when(Boolean(this.inviting), (el) => el.child(h_flex().h(30).px(8).rounded(6).bg(t.raised).items_center().child(Input.new(this.guest).flex_1().text_color(t.foreground)))
+        .child(h_flex().gap(6).items_center().child(text(12, t.muted, "Valid for")).child(ttl(2, "2 h")).child(ttl(24, "1 day")).child(ttl(168, "7 days"))))
+      .when(Boolean(made?.join_url), (el) => el.child(v_flex().p(8).gap(4).rounded(6).border(1).border_color(t.border)
+        .child(text(12, t.muted, "One-time link for " + (made.guest_name ?? "the guest") + ", until " + when(made.expires_at)))
+        .child(h_flex().gap(6).items_center().child(text(12, t.foreground, made.join_url).flex_1().truncate())
+          .child(this.button(t, "copy-pass", this.copied ? "Copied" : "Copy", (cx) => { cx.write_to_clipboard(made.join_url); this.copied = true; cx.notify(); }, true)))))
+      .children(live.map((p) => h_flex().gap(8).items_center().text_size(12.5).child(this.face(t, 18, p.guest_name))
+        .child(div().flex_1().truncate().child(p.guest_name)).child(text(11.5, t.dim, (p.status === "active" ? "until " : "invite until ") + when(p.status === "active" ? p.expires_at : p.invite_expires_at)))
+        .child(this.button(t, "revoke-" + p.id, "Revoke", (cx) => h.revoke(cx, o.slug, space, p.id)))));
   }
 
-  render(cx) {
-    const t = theme();
-    const space = spaces().find((s) => s.active);
-    const cat = shared("mm.catalog");
-    const info = projectOf(space, cat, shared("mm.spaces"));
-    const mine = agents().filter((a) => a.space === space?.id)
-      .sort((a, b) => (RANK[a.status] ?? 4) - (RANK[b.status] ?? 4) || (b.since ?? 0) - (a.since ?? 0));
-    const me = cat?.name || (cat?.email ?? "").split("@")[0] || "Você";
-    const avatar = info && cat?.avatar?.[info.company.slug];
-    const where = info ? (info.company.name || info.company.slug) + " · " + (info.project.title || info.project.id) : "Sem projeto";
+  list(t) {
+    const h = this.hub, q = this.search.value().trim().toLowerCase(), match = (s) => !q || (s || "").toLowerCase().includes(q);
+    const waiting = (d) => d.asks.filter((a) => h.toMe(d, a) && a.status === "sent").length + d.convs.filter((c) => h.unread(c)).length;
+    const chip = (key, label, n) => h_flex().id("f-" + key).h(24).px(8).gap(6).items_center().rounded(6).cursor_pointer().text_size(12)
+      .bg(this.filter === key ? t.selected : t.chrome).text_color(this.filter === key ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.filter = key; localStorage.setItem("filter", key); cx.notify(); })
+      .child(shared("mm.catalog")?.avatar?.[key] ? image(shared("mm.catalog").avatar[key]).size(14).rounded(3) : div()).child(label)
+      .when(n > 0, (el) => el.child(div().px(5).rounded(7).bg(t.blocked).text_color("#fff").text_size(10).child(String(n))));
 
-    const meta = shared("mm.spaces")?.[norm(space?.folder)];
-    const key = JSON.stringify([space?.id, space?.name, space?.branch, info?.company.slug, info?.company.user, info?.project.id, cat?.email, meta]);
-    if (this.key !== key) {
-      this.key = key;
-      const previous = this.chat; this.chat = null;
-      cx.spawn(async cx => {
-        previous?.dispose();
-        if (this.key !== key) return;
-        this.chat = new Chat(space, info, cat?.email, meta);
-        this.chat.refresh(cx); cx.notify();
-      });
+    this.rows = 0;
+    const body = v_flex().id("mm-list").flex_1().min_h(0).overflow_y_scrollbar().pb(8);
+    for (const d of h.companies.filter((d) => this.filter === "all" || d.slug === this.filter)) {
+      body.child(h_flex().px(16).pr(12).pt(16).pb(4).gap(6).items_center().child(text(12.5, t.muted, d.name).truncate())
+        .when(d.guest != null, (el) => el.child(text(11.5, t.working, "Guest" + (d.guest && " · expires " + when(d.guest)))).child(div().flex_1())
+          .child(this.button(t, "leave-" + d.slug, "Leave", (cx) => h.leave(cx, d.slug)))));
+      if (d.error) body.child(text(12, t.blocked, d.error).px(16).py(4));
+      const own = h.asks(d, null).filter((a) => ACTIVE.includes(a.status)), n = own.filter((a) => a.status === "sent").length;
+      if (own.length && match("your agents")) body.child(this.row(t, "own-" + d.slug, { icon: this.face(t, 24, "", "agent"), name: "Your agents",
+        time: own[0].created_at, unread: n > 0, last: (n ? n + " waiting for you · " : "") + own[0].title, open: { slug: d.slug, kind: "own", title: "Your agents" } }));
+      const g = d.convs.find((c) => c.kind === "group");
+      if (g && match("geral")) body.child(this.row(t, "g-" + d.slug, { icon: this.face(t, 24, "", "hash"), name: "geral", time: g.last_message_at,
+        unread: h.unread(g), last: this.preview(d, g), open: { slug: d.slug, kind: "group", title: "geral", with: g.channel } }));
+      for (const c of d.convs.filter((c) => c.kind === "space" && match(c.name))) body.child(this.row(t, "s-" + c.channel, { icon: this.face(t, 24, "", "hash"),
+        name: c.name, time: c.last_message_at, unread: h.unread(c), last: this.preview(d, c), open: { slug: d.slug, kind: "space", title: c.name, with: c.channel } }));
+      const people = d.people.filter((p) => match(p.name)).map((p) => {
+        const c = d.convs.find((c) => c.kind === "dm" && c.handle === p.handle), asks = h.asks(d, p), newer = asks.find((a) => a.created_at > (c?.last_message_at ?? ""));
+        return { p, c, newer, waiting: asks.some((a) => h.toMe(d, a) && a.status === "sent"), time: newer?.created_at ?? c?.last_message_at ?? "" };
+      }).sort((a, b) => b.time.localeCompare(a.time) || a.p.name.localeCompare(b.p.name));
+      for (const { p, c, newer, waiting, time } of people) body.child(this.row(t, "p-" + d.slug + p.handle, {
+        icon: this.face(t, 24, p.name, null, p.online), name: p.name, time, unread: h.unread(c) || waiting,
+        last: newer ? (h.toMe(d, newer) ? "asked: " : "you asked: ") + newer.title : this.preview(d, c) || (p.agents.length ? agents(p.agents.length) : "@" + p.handle),
+        open: { slug: d.slug, kind: "dm", title: p.name, with: "@" + p.handle, person: p.handle, project: here(d.slug) } }));
     }
-    if (!this.chat) return div().size_full().bg(t.chrome);
-    const c = this.chat, room = c.room;
-    const members = room?.members ?? [];
-    const isOwner = room && room.owner === info.company.user;
-    const localAgents = !c.selection.room && (!room || c.joined);
-    const membership = room ? (c.joined ? isOwner ? "Compartilhado" : "Sair" : "Entrar") : c.hasSpaces ? "Publicar" : info?.shared ? "Compartilhado" : "Só eu";
-    const toggle = cx => {
-      if (room && isOwner) { c.confirm = !c.confirm; cx.notify(); }
-      else if (room) c.membership(cx, c.joined ? "leave" : "join");
-      else if (c.hasSpaces && !c.meta?.hub && !c.selection.room) c.publish(cx);
-      else if (c.client && !c.meta?.hub) c.save({ shared: !info.shared });
-    };
-    return v_flex().id("mm-space").size_full().bg(t.chrome).text_color(t.foreground).text_size(13)
-      // Header, level with the tab bar.
-      .child(h_flex().h(46).flex_none().pl(12).pr(8).gap(9).items_center()
-        .when(Boolean(avatar), (el) => el.child(image(avatar).size(16).rounded(4).flex_none()))
-        .when(!avatar, (el) => el.child(svg(ICON("layers")).size(15).flex_none().text_color(t.muted)))
-        .child(div().flex_none().max_w(140).truncate().font_semibold().child(room?.name ?? space?.name ?? "—"))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(where))
-        .child(div().id("mm-space-x").p(4).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
-          .on_click(() => run("layout.hide", { id: "space-side" }))
-          .child(svg(ICON("panel-right")).size(15).text_color(t.muted))))
-      .child(h_flex().pl(37).pr(12).gap(6).items_center().text_size(12).text_color(t.muted)
-        .when(Boolean(room?.branch || space?.branch), (el) => el.child(svg(ICON("git-branch")).size(12).text_color(t.muted)).child(div().truncate().child(room?.branch || space.branch)))
-        .child(div().flex_1())
-        .when(Boolean(info), el => el.child(this.button(t, "mm-vis", membership, toggle, Boolean(room)))))
-      .when(c.confirm, el => el.child(h_flex().mx(12).gap(6).items_center().child("Excluir do hub?")
-        .child(this.button(t, "yes", "Excluir", cx => c.membership(cx, "delete")))
-        .child(this.button(t, "no", "Cancelar", cx => { c.confirm = false; cx.notify(); }))))
-      .child(this.section(t, "No space", room ? members.length : 1, () => newSpace(info ? { company: info.company.slug, project: info.project.id } : {})))
-      .child(v_flex().id("mm-roster").max_h(200).overflow_y_scrollbar()
-      .children(members.filter(p => !localAgents || p.id !== info.company.user).map(p => v_flex()
-        .child(this.person(t, c.people.find(x => x.id === p.id)?.name || p.handle || "Pessoa", p.id === info.company.user))
-        .children(p.agents.map(a => h_flex().pl(50).pr(14).h(25).gap(6).items_center().child("π")
-          .child(div().flex_1().truncate().child(a.note || a.label || "Agente"))
-          .child(div().text_color(t.dim).text_size(11).child(ago(Date.parse(a.last_seen)))).child(this.status(t, a.state))))))
-      .when(localAgents, el => el.child(this.person(t, me, true))
-      .children(mine.map((a) => h_flex().id("ag-" + a.address).mx(8).pl(38).pr(8).h(26).gap(9).items_center().rounded(6).cursor_pointer()
-        .bg(a.focused ? t.selected : t.chrome).hover((s) => s.bg(t.hover))
-        .on_click(() => run("agent.focus", { terminal: a.address }))
-        .child(this.icon(t, a))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(a.status === "blocked" ? t.blocked : t.foreground).child(this.label(a, cat)))
-        .child(div().text_size(12).text_color(t.muted).child(ago(a.since)))
-        .child(this.status(t, a.status))))
-      .when(mine.length === 0, (el) => el.child(div().pl(54).pr(12).py(2).text_size(12).text_color(t.dim).child("Nenhum agente neste space.")))
-      ))
-      .child(div().mt(10).h(1).flex_none().bg(t.border))
-      .child(h_flex().pr(12).items_center().child(this.section(t, "Conversa")).child(div().flex_1())
-        .when(c.rooms.length > 0 || c.people.length > 0, el => el.child(this.button(t, "mm-choose", c.selection.dm || "Conversas ▾", cx => { c.picking = !c.picking; cx.notify(); }))))
-      .when(c.picking, el => el.child(this.picker(t, c)))
-      .children(c.asks.map(q => this.ask(t, c, q)))
-      .child(v_flex().id("mm-messages").flex_1().min_h(0).px(14).overflow_y_scrollbar().track_scroll(c.scroll)
-        .children(c.messages.map(m => this.message(t, c, m)))
-        .when(!c.messages.length, el => el.child(div().py(8).text_size(12.5).text_color(t.dim).child(info ? c.hint : "Este space não é de um projeto do Megamind."))))
-      .when(Boolean(c.error), el => el.child(div().px(14).text_color(t.blocked).child(c.error)))
-      .when(Boolean(c.reply), el => el.child(this.button(t, "cancel-reply", "Resposta a " + (c.reply.author_name || c.reply.from_label || "agente") + " · cancelar", cx => { c.reply = null; cx.notify(); })))
-      .when(Boolean(c.target || c.reply?.status), el => el.child(h_flex().m(8).h(34).flex_none().px(9).gap(6).rounded(8).bg(t.raised).items_center()
-        .child(Input.new(c.input).flex_1().min_w(0).text_color(t.foreground))
-        .child(this.button(t, "mm-send", c.busy ? "…" : "Enviar ↵", cx => c.send(cx)))));
+    body.child(this.joining
+      ? v_flex().child(this.field(t, this.joinUrl, null, this.button(t, "join-go", "Join", (cx) => h.join(cx, this.joinUrl.value().trim(), () => { this.joinUrl.set_value(""); this.joining = false; }), true)))
+        .child(text(12, h.error ? t.blocked : t.dim, h.error || "A Space Pass gives you one space of another company for a while.").px(16))
+      : h_flex().id("mm-join").mx(16).mt(14).gap(6).items_center().cursor_pointer().text_size(12.5).text_color(t.muted).hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => { this.joining = true; h.error = ""; this.joinUrl.focus(); cx.notify(); })
+        .child(svg(ICON("plus")).size(12)).child(h.joined ? "Joined. The space shows up in a moment." : "Join with a Space Pass"));
+    if (!this.rows) body.child(text(12.5, t.dim, h.companies.length ? q ? "No one found for “" + q + "”." : "" : h.hint || "No companies in Megamind.").px(16).py(10));
+
+    return v_flex().size_full().child(this.header(t, "Megamind"))
+      .child(stop(v_flex().flex_1().min_h(0))
+        .when(h.companies.length > 1, (el) => el.child(h_flex().px(14).pb(6).gap(4).flex_wrap()
+          .child(chip("all", "All", 0)).children(h.companies.map((d) => chip(d.slug, d.name, waiting(d))))))
+        .child(body).child(this.field(t, this.search, svg(ICON("search")).size(13).text_color(t.dim))));
+  }
+
+  conversation(t) {
+    const h = this.hub, o = h.open, d = h.company(o.slug), p = d?.people.find((x) => x.handle === o.person);
+    // DMs carry their asks as messages (kind "ask"); the inbox copy has the body and sender.
+    const items = !d ? [] : o.kind === "own" ? h.asks(d, null).toReversed() : h.messages.map((m) => m.kind === "ask"
+      ? d.asks.find((a) => a.id === m.ask.id) ?? { ...m.ask, created_at: m.created_at, from_label: m.author_name, to_owner: m.author_id === d.me ? p?.id : d.me, to_owner_name: o.title }
+      : { ...m, agent: m.author_kind === "agent", who: m.author_id === d.me && m.author_kind === "human" ? "You" : m.author_name || "?" });
+    if (h.fresh) { h.fresh = false; this.scroll.scroll_to_item(items.length); }
+    const note = o.kind === "own" && !h.reply && "Answer with the buttons on each request.";
+    return v_flex().size_full()
+      .child(this.header(t, o.title, [d?.name, p?.online && "online", p?.agents.length && agents(p.agents.length)].filter(Boolean).join(" · "),
+        (_e, cx) => { h.open = h.reply = null; cx.notify(); }))
+      .child(stop(v_flex().flex_1().min_h(0))
+        .children((p?.agents ?? []).map((a) => h_flex().pl(44).pr(14).h(24).gap(7).items_center().text_size(12.5)
+          .child(svg(ICON("agent")).size(12).text_color(t.muted)).child(div().flex_1().truncate().child(a.note || a.label || "Agent"))
+          .child(a.state === "working" ? svg(ICON("spinner")).size(11).text_color(t.working).spin(900) : div().size(7).mx(2).rounded(4).border(1.3).border_color(t[a.state] ?? t.dim))))
+        .when(o.kind === "space" && Boolean(h.pass), (el) => el.child(this.passPanel(t, o)))
+        .child(div().h(1).flex_none().bg(t.border))
+        .child(v_flex().id("mm-messages").flex_1().min_h(0).px(14).py(8).gap(12).overflow_y_scrollbar().track_scroll(this.scroll).child(div().flex_1())
+          .children(items.map((m) => m.title !== undefined ? this.ask(t, d, m) : h_flex().gap(9).items_start().flex_none()
+            .child(m.agent ? this.face(t, 22, "", "agent") : this.face(t, 22, m.who))
+            .child(v_flex().flex_1().min_w(0).gap(2)
+              .child(h_flex().gap(6).items_center().child(div().text_size(12.5).font_semibold().truncate().child(m.who)).child(text(11.5, t.dim, when(m.created_at))))
+              .children(lines(m.body).map((l) => div().text_size(13).child(l))))))
+          .when(!items.length, (el) => el.child(text(12.5, t.dim, o.kind === "dm" ? "No messages with " + o.title + " yet." : "No messages yet."))))
+        .when(Boolean(h.error), (el) => el.child(text(12, t.blocked, h.error).px(14)))
+        .when(Boolean(h.reply), (el) => el.child(text(12, t.muted, "Reply to the request: " + h.reply?.ask.title).px(14).truncate()))
+        // Prototype "Ask their agent": the next message becomes a request with status.
+        .when(o.kind === "dm" && !h.reply, (el) => el.child(stop(h_flex().id("mm-ask").px(14).pt(6).gap(8).items_center().cursor_pointer().text_size(12.5))
+          .on_click((_e, cx) => { o.ask = !o.ask; cx.notify(); })
+          .child(div().w(26).h(15).p(2).rounded(8).flex().when(o.ask, (el) => el.justify_end()).bg(o.ask ? t.foreground : t.border).child(div().size(11).rounded(6).bg(t.background)))
+          .child(text(12.5, o.ask ? t.foreground : t.muted, "Ask " + o.title.split(/[ .]/)[0])).child(text(12.5, t.dim, "becomes a task with status"))))
+        .child(note ? text(12.5, t.dim, note).m(8).px(10).py(9).rounded(8).bg(t.raised)
+          : this.field(t, this.compose, null, svg(ICON(h.busy ? "spinner" : "enter")).size(13).text_color(t.dim).when(h.busy, (el) => el.spin(900)))));
+  }
+
+  render() {
+    const t = theme();
+    return v_flex().id("mm-space").size_full().bg(t.chrome).text_color(t.foreground).text_size(13).child(this.hub.open ? this.conversation(t) : this.list(t));
   }
 }

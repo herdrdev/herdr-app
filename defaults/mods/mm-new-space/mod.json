@@ -2,12 +2,12 @@
   "place": "none",
   "palette": [
     {
-      "title": "Megamind: novo space",
+      "title": "Megamind: new space",
       "command": "mod.open",
       "args": {
         "name": "mm-new-space"
       },
-      "words": "megamind novo space criar compartilhado"
+      "words": "megamind new space create shared novo criar compartilhado"
     }
   ],
   "overlay": {

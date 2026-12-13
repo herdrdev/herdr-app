@@ -2,12 +2,12 @@
   "place": "none",
   "palette": [
     {
-      "title": "Megamind: entrar",
+      "title": "Megamind: sign in",
       "command": "mod.open",
       "args": {
         "name": "mm-onboard"
       },
-      "words": "megamind login entrar conta"
+      "words": "megamind login sign in account entrar conta"
     }
   ],
   "overlay": {

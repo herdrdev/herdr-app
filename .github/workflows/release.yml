@@ -117,6 +117,9 @@ jobs:
           [ "$want" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
+      # Megamind: ship megamind/mods as built-in mods (FORK.md).
+      - name: Sync Megamind mods
+        run: scripts/megamind-sync
       - name: Build and pack
         run: scripts/package
       - name: Verify release notices

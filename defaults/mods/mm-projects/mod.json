@@ -3,7 +3,7 @@
   "size": 320,
   "palette": [
     {
-      "title": "Megamind: projetos",
+      "title": "Megamind: projects",
       "command": "mod.open",
       "args": {
         "name": "mm-projects"

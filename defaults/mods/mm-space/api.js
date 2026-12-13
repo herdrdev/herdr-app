@@ -1,42 +1,34 @@
-// Each Herdr mod is a standalone module root. Keep this client identical in mm-new-space.
+// mm's local API (api.json under MEGAMIND_HOME, else ~/.config/megamind) and its hub proxy.
 import { exec, home, readTextFile, window as appWindow } from "herdr";
 import { join } from "path";
 
-export const unavailable = "Ainda não disponível neste hub.";
 let root;
-async function endpoint() {
+export const old = "This company's hub has no chat yet. Update the hub.";
+export async function endpoint() {
   if (!root) {
     const win = appWindow()?.platform === "windows";
-    const env = win ? await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Write($env:MEGAMIND_HOME)"])
-      : await exec("printenv", ["MEGAMIND_HOME"]);
-    if (env.code !== 0 && (win || env.code !== 1)) throw Error("Não foi possível localizar o mm.");
-    const override = env.stdout.replace(/[\r\n]+$/, "");
-    if (override && !(win ? /^(?:[a-z]:[\\/]|\\\\)/i : /^\//).test(override)) throw Error("MEGAMIND_HOME precisa ser absoluto.");
-    root = override || join(home(), ".config", "megamind");
+    const env = await (win ? exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Write($env:MEGAMIND_HOME)"]) : exec("printenv", ["MEGAMIND_HOME"]));
+    if (env.code !== 0 && (win || env.code !== 1)) throw Error("Could not find mm.");
+    const dir = env.stdout.trim();
+    if (dir && !(win ? /^(?:[a-z]:[\\/]|\\\\)/i : /^\//).test(dir)) throw Error("MEGAMIND_HOME must be an absolute path.");
+    root = dir || join(home(), ".config", "megamind");
   }
-  const raw = await readTextFile(join(root, "mm", "api.json"));
-  if (!raw) return null;
-  const ep = JSON.parse(raw);
-  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(ep.url) || !ep.token) throw Error("Endereço do mm inválido.");
+  const ep = JSON.parse((await readTextFile(join(root, "mm", "api.json"))) || "null");
+  if (ep && (!/^http:\/\/127\.0\.0\.1:\d+$/.test(ep.url) || !ep.token)) throw Error("Invalid mm address.");
   return ep;
 }
 
-export async function connect(slug, email) {
-  const api = await endpoint();
-  if (!api) return null;
-  async function request(path, method, data, account) {
-    const headers = { Authorization: "Bearer " + api.token };
-    if (account) headers["Megamind-Account"] = account;
-    if (data) headers["Content-Type"] = "application/json";
-    const r = await fetch(api.url + path, { method, headers, body: data ? JSON.stringify(data) : undefined });
-    if (!r.ok) throw Error(r.status === 501 ? unavailable : r.status === 409 ? "Conflito no hub. Atualize e tente novamente." : `O mm não concluiu o pedido (${r.status}).`);
+// call(path, method?, data?) as the signed-in account of `email`; 501 = the company hub is too old.
+export async function connect(email) {
+  const ep = await endpoint();
+  if (!ep) throw Error("The local mm is not available.");
+  const request = async (path, method = "GET", data, account) => {
+    const r = await fetch(ep.url + path, { method, body: data && JSON.stringify(data), headers: { Authorization: "Bearer " + ep.token,
+      ...(account && { "Megamind-Account": account }), ...(data && { "Content-Type": "application/json" }) } });
+    if (!r.ok) throw Error(r.status === 501 ? old : r.status === 410 ? "Pass expired or revoked." : r.status === 409 ? "Conflict on the hub. Refresh and try again." : `mm could not finish the request (${r.status}).`);
     return r.json();
-  }
-  const status = await request("/v1/status", "GET");
-  if (!status.signed_in || !status.account?.id || status.account.email !== email) throw Error("A conta mudou. Aguarde o catálogo atualizar.");
-  const prefix = "/v1/companies/" + encodeURIComponent(slug);
-  return { account: status.account.id, features: status.features ?? [],
-    call: (path, method = "GET", data) => request(prefix + path, method, data, status.account.id),
-    // mm's hub proxy (/hub/{slug}/...): asks addressed to this person live in /me/requests.
-    hub: (path, method = "GET", data) => request("/hub/" + encodeURIComponent(slug) + path, method, data, status.account.id) };
+  };
+  const st = await request("/v1/status");
+  if (!st.signed_in || !st.account?.id || st.account.email !== email) throw Error("The account changed. Wait for the catalog to refresh.");
+  return (path, method, data) => request(path, method, data, st.account.id);
 }

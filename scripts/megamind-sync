@@ -6,6 +6,6 @@ cd "$(dirname "$0")/.."
 for dir in megamind/mods/*/; do
   name=$(basename "$dir")
   rm -rf "defaults/mods/$name"
-  rsync -a --delete --exclude jsconfig.json --exclude gpui-kit.d.ts --exclude herdr.d.ts --exclude "*.html" "$dir" "defaults/mods/$name/"
+  rsync -a --delete --exclude jsconfig.json --exclude gpui-kit.d.ts --exclude herdr.d.ts --exclude "*.html" --exclude dev "$dir" "defaults/mods/$name/"
 done
 echo "synced: $(ls megamind/mods | tr '\n' ' ')"

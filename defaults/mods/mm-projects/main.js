@@ -1,30 +1,23 @@
-import { View, div, image } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, exec, appHome, readTextFile } from "herdr";
-import { mmApi, mmCall } from "./mm.js";
+import { run, layout, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, exec, appHome, readTextFile, pickFolder } from "herdr";
+import { PERSONAL, norm, mmApi, mmCall, personalProjects, addPersonal } from "./mm.js";
 
-// Megamind sidebar: company icons on top, then projects with their sessions.
-const get = (api, path) => mmCall(api, "GET", path);
-const norm = (p) => (p || "").replace(/\/+$/, "");
-const inside = (cwd, folder) => Boolean(folder) && (norm(cwd) === norm(folder) || norm(cwd).startsWith(norm(folder) + "/"));
+// Megamind sidebar: company icons on top, then the selected company's projects.
+const ONBOARD = { mod: "mm-onboard", kind: "dialog", width: 520, height: 460 };
+const BLOCK = "megamind"; // this mod's block in layouts/main.json
+const FOLDED = 48; // px at or under which the block shows only its header
 const RANK = { blocked: 0, working: 1, done: 2, idle: 3 };
 const PALETTE = ["#3b2f63:#c9b8ff", "#1f3b37:#8ee0cf", "#4a2a22:#ffb59c", "#2a3550:#a8c3ff", "#45391c:#f2d27a"];
-
-function ago(ms) {
-  if (!ms) return "";
-  const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
-  if (m < 1) return "<1m";
-  if (m < 60) return m + "m";
-  const h = Math.round(m / 60);
-  return h < 24 ? h + "h" : Math.round(h / 24) + "d";
-}
+const under = (dir, folder) => Boolean(dir && folder) && (dir === folder || dir.startsWith(folder + "/")); // both norm()ed
+const ICON = (name) => "mods/workspace-chrome/" + name + ".svg";
 
 // The GitHub org of a company: the owner most of its project repos live under.
 function orgOf(projects) {
   const count = {};
-  for (const p of projects ?? []) for (const r of p.repos ?? []) {
-    const m = /github\.com\/([^/]+)\//.exec(r);
-    if (m) count[m[1]] = (count[m[1]] ?? 0) + 1;
+  for (const r of (projects ?? []).flatMap((p) => p.repos ?? [])) {
+    const org = /github\.com\/([^/]+)\//.exec(r)?.[1];
+    if (org) count[org] = (count[org] ?? 0) + 1;
   }
   return Object.entries(count).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
@@ -33,40 +26,77 @@ export default class MegamindProjects extends View {
   init(_props, cx) {
     this.companies = [];
     this.projects = {}; // slug -> [project]
+    this.personal = [];
+    this.avatar = {};
     this.company = localStorage.getItem("company");
-    this.sessions = [];
-    this.error = null;
-    this.showOff = false;
-    this.folded = {};
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(15000, (cx) => this.refresh(cx));
-    cx.timer.every(60000, (cx) => cx.notify()); // "há X min"
   }
 
+  // Folded is the block's real height, not a flag: a divider drag that opens the block shows the list,
+  // and one that squeezes it to the header folds it. The layout keeps the size across restarts.
+  get collapsed() {
+    const find = (n) => n?.id === BLOCK ? n : (n?.children ?? []).map(find).find(Boolean);
+    const px = find(layout())?.size?.px;
+    return px !== undefined && px <= FOLDED;
+  }
+
+  fold(on) {
+    run("layout.resize", on ? { id: BLOCK, px: 38 } : { id: BLOCK, weight: 1.2 });
+  }
+
+  select(slug, cx) {
+    this.company = slug;
+    localStorage.setItem("company", slug);
+    if (this.collapsed) this.fold(false);
+    this.fetched = 0; // a click re-reads the projects
+    this.refresh(cx);
+  }
+
+  // Saves a folder as a personal project: an open space's (linking it), or a picked one, then opened.
+  addFolder(cx, linking) {
+    cx.spawn(async (cx) => {
+      const folder = linking ?? await pickFolder({ prompt: "Choose the project folder" }).catch(() => null);
+      if (!folder) return;
+      const p = await addPersonal(folder);
+      this.personal = await personalProjects();
+      cx.notify();
+      if (!linking) { this.select(PERSONAL.slug, cx); this.open(p); }
+    });
+  }
+
+  // Status and sessions every 15 s. Projects (slow in mm: it checks each folder) every 2 min, at once,
+  // and right away after a click, onboarding or a new company. The catalog is published only when it changes.
   refresh(cx) {
     cx.spawn(async (cx) => {
+      this.personal = await personalProjects();
       try {
         const api = await mmApi();
-        if (!api) {
-          this.onboard();
-          throw new Error("O Megamind (mm) não está instalado.");
+        const status = api && await mmCall(api, "GET", "/v1/status");
+        if (!status?.signed_in) {
+          if (!this.asked && !shared("mm.onboard")) { this.asked = true; openOverlay(ONBOARD); }
+          this.signedOut = api ? "signin" : "install";
+          throw Error(api ? "You are not signed in to Megamind yet." : "Megamind (mm) is not installed.");
         }
-        const status = await get(api, "/v1/status");
-        if (!status.signed_in) {
-          this.onboard();
-          throw new Error("Você ainda não entrou no Megamind.");
+        const get = (path) => mmCall(api, "GET", path);
+        const [companies, sessions] = await Promise.all([get("/v1/companies"), get("/v1/local/sessions")]);
+        this.companies = companies.filter((c) => c.enrolled);
+        const mark = JSON.stringify([this.companies.map((c) => c.slug), shared("mm.onboard")]);
+        if (mark !== this.mark || Date.now() - (this.fetched ?? 0) > 120000) {
+          const lists = await Promise.all(this.companies.map((c) => get("/v1/companies/" + c.slug + "/projects")));
+          this.projects = Object.fromEntries(this.companies.map((c, i) => [c.slug, lists[i]]));
+          this.mark = mark;
+          this.fetched = Date.now();
         }
-        this.companies = (await get(api, "/v1/companies")).filter((c) => c.enrolled);
-        if (!this.companies.some((c) => c.slug === this.company)) this.company = this.companies[0]?.slug ?? null;
-        for (const c of this.companies) this.projects[c.slug] = await get(api, "/v1/companies/" + c.slug + "/projects");
-        this.sessions = (await get(api, "/v1/local/sessions")).items ?? [];
-        await this.avatars();
+        if (this.company !== PERSONAL.slug && !this.projects[this.company]) this.company = this.companies[0]?.slug ?? null;
+        await Promise.all(this.companies.map((c) => this.fetchAvatar(c)));
+        const { email = "", name = "" } = status.account ?? {};
+        const initials = (name || email).split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+        this.me = { initials: initials || "?", name: name || email, color: "#0f6f74", fg: "#ffffff" };
         // mm-space and mm-new-space read the catalog from here instead of asking mm again.
-        const cat = { companies: this.companies, projects: this.projects, avatar: this.avatar, sessions: this.sessions, email: status.account?.email ?? "", name: status.account?.name ?? "" };
-        const json = JSON.stringify(cat);
-        if (json !== this.published) { this.published = json; setShared("mm.catalog", cat); }
-        this.error = null;
+        this.publish("mm.catalog", { companies: this.companies, projects: this.projects, avatar: this.avatar, sessions: sessions.items ?? [], email, name });
+        this.error = this.signedOut = null;
       } catch (e) {
         this.error = String(e?.message ?? e);
       }
@@ -74,155 +104,138 @@ export default class MegamindProjects extends View {
     });
   }
 
-  // Downloads each company's GitHub org avatar once into data/mm-avatars.
-  async avatars() {
-    this.avatar = this.avatar ?? {};
-    for (const c of this.companies) {
-      const org = orgOf(this.projects[c.slug]);
-      if (!org || this.avatar[c.slug]) continue;
-      const rel = "data/mm-avatars/" + org + ".png";
-      const file = appHome() + "/" + rel;
-      if ((await readTextFile(file).catch(() => null)) === null) {
-        await exec("mkdir", ["-p", appHome() + "/data/mm-avatars"]).catch(() => null);
-        const r = await exec("curl", ["-fsSL", "--max-time", "15", "-o", file, "https://github.com/" + org + ".png?size=96"]).catch(() => null);
-        if (!r || r.code !== 0) continue;
-      }
-      this.avatar[c.slug] = rel;
-    }
+  publish(key, value) {
+    const json = JSON.stringify(value);
+    if (json !== this.sent?.[key]) { this.sent = { ...this.sent, [key]: json }; setShared(key, value); }
   }
 
-  onboard() {
-    if (this.asked || shared("mm.onboard")) return;
-    this.asked = true;
-    openOverlay({ mod: "mm-onboard", kind: "dialog", width: 480, height: 340 });
-  }
-
-  // Agents running inside a project's folder, most urgent first.
-  agentsOf(project, cwdOf) {
-    return agents()
-      .filter((a) => inside(cwdOf[a.pane], project.folder))
-      .sort((a, b) => (RANK[a.status] ?? 4) - (RANK[b.status] ?? 4) || (b.since ?? 0) - (a.since ?? 0));
-  }
-
-  view(slug, cwdOf) {
-    const list = (this.projects[slug] ?? []).filter((p) => p.folder).map((p) => {
-      const mine = this.agentsOf(p, cwdOf);
-      const status = mine[0]?.status ?? (spaces().some((s) => inside(s.folder, p.folder)) ? "idle" : null);
-      return { p, mine, status };
-    });
-    list.sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5) || (a.p.title || a.p.id).localeCompare(b.p.title || b.p.id));
-    return list;
+  // The company's GitHub org avatar, downloaded once into data/mm-avatars.
+  async fetchAvatar(c) {
+    const org = orgOf(this.projects[c.slug]);
+    if (!org || this.avatar[c.slug]) return;
+    const rel = "data/mm-avatars/" + org + ".png";
+    const file = appHome() + "/" + rel;
+    const cached = await readTextFile(file).then((t) => t !== null, () => true); // a PNG is not UTF-8: it throws, so it exists
+    const ok = cached || (await exec("curl", ["-fsSL", "--create-dirs", "--max-time", "15", "-o", file, `https://github.com/${org}.png?size=96`]).catch(() => null))?.code === 0;
+    if (ok) this.avatar[c.slug] = rel;
   }
 
   // Asks first: the dialog sets the name, branch and who sees the space.
   open(project) {
-    openOverlay({ mod: "mm-new-space", kind: "dialog", width: 500, height: 540, props: { company: this.company, project: project.id } });
+    const props = project.personal ? { folder: project.folder } : { company: this.company, project: project.id };
+    openOverlay({ mod: "mm-new-space", kind: "dialog", width: 500, height: 540, props });
   }
 
-  label(a, cwd) {
-    const s = this.sessions.find((x) => norm(x.cwd) === norm(cwd) && x.note);
-    return s?.note || a.pane_name || a.tab_name || a.title || "sessão";
+  // One pass over the window per render: each project's space and agents, the unlinked spaces,
+  // and who is in each space (shared "space.people", drawn by the Spaces list).
+  model() {
+    const cwd = Object.fromEntries((panes() ?? []).map((p) => [p.pane, norm(p.cwd)]));
+    const local = spaces().filter((s) => !s.machine && s.folder).map((s) => ({ ...s, dir: norm(s.folder) }));
+    const live = agents().map((a) => ({ status: a.status, dir: cwd[a.pane] }));
+    const dirs = (list) => list.filter((p) => p.folder).map((p) => ({ p, dir: norm(p.folder) }));
+    const view = (list) => dirs(list).map(({ p, dir }) => {
+      const mine = live.filter((a) => under(a.dir, dir));
+      const count = (s) => mine.filter((a) => a.status === s).length;
+      const space = local.find((s) => under(s.dir, dir));
+      const status = mine.map((a) => a.status).sort((a, b) => (RANK[a] ?? 4) - (RANK[b] ?? 4))[0] ?? (space ? "idle" : null);
+      return { p, space, status, working: count("working"), blocked: count("blocked") };
+    }).sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5) || (a.p.title || a.p.id).localeCompare(b.p.title || b.p.id));
+    const views = Object.fromEntries(Object.entries(this.projects).map(([slug, list]) => [slug, view(list)]));
+    views[PERSONAL.slug] = view(this.personal);
+    const meta = shared("mm.spaces") ?? {};
+    const company = dirs(Object.values(this.projects).flat());
+    const personal = dirs(this.personal);
+    const inCompany = (sp) => (meta[sp.dir] ?? meta[sp.folder])?.company || company.some((p) => under(sp.dir, p.dir));
+    if (this.me) this.publish("space.people", Object.fromEntries(local.filter(inCompany).map((sp) => [sp.id, [this.me]])));
+    const unlinked = local.filter((sp) => !inCompany(sp) && !personal.some((p) => under(sp.dir, p.dir)));
+    return { views, unlinked };
   }
 
-  chip(c, t, urgent) {
-    const [bg, fg] = PALETTE[this.companies.indexOf(c) % PALETTE.length].split(":");
-    const on = c.slug === this.company;
-    const name = c.name || c.slug;
-    return div().id("c-" + c.slug).relative().w(22).h(22).rounded(6).flex().items_center().justify_center()
-      .text_size(11).font_semibold().cursor_pointer()
-      .bg(this.avatar?.[c.slug] ? t.chrome : on ? bg : t.raised).text_color(on ? fg : t.muted)
-      .hover((s) => s.opacity(0.85))
-      .on_click((_e, cx) => {
-        this.company = c.slug;
-        localStorage.setItem("company", c.slug);
-        cx.notify();
-      })
-      .when(Boolean(this.avatar?.[c.slug]), (el) => el.child(image(this.avatar[c.slug]).size(20).rounded(5).opacity(on ? 1 : 0.4)))
-      .when(!this.avatar?.[c.slug], (el) => el.child(name.slice(0, 2).toUpperCase()))
-      .when(urgent, (el) => el.child(div().absolute().top(-2).right(-2).w(8).h(8).rounded(4).bg(t.blocked).border_2().border_color(t.chrome)));
+  // Company chips at full strength; the selected one is lifted. The badge counts what needs you.
+  chip(id, t, on, body, badge, badgeColor, tooltip, onClick) {
+    return div().id(id).relative().w(24).h(24).rounded(6).flex().items_center().justify_center().cursor_pointer()
+      .text_size(10.5).font_semibold().text_color(on ? t.foreground : t.muted).tooltip(tooltip)
+      .when(on, (el) => el.bg(t.background).border_1().border_color(t.input))
+      .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_click(onClick).child(body)
+      .when(badge > 0, (el) => el.child(div().absolute().top(-5).right(-6).min_w(12).h(12).px(2).rounded(6).flex().items_center().justify_center()
+        .bg(badgeColor).border_2().border_color(t.chrome).text_size(8.5).font_bold().text_color("#ffffff").child(String(badge))));
   }
 
-  section(t, title, right, color) {
-    return h_flex().px(14).pt(10).pb(4).items_center().text_size(12.5).text_color(color ?? t.muted)
-      .child(div().flex_1().child(title)).when(Boolean(right), (el) => el.child(div().text_size(12).text_color(t.dim).child(right)));
+  // A dot only when something runs or a space is open; an idle project is muted text.
+  row(t, { p, space, status, working, blocked }) {
+    const note = blocked ? "needs you" : working ? `${working} agent${working > 1 ? "s" : ""}` : space?.branch ?? "";
+    return h_flex().id("p-" + p.id).mx(8).px(8).h(30).flex_none().gap(9).items_center().rounded(7)
+      .when(Boolean(space?.active), (el) => el.bg(t.selected))
+      .when(Boolean(p.folder), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.open(p)))
+      .child(div().size(7).rounded_full().flex_none()
+        .when(Boolean(status), (el) => el.bg(blocked ? t.blocked : working ? t.working : status === "done" ? t.done : t.idle))
+        .when(Boolean(working && !blocked), (el) => el.loop("opacity", { from: 0.35, to: 1, period: 1200 })))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(status ? t.foreground : t.muted).child(p.title || p.id))
+      .when(Boolean(note), (el) => el.child(div().flex_none().max_w(120).truncate().text_size(12)
+        .when(Boolean(blocked), (n) => n.font_medium()).text_color(blocked ? t.blocked : working ? t.working : t.dim).child(note)));
   }
 
-  projectRow(t, item, cwdOf) {
-    const { p, mine, status } = item;
-    const space = spaces().find((s) => inside(s.folder, p.folder));
-    const folded = this.folded[p.id];
-    return v_flex()
-      .child(h_flex().id("p-" + p.id).mx(6).px(8).py(5).gap(9).items_center().rounded(7)
-        .bg(space?.active ? t.selected : t.chrome).hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => {
-          if (mine.length) this.folded[p.id] = !folded;
-          this.open(p);
-          cx.notify();
-        })
-        .child(div().w(7).h(7).rounded(4).flex_none().bg(status ? t[status] : t.chrome).when(!status, (el) => el.border_1().border_color(t.dim)))
-        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(p.title || p.id))
-        .when(Boolean(space?.branch), (el) => el.child(div().max_w(110).truncate().text_size(12).text_color(t.dim).child(space.branch))))
-      .when(!folded, (el) => el.children(mine.slice(0, 4).map((a) => this.sessionRow(t, a, cwdOf[a.pane]))));
+  label(t, id, text, onClick, open) {
+    return h_flex().id(id).px(16).pt(10).pb(4).gap(4).items_center().text_size(11.5).text_color(t.dim)
+      .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.text_color(t.muted)).on_click(onClick)
+        .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(11)))
+      .child(text);
   }
 
-  // Spaces that belong to no catalog project here, with their agents.
-  others(cwdOf) {
-    const all = Object.values(this.projects).flat().filter((p) => p.folder);
-    return spaces()
-      .filter((sp) => !all.some((p) => inside(sp.folder, p.folder)))
-      .map((sp) => ({
-        sp,
-        mine: agents().filter((a) => a.space === sp.id && !all.some((p) => inside(cwdOf[a.pane], p.folder)))
-          .sort((a, b) => (RANK[a.status] ?? 4) - (RANK[b.status] ?? 4)),
-      }));
+  // Signed out or mm missing: a short note with the action, not an error line.
+  callout(t) {
+    const [lead, rest, action] = this.signedOut === "install"
+      ? ["Install Megamind to see your companies' projects.", " Terminals keep working without it.", "Set up"]
+      : this.signedOut === "signin"
+        ? ["See your companies' projects here.", " Sign in to Megamind; terminals keep working without an account.", "Sign in"]
+        : [this.error, "", "Open Megamind"];
+    return v_flex().mx(8).my(4).p(10).pl(12).gap(8).rounded(8).bg(t.background).border_1().border_color(t.border)
+      .child(div().text_size(12.5).line_height("18px").text_color(this.signedOut ? t.muted : t.blocked)
+        .child(h_flex().flex_wrap().child(div().font_semibold().text_color(t.foreground).child(lead)).child(rest)))
+      .child(div().id("mm-signin").self_start().h(28).px(12).rounded(7).flex().items_center().cursor_pointer()
+        .bg(t.solid).text_color(t.solid_foreground).text_size(12.5).font_medium().hover((s) => s.opacity(0.9))
+        .on_click(() => openOverlay(ONBOARD)).child(action));
   }
 
-  sessionRow(t, a, cwd) {
-    return h_flex().id("a-" + a.address).ml(25).mr(6).pl(10).pr(8).py(3).gap(8).items_center().border_l_1().border_color(t.border)
-      .rounded_r(6).hover((s) => s.bg(t.hover)).on_click(() => run("agent.focus", { terminal: a.address }))
-      .child(div().w(6).h(6).rounded(3).flex_none().bg(t[a.status] ?? t.idle))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(a.status === "blocked" ? t.foreground : t.muted).child(this.label(a, cwd)))
-      .child(div().text_size(11.5).text_color(t.dim).child(ago(a.since)));
-  }
-
-  // One line per project, styled like the native Spaces rows; agents show as a count.
-  row(t, item) {
-    const { p, mine, status } = item;
-    const space = spaces().find((s) => inside(s.folder, p.folder));
-    const working = mine.filter((a) => a.status === "working").length;
-    const blocked = mine.filter((a) => a.status === "blocked").length;
-    const note = blocked ? blocked + " precisa" + (blocked > 1 ? "m" : "") + " de você" : working ? working + (working > 1 ? " agentes" : " agente") : space?.branch ?? "";
-    return h_flex().id("p-" + p.id).mx(6).px(8).py(6).gap(9).items_center().rounded(7)
-      .bg(space?.active ? t.selected : t.chrome).hover((s) => s.bg(t.hover)).on_click(() => this.open(p))
-      .child(working && !blocked
-        ? div().w(8).h(8).flex_none().child(div().size_full().rounded(4).bg(t.working).loop("opacity", { from: 0.35, to: 1, period: 1200 }))
-        : div().w(8).h(8).rounded(4).flex_none().bg(blocked ? t.blocked : status === "done" ? t.done : space ? t.idle : t.chrome)
-            .when(!space && !status, (el) => el.border_1().border_color(t.dim)))
-      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(space || status ? t.foreground : t.muted).child(p.title || p.id))
-      .when(Boolean(note), (el) => el.child(div().max_w(120).truncate().text_size(12).text_color(blocked ? t.blocked : working ? t.working : t.dim).child(note)));
-  }
-
-  render(cx) {
+  render() {
     const t = theme();
-    const cwdOf = Object.fromEntries((panes() ?? []).map((p) => [p.pane, p.cwd]));
-    const views = Object.fromEntries(this.companies.map((c) => [c.slug, this.view(c.slug, cwdOf)]));
-    const items = views[this.company] ?? [];
-    const off = (this.projects[this.company] ?? []).filter((p) => !p.folder);
+    const collapsed = this.collapsed;
+    const { views, unlinked } = this.model();
+    const personal = this.company === PERSONAL.slug;
+    const off = personal ? [] : (this.projects[this.company] ?? []).filter((p) => !p.folder);
+    const list = (el) => el
+      .children((views[this.company] ?? []).map((i) => this.row(t, i)))
+      .when(off.length > 0, (el) => el
+        .child(this.label(t, "mm-off", `${off.length} not on this computer`, (_e, cx) => { this.showOff = !this.showOff; cx.notify(); }, this.showOff))
+        .when(Boolean(this.showOff), (el) => el.children(off.map((p) => this.row(t, { p })))))
+      .when(personal && unlinked.length > 0, (el) => el
+        .child(this.label(t, "mm-unlinked", "Open spaces without a project"))
+        .children(unlinked.map((sp) => h_flex().id("u-" + sp.id).mx(8).px(8).h(30).flex_none().gap(9).items_center().rounded(7).hover((s) => s.bg(t.hover))
+          .child(div().size(7).flex_none())
+          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(sp.name))
+          .child(h_flex().id("link-" + sp.id).flex_none().gap(4).px(6).py(2).rounded(5).items_center().cursor_pointer().text_size(11.5)
+            .text_color(t.muted).hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip(sp.folder)
+            .on_click((_e, cx) => this.addFolder(cx, sp.folder))
+            .child(svg(ICON("plus")).size(11)).child("Save as project")))))
+      .when(personal, (el) => el.child(h_flex().id("mm-add").mx(8).px(8).h(30).flex_none().gap(9).items_center().rounded(7)
+        .text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => this.addFolder(cx))
+        .child(svg(ICON("folder-plus")).size(13)).child("Add a folder…")));
     return v_flex().id("root").size_full().bg(t.chrome).text_color(t.foreground)
-      .child(h_flex().px(14).pt(10).pb(4).gap(6).items_center()
-        .child(div().flex_1().text_size(12.5).text_color(t.muted).child("Projetos"))
-        .children(this.companies.map((c) => this.chip(c, t, (views[c.slug] ?? []).some((i) => i.status === "blocked")))))
-      .when(Boolean(this.error), (el) => el.child(div().id("mm-err").mx(6).px(8).py(6).rounded(7).text_size(12.5).text_color(t.blocked)
-        .hover((s) => s.bg(t.hover)).on_click(() => openOverlay({ mod: "mm-onboard", kind: "dialog", width: 480, height: 340 })).child(this.error)))
-      .child(v_flex().id("list").flex_1().min_h(0).overflow_y_scrollbar().pb(8)
-        .children(items.map((i) => this.row(t, i)))
-        .when(off.length > 0, (el) => el
-          .child(div().id("mm-off").px(14).pt(8).pb(4).text_size(12).text_color(t.dim).hover((s) => s.text_color(t.muted))
-            .on_click((_e, cx) => { this.showOff = !this.showOff; cx.notify(); })
-            .child((this.showOff ? "▾ " : "▸ ") + off.length + " sem pasta nesta máquina"))
-          .when(this.showOff, (el) => el.children(off.map((p) =>
-            h_flex().mx(6).px(8).py(4).gap(9).items_center()
-              .child(div().w(8).h(8).rounded(4).border_1().border_color(t.dim))
-              .child(div().flex_1().truncate().text_size(12.5).text_color(t.dim).child(p.title || p.id)))))));
+      .child(h_flex().px(16).pt(8).pb(4).gap(6).items_center()
+        .child(h_flex().id("mm-fold").flex_1().gap(4).items_center().cursor_pointer().text_size(11.5).font_medium().text_color(t.dim)
+          .hover((s) => s.text_color(t.foreground)).on_click(() => this.fold(!collapsed))
+          .child("Projects").child(svg(ICON(collapsed ? "chevron-right" : "chevron-down")).size(11)))
+        .children(this.companies.map((c) => {
+          const avatar = this.avatar[c.slug];
+          return this.chip("c-" + c.slug, t, c.slug === this.company,
+            avatar ? image(avatar).size(18).rounded(4) : (c.name || c.slug).slice(0, 2).toUpperCase(),
+            views[c.slug].filter((i) => i.blocked).length, t.blocked, c.name || c.slug, (_e, cx) => this.select(c.slug, cx));
+        }))
+        .child(this.chip("c-pessoal", t, personal, svg(ICON("folder")).size(13), personal ? 0 : unlinked.length, t.working,
+          "Personal: folders outside your companies", (_e, cx) => this.select(PERSONAL.slug, cx))))
+      .when(Boolean(this.error), (el) => el.child(this.callout(t)))
+      .when(!collapsed, (el) => el.child(list(v_flex().id("list").flex_1().min_h(0).overflow_y_scrollbar().pb(8))));
   }
 }
