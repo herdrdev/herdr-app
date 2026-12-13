@@ -26,7 +26,11 @@ export async function connect(email) {
   const request = async (path, method = "GET", data, account) => {
     const r = await fetch(ep.url + path, { method, body: data && JSON.stringify(data), headers: { Authorization: "Bearer " + ep.token,
       ...(account && { "Megamind-Account": account }), ...(data && { "Content-Type": "application/json" }) } });
-    if (!r.ok) throw Error(r.status === 501 ? old : r.status === 410 ? "Pass expired or revoked." : r.status === 409 ? "Megamind is reconnecting. Try again in a moment." : `mm could not finish the request (${r.status}).`);
+    if (!r.ok) {
+      const code = r.status === 409 && (await r.json().catch(() => null))?.error;
+      throw Error(r.status === 501 ? old : r.status === 410 ? "Pass expired or revoked." : code === "account_changed" ? "Megamind is reconnecting. Try again in a moment."
+        : r.status === 409 ? "Conflict on the hub. Refresh and try again." : `mm could not finish the request (${r.status}).`);
+    }
     return r.json();
   };
   const st = await request("/v1/status");

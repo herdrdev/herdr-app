@@ -97,11 +97,32 @@ Qualquer pessoa da empresa vê o space; só membros leem e postam (`403` para os
 O convidado só vê o space do passe (o geral dá `403`). Passe vencido ou revogado: `410 guest_expired`, e o `mm`
 tira a empresa do catálogo sozinho.
 
-No `mm-space`: dentro de um space, **Invite guest** (nome + 2 h, 1 dia ou 7 dias) gera o link com **Copy**, e os passes
-ativos aparecem com **Revoke**. No fim da lista, **Join with a Space Pass** recebe o link. A empresa convidada aparece com
+No `mm-space`: o link sai pelo **+** da lista Spaces (abaixo); dentro da conversa do space, os convidados ativos aparecem
+com **Revoke**. No fim da lista, **Join with a Space Pass** recebe o link. A empresa convidada aparece com
 "Guest · expires …" e **Leave**; mensagens de convidados levam o selo "guest". `410` mostra "Pass expired or revoked.".
 
 `GET /v1/events` emite `event: chat` com `{"company","account"}`: é só um aviso para reler com `since`.
+
+No `mm-space`: o **+** no fim das bolinhas de um space na lista Spaces (`sheet-side`) abre um popup que põe o space no hub
+(se ainda não estiver: `POST /spaces`, guardado em `shared("mm.spaces")`) e copia um link de convidado de 1 dia
+(`guest_name:"Guest"`, `ttl_hours:24`). As bolinhas mostram os `members` do space no hub (você primeiro, convidados por
+último), publicados por `mm-projects` em `shared("space.people")` a cada 15 s.
+
+## Respostas que saem sozinhas (`outbox_v1`)
+
+Quando um agente seu fecha um pedido de outra pessoa (`from_owner` diferente de você), o `mm` segura a resposta por 30 s
+antes de mandar ao hub. Ligado por padrão; sai mesmo com o app fechado.
+
+| Rota local | Corpo | Resposta |
+|---|---|---|
+| `GET /v1/outbox` | | `{"auto","hold_seconds","items":[{"id","company","request_id","title","to_name","status","result","send_at"\|null}]}` |
+| `POST /v1/outbox/{id}/send` | `{"result?"}` | envia já |
+| `POST /v1/outbox/{id}/hold` | | para a contagem (vira rascunho) |
+| `DELETE /v1/outbox/{id}` | | descarta; o pedido segue aberto |
+| `PUT /v1/outbox/settings` | `{"auto"}` | liga ou desliga o envio sozinho |
+
+`event: outbox` avisa mudanças. No `mm-space`: "For you", no topo da lista, mostra essas respostas com "sends in Ns",
+**Send** e **Stop** (ou **Discard**), a chave **Auto-reply**, e os pedidos que esperam por você. Sem `outbox_v1`, só os pedidos.
 
 ## Eventos e agentes que abrem sozinhos
 

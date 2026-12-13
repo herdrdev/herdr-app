@@ -39,7 +39,7 @@ export class Hub {
     if (!this.api || this.email !== cat.email || Date.now() - this.at > 6e4) Object.assign(this, { api: await connect(cat.email), email: cat.email, at: Date.now() });
     if (full) this.fullAt = Date.now();
     // Answers my agents wrote to other people wait in mm's outbox (outbox_v1) and go out by themselves after a while.
-    if (this.outbox === undefined) this.outbox = (await this.api("/v1/status").catch(() => null))?.features?.includes("outbox_v1") ? { items: [] } : null;
+    if (this.outbox === undefined || (this.outbox === null && full)) this.outbox = (await this.api("/v1/status").catch(() => null))?.features?.includes("outbox_v1") ? { items: [] } : null;
     if (this.outbox) this.outbox = await this.api("/v1/outbox").catch(() => this.outbox);
     this.companies = await Promise.all((cat.companies ?? []).map(async (c) => {
       const d = { asks: [], people: [], convs: [], ...this.company(c.slug), slug: c.slug, name: c.name || c.slug, me: c.user, error: "",
