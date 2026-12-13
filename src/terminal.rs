@@ -103,6 +103,8 @@ impl LinkCache {
 pub enum TerminalEvent {
     Peek(String),
     Link(links::Click),
+    /// A clicked web URL to open in herdr's own browser panel, not the OS browser.
+    OpenWeb(String),
     TitleChanged,
     SelectionChanged,
     /// History scroll position changed enough for mods that watch `panes().scroll`.
@@ -999,6 +1001,16 @@ impl TerminalView {
         }
     }
 
+    /// Type arbitrary text into the terminal as a paste (bracketed-paste aware),
+    /// optionally submitting it with a trailing Enter.
+    pub fn send_text(&self, text: &str, submit: bool) {
+        let mut bytes = self.grid.borrow().vt.paste_bytes(text);
+        if submit {
+            bytes.push(b'\r');
+        }
+        self.send(&bytes);
+    }
+
     /// Ctrl+V: a remote image, clipboard text on Windows, or the key itself.
     pub fn paste_image(&mut self, cx: &mut Context<Self>) {
         if self.send_image(cx) {
@@ -1455,11 +1467,12 @@ impl TerminalView {
     fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
         match target {
             LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
-            LinkTarget::External(click) => {
-                if let Some(target) = click.native {
-                    links::open(&target);
-                }
-            }
+            LinkTarget::External(click) => match click.native {
+                // Web links open in herdr's browser panel; files/other open natively.
+                Some(links::Target::Url(url)) => cx.emit(TerminalEvent::OpenWeb(url)),
+                Some(target) => links::open(&target),
+                None => {}
+            },
             LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
         }
     }

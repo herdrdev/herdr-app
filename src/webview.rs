@@ -1,80 +1,931 @@
-//! A native `WKWebView` overlaid on the GPUI content view (macOS).
+//! A native `WKWebView` embedded in a GPUI window via GPUI's native-view API.
 //!
-//! GPUI renders everything into one Metal-backed `NSView` (`GPUIView`) inside
-//! the window's `contentView`. A real web page can't be drawn by GPUI or a mod,
-//! so we add a `WKWebView` as a sibling subview *above* that Metal view and move
-//! it to the pane's rect every frame. The pane's rect is already captured each
-//! paint into `AppWindow::bounds` by the `canvas(...)` element in `window.rs`;
-//! this module only owns the native view and keeps its frame in sync.
-//!
-//! Phase 1 scope: create one web view, load a URL, track a rect, hide/show,
-//! tear down. One `WebView` per web pane comes in Phase 2.
+//! A real web page can't be drawn by GPUI or a mod, so we hand a `WKWebView` to
+//! GPUI through [`gpui::NativeView`]. GPUI composites it beneath its own Metal
+//! view, punching a hole where the [`NativeView`] element is painted, and takes
+//! care of the view's frame, visibility, z-order (dialogs/menus show above it),
+//! cursor, focus, and keyboard routing. This module only owns the `WKWebView`
+//! for control (load, history, current URL) and shows an error page on failure.
 //!
 //! Written against objc2 0.6 / objc2-app-kit 0.3 / objc2-web-kit 0.3.
 //! Everything here must run on the main thread.
 
-use gpui::{Bounds, Pixels, Window};
-use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSResponder, NSView, NSWindow};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
-use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::rc::Rc;
 
-/// A native web view pinned over the GPUI content view. Dropping it removes the
-/// view from the window.
+use gpui::{App, NativeView, Window};
+use objc2::rc::Retained;
+use objc2::runtime::{Bool, ProtocolObject};
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSAlert, NSOpenPanel, NSSecureTextField, NSTextField};
+use objc2_foundation::{
+    NSArray, NSError, NSObject, NSObjectProtocol, NSRect, NSPoint, NSSize, NSString, NSURL,
+    NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic,
+    NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM, NSURLCredential,
+    NSURLCredentialPersistence, NSURLRequest, NSURLResponse, NSURLSessionAuthChallengeDisposition,
+};
+use objc2_web_kit::{
+    WKDownload, WKDownloadDelegate, WKFrameInfo, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy,
+    WKNavigationType, WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWindowFeatures,
+};
+
+/// Injected at document start: force a responsive viewport so pages lay out to
+/// the panel's width instead of a fixed desktop width that scrolls sideways.
+const VIEWPORT_JS: &str = "(function(){function f(){var m=document.querySelector('meta[name=viewport]');\
+if(!m){m=document.createElement('meta');m.setAttribute('name','viewport');\
+var h=document.head||document.documentElement;h.insertBefore(m,h.firstChild);}\
+m.setAttribute('content','width=device-width, initial-scale=1');}\
+f();document.addEventListener('DOMContentLoaded',f);})();";
+
+/// The user's Downloads folder (where screenshots are saved), or a temp dir.
+fn dirs_downloads() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .map(|h| h.join("Downloads"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// The NSAlert first-button response (OK); the open panel's OK is `1`.
+const ALERT_OK: isize = 1000;
+const PANEL_OK: isize = 1;
+
+/// A native alert with one OK button (JavaScript `alert`).
+fn run_alert(message: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(message));
+    let _ = alert.addButtonWithTitle(&NSString::from_str("OK"));
+    alert.runModal();
+}
+
+/// A native OK/Cancel alert returning the choice (JavaScript `confirm`).
+fn run_confirm(message: &str) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(message));
+    let _ = alert.addButtonWithTitle(&NSString::from_str("OK"));
+    let _ = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.runModal() == ALERT_OK
+}
+
+/// A native prompt with a (optionally secure) text field (JavaScript `prompt`,
+/// and username/password entry for auth). `None` on Cancel.
+fn run_prompt(message: &str, default: &str, secure: bool) -> Option<String> {
+    let mtm = MainThreadMarker::new()?;
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(message));
+    let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0));
+    // SAFETY: main thread; standard text-field construction.
+    let field: Retained<NSTextField> = unsafe {
+        if secure {
+            Retained::into_super(NSSecureTextField::initWithFrame(NSSecureTextField::alloc(mtm), frame))
+        } else {
+            let f = NSTextField::initWithFrame(NSTextField::alloc(mtm), frame);
+            if !default.is_empty() {
+                f.setStringValue(&NSString::from_str(default));
+            }
+            f
+        }
+    };
+    alert.setAccessoryView(Some(&field));
+    let _ = alert.addButtonWithTitle(&NSString::from_str("OK"));
+    let _ = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    (alert.runModal() == ALERT_OK).then(|| field.stringValue().to_string())
+}
+
+/// A native open panel for `<input type=file>`. `None` on Cancel.
+fn open_files(multiple: bool) -> Option<Retained<NSArray<NSURL>>> {
+    let mtm = MainThreadMarker::new()?;
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(true);
+    panel.setAllowsMultipleSelection(multiple);
+    (panel.runModal() == PANEL_OK).then(|| panel.URLs())
+}
+
+/// A non-existing path in Downloads for `filename` (WKDownload requires a fresh
+/// file), adding " (n)" before the extension on a collision.
+fn unique_download_path(filename: &str) -> std::path::PathBuf {
+    let dir = dirs_downloads();
+    let name = filename.trim();
+    let name = if name.is_empty() { "download" } else { name };
+    let base = dir.join(name);
+    if !base.exists() {
+        return base;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (name.to_string(), String::new()),
+    };
+    for i in 1..1000 {
+        let p = dir.join(format!("{stem} ({i}){ext}"));
+        if !p.exists() {
+            return p;
+        }
+    }
+    base
+}
+
+/// Shared slot for the URL most recently asked to load, so the navigation
+/// delegate can name the site in an error page.
+type LastLoad = Rc<RefCell<Option<String>>>;
+
+/// Shared slot for the URL whose error page is currently shown, so repeated
+/// failure callbacks for one navigation don't each push a new history entry.
+type ErrorFor = Rc<RefCell<Option<String>>>;
+
+/// Shared slot for an error page the delegate wants shown. Loading HTML *inside*
+/// the failure callback is ignored by WKWebView (reentrancy), so the delegate
+/// records it here and `WebView::apply_pending_error` loads it on the next frame.
+type PendingError = Rc<RefCell<Option<(String, isize)>>>;
+
+/// Shared slot for a string posted from the page's injected JS, or a finished
+/// download's path — drained by the window.
+type PointMsg = Rc<RefCell<Option<String>>>;
+
+struct NavDelegateIvars {
+    last_load: LastLoad,
+    error_for: ErrorFor,
+    pending_error: PendingError,
+    /// The destination chosen for the in-progress download (moved to `download_msg`
+    /// when it finishes).
+    download_dest: RefCell<Option<String>>,
+    /// A finished download's path, drained by the window to show a toast.
+    download_msg: PointMsg,
+    /// A URL a page asked to open in a new window/tab (`target=_blank`, `window.open`),
+    /// drained by the window to open a new browser tab.
+    new_window: PointMsg,
+}
+
+define_class!(
+    // SAFETY: `NSObject` has no subclassing requirements; main-thread only.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = NavDelegateIvars]
+    #[name = "HerdrWebNavDelegate"]
+    struct NavDelegate;
+
+    unsafe impl NSObjectProtocol for NavDelegate {}
+
+    // SAFETY: selectors and signatures match WKNavigationDelegate's optional methods.
+    unsafe impl WKNavigationDelegate for NavDelegate {
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(&self, web_view: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
+            self.show_error(web_view, error);
+        }
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn did_fail(&self, web_view: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
+            self.show_error(web_view, error);
+        }
+        // A response the view can't display (an attachment or unknown type) becomes
+        // a download instead of a blank page.
+        // Cmd-click or middle-click a link → open it in a new tab (like a browser),
+        // by cancelling the in-place navigation and posting the URL as a new window.
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_action(&self, _web_view: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+            let to_new_tab = unsafe {
+                action.navigationType() == WKNavigationType::LinkActivated
+                    && (action.modifierFlags().0 & objc2_app_kit::NSEventModifierFlags::Command.0 != 0
+                        || action.buttonNumber() == 2)
+            };
+            if to_new_tab
+                && let Some(url) = unsafe { action.request().URL().and_then(|u| u.absoluteString()) }
+            {
+                self.ivars().new_window.replace(Some(url.to_string()));
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
+            handler.call((WKNavigationActionPolicy::Allow,));
+        }
+        // Refresh the favicon after every completed navigation — including Back/
+        // Forward bfcache restores, where injected user scripts don't re-run.
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            unsafe { web_view.evaluateJavaScript_completionHandler(&NSString::from_str(FAVICON_JS), None) };
+        }
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(&self, _web_view: &WKWebView, response: &WKNavigationResponse, handler: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
+            let policy = if unsafe { response.canShowMIMEType() } {
+                WKNavigationResponsePolicy::Allow
+            } else {
+                WKNavigationResponsePolicy::Download
+            };
+            handler.call((policy,));
+        }
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_became_download(&self, _web_view: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
+            unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        }
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_became_download(&self, _web_view: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
+            unsafe { download.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        }
+        // HTTP basic/digest/NTLM auth: prompt for a username and password. Anything
+        // else (server trust, etc.) uses the default handling.
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn auth_challenge(&self, _web_view: &WKWebView, challenge: &NSURLAuthenticationChallenge, handler: &block2::DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>) {
+            let space = challenge.protectionSpace();
+            let method = space.authenticationMethod().to_string();
+            let password_based = unsafe {
+                [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM]
+                    .iter().any(|c| c.to_string() == method)
+            };
+            if password_based && challenge.previousFailureCount() == 0 {
+                let host = space.host().to_string();
+                if let (Some(user), Some(pass)) = (run_prompt(&format!("Sign in to {host}"), "", false), run_prompt("Password", "", true)) {
+                    let cred = unsafe {
+                        NSURLCredential::credentialWithUser_password_persistence(
+                            &NSString::from_str(&user), &NSString::from_str(&pass), NSURLCredentialPersistence::ForSession,
+                        )
+                    };
+                    handler.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&cred) as *mut NSURLCredential));
+                    return;
+                }
+                handler.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
+                return;
+            }
+            handler.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+        }
+    }
+
+    // SAFETY: selectors/signatures match WKUIDelegate. These give the page the UI it
+    // expects: new-window links, JS dialogs, and file pickers.
+    unsafe impl WKUIDelegate for NavDelegate {
+        // `target=_blank` / `window.open`: open the URL in a new browser tab instead of
+        // a native window (return nil cancels the native one).
+        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_web_view(&self, _web_view: &WKWebView, _config: &WKWebViewConfiguration, action: &WKNavigationAction, _features: &WKWindowFeatures) -> *mut WKWebView {
+            if let Some(url) = unsafe { action.request().URL().and_then(|u| u.absoluteString()) } {
+                self.ivars().new_window.replace(Some(url.to_string()));
+            }
+            // Returning nil cancels the native new window; we open our own tab instead.
+            std::ptr::null_mut()
+        }
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_alert(&self, _web_view: &WKWebView, message: &NSString, _frame: &WKFrameInfo, handler: &block2::DynBlock<dyn Fn()>) {
+            run_alert(&message.to_string());
+            handler.call(());
+        }
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_confirm(&self, _web_view: &WKWebView, message: &NSString, _frame: &WKFrameInfo, handler: &block2::DynBlock<dyn Fn(Bool)>) {
+            handler.call((Bool::new(run_confirm(&message.to_string())),));
+        }
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn js_prompt(&self, _web_view: &WKWebView, prompt: &NSString, default_text: Option<&NSString>, _frame: &WKFrameInfo, handler: &block2::DynBlock<dyn Fn(*mut NSString)>) {
+            let def = default_text.map(|s| s.to_string()).unwrap_or_default();
+            match run_prompt(&prompt.to_string(), &def, false) {
+                Some(s) => { let ns = NSString::from_str(&s); handler.call((Retained::as_ptr(&ns) as *mut NSString,)); }
+                None => handler.call((std::ptr::null_mut(),)),
+            }
+        }
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn open_panel(&self, _web_view: &WKWebView, params: &WKOpenPanelParameters, _frame: &WKFrameInfo, handler: &block2::DynBlock<dyn Fn(*mut NSArray<NSURL>)>) {
+            let multiple = unsafe { params.allowsMultipleSelection() };
+            let urls = open_files(multiple);
+            let ptr = urls.as_ref().map_or(std::ptr::null_mut(), |a| Retained::as_ptr(a) as *mut NSArray<NSURL>);
+            handler.call((ptr,));
+        }
+    }
+
+    // SAFETY: selectors/signatures match WKDownloadDelegate.
+    unsafe impl WKDownloadDelegate for NavDelegate {
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        fn decide_destination(&self, _download: &WKDownload, _response: &NSURLResponse, suggested: &NSString, handler: &block2::DynBlock<dyn Fn(*mut NSURL)>) {
+            let path = unique_download_path(&suggested.to_string());
+            let s = path.to_string_lossy().into_owned();
+            self.ivars().download_dest.replace(Some(s.clone()));
+            let url = unsafe { NSURL::fileURLWithPath(&NSString::from_str(&s)) };
+            handler.call((Retained::as_ptr(&url) as *mut NSURL,));
+        }
+        #[unsafe(method(downloadDidFinish:))]
+        fn download_finished(&self, _download: &WKDownload) {
+            if let Some(path) = self.ivars().download_dest.borrow_mut().take() {
+                self.ivars().download_msg.replace(Some(path));
+            }
+        }
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        fn download_failed(&self, _download: &WKDownload, _error: &NSError, _resume: *mut objc2_foundation::NSData) {
+            self.ivars().download_dest.replace(None);
+        }
+    }
+);
+
+impl NavDelegate {
+    fn new(mtm: MainThreadMarker, last_load: LastLoad, error_for: ErrorFor, pending_error: PendingError, download_msg: PointMsg, new_window: PointMsg) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(NavDelegateIvars {
+            last_load,
+            error_for,
+            pending_error,
+            download_dest: RefCell::new(None),
+            download_msg,
+            new_window,
+        });
+        // SAFETY: `NSObject`'s `init` is its designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// Note a failed load so `apply_pending_error` can show a "can't be reached"
+    /// page next frame — loading it here (inside the failure callback) is ignored.
+    fn show_error(&self, web_view: &WKWebView, error: &NSError) {
+        // NSURLErrorCancelled (-999) isn't a real failure: it fires when a load is
+        // superseded — navigating away, or a server redirect (e.g. google.com →
+        // www.google.com) while going Back. Showing an error here would hijack the
+        // navigation (loading a stale error page), so ignore it.
+        if error.code() == -999 {
+            return;
+        }
+        // If a newer navigation is already loading, this stale failure isn't a dead
+        // end worth showing.
+        if unsafe { web_view.isLoading() } {
+            return;
+        }
+        let url = failing_url(error).or_else(|| self.ivars().last_load.borrow().clone());
+        // One failed navigation fires several callbacks (-999, -1005, …); queue the
+        // error page once so it adds a single history entry, not one per callback.
+        // `load`/`back`/`forward`/`reload` clear this so the error can show again.
+        if *self.ivars().error_for.borrow() == url {
+            return;
+        }
+        self.ivars().error_for.replace(url.clone());
+        if let Some(url) = url {
+            self.ivars().pending_error.replace(Some((url, error.code())));
+        }
+    }
+}
+
+struct PointIvars {
+    /// The latest element the "point" picker posted.
+    point: PointMsg,
+    /// The latest favicon data URL the page posted.
+    favicon: PointMsg,
+    /// The latest `{current,total}` the find JS posted.
+    find: PointMsg,
+}
+
+define_class!(
+    // SAFETY: `NSObject` has no subclassing requirements; main-thread only.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = PointIvars]
+    #[name = "HerdrPointHandler"]
+    struct PointHandler;
+
+    unsafe impl NSObjectProtocol for PointHandler {}
+
+    // SAFETY: selector/signature match WKScriptMessageHandler's required method.
+    unsafe impl WKScriptMessageHandler for PointHandler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _ucc: &WKUserContentController, message: &WKScriptMessage) {
+            let (name, body) = unsafe { (message.name().to_string(), message.body()) };
+            if let Ok(s) = body.downcast::<NSString>() {
+                let slot = match name.as_str() {
+                    "herdrFavicon" => &self.ivars().favicon,
+                    "herdrFind" => &self.ivars().find,
+                    _ => &self.ivars().point,
+                };
+                slot.replace(Some(s.to_string()));
+            }
+        }
+    }
+);
+
+impl PointHandler {
+    fn new(mtm: MainThreadMarker, point: PointMsg, favicon: PointMsg, find: PointMsg) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(PointIvars { point, favicon, find });
+        // SAFETY: `NSObject`'s `init` is its designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Injected at document start: clear the tab's favicon as each navigation begins,
+/// so a page whose icon can't be fetched shows the globe rather than keeping the
+/// previous page's favicon. The document-end `FAVICON_JS` then posts the real one.
+const FAVICON_CLEAR_JS: &str = r#"(function(){try{window.webkit.messageHandlers.herdrFavicon.postMessage("");}catch(_){}})();"#;
+
+/// Evaluated on every `didFinishNavigation` (so it also runs on Back/Forward
+/// bfcache restores, where injected user scripts don't re-run): first clear the
+/// tab's favicon, then report the current page's as a data URL. Reading it via
+/// `<img>`+`<canvas>` (not `fetch`, which strict-CSP sites like google block);
+/// `crossOrigin` lets a CORS-enabled cross-origin icon avoid tainting the canvas.
+const FAVICON_JS: &str = r#"(function(){
+try{window.webkit.messageHandlers.herdrFavicon.postMessage("");}catch(_){}
+try{
+var l=document.querySelector('link[rel~="icon"],link[rel="shortcut icon"],link[rel="apple-touch-icon"]');
+var href=l&&l.href?l.href:(location.origin+'/favicon.ico');
+// Load via <img> (img-src) rather than fetch (connect-src), which strict-CSP
+// sites like google.com block; draw to a canvas and post PNG. Same-origin icons
+// don't taint the canvas; a cross-origin one that does just posts nothing.
+var img=new Image();
+// Request with CORS so a cross-origin icon that allows it (e.g. google's on
+// gstatic) doesn't taint the canvas; same-origin icons are unaffected.
+img.crossOrigin='anonymous';
+img.onload=function(){try{
+var w=img.naturalWidth||32,h=img.naturalHeight||32;
+var cv=document.createElement('canvas');cv.width=w;cv.height=h;
+cv.getContext('2d').drawImage(img,0,0,w,h);
+window.webkit.messageHandlers.herdrFavicon.postMessage(cv.toDataURL('image/png'));
+}catch(_){}};
+img.onerror=function(){};
+img.src=href;
+}catch(_){}
+})();"#;
+
+/// Injected at document end: an in-page finder using the CSS Custom Highlight API
+/// (so it highlights without mutating the DOM) that reports `{current,total}` to
+/// the `herdrFind` handler. `window.__herdrFind(query, "next"|"prev"|"clear")`.
+const FIND_JS: &str = r#"(function(){
+if(window.__herdrFind)return;
+var ranges=[],idx=-1,lastQ=null;
+var st=document.createElement('style');
+st.textContent='::highlight(herdr-find){background:#ffd54a;color:#000}::highlight(herdr-find-current){background:#ff8a3d;color:#000}';
+(document.head||document.documentElement).appendChild(st);
+function post(){try{window.webkit.messageHandlers.herdrFind.postMessage(JSON.stringify({current:ranges.length?idx+1:0,total:ranges.length}));}catch(_){}}
+function clearHi(){if(window.CSS&&CSS.highlights){CSS.highlights.delete('herdr-find');CSS.highlights.delete('herdr-find-current');}}
+function paint(){if(!(window.CSS&&CSS.highlights))return;clearHi();if(!ranges.length)return;var rest=ranges.slice();var cur=rest.splice(idx,1)[0];if(rest.length)CSS.highlights.set('herdr-find',new Highlight(...rest));if(cur){CSS.highlights.set('herdr-find-current',new Highlight(cur));try{var el=cur.startContainer.parentElement;if(el)el.scrollIntoView({block:'center'});}catch(_){}}}
+window.__herdrFind=function(q,dir){
+if(dir==='clear'||!q){ranges=[];idx=-1;lastQ=null;clearHi();post();return;}
+if(q!==lastQ){lastQ=q;ranges=[];idx=-1;
+var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode:function(n){var p=n.parentNode;if(!p)return NodeFilter.FILTER_REJECT;var t=p.nodeName;if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT')return NodeFilter.FILTER_REJECT;return n.nodeValue&&n.nodeValue.trim()?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;}});
+var ql=q.toLowerCase(),node;
+while(node=w.nextNode()){var tv=node.nodeValue,tl=tv.toLowerCase(),i=0;while((i=tl.indexOf(ql,i))!==-1){try{var r=document.createRange();r.setStart(node,i);r.setEnd(node,i+q.length);ranges.push(r);}catch(_){}i+=q.length;}}
+idx=ranges.length?0:-1;
+}else if(ranges.length){idx=(idx+(dir==='prev'?-1:1)+ranges.length)%ranges.length;}
+paint();post();
+};
+})();"#;
+
+/// Enters "point" mode in the page: hover outlines the element under the cursor;
+/// a click captures its context and posts it to the `herdrPoint` handler, then
+/// exits. Injected on demand (not at document start).
+const POINT_ON_JS: &str = r#"(function(){
+if(window.__herdrPick)return;
+var box=document.createElement('div');
+box.style.cssText='position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #4f8cff;background:rgba(79,140,255,0.14);border-radius:3px;display:none';
+(document.body||document.documentElement).appendChild(box);
+var cur=null;
+function mv(e){var el=document.elementFromPoint(e.clientX,e.clientY);if(!el||el===box){box.style.display='none';cur=null;return;}cur=el;var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';}
+function sel(el){if(!el||el===document.body)return 'body';if(el.id)return '#'+el.id;var n=el.tagName.toLowerCase();if(el.className&&typeof el.className==='string'){var c=el.className.trim().split(/\s+/).slice(0,2).filter(Boolean);if(c.length)n+='.'+c.join('.');}return n;}
+function clk(e){e.preventDefault();e.stopPropagation();var el=cur||e.target;var info={url:location.href,title:document.title,tag:el.tagName.toLowerCase(),selector:sel(el),text:(el.innerText||el.textContent||'').trim().slice(0,600)};try{window.webkit.messageHandlers.herdrPoint.postMessage(JSON.stringify(info));}catch(_){}
+if(window.__herdrPickOff)window.__herdrPickOff();}
+function esc(e){if(e.key==='Escape'){e.preventDefault();e.stopPropagation();try{window.webkit.messageHandlers.herdrPoint.postMessage('__cancel__');}catch(_){}if(window.__herdrPickOff)window.__herdrPickOff();}}
+window.__herdrPick={mv:mv,clk:clk,esc:esc,box:box};
+window.__herdrPickOff=function(){var p=window.__herdrPick;if(!p)return;document.removeEventListener('mousemove',p.mv,true);document.removeEventListener('click',p.clk,true);document.removeEventListener('keydown',p.esc,true);if(p.box&&p.box.parentNode)p.box.parentNode.removeChild(p.box);window.__herdrPick=null;document.documentElement.style.cursor='';};
+document.addEventListener('mousemove',mv,true);
+document.addEventListener('click',clk,true);
+document.addEventListener('keydown',esc,true);
+document.documentElement.style.cursor='crosshair';
+})();"#;
+
+const POINT_OFF_JS: &str = "if(window.__herdrPickOff)window.__herdrPickOff();";
+
+/// The URL that failed, pulled from the error (so we can tell this navigation's
+/// failure apart from a stale cancellation).
+fn failing_url(error: &NSError) -> Option<String> {
+    let info = error.userInfo();
+    let key = NSString::from_str("NSErrorFailingURLStringKey");
+    let obj = info.objectForKey(&key)?;
+    let s = obj.downcast_ref::<NSString>()?;
+    Some(s.to_string())
+}
+
+/// A short, Chrome-like name for a URL-loading error code.
+fn err_name(code: isize) -> &'static str {
+    match code {
+        -1001 => "ERR_TIMED_OUT",
+        -1003 => "ERR_NAME_NOT_RESOLVED",
+        -1004 => "ERR_CONNECTION_REFUSED",
+        -1005 | -999 => "ERR_CONNECTION_RESET",
+        -1009 => "ERR_INTERNET_DISCONNECTED",
+        -1200 | -1201 | -1202 => "ERR_SSL_PROTOCOL_ERROR",
+        _ => "ERR_FAILED",
+    }
+}
+
+/// The dark, herdr-styled error page shown when a page can't load. The "proxy,
+/// firewall, and DNS" line toggles a detail panel, like Chrome/Codex.
+fn error_html(host: &str, code: isize) -> String {
+    let err = err_name(code);
+    format!(
+        r##"<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+ html,body{{margin:0;height:100%;background:#1d1d1f;color:#e6e6e8;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased;}}
+ .wrap{{max-width:620px;margin:0 auto;padding:16vh 40px 40px;}}
+ svg{{display:block;margin-bottom:26px;}}
+ h1{{font-size:28px;font-weight:600;margin:0 0 14px;color:#cfcfd4;}}
+ p{{color:#9a9aa0;font-size:15.5px;margin:4px 0;}}
+ ul{{color:#9a9aa0;font-size:15.5px;margin:16px 0 0 2px;padding-left:24px;}}
+ li{{margin:6px 0;}}
+ a{{color:#4b9bff;text-decoration:none;cursor:pointer;}}
+ .code{{color:#6a6a70;font-size:13px;margin-top:30px;letter-spacing:.5px;}}
+ button{{margin-top:28px;background:#2b2b30;color:#e6e6e8;border:1px solid #3a3a40;
+  border-radius:9px;padding:10px 20px;font-size:14px;cursor:pointer;}}
+ button:hover{{background:#35353b;}}
+ #more{{display:none;margin-top:30px;}}
+ #more h3{{font-size:15px;font-weight:600;color:#cfcfd4;margin:22px 0 4px;}}
+ #more p{{margin:0;}}
+</style></head><body><div class="wrap">
+ <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#4b9bff" stroke-width="2"
+  stroke-linecap="round" stroke-linejoin="round">
+  <path d="M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0"/>
+  <path d="M12 9a3 3 0 1 1-3 3"/>
+  <path d="M12 6a6 6 0 1 1-6 6"/>
+  <path d="M12 3a9 9 0 1 1-8.5 6"/></svg>
+ <h1>This site can't be reached</h1>
+ <p>{host} could not be loaded</p>
+ <ul><li>Checking the connection</li>
+ <li><a onclick="var m=document.getElementById('more');m.style.display=m.style.display==='block'?'none':'block'">Checking the proxy, firewall, and DNS configuration</a></li></ul>
+ <div class="code">{err}</div>
+ <button onclick="location.reload()">Reload</button>
+ <div id="more">
+  <h3>Check your Internet connection</h3>
+  <p>Check any cables and restart any routers, modems, or other network devices you may be using</p>
+  <h3>Check your DNS settings</h3>
+  <p>Contact your network administrator if you are not sure what this means</p>
+  <h3>Allow herdr to access the network in your firewall or security settings</h3>
+  <p>If herdr is already listed as an allowed app, try removing it from the list and adding it again</p>
+  <h3>If you use a proxy server</h3>
+  <p>Open your system network settings and check whether a proxy has been configured for the active network</p>
+ </div>
+</div></body></html>"##
+    )
+}
+
+/// A native web page embedded in the window through GPUI's native-view API.
+/// Dropping it (when the last clone of its [`NativeView`] element is gone too)
+/// removes the view from the window.
 pub struct WebView {
     webview: Retained<WKWebView>,
-    /// The window's content view, for flipping GPUI's top-left rect into
-    /// AppKit's bottom-left coordinates.
-    content: Retained<NSView>,
-    /// GPUI's own view and its window: where the keyboard goes back to when the
-    /// page that had it is hidden or closed (`return_keyboard`).
-    gpui_view: Retained<NSView>,
-    window: Retained<NSWindow>,
-    /// Last rect we applied, to skip redundant `setFrame:` churn each paint.
-    last: Option<Bounds<Pixels>>,
+    /// GPUI's handle to the embedded view: render it as an element to show and
+    /// position the page; GPUI owns its frame, visibility, order, and focus.
+    native: NativeView,
+    /// The URL last asked to load, shared with the navigation delegate so its
+    /// error page can name the site and offer a retry.
+    last_load: LastLoad,
+    /// The URL whose error page is showing; cleared on a fresh navigation so the
+    /// delegate shows the error once per navigation, not once per failure callback.
+    error_for: ErrorFor,
+    /// A failed load queued by the delegate for `apply_pending_error` to show.
+    pending_error: PendingError,
+    /// The latest element posted by the page's "point" picker, drained by the window.
+    point_msg: PointMsg,
+    /// The latest favicon data URL the page posted, drained by the window.
+    favicon_msg: PointMsg,
+    /// The latest find `{current,total}` the page posted, drained by the window.
+    find_msg: PointMsg,
+    /// A finished download's path, drained by the window to show a toast.
+    download_msg: PointMsg,
+    /// A URL a page asked to open in a new window/tab, drained by the window.
+    new_window_msg: PointMsg,
+    /// Kept alive so the web view's weak navigation-delegate reference stays valid.
+    _nav_delegate: Retained<NavDelegate>,
+    /// Kept alive so the user-content controller's script-message handler stays valid.
+    _point_handler: Retained<PointHandler>,
 }
 
 impl WebView {
-    /// Create a web view as a subview of `window`'s content view and load `url`.
-    /// Returns `None` if the window's native view, window, or content view is
-    /// unavailable, or we're off the main thread.
-    pub fn new(window: &Window, url: &str) -> Option<Self> {
+    /// Create a `WKWebView`, hand it to GPUI as a native view, and load `url`.
+    /// Returns `None` off the main thread or where native views aren't supported.
+    pub fn new(window: &mut Window, cx: &mut App, url: &str) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
 
-        // GPUI's native handle points at the GPUIView NSView, not the NSWindow.
-        // Disambiguate to the `HasWindowHandle` trait method: GPUI's inherent
-        // `window_handle()` returns an unrelated `AnyWindowHandle`.
-        let raw = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::AppKit(handle) = raw.as_raw() else {
-            return None;
-        };
-        // SAFETY: GPUI keeps the GPUIView alive for the window's lifetime; we
-        // retain it to reach its window and content view, and to hand the
-        // keyboard back to it.
-        let gpui_view: Retained<NSView> =
-            unsafe { Retained::retain(handle.ns_view.as_ptr().cast())? };
-        let window: Retained<NSWindow> = gpui_view.window()?;
-        let content: Retained<NSView> = window.contentView()?;
-
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
-        // SAFETY: main thread; standard WKWebView construction.
+        // SAFETY: main thread; standard WKWebView construction with a viewport
+        // script so pages fit the panel width.
+        // The "point" picker, favicon reporter, and finder post through this handler.
+        let point_msg: PointMsg = Rc::new(RefCell::new(None));
+        let favicon_msg: PointMsg = Rc::new(RefCell::new(None));
+        let find_msg: PointMsg = Rc::new(RefCell::new(None));
+        let point_handler = PointHandler::new(mtm, point_msg.clone(), favicon_msg.clone(), find_msg.clone());
         let webview = unsafe {
             let config = WKWebViewConfiguration::new(mtm);
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(VIEWPORT_JS),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+            );
+            let fav_clear = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(FAVICON_CLEAR_JS),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+            );
+            // The favicon is refreshed in didFinishNavigation (so Back/Forward
+            // bfcache restores update it too), not via a document-end user script.
+            let finder = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(FIND_JS),
+                WKUserScriptInjectionTime::AtDocumentEnd,
+                true,
+            );
+            let ucc = config.userContentController();
+            ucc.addUserScript(&script);
+            ucc.addUserScript(&fav_clear);
+            ucc.addUserScript(&finder);
+            let handler = ProtocolObject::from_ref(&*point_handler);
+            ucc.addScriptMessageHandler_name(handler, &NSString::from_str("herdrPoint"));
+            ucc.addScriptMessageHandler_name(handler, &NSString::from_str("herdrFavicon"));
+            ucc.addScriptMessageHandler_name(handler, &NSString::from_str("herdrFind"));
             WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config)
         };
-        // Start hidden; the first `sync` reveals it at the real rect.
-        webview.setHidden(true);
-        content.addSubview(&webview);
+        // Present as a current desktop browser so sites serve their modern,
+        // responsive layout (and don't fall back to an old/basic page). Also enable
+        // two-finger back/forward swipes and the Web Inspector (Develop menu /
+        // right-click → Inspect Element).
+        unsafe {
+            webview.setCustomUserAgent(Some(&NSString::from_str(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )));
+            webview.setAllowsBackForwardNavigationGestures(true);
+            webview.setInspectable(true);
+        }
+        // Replace failed loads with a readable error page (network down, bad
+        // host, etc.). The delegate is retained by `WebView`; the web view holds
+        // only a weak reference. The same object is the UI delegate (new windows,
+        // JS dialogs, file pickers).
+        let last_load: LastLoad = Rc::new(RefCell::new(None));
+        let error_for: ErrorFor = Rc::new(RefCell::new(None));
+        let pending_error: PendingError = Rc::new(RefCell::new(None));
+        let download_msg: PointMsg = Rc::new(RefCell::new(None));
+        let new_window_msg: PointMsg = Rc::new(RefCell::new(None));
+        let nav_delegate =
+            NavDelegate::new(mtm, last_load.clone(), error_for.clone(), pending_error.clone(), download_msg.clone(), new_window_msg.clone());
+        unsafe {
+            webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*nav_delegate)));
+            webview.setUIDelegate(Some(ProtocolObject::from_ref(&*nav_delegate)));
+        }
+        // Hand the view to GPUI. It must have no superview yet; GPUI retains it,
+        // reparents it, and from here on owns its frame, visibility, and order.
+        let ptr = NonNull::new(Retained::as_ptr(&webview) as *mut c_void)?;
+        // SAFETY: `ptr` is a live `NSView` (a `WKWebView`) with no superview.
+        let native = unsafe { NativeView::new(ptr, window, cx).ok()? };
 
-        let view = WebView { webview, content, gpui_view, window, last: None };
+        let view = WebView {
+            webview,
+            native,
+            last_load,
+            error_for,
+            pending_error,
+            point_msg,
+            favicon_msg,
+            find_msg,
+            download_msg,
+            new_window_msg,
+            _nav_delegate: nav_delegate,
+            _point_handler: point_handler,
+        };
         view.load(url);
         Some(view)
     }
 
+    /// The element that shows and positions the page. Render it where the page
+    /// should appear; GPUI moves the native view to match and hides it otherwise.
+    pub fn element(&self) -> NativeView {
+        self.native.clone()
+    }
+
+    /// The page's title, for a tab label. `None` when the page has no title yet.
+    pub fn title(&self) -> Option<String> {
+        // SAFETY: main thread; plain property read.
+        let t = unsafe { self.webview.title() }?.to_string();
+        if t.trim().is_empty() { None } else { Some(t) }
+    }
+
+    /// The page's current URL (reflecting link clicks and redirects), for the
+    /// address bar. `None` for a blank page.
+    pub fn current_url(&self) -> Option<String> {
+        // SAFETY: main thread; plain property reads.
+        unsafe {
+            let url = self.webview.URL()?;
+            let s = url.absoluteString()?;
+            let s = s.to_string();
+            if s.is_empty() || s == "about:blank" {
+                None
+            } else {
+                Some(s)
+            }
+        }
+    }
+
+    /// Whether there's a history entry to go back to (for a toolbar button).
+    pub fn can_back(&self) -> bool {
+        // SAFETY: main thread; a plain property read.
+        unsafe { self.webview.canGoBack() }
+    }
+
+    /// Whether there's a history entry to go forward to (for a toolbar button).
+    pub fn can_forward(&self) -> bool {
+        // SAFETY: main thread; a plain property read.
+        unsafe { self.webview.canGoForward() }
+    }
+
+    /// Go back one entry in the page's history (no-op if there is none).
+    pub fn back(&self) {
+        self.error_for.replace(None);
+        // SAFETY: main thread; returns None (ignored) when there's no entry.
+        unsafe {
+            let _ = self.webview.goBack();
+        }
+    }
+
+    /// Go forward one entry in the page's history (no-op if there is none).
+    pub fn forward(&self) {
+        self.error_for.replace(None);
+        // SAFETY: main thread; returns None (ignored) when there's no entry.
+        unsafe {
+            let _ = self.webview.goForward();
+        }
+    }
+
+    /// Reload the current page.
+    pub fn reload(&self) {
+        self.error_for.replace(None);
+        // SAFETY: main thread.
+        unsafe {
+            let _ = self.webview.reload();
+        }
+    }
+
+    /// Stop the current load (the reload button becomes a stop button while loading).
+    pub fn stop(&self) {
+        // SAFETY: main thread.
+        unsafe { self.webview.stopLoading() }
+    }
+
+    /// Whether a navigation is in progress (drives the loading bar).
+    pub fn is_loading(&self) -> bool {
+        // SAFETY: main thread; property read.
+        unsafe { self.webview.isLoading() }
+    }
+
+    /// Estimated load progress in 0.0..=1.0.
+    pub fn loading_progress(&self) -> f64 {
+        // SAFETY: main thread; property read.
+        unsafe { self.webview.estimatedProgress() }
+    }
+
+    /// Take the latest favicon data URL the page posted, if any.
+    pub fn take_favicon(&self) -> Option<String> {
+        self.favicon_msg.borrow_mut().take()
+    }
+
+    /// The current page zoom factor (1.0 = 100%).
+    pub fn zoom(&self) -> f64 {
+        // SAFETY: main thread.
+        unsafe { self.webview.pageZoom() }
+    }
+
+    /// Set the page zoom factor, clamped to a sane range.
+    pub fn set_zoom(&self, factor: f64) {
+        let factor = factor.clamp(0.25, 5.0);
+        // SAFETY: main thread.
+        unsafe { self.webview.setPageZoom(factor) }
+    }
+
+    /// Clear this browser's cookies, caches, and local storage (all origins).
+    pub fn clear_data(&self) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        // SAFETY: main thread.
+        unsafe {
+            let store = objc2_web_kit::WKWebsiteDataStore::defaultDataStore(mtm);
+            let types = objc2_web_kit::WKWebsiteDataStore::allWebsiteDataTypes(mtm);
+            let since = objc2_foundation::NSDate::distantPast();
+            let done = block2::RcBlock::new(|| {});
+            store.removeDataOfTypes_modifiedSince_completionHandler(&types, &since, &done);
+        }
+    }
+
+    /// Find `query` on the page: highlight all matches, step to the next/previous
+    /// one, and report `{current,total}` back to the `herdrFind` handler. Uses the
+    /// injected JS finder (native `findString` can't report a match count).
+    pub fn find(&self, query: &str, backwards: bool) {
+        let q = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
+        let dir = if backwards { "prev" } else { "next" };
+        self.eval(&format!("window.__herdrFind&&window.__herdrFind({q},\"{dir}\")"));
+    }
+
+    /// Clear the find highlights (when the find bar closes).
+    pub fn find_clear(&self) {
+        self.eval("window.__herdrFind&&window.__herdrFind(\"\",\"clear\")");
+    }
+
+    /// Take the latest `{current,total}` the find JS reported, if any.
+    pub fn take_find(&self) -> Option<String> {
+        self.find_msg.borrow_mut().take()
+    }
+
+    /// Take the path of a download that just finished, if any.
+    pub fn take_download(&self) -> Option<String> {
+        self.download_msg.borrow_mut().take()
+    }
+
+    /// Take a URL a page asked to open in a new window/tab, if any.
+    pub fn take_new_window(&self) -> Option<String> {
+        self.new_window_msg.borrow_mut().take()
+    }
+
+    /// Whether a download is currently in progress.
+    pub fn is_downloading(&self) -> bool {
+        self._nav_delegate.ivars().download_dest.borrow().is_some()
+    }
+
+    /// Whether anything is waiting for the window to render (loading, a download, or
+    /// a message the injected JS / delegates posted). Lets a light poll re-render
+    /// only when there's work, so spontaneous events (favicons, new-window links)
+    /// aren't stuck until the next unrelated frame.
+    pub fn has_pending(&self) -> bool {
+        self.is_loading()
+            || self.is_downloading()
+            || self.point_msg.borrow().is_some()
+            || self.favicon_msg.borrow().is_some()
+            || self.find_msg.borrow().is_some()
+            || self.download_msg.borrow().is_some()
+            || self.new_window_msg.borrow().is_some()
+    }
+
+    /// Capture the visible page as a PNG and save it; returns the saved path.
+    pub fn screenshot(&self) -> Option<std::path::PathBuf> {
+        let dir = dirs_downloads();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let path = dir.join(format!("herdr-screenshot-{stamp}.png"));
+        let out = path.clone();
+        // SAFETY: main thread. The snapshot completes asynchronously; encode to PNG
+        // in the handler and write it to disk.
+        unsafe {
+            let done = block2::RcBlock::new(move |image: *mut objc2_app_kit::NSImage, _err: *mut NSError| {
+                let Some(image) = (!image.is_null()).then(|| &*image) else { return };
+                let Some(tiff) = image.TIFFRepresentation() else { return };
+                let Some(rep) = objc2_app_kit::NSBitmapImageRep::imageRepWithData(&tiff) else { return };
+                let props = objc2_foundation::NSDictionary::new();
+                let Some(png) = rep.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::PNG, &props) else { return };
+                let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&out.to_string_lossy()));
+                let _ = png.writeToURL_atomically(&url, true);
+            });
+            self.webview.takeSnapshotWithConfiguration_completionHandler(None, &done);
+        }
+        Some(path)
+    }
+
+    /// Turn the page's "point at an element" picker on or off.
+    pub fn set_point_mode(&self, on: bool) {
+        self.eval(if on { POINT_ON_JS } else { POINT_OFF_JS });
+    }
+
+    /// Take the most recent element the picker posted, if any.
+    pub fn take_point_message(&self) -> Option<String> {
+        self.point_msg.borrow_mut().take()
+    }
+
+    fn eval(&self, js: &str) {
+        // SAFETY: main thread; fire-and-forget script evaluation.
+        unsafe {
+            self.webview.evaluateJavaScript_completionHandler(&NSString::from_str(js), None);
+        }
+    }
+
+    /// If a load failed, show its error page now (called from the render loop, so
+    /// it runs outside WKWebView's failure callback where a load is ignored).
+    /// Returns true if an error page was loaded. The error URL is the page's base
+    /// URL, so its Reload button retries the origin.
+    pub fn apply_pending_error(&self) -> bool {
+        let Some((url, code)) = self.pending_error.borrow_mut().take() else {
+            return false;
+        };
+        let host = {
+            let after = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+            let h = after.split(['/', '?', '#']).next().unwrap_or(after);
+            if h.is_empty() { "This site".to_owned() } else { h.to_owned() }
+        };
+        let html = error_html(&host, code);
+        // SAFETY: main thread. `loadSimulatedRequest` commits the error page as a
+        // proper history entry for the failed URL (unlike `loadHTMLString`, which
+        // corrupts the back/forward list), and its Reload retries that URL.
+        unsafe {
+            if let Some(nsurl) = NSURL::URLWithString(&NSString::from_str(&url)) {
+                let req = NSURLRequest::requestWithURL(&nsurl);
+                let s = NSString::from_str(&html);
+                let _ = self.webview.loadSimulatedRequest_responseHTMLString(&req, &s);
+            }
+        }
+        true
+    }
+
     /// Navigate to `url`.
     pub fn load(&self, url: &str) {
+        *self.last_load.borrow_mut() = Some(url.to_owned());
+        self.error_for.replace(None);
+        self.pending_error.replace(None);
         let s = NSString::from_str(url);
         // SAFETY: main thread; URL may be rejected (returns None) for bad input.
         unsafe {
@@ -83,63 +934,5 @@ impl WebView {
                 let _ = self.webview.loadRequest(&req);
             }
         }
-    }
-
-    /// Place the view at `bounds` (GPUI logical pixels, top-left origin) and show
-    /// it. Call every paint with the pane's captured rect.
-    pub fn sync(&mut self, bounds: Bounds<Pixels>) {
-        if self.last == Some(bounds) {
-            self.webview.setHidden(false);
-            return;
-        }
-        let x = f64::from(bounds.origin.x);
-        let y = f64::from(bounds.origin.y);
-        let w = f64::from(bounds.size.width);
-        let h = f64::from(bounds.size.height);
-        // AppKit's content view is not flipped: y grows upward from the bottom.
-        let content_h = self.content.frame().size.height;
-        let frame = NSRect::new(NSPoint::new(x, content_h - (y + h)), NSSize::new(w, h));
-        self.webview.setFrame(frame);
-        self.webview.setHidden(false);
-        self.last = Some(bounds);
-    }
-
-    /// Hide the view without destroying it (pane zoomed away, tab not shown).
-    pub fn hide(&mut self) {
-        if !self.webview.isHidden() {
-            self.webview.setHidden(true);
-            self.return_keyboard();
-        }
-        self.last = None;
-    }
-
-    /// Gives the keyboard back to GPUI's view when the page had it.
-    ///
-    /// A click in the page makes the web view first responder. When that view is
-    /// hidden or removed, AppKit leaves first responder with the window itself,
-    /// not GPUI's view. Plain keys still reach GPUI through the window, but
-    /// composed text (Korean, Japanese, Chinese input) only goes to the first
-    /// responder, so it stops reaching terminals.
-    fn return_keyboard(&self) {
-        let window: &NSResponder = &self.window;
-        let stranded = match self.window.firstResponder() {
-            None => true,
-            Some(responder) => {
-                std::ptr::eq::<NSResponder>(&*responder, window)
-                    || responder.downcast_ref::<NSView>().is_some_and(|view| view.isDescendantOf(&self.webview))
-            }
-        };
-        if stranded {
-            let gpui_view: &NSResponder = &self.gpui_view;
-            self.window.makeFirstResponder(Some(gpui_view));
-        }
-    }
-}
-
-impl Drop for WebView {
-    fn drop(&mut self) {
-        // Main thread; removing a subview is safe even if already gone.
-        self.webview.removeFromSuperview();
-        self.return_keyboard();
     }
 }

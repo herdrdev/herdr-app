@@ -20,6 +20,7 @@ use crate::layout_sync;
 use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use herdr_shell::action::ShellAction;
 use herdr_shell::{ShellRoot, ShellRuntime, Watcher};
 use serde_json::{Value, json};
@@ -71,6 +72,222 @@ fn separator_line(row: bool, width: f32, color: Hsla, top: f32) -> Div {
 
 fn c(name: &str) -> Hsla {
     settings::color_or_literal(name)
+}
+
+/// A web pane toolbar action (back / forward / reload), carried from the button
+/// listener to `AppWindow::web_nav`.
+#[derive(Clone, Copy)]
+enum NavAct {
+    Back,
+    Forward,
+    Reload,
+    Stop,
+}
+
+enum ZoomOp {
+    In,
+    Out,
+    Reset,
+}
+
+// Browser keyboard actions. These are dedicated action types (not `ShellAction`)
+// so they can be `reserve_action`-ed on the webview — applying before the native
+// page sees the key — without reserving every command. Bound in `keys::install`
+// under the "HerdrWeb" context and handled on the browser pane.
+gpui::actions!(herdr_web, [WebFocusAddress, WebReloadPage, WebFindPage, WebEscape, WebNewTab, WebCloseTab, WebReopenTab, WebZoomIn, WebZoomOut, WebZoomReset]);
+
+/// Select the Nth browser tab (1-based; 9 = the last, like Chrome). A data action
+/// so one `reserve_action::<WebSelectTab>()` covers every ⌘1–⌘9 binding.
+#[derive(Clone, PartialEq, gpui::Action, serde::Deserialize)]
+#[action(no_json)]
+pub struct WebSelectTab {
+    pub index: usize,
+}
+
+/// A browser pane's viewport emulation: fill the panel, a fixed device width, or
+/// a fixed aspect ratio (width / height) letterboxed to fit.
+#[derive(Clone, Copy, PartialEq)]
+enum Viewport {
+    Responsive,
+    Width(f32),
+    Aspect(f32),
+}
+
+/// A minimal text tooltip view (e.g. "Close tab"), for GPUI's `.tooltip(...)`.
+struct TextTooltip(SharedString);
+
+impl Render for TextTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(settings::z(8.0)).py(settings::z(4.0)).rounded(settings::z(6.0))
+            .bg(c("popover")).border_1().border_color(c("border")).shadow_md()
+            .text_size(settings::z(12.0)).text_color(c("foreground"))
+            .child(self.0.clone())
+    }
+}
+
+/// Payload for dragging a browser tab to reorder it within its pane.
+#[derive(Clone)]
+struct WebTabDrag {
+    pane: String,
+    tab: String,
+}
+
+/// The chip that follows the cursor while a browser tab is being dragged.
+struct WebTabDragPreview(SharedString);
+
+impl Render for WebTabDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(settings::z(9.0)).h(settings::z(26.0)).flex().items_center()
+            .rounded(settings::z(7.0)).bg(c("selected")).border_1().border_color(c("border")).shadow_md()
+            .text_size(settings::z(12.5)).text_color(c("foreground"))
+            .child(self.0.clone())
+    }
+}
+
+/// One visited page, for address-bar history autocomplete. Ranked by `visits`
+/// then recency (`last`, epoch ms).
+#[derive(Clone)]
+struct HistEntry {
+    url: String,
+    title: String,
+    visits: u32,
+    last: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The host part of a URL, for a short tab label (e.g. `https://a.b/c` -> `a.b`).
+fn web_host(url: &str) -> Option<String> {
+    let u = url.trim();
+    if u.is_empty() {
+        return None;
+    }
+    let after = u.split_once("://").map_or(u, |(_, r)| r);
+    let host = after.split(['/', '?', '#']).next().unwrap_or(after);
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+/// The browser's allow-list of host names (persisted in the shared store). An
+/// empty list means no restriction — every site is allowed.
+fn web_allowed_hosts() -> Vec<String> {
+    crate::mods::shared("web.allowed_hosts")
+        .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()))
+        .unwrap_or_default()
+}
+
+fn web_set_allowed_hosts(hosts: &[String]) {
+    crate::mods::set_shared("web.allowed_hosts".to_string(), json!(hosts));
+}
+
+/// Whether `url` may load: true when the allow-list is empty, or its host is on
+/// it. Non-http targets (about:, data:) are always allowed.
+fn web_host_allowed(url: &str) -> bool {
+    let list = web_allowed_hosts();
+    if list.is_empty() {
+        return true;
+    }
+    match web_host(url) {
+        Some(h) => {
+            let h = h.to_lowercase();
+            list.iter().any(|a| a.to_lowercase() == h)
+        }
+        None => true,
+    }
+}
+
+/// Decode a `data:image/…;base64,…` favicon URL into a gpui image. Returns `None`
+/// for formats gpui can't raster (e.g. SVG) so the tab keeps its globe.
+#[cfg(target_os = "macos")]
+fn decode_data_url_image(data_url: &str) -> Option<gpui::Image> {
+    use base64::Engine;
+    let rest = data_url.strip_prefix("data:")?;
+    let (meta, b64) = rest.split_once(',')?;
+    if !meta.contains("base64") {
+        return None;
+    }
+    let format = match meta.split(';').next().unwrap_or("") {
+        "image/png" => gpui::ImageFormat::Png,
+        "image/jpeg" | "image/jpg" => gpui::ImageFormat::Jpeg,
+        "image/gif" => gpui::ImageFormat::Gif,
+        "image/webp" => gpui::ImageFormat::Webp,
+        "image/bmp" => gpui::ImageFormat::Bmp,
+        "image/x-icon" | "image/vnd.microsoft.icon" | "image/ico" => gpui::ImageFormat::Ico,
+        _ => return None,
+    };
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+    (!bytes.is_empty()).then(|| gpui::Image::from_bytes(format, bytes))
+}
+
+/// Turn what the person typed in the address bar into a URL to load: a real
+/// address is navigated to (adding `https://` if it has no scheme); anything that
+/// doesn't look like an address becomes a Google search.
+fn web_address(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.contains("://") {
+        return raw.to_owned();
+    }
+    // The host is everything before the first path/query/fragment, minus any port.
+    let host_port = raw.split(['/', '?', '#']).next().unwrap_or(raw);
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    let looks_like_url = !raw.contains(char::is_whitespace)
+        && (host.eq_ignore_ascii_case("localhost")
+            || host.parse::<std::net::IpAddr>().is_ok()
+            || host.rsplit('.').next().is_some_and(is_known_tld));
+    if looks_like_url {
+        format!("https://{raw}")
+    } else {
+        format!("https://www.google.com/search?q={}", encode_query(raw))
+    }
+}
+
+/// Whether `tld` is a top-level domain we recognise, so a dotted single token
+/// like `google.com` navigates but `google.comaaa` falls through to search.
+fn is_known_tld(tld: &str) -> bool {
+    const TLDS: &[&str] = &[
+        "com", "org", "net", "edu", "gov", "mil", "int", "io", "co", "ai", "app", "dev", "me",
+        "info", "biz", "tv", "cc", "xyz", "online", "site", "tech", "store", "blog", "page",
+        "cloud", "live", "news", "run", "sh", "so", "to", "gg", "fm", "ly", "us", "uk", "ca",
+        "au", "de", "fr", "es", "it", "nl", "se", "no", "fi", "dk", "pl", "ru", "cn", "jp",
+        "kr", "in", "br", "mx", "ch", "at", "be", "pt", "cz", "gr", "hk", "sg", "tw", "nz",
+        "ie", "il", "tr", "za", "ar", "cl", "id", "th", "vn", "ph", "ua", "ro", "hu", "eu",
+    ];
+    let tld = tld.to_ascii_lowercase();
+    TLDS.contains(&tld.as_str())
+}
+
+/// Percent-encode a search query for a URL (spaces become `+`).
+fn encode_query(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Colors for the browser address bar's inline text input. The default editor
+/// style is transparent, so the text would be invisible without this.
+fn web_input_style() -> InputEditorStyle {
+    InputEditorStyle {
+        foreground: settings::color("foreground"),
+        muted_foreground: settings::color("muted"),
+        background: settings::color("raised"),
+        border: settings::color("border"),
+        selection: settings::color("selection"),
+        caret: settings::color("foreground"),
+        ..InputEditorStyle::default()
+    }
 }
 
 fn file(name: &str) -> PathBuf {
@@ -608,8 +825,95 @@ pub struct AppWindow {
     /// Browser panes: one native WKWebView per web-pane id, synced to its rect.
     #[cfg(target_os = "macos")]
     webviews: HashMap<String, crate::webview::WebView>,
-    /// Web panes shown this frame (id, url); filled in render_block, consumed in render().
-    web_shown: Rc<RefCell<Vec<(String, String)>>>,
+    /// Current URL per web pane for this session, overriding the layout block's
+    /// URL once the person navigates (via the toolbar). An empty or absent entry
+    /// means the pane shows the start screen with no native view yet.
+    web_urls: Rc<RefCell<HashMap<String, String>>>,
+    /// The inline address bar's editable state, one per web *tab*. GPUI text
+    /// input, so it keeps the keyboard (and Korean/IME); Enter navigates.
+    web_inputs: HashMap<String, Entity<InputState>>,
+    /// Tabs within each web pane: pane node id -> ordered tab ids. The first tab
+    /// id equals the pane node id; extras are `"<pane>#<n>"`. Each tab id keys its
+    /// own WebView, address input, and URL, so tabs are fully independent.
+    web_tabs: HashMap<String, Vec<String>>,
+    /// The active tab id per web pane (the one shown; others stay alive, hidden).
+    web_active: HashMap<String, String>,
+    /// Horizontal scroll state for each pane's tab strip (for overflow counts).
+    web_tab_scroll: HashMap<String, ScrollHandle>,
+    /// The active tab last scrolled into view per pane, so we only auto-scroll the
+    /// strip when the active tab actually changes (not on every frame).
+    web_scrolled: HashMap<String, String>,
+    /// An open overflow menu, `(pane, left_side)`: the dropdown listing the tabs
+    /// hidden off that side of the strip.
+    web_tab_menu: Option<(String, bool)>,
+    /// Last measured window bounds of each overflow pill, `(pane, left_side)`, so
+    /// the dropdown can be anchored to the pill it belongs to.
+    web_pill_bounds: Rc<RefCell<HashMap<(String, bool), Bounds<Pixels>>>>,
+    /// The pane whose toolbar "⋯" (more) menu is open, if any.
+    web_more_menu: Option<String>,
+    /// When a popover menu was last dismissed by a click outside it. Lets the
+    /// trigger button tell "the click that closed me" from a fresh open, so a
+    /// second click on the button closes rather than reopens the menu.
+    web_menu_dismiss_at: Option<std::time::Instant>,
+    /// A GPUI focus handle per web pane. Focused when a toolbar menu opens or
+    /// Point mode activates, so Esc reaches the pane's `WebEscape` handler instead
+    /// of the native page (which otherwise holds the keyboard).
+    web_pane_focus: HashMap<String, gpui::FocusHandle>,
+    /// Last measured window bounds of each pane's "⋯" button, to anchor its menu.
+    web_more_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// Per-tab viewport emulation (fill, device width, or aspect ratio).
+    web_viewport: HashMap<String, Viewport>,
+    /// The tab whose find-in-page bar is open, if any.
+    web_find_open: Option<String>,
+    /// Per-tab find-in-page query input.
+    web_find_inputs: HashMap<String, Entity<InputState>>,
+    /// Per-tab find match position/count `(current, total)`.
+    web_find_count: HashMap<String, (usize, usize)>,
+    /// Last measured body area per tab (w, h), to fit aspect-ratio viewports.
+    web_body_size: Rc<RefCell<HashMap<String, (f32, f32)>>>,
+    /// The pane whose "allowed sites" manager popover is open, if any.
+    web_allow_open: Option<String>,
+    /// Tabs whose "point at an element" picker is currently active.
+    web_point: HashSet<String>,
+    /// Per-tab decoded favicon (shown in the tab instead of the globe).
+    web_favicons: HashMap<String, Arc<gpui::Image>>,
+    /// Per browser instance, a stack of closed tabs' last URLs, so ⌘⇧T reopens
+    /// the most recently closed tab at where it was.
+    web_closed: HashMap<String, Vec<String>>,
+    /// A web tab whose address bar should grab focus (select-all) on the next
+    /// render — set when a new/reopened tab is created so the person can type.
+    web_focus_addr: Option<String>,
+    /// Whether the saved browser session has been restored yet (once, after the
+    /// layout model with its tab ids is loaded).
+    web_session_restored: bool,
+    /// Last-saved session value, so a save only writes when something changed.
+    web_session_cache: Option<Value>,
+    /// When the session was last rebuilt, to throttle the per-frame rebuild.
+    web_session_saved_at: Option<std::time::Instant>,
+    /// Visited pages for address-bar autocomplete, loaded once from shared.json.
+    web_history: Vec<HistEntry>,
+    web_history_loaded: bool,
+    /// Last committed URL recorded per tab, to add a history entry only on change.
+    web_history_seen: HashMap<String, String>,
+    /// The tab whose address-bar suggestion dropdown is open, its suggestions, and
+    /// the keyboard-selected row (None = none selected; Enter then uses typed text).
+    web_sugg_open: Option<String>,
+    web_sugg: Vec<HistEntry>,
+    web_sugg_sel: Option<usize>,
+    web_sugg_query: String,
+    /// The text the person actually typed per tab (not the inline-completed value),
+    /// so autocompletion only extends on forward typing, never on delete.
+    web_addr_typed: HashMap<String, String>,
+    /// Each tab's address-bar bounds, so the dropdown can anchor under it.
+    web_addr_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// Favicon per host for the autocomplete dropdown: the raw data URL (persisted
+    /// to shared.json `web.favicons`) and its decoded image (cache).
+    web_favicon_data: HashMap<String, String>,
+    web_favicon_img: HashMap<String, Arc<gpui::Image>>,
+    /// Whether the background web-activity poll loop is running.
+    web_poll: bool,
+    /// Monotonic counter for unique new-tab ids.
+    web_tab_seq: usize,
 }
 
 impl AppWindow {
@@ -630,7 +934,44 @@ impl AppWindow {
             runtime,
             #[cfg(target_os = "macos")]
             webviews: HashMap::new(),
-            web_shown: Rc::new(RefCell::new(Vec::new())),
+            web_urls: Rc::new(RefCell::new(HashMap::new())),
+            web_inputs: HashMap::new(),
+            web_tabs: HashMap::new(),
+            web_active: HashMap::new(),
+            web_tab_scroll: HashMap::new(),
+            web_scrolled: HashMap::new(),
+            web_tab_menu: None,
+            web_pill_bounds: Rc::new(RefCell::new(HashMap::new())),
+            web_more_menu: None,
+            web_menu_dismiss_at: None,
+            web_pane_focus: HashMap::new(),
+            web_more_bounds: Rc::new(RefCell::new(HashMap::new())),
+            web_viewport: HashMap::new(),
+            web_find_open: None,
+            web_find_inputs: HashMap::new(),
+            web_find_count: HashMap::new(),
+            web_body_size: Rc::new(RefCell::new(HashMap::new())),
+            web_allow_open: None,
+            web_point: HashSet::new(),
+            web_favicons: HashMap::new(),
+            web_closed: HashMap::new(),
+            web_focus_addr: None,
+            web_session_restored: false,
+            web_session_cache: None,
+            web_session_saved_at: None,
+            web_history: Vec::new(),
+            web_history_loaded: false,
+            web_history_seen: HashMap::new(),
+            web_sugg_open: None,
+            web_sugg: Vec::new(),
+            web_sugg_sel: None,
+            web_sugg_query: String::new(),
+            web_addr_typed: HashMap::new(),
+            web_addr_bounds: Rc::new(RefCell::new(HashMap::new())),
+            web_favicon_data: HashMap::new(),
+            web_favicon_img: HashMap::new(),
+            web_poll: false,
+            web_tab_seq: 0,
             restarting_mods: false,
             load_recovery: None,
             failed_loads: HashSet::new(),
@@ -1835,6 +2176,7 @@ impl AppWindow {
             let sub = cx.subscribe_in(&view, window, move |this, _, ev: &TerminalEvent, window, cx| match ev {
                 TerminalEvent::Peek(address) => this.peek_terminal(address, window, cx),
                 TerminalEvent::Link(click) => this.handle_link(&block, &addr, click, window, cx),
+                TerminalEvent::OpenWeb(url) => this.open_in_browser_panel(url, window, cx),
                 TerminalEvent::TitleChanged => this.publish(cx),
                 TerminalEvent::ScrollChanged => {
                     mods::panes_scrolled();
@@ -3469,6 +3811,812 @@ impl AppWindow {
         }
     }
 
+    /// Drive a web pane's native view from its toolbar buttons. `#[cfg]`-gated to
+    /// macOS, where the WebView lives; elsewhere the web pane has no toolbar.
+    #[cfg(target_os = "macos")]
+    fn web_nav(&mut self, id: &str, act: NavAct, cx: &mut Context<Self>) {
+        if let Some(wv) = self.webviews.get(id) {
+            match act {
+                NavAct::Back => wv.back(),
+                NavAct::Forward => wv.forward(),
+                NavAct::Reload => wv.reload(),
+                NavAct::Stop => wv.stop(),
+            }
+            self.close_web_menus();
+            self.nudge_webview_present(cx);
+        }
+    }
+
+    /// Close any open toolbar menu (⋯ or tab overflow). Called when navigating or
+    /// switching tabs, so a menu never lingers over a different page (Chrome-style).
+    fn close_web_menus(&mut self) {
+        self.web_more_menu = None;
+        self.web_tab_menu = None;
+        self.web_allow_open = None;
+    }
+
+    /// Move web tab `from` to where `to` sits in its pane (drag-to-reorder), so
+    /// `from` lands on `to`'s slot in whichever direction it was dragged.
+    fn web_reorder_tab(&mut self, pane: &str, from: &str, to: &str, cx: &mut Context<Self>) {
+        if from == to {
+            return;
+        }
+        if let Some(list) = self.web_tabs.get_mut(pane) {
+            let Some(fi) = list.iter().position(|t| t == from) else { return };
+            let Some(ti) = list.iter().position(|t| t == to) else { return };
+            // Target's index in the ORIGINAL list: a forward drag then lands after
+            // `to`, a backward drag before it — both put `from` where `to` was.
+            let item = list.remove(fi);
+            list.insert(ti.min(list.len()), item);
+            cx.notify();
+        }
+    }
+
+    /// Show a "Blocked" toast when a URL's host isn't in the allow-list.
+    fn web_blocked_toast(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let host = web_host(url).unwrap_or_default();
+        self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Blocked","body":format!("{host} is not in your allowed sites."),"level":"error"}}), window, cx);
+    }
+
+    /// Zoom a tab's page in/out/reset.
+    fn web_zoom(&self, tab: &str, op: ZoomOp) {
+        #[cfg(target_os = "macos")]
+        if let Some(wv) = self.webviews.get(tab) {
+            let z = match op {
+                ZoomOp::In => wv.zoom() + 0.1,
+                ZoomOp::Out => wv.zoom() - 0.1,
+                ZoomOp::Reset => 1.0,
+            };
+            wv.set_zoom(z);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (tab, op);
+    }
+
+    /// Give the web pane GPUI keyboard focus, so Esc reaches its `WebEscape`
+    /// handler instead of the native page. `id` may be a tab id or a pane id.
+    fn focus_web_pane(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = id.split('#').next().unwrap_or(id);
+        if let Some(fh) = self.web_pane_focus.get(pane) {
+            fh.focus(window, cx);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn web_nav(&mut self, _id: &str, _act: NavAct, _cx: &mut Context<Self>) {}
+
+    /// A native WebView loads asynchronously; GPUI only composites it when it
+    /// presents a frame, so after a navigation nudge it to re-present for a short
+    /// while — otherwise the new page doesn't appear until the next frame (e.g. a
+    /// manual reload).
+    #[cfg(target_os = "macos")]
+    fn nudge_webview_present(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // Re-present for ~3s always (so the page appears and its favicon drains),
+            // and keep going while anything is still loading (so the progress bar
+            // tracks it), up to a 30s cap.
+            for i in 0..300 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let keep = this.update(cx, |this, cx| {
+                    cx.notify();
+                    i < 30 || this.any_web_loading()
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn nudge_webview_present(&self, _cx: &mut Context<Self>) {}
+
+    /// A light background loop (while any WebView exists) that re-renders only when a
+    /// view has pending work — so spontaneous events like favicons and new-window
+    /// links are handled promptly without constant idle redraws.
+    #[cfg(target_os = "macos")]
+    fn start_web_poll(&mut self, cx: &mut Context<Self>) {
+        if self.web_poll {
+            return;
+        }
+        self.web_poll = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                let keep = this.update(cx, |this, cx| {
+                    if this.webviews.is_empty() {
+                        this.web_poll = false;
+                        return false;
+                    }
+                    if this.webviews.values().any(|wv| wv.has_pending()) {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn start_web_poll(&mut self, _cx: &mut Context<Self>) {}
+
+    /// While any tab's "point" picker is active, re-render periodically so
+    /// `drain_web_point` (which runs in render, where the window is available)
+    /// can pick up a posted selection shortly after the user clicks an element.
+    #[cfg(target_os = "macos")]
+    fn poll_web_point(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                let keep = this.update(cx, |this, cx| {
+                    cx.notify();
+                    !this.web_point.is_empty()
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Any tab currently loading or downloading (keeps the render loop ticking so
+    /// the progress bar, favicons, and the download toast update).
+    #[cfg(target_os = "macos")]
+    fn any_web_loading(&self) -> bool {
+        self.webviews.values().any(|wv| wv.is_loading() || wv.is_downloading())
+    }
+
+    /// Drain messages the page's injected JS posted: store favicons (any tab) and
+    /// deliver point selections (active tabs) to the agent / clipboard.
+    #[cfg(target_os = "macos")]
+    fn drain_web_point(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Favicons, for any tab that reported one. Also cached by host for the
+        // address-bar autocomplete dropdown.
+        let favs: Vec<(String, String, Option<String>)> = self
+            .webviews
+            .iter()
+            .filter_map(|(id, wv)| wv.take_favicon().map(|d| (id.clone(), d, wv.current_url().and_then(|u| web_host(&u)))))
+            .collect();
+        let mut fav_dirty = false;
+        for (id, data_url, host) in favs {
+            match decode_data_url_image(&data_url) {
+                Some(img) => {
+                    let arc = Arc::new(img);
+                    self.web_favicons.insert(id, arc.clone());
+                    if let Some(h) = host {
+                        if self.web_favicon_data.get(&h) != Some(&data_url) {
+                            fav_dirty = true;
+                        }
+                        self.web_favicon_img.insert(h.clone(), arc);
+                        self.web_favicon_data.insert(h, data_url);
+                    }
+                }
+                None => { self.web_favicons.remove(&id); }
+            }
+        }
+        if fav_dirty {
+            self.save_web_favicons();
+        }
+        // Find match counts.
+        let finds: Vec<(String, String)> = self
+            .webviews
+            .iter()
+            .filter_map(|(id, wv)| wv.take_find().map(|m| (id.clone(), m)))
+            .collect();
+        for (id, raw) in finds {
+            let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+            self.web_find_count.insert(id, (n("current"), n("total")));
+        }
+        // Finished downloads → a toast with the saved path.
+        let dls: Vec<String> = self
+            .webviews
+            .values()
+            .filter_map(|wv| wv.take_download())
+            .collect();
+        for path in dls {
+            let body = format!("Saved to {path}");
+            self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Download complete","body":body,"level":"info"}}), window, cx);
+        }
+        // New-window requests (target=_blank / window.open) → open a new browser tab.
+        let news: Vec<(String, String)> = self
+            .webviews
+            .iter()
+            .filter_map(|(id, wv)| wv.take_new_window().map(|u| (id.clone(), u)))
+            .collect();
+        for (id, url) in news {
+            if !web_host_allowed(&url) {
+                self.web_blocked_toast(&url, window, cx);
+                continue;
+            }
+            let pane = id.split('#').next().unwrap_or(&id).to_string();
+            self.run("web.tab.new", json!({ "pane": pane }), window, cx);
+            // Navigate the *new* (now active) tab, not the pane's first tab.
+            let active = self.web_active.get(&pane).cloned().unwrap_or_else(|| pane.clone());
+            self.run("web.go", json!({ "id": active, "url": url }), window, cx);
+        }
+        // Point selections, for tabs with the picker active.
+        let hits: Vec<(String, String)> = self
+            .web_point
+            .iter()
+            .filter_map(|id| self.webviews.get(id).and_then(|wv| wv.take_point_message()).map(|m| (id.clone(), m)))
+            .collect();
+        for (id, raw) in hits {
+            self.web_point.remove(&id);
+            if let Some(wv) = self.webviews.get(&id) {
+                wv.set_point_mode(false);
+            }
+            // Esc in the picker posts "__cancel__": just deactivate, send nothing.
+            if raw == "__cancel__" {
+                continue;
+            }
+            self.deliver_point(&raw, window, cx);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn deliver_point(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let v: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+        let field = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let (url, title, tag, selector, text) = (field("url"), field("title"), field("tag"), field("selector"), field("text"));
+        let msg = format!(
+            "From the herdr browser — {title} ({url})\nElement <{tag}> `{selector}`:\n{text}\n\n"
+        );
+        let toast = |this: &mut Self, body: &str, window: &mut Window, cx: &mut Context<Self>| {
+            this.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Point","body":body,"level":"info"}}), window, cx);
+        };
+        if let Some(addr) = self.shown_agent() {
+            if let Ok(view) = self.shown_terminal_view(&addr, window, cx) {
+                view.update(cx, |v, _| v.send_text(&msg, false));
+                toast(self, "Sent element to the active agent.", window, cx);
+                cx.notify();
+                return;
+            }
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(msg));
+        toast(self, "No active agent — element copied to the clipboard.", window, cx);
+        cx.notify();
+    }
+
+    /// Open a URL (a Cmd/Ctrl-clicked terminal link) in herdr's own browser
+    /// panel: reveal it, select the browser pane, and navigate. Falls back to a
+    /// new web tab if the layout has no browser pane.
+    fn open_in_browser_panel(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let web_id = self
+            .shown_chrome()
+            .walk()
+            .into_iter()
+            .find(|n| matches!(n.content(), Some(Content::Web { .. })))
+            .map(|n| n.id.clone());
+        match web_id {
+            Some(node_id) => {
+                // layout.select targets the raw layout node; the browser state is
+                // keyed per active tab, so load into that scoped pane's active tab.
+                let pane = self.web_pane_scope(&node_id);
+                let tab = self.web_active.get(&pane).cloned().unwrap_or_else(|| pane.clone());
+                self.run_as("layout.select", json!({ "stack": "panel-body", "child": node_id }), true, window, cx);
+                self.run_as("layout.show", json!({ "id": "panel" }), true, window, cx);
+                self.run_as("web.go", json!({ "id": tab, "url": url }), true, window, cx);
+            }
+            None => {
+                // No browser pane in this layout (unusual) — fall back to a new tab.
+                let _ = self.new_web_tab(None, "", url);
+            }
+        }
+    }
+
+    /// Scroll each pane's tab strip to bring its active tab into view, but only
+    /// when the active tab changed (so manual scrolling isn't fought each frame).
+    fn sync_web_tab_scroll(&mut self) {
+        let updates: Vec<(String, String, usize)> = self
+            .web_tabs
+            .iter()
+            .filter_map(|(pane, tabs)| {
+                let active = self.web_active.get(pane)?;
+                if self.web_scrolled.get(pane) == Some(active) {
+                    return None;
+                }
+                let idx = tabs.iter().position(|t| t == active)?;
+                Some((pane.clone(), active.clone(), idx))
+            })
+            .collect();
+        for (pane, active, idx) in updates {
+            if let Some(h) = self.web_tab_scroll.get(&pane) {
+                h.scroll_to_item(idx);
+            }
+            self.web_scrolled.insert(pane, active);
+        }
+    }
+
+    /// Make sure each shown web pane has a tab list (starting with one tab whose
+    /// id equals the pane node id). Call before touching `web_tabs`/`web_active`.
+    /// The browser-instance key for a web block: the layout node id namespaced by
+    /// the active center tab, so each tab keeps its own local browser (its own web
+    /// tabs, history, and WebViews) while sharing the one panel-body block. The
+    /// browser always runs locally — only its *identity* follows the focused tab,
+    /// mirroring how the Files/Changes panels rebind to the focused tab's context.
+    /// Falls back to the bare node id when no tab is active.
+    fn web_pane_scope(&self, node_id: &str) -> String {
+        match self.model.active_tab() {
+            Some(t) => format!("{node_id}@{}", t.id),
+            None => node_id.to_string(),
+        }
+    }
+
+    /// Restore the saved browser session once the layout (with its tab ids) is
+    /// loaded: for each remembered per-tab browser whose center tab still exists,
+    /// recreate its web tabs and URLs so the WebViews reload lazily when shown.
+    fn restore_web_session(&mut self) {
+        if self.web_session_restored {
+            return;
+        }
+        let live: std::collections::HashSet<String> = self.model.tabs().map(|t| t.id.clone()).collect();
+        if live.is_empty() {
+            return; // model not loaded yet — try again next render.
+        }
+        if let Some(Value::Object(obj)) = crate::mods::shared("web.session") {
+            for (pane, data) in &obj {
+                // Only per-tab browsers ("<node>@<tabid>") whose tab still exists.
+                let has_tab = pane.rsplit_once('@').is_some_and(|(_, t)| live.contains(t));
+                if !has_tab || self.web_tabs.contains_key(pane) {
+                    continue;
+                }
+                let urls: Vec<String> = data.get("urls").and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default();
+                if urls.iter().all(|u| u.trim().is_empty()) {
+                    continue;
+                }
+                let active_i = data.get("active").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let mut tab_ids = Vec::new();
+                for (i, url) in urls.iter().enumerate() {
+                    // Base tab id == the scoped pane; later tabs are "pane#seq".
+                    let tid = if i == 0 {
+                        pane.clone()
+                    } else {
+                        self.web_tab_seq += 1;
+                        format!("{pane}#{}", self.web_tab_seq)
+                    };
+                    if !url.trim().is_empty() {
+                        self.web_urls.borrow_mut().insert(tid.clone(), url.clone());
+                    }
+                    tab_ids.push(tid);
+                }
+                let active = tab_ids.get(active_i).or_else(|| tab_ids.first()).cloned().unwrap_or_else(|| pane.clone());
+                self.web_active.insert(pane.clone(), active);
+                self.web_tabs.insert(pane.clone(), tab_ids);
+            }
+        }
+        self.web_session_restored = true;
+    }
+
+    /// Persist each per-tab browser's open tabs (current URLs) and active tab, so a
+    /// restart can bring them back. Writes only when the session changed.
+    fn save_web_session(&mut self) {
+        if !self.web_session_restored {
+            return; // don't overwrite the saved session before restoring it.
+        }
+        // Throttle the per-frame rebuild (it reads each tab's URL): at most ~1/s.
+        if self.web_session_saved_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)) {
+            return;
+        }
+        self.web_session_saved_at = Some(std::time::Instant::now());
+        let mut session = serde_json::Map::new();
+        for (pane, tabs) in &self.web_tabs {
+            if !pane.contains('@') {
+                continue; // only per-tab browsers are session-scoped.
+            }
+            let urls: Vec<String> = tabs.iter().map(|t| {
+                #[cfg(target_os = "macos")]
+                let live = self.webviews.get(t).and_then(|wv| wv.current_url());
+                #[cfg(not(target_os = "macos"))]
+                let live: Option<String> = None;
+                live.or_else(|| self.web_urls.borrow().get(t).cloned()).unwrap_or_default()
+            }).collect();
+            if urls.iter().all(|u| u.trim().is_empty()) {
+                continue;
+            }
+            let active = self.web_active.get(pane).and_then(|a| tabs.iter().position(|t| t == a)).unwrap_or(0);
+            session.insert(pane.clone(), json!({ "urls": urls, "active": active }));
+        }
+        let val = Value::Object(session);
+        if self.web_session_cache.as_ref() != Some(&val) {
+            self.web_session_cache = Some(val.clone());
+            crate::mods::set_shared("web.session".to_string(), val);
+        }
+    }
+
+    /// Load visited-page history once from shared.json.
+    fn ensure_web_history(&mut self) {
+        if self.web_history_loaded {
+            return;
+        }
+        self.web_history_loaded = true;
+        if let Some(Value::Array(arr)) = crate::mods::shared("web.history") {
+            self.web_history = arr.iter().filter_map(|e| {
+                Some(HistEntry {
+                    url: e.get("url")?.as_str()?.to_string(),
+                    title: e.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                    visits: e.get("visits").and_then(Value::as_u64).unwrap_or(1) as u32,
+                    last: e.get("last").and_then(Value::as_u64).unwrap_or(0),
+                })
+            }).collect();
+        }
+        // Favicons by host, for the autocomplete dropdown (decode the saved data URLs).
+        if let Some(Value::Object(obj)) = crate::mods::shared("web.favicons") {
+            for (host, v) in &obj {
+                if let Some(data) = v.as_str() {
+                    if let Some(img) = decode_data_url_image(data) {
+                        self.web_favicon_img.insert(host.clone(), Arc::new(img));
+                        self.web_favicon_data.insert(host.clone(), data.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Persist the per-host favicons, pruned to hosts still in history (bounds size).
+    fn save_web_favicons(&self) {
+        let hosts: std::collections::HashSet<String> = self.web_history.iter()
+            .filter_map(|e| web_host(&e.url)).collect();
+        let obj: serde_json::Map<String, Value> = self.web_favicon_data.iter()
+            .filter(|(h, _)| hosts.contains(*h))
+            .map(|(h, d)| (h.clone(), Value::String(d.clone())))
+            .collect();
+        crate::mods::set_shared("web.favicons".to_string(), Value::Object(obj));
+    }
+
+    /// Record a visit (http/https only): bump an existing entry or add a new one,
+    /// cap the list, and persist.
+    fn record_history(&mut self, url: &str, title: &str) {
+        let u = url.trim();
+        if !(u.starts_with("http://") || u.starts_with("https://")) {
+            return;
+        }
+        let now = now_ms();
+        if let Some(e) = self.web_history.iter_mut().find(|e| e.url == u) {
+            e.visits = e.visits.saturating_add(1);
+            e.last = now;
+            if !title.trim().is_empty() {
+                e.title = title.to_string();
+            }
+        } else {
+            self.web_history.push(HistEntry { url: u.to_string(), title: title.to_string(), visits: 1, last: now });
+        }
+        if self.web_history.len() > 1500 {
+            self.web_history.sort_by(|a, b| b.last.cmp(&a.last));
+            self.web_history.truncate(1500);
+        }
+        let arr: Vec<Value> = self.web_history.iter()
+            .map(|e| json!({ "url": e.url, "title": e.title, "visits": e.visits, "last": e.last }))
+            .collect();
+        crate::mods::set_shared("web.history".to_string(), Value::Array(arr));
+    }
+
+    /// Up to 8 history entries matching `query` (host/path or title contains it),
+    /// ranked: host-prefix matches first, then most-visited, then most-recent.
+    fn web_suggestions(&self, query: &str) -> Vec<HistEntry> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        // Decorate each match with its host-prefix flag, lowercasing each url once,
+        // so the comparator allocates nothing.
+        let mut matches: Vec<(bool, &HistEntry)> = self.web_history.iter().filter_map(|e| {
+            let url_l = e.url.to_lowercase();
+            let u = url_l.split_once("://").map(|(_, r)| r).unwrap_or(&url_l);
+            (u.contains(&q) || e.title.to_lowercase().contains(&q))
+                .then(|| (u.trim_start_matches("www.").starts_with(&q), e))
+        }).collect();
+        matches.sort_by(|(ap, a), (bp, b)| {
+            bp.cmp(ap).then(b.visits.cmp(&a.visits)).then(b.last.cmp(&a.last))
+        });
+        matches.into_iter().take(8).map(|(_, e)| e.clone()).collect()
+    }
+
+    fn ensure_web_tabs(&mut self) {
+        self.restore_web_session();
+        let panes: Vec<String> = self
+            .shown_chrome()
+            .walk()
+            .into_iter()
+            .filter(|n| matches!(n.content(), Some(Content::Web { .. })))
+            .map(|n| self.web_pane_scope(&n.id))
+            .collect();
+        for p in panes {
+            self.web_tabs.entry(p.clone()).or_insert_with(|| vec![p.clone()]);
+            self.web_active.entry(p.clone()).or_insert_with(|| p.clone());
+            self.web_tab_scroll.entry(p.clone()).or_insert_with(ScrollHandle::new);
+        }
+        self.prune_dead_web_panes();
+    }
+
+    /// Tear down the browser instance of any center tab that no longer exists, so
+    /// closing a tab reclaims its WebViews and state (scoped panes look like
+    /// `"<node>@<tabid>"`; bare, un-scoped panes are never pruned).
+    /// Drop every per-tab map entry for a closed web tab, so no store keeps a stale
+    /// WebView/input/url/favicon/find/point/viewport/history/typed entry around.
+    fn drop_web_tab_state(&mut self, tab: &str) {
+        #[cfg(target_os = "macos")]
+        self.webviews.remove(tab);
+        self.web_inputs.remove(tab);
+        self.web_urls.borrow_mut().remove(tab);
+        self.web_favicons.remove(tab);
+        self.web_find_inputs.remove(tab);
+        self.web_find_count.remove(tab);
+        self.web_point.remove(tab);
+        self.web_viewport.remove(tab);
+        self.web_history_seen.remove(tab);
+        self.web_addr_typed.remove(tab);
+        if self.web_find_open.as_deref() == Some(tab) {
+            self.web_find_open = None;
+        }
+    }
+
+    fn prune_dead_web_panes(&mut self) {
+        let live: std::collections::HashSet<String> = self.model.tabs().map(|t| t.id.clone()).collect();
+        if live.is_empty() {
+            return;
+        }
+        let dead: Vec<String> = self
+            .web_tabs
+            .keys()
+            .filter(|p| p.rsplit_once('@').is_some_and(|(_, tab)| !live.contains(tab)))
+            .cloned()
+            .collect();
+        for pane in dead {
+            if let Some(tabs) = self.web_tabs.remove(&pane) {
+                for t in &tabs {
+                    self.drop_web_tab_state(t);
+                }
+            }
+            self.web_active.remove(&pane);
+            self.web_tab_scroll.remove(&pane);
+            self.web_scrolled.remove(&pane);
+            self.web_pane_focus.remove(&pane);
+            if self.web_more_menu.as_deref() == Some(pane.as_str()) {
+                self.web_more_menu = None;
+            }
+            if self.web_tab_menu.as_ref().is_some_and(|(p, _)| p == &pane) {
+                self.web_tab_menu = None;
+            }
+        }
+    }
+
+    /// (tab id, effective url) for every tab of every shown web pane. The first
+    /// tab of a pane falls back to the pane's layout-block URL; extra tabs only
+    /// have a URL once navigated.
+    /// The *active tab* of the first shown web pane — what toolbar/keyboard
+    /// navigation (back/forward/reload/go) acts on when no tab id is given. (The
+    /// pane's own id is only its first tab, so defaulting to it navigated the
+    /// wrong, hidden tab.)
+    fn shown_web_tab(&self) -> Option<String> {
+        let node = self
+            .shown_chrome()
+            .walk()
+            .into_iter()
+            .find(|n| matches!(n.content(), Some(Content::Web { .. })))?;
+        let pane = self.web_pane_scope(&node.id);
+        Some(self.web_active.get(&pane).cloned().unwrap_or(pane))
+    }
+
+    fn web_tab_targets(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for n in self.shown_chrome().walk() {
+            let Some(Content::Web { url }) = n.content() else { continue };
+            let pane = self.web_pane_scope(&n.id);
+            for tab in self.web_tabs.get(&pane).cloned().unwrap_or_else(|| vec![pane.clone()]) {
+                let base = if tab == pane { url.clone() } else { String::new() };
+                let eff = self.web_urls.borrow().get(&tab).cloned().unwrap_or(base);
+                out.push((tab, eff));
+            }
+        }
+        out
+    }
+
+    /// Create a native `WebView` for each web tab that has a URL, here in render
+    /// where `NativeView` has the `Window` + `App` it needs. Start-screen tabs
+    /// (no URL yet) get one once they're navigated.
+    #[cfg(target_os = "macos")]
+    fn ensure_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_web_tabs();
+        let mut created = false;
+        for (id, url) in self.web_tab_targets() {
+            if !url.trim().is_empty()
+                && !self.webviews.contains_key(&id)
+                && let Some(wv) = crate::webview::WebView::new(window, cx, &url)
+            {
+                // Let the browser shortcuts fire before the native page eats the key.
+                let el = wv.element();
+                el.reserve_action::<WebFocusAddress>();
+                el.reserve_action::<WebReloadPage>();
+                el.reserve_action::<WebFindPage>();
+                el.reserve_action::<WebNewTab>();
+                el.reserve_action::<WebCloseTab>();
+                el.reserve_action::<WebReopenTab>();
+                el.reserve_action::<WebSelectTab>();
+                el.reserve_action::<WebZoomIn>();
+                el.reserve_action::<WebZoomOut>();
+                el.reserve_action::<WebZoomReset>();
+                self.webviews.insert(id, wv);
+                created = true;
+            }
+        }
+        if created {
+            self.nudge_webview_present(cx);
+        }
+        if !self.webviews.is_empty() {
+            self.start_web_poll(cx);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn ensure_webviews(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.ensure_web_tabs();
+    }
+
+    /// Make sure every web tab has an address-bar input, created here (render has
+    /// the `Window` that `InputState::new` needs, which render_block does not).
+    /// Enter in the bar navigates that tab.
+    fn ensure_web_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.web_tabs.values().flatten().cloned().collect();
+        for id in ids {
+            if self.web_inputs.contains_key(&id) {
+                continue;
+            }
+            let state = cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder("Search or enter address");
+                s.set_editor_style(web_input_style());
+                s
+            });
+            let pane = id.clone();
+            cx.subscribe_in(&state, window, move |this, input, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::PressEnter { .. } => {
+                        // A keyboard-selected suggestion wins; otherwise the typed text.
+                        let url = this.web_sugg_sel
+                            .filter(|_| this.web_sugg_open.as_deref() == Some(pane.as_str()))
+                            .and_then(|i| this.web_sugg.get(i))
+                            .map(|e| e.url.clone())
+                            .unwrap_or_else(|| input.read(cx).value().to_string());
+                        this.web_sugg_open = None;
+                        this.web_sugg_sel = None;
+                        this.web_addr_typed.remove(&pane);
+                        if !url.trim().is_empty() {
+                            this.run("web.go", json!({ "id": pane, "url": url }), window, cx);
+                            // Drop the caret out of the bar after navigating, so it
+                            // stops blinking and the page can take over.
+                            input.update(cx, |state, cx| state.blur(window, cx));
+                        }
+                    }
+                    InputEvent::Change => {
+                        let val = input.read(cx).value().to_string();
+                        // Forward typing (a char added, incl. replacing the selected
+                        // completion) vs. a delete — only forward typing autocompletes.
+                        let prev = this.web_addr_typed.get(&pane).cloned().unwrap_or_default();
+                        let forward = val.chars().count() > prev.chars().count();
+                        this.web_addr_typed.insert(pane.clone(), val.clone());
+                        // Recompute history suggestions.
+                        let q = val.trim().to_string();
+                        let sugg = this.web_suggestions(&q);
+                        this.web_sugg_query = q.clone();
+                        if q.is_empty() {
+                            this.web_sugg_open = None;
+                        } else {
+                            this.web_sugg_open = Some(pane.clone());
+                            this.web_sugg = sugg.clone();
+                            this.web_sugg_sel = None;
+                        }
+                        // Inline autocomplete: fill the bar with the top match and
+                        // select the completed suffix, so Enter accepts it.
+                        if forward && !q.is_empty() {
+                            let ql = q.to_lowercase();
+                            let completion = sugg.first().and_then(|top| {
+                                let d = top.url.trim_start_matches("https://").trim_start_matches("http://").to_string();
+                                let dw = d.trim_start_matches("www.").to_string();
+                                if d.to_lowercase().starts_with(&ql) {
+                                    Some(d)
+                                } else if dw.to_lowercase().starts_with(&ql) {
+                                    Some(dw)
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(comp) = completion {
+                                if comp.len() > q.len() {
+                                    input.update(cx, |s, cx| s.set_value_with_selection(comp, q.len(), window, cx));
+                                }
+                            }
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::Blur => {
+                        this.web_addr_typed.remove(&pane);
+                        if this.web_sugg_open.as_deref() == Some(pane.as_str()) {
+                            this.web_sugg_open = None;
+                            this.web_sugg_sel = None;
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            })
+            .detach();
+            // Selecting the whole URL when the bar gains focus (click or tab-in), so
+            // typing replaces it — Chrome's address-bar behavior. Deferred so the
+            // click that focused it positions the caret first, then we select all.
+            let fh = state.read(cx).focus_handle(cx).clone();
+            let sel = state.clone();
+            window
+                .on_focus_in(&fh, cx, move |window, cx| {
+                    let sel = sel.clone();
+                    window.defer(cx, move |window, cx| {
+                        sel.update(cx, |s, cx| s.select_all(window, cx));
+                    });
+                })
+                .detach();
+            self.web_inputs.insert(id, state);
+        }
+        // A focus handle per pane, so a menu or Point mode can take GPUI focus and
+        // let Esc reach the pane (render_block only has `&self`, so make them here).
+        let panes: Vec<String> = self.web_tabs.keys().cloned().collect();
+        for p in panes {
+            self.web_pane_focus.entry(p).or_insert_with(|| cx.focus_handle());
+        }
+        // A freshly created tab asked for its address bar; focus + select it now
+        // that its input exists.
+        if let Some(tab) = self.web_focus_addr.take()
+            && let Some(inp) = self.web_inputs.get(&tab).cloned()
+        {
+            inp.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            });
+        }
+    }
+
+    /// Open (or re-focus) the find-in-page bar for a tab, creating its query input
+    /// on first use. Enter in the input jumps to the next match.
+    #[cfg(target_os = "macos")]
+    fn open_web_find(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.web_find_open = Some(id.to_string());
+        if !self.web_find_inputs.contains_key(id) {
+            let state = cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder("Find in page");
+                s.set_editor_style(web_input_style());
+                s
+            });
+            let fid = id.to_string();
+            cx.subscribe_in(&state, window, move |this, input, event: &InputEvent, _window, cx| {
+                if let InputEvent::PressEnter { shift, .. } = event {
+                    // Shift+Enter searches backward (previous match), like Chrome.
+                    let q = input.read(cx).value().to_string();
+                    if let Some(wv) = this.webviews.get(&fid) {
+                        wv.find(&q, *shift);
+                        this.nudge_webview_present(cx);
+                    }
+                }
+            })
+            .detach();
+            self.web_find_inputs.insert(id.to_string(), state);
+        }
+        if let Some(inp) = self.web_find_inputs.get(id).cloned() {
+            inp.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn open_web_find(&mut self, _id: &str, _window: &mut Window, _cx: &mut Context<Self>) {}
+
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
         let spec = json!({"kind":"toast", "notification":{"title":format!("{name} failed"),"body":error,"level":"error"}});
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
@@ -3532,6 +4680,15 @@ impl AppWindow {
             && args.get("name").is_none_or(Value::is_null)
         {
             self.ask_url(args, window, cx);
+            return json!({ "asked": "url" });
+        }
+        // web.go with no URL asks for one, then navigates the same pane in place.
+        if person
+            && name == "web.go"
+            && args.get("url").is_none_or(Value::is_null)
+            && args.get("name").is_none_or(Value::is_null)
+        {
+            self.ask_go(args, window, cx);
             return json!({ "asked": "url" });
         }
         if let Some(arg) = crate::commands::missing(command, &args) {
@@ -3675,6 +4832,17 @@ impl AppWindow {
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
+    /// Asks for a URL, then navigates an existing web pane to it in place (the
+    /// prompt returns the typed value as `name`, which web.go reads as the URL).
+    fn ask_go(&mut self, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if !args.is_object() {
+            args = json!({});
+        }
+        let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 460,
+            "props": { "title": "Go to URL", "value": "https://", "hint": "a web address", "command": { "name": "web.go", "args": args } } });
+        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+    }
+
     fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
         match name {
@@ -3737,8 +4905,112 @@ impl AppWindow {
                     .unwrap_or("https://herdr.dev");
                 // A bare host typed into the prompt gets a scheme so WKWebView loads it.
                 let url = if raw.contains("://") { raw.to_owned() } else { format!("https://{raw}") };
-                let r = self.new_web_tab(Self::owned(a, "space"), Self::arg(a, "title").unwrap_or_default(), &url);
-                self.answer(r);
+                if !web_host_allowed(&url) {
+                    self.web_blocked_toast(&url, window, cx);
+                    return;
+                }
+                // Open in the browser panel (never as a space tab).
+                self.open_in_browser_panel(&url, window, cx);
+            }
+            "web.go" => {
+                let raw = Self::arg(a, "url")
+                    .or_else(|| Self::arg(a, "name"))
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty());
+                let Some(raw) = raw else { return self.fail("web.go needs a url") };
+                // A real address navigates; anything else is a Google search, like
+                // a browser's address bar (so "google.comaaa" or "cats" still does
+                // something instead of silently failing).
+                let url = web_address(raw);
+                if !web_host_allowed(&url) {
+                    self.web_blocked_toast(&url, window, cx);
+                    return;
+                }
+                // Target the named tab, else the shown pane's active tab.
+                let id = Self::owned(a, "id").or_else(|| self.shown_web_tab());
+                let Some(id) = id else { return self.fail("no web pane to navigate") };
+                // The live URL drives the start screen → page switch and WebView
+                // creation on the next render; if the view already exists, load
+                // now so the change is immediate.
+                self.web_urls.borrow_mut().insert(id.clone(), url.clone());
+                // Show the resolved address in the bar (what the person typed may
+                // have been a bare host or a search term).
+                if let Some(state) = self.web_inputs.get(&id) {
+                    let url = url.clone();
+                    state.update(cx, |s, cx| s.set_value(url, window, cx));
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(wv) = self.webviews.get(&id) {
+                    wv.load(&url);
+                }
+                self.close_web_menus();
+                self.nudge_webview_present(cx);
+                cx.notify();
+            }
+            "web.back" | "web.forward" | "web.reload" => {
+                let id = Self::owned(a, "id").or_else(|| self.shown_web_tab());
+                let Some(id) = id else { return self.fail("no web pane to navigate") };
+                let act = match name {
+                    "web.back" => NavAct::Back,
+                    "web.forward" => NavAct::Forward,
+                    _ => NavAct::Reload,
+                };
+                self.web_nav(&id, act, cx);
+            }
+            "web.tab.new" => {
+                let Some(pane) = Self::owned(a, "pane") else { return self.fail("web.tab.new needs pane") };
+                self.ensure_web_tabs();
+                self.web_tab_seq += 1;
+                let tab = format!("{pane}#{}", self.web_tab_seq);
+                self.web_tabs.entry(pane.clone()).or_default().push(tab.clone());
+                self.web_active.insert(pane, tab.clone());
+                // Put the caret in the new tab's address bar so the person can type.
+                self.web_focus_addr = Some(tab);
+                cx.notify();
+            }
+            "web.tab.select" => {
+                let (Some(pane), Some(tab)) = (Self::owned(a, "pane"), Self::owned(a, "tab")) else {
+                    return self.fail("web.tab.select needs pane and tab");
+                };
+                if self.web_tabs.get(&pane).is_some_and(|t| t.contains(&tab)) {
+                    self.web_active.insert(pane, tab);
+                    self.close_web_menus();
+                    cx.notify();
+                }
+            }
+            "web.tab.close" => {
+                let (Some(pane), Some(tab)) = (Self::owned(a, "pane"), Self::owned(a, "tab")) else {
+                    return self.fail("web.tab.close needs pane and tab");
+                };
+                self.ensure_web_tabs();
+                // Remember where the tab was, so ⌘⇧T can reopen it there (skip the
+                // empty start screen — nothing to restore).
+                let closed_url = self.web_urls.borrow().get(&tab).cloned().filter(|u| !u.trim().is_empty());
+                if let Some(url) = closed_url {
+                    self.web_closed.entry(pane.clone()).or_default().push(url);
+                }
+                let Some(i) = self.web_tabs.get(&pane).and_then(|l| l.iter().position(|t| *t == tab)) else {
+                    return;
+                };
+                let was_active = self.web_active.get(&pane) == Some(&tab);
+                self.web_tabs.get_mut(&pane).expect("pane exists").remove(i);
+                self.drop_web_tab_state(&tab);
+                if self.web_tabs.get(&pane).is_some_and(|l| l.is_empty()) {
+                    // Closing the last tab leaves a fresh, empty start-screen tab (the
+                    // panel stays; a browser is never "no tabs").
+                    self.web_tab_seq += 1;
+                    let fresh = format!("{pane}#{}", self.web_tab_seq);
+                    self.web_tabs.get_mut(&pane).expect("pane exists").push(fresh.clone());
+                    self.web_active.insert(pane, fresh);
+                } else if was_active {
+                    // Activate the tab that shifted into the closed one's slot, else the last.
+                    let neighbor = self.web_tabs.get(&pane)
+                        .and_then(|l| l.get(i).or_else(|| l.last()).cloned());
+                    if let Some(n) = neighbor {
+                        self.web_active.insert(pane, n);
+                    }
+                }
+                cx.notify();
             }
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
@@ -5365,6 +6637,513 @@ impl AppWindow {
         }
     }
 
+    /// A tab's display label: its page title, else its host, else "New Tab".
+    fn web_tab_label(&self, pane: &str, tab_id: &str, block_url: &str) -> String {
+        #[cfg(target_os = "macos")]
+        let title = self.webviews.get(tab_id).and_then(|wv| wv.title());
+        #[cfg(not(target_os = "macos"))]
+        let title: Option<String> = None;
+        title.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+            let u = self.web_urls.borrow().get(tab_id).cloned()
+                .or_else(|| (tab_id == pane).then(|| block_url.to_string())).unwrap_or_default();
+            web_host(&u).unwrap_or_else(|| "New Tab".to_string())
+        })
+    }
+
+    /// One tab chip in the strip: favicon/spinner, label, and a close ×, with
+    /// click-to-select and drag-to-reorder. `block_url` is the layout node's URL
+    /// (the base tab's start URL).
+    fn render_web_tab_chip(&self, pane: &str, tab_id: &str, active: bool, block_url: &str, cx: &Context<Self>) -> AnyElement {
+        use settings::z;
+        let label = self.web_tab_label(pane, tab_id, block_url);
+        let ink = if active { c("foreground") } else { c("muted") };
+        let (p_sel, t_sel) = (pane.to_string(), tab_id.to_string());
+        let (p_cl, t_cl) = (pane.to_string(), tab_id.to_string());
+        let (p_drag, t_drag) = (pane.to_string(), tab_id.to_string());
+        let (p_drop, t_drop) = (pane.to_string(), tab_id.to_string());
+        let tip = SharedString::from(label.clone());
+        let drag_label = SharedString::from(label.clone());
+        let tgroup = SharedString::from(format!("webtab-g-{tab_id}"));
+        // A spinner in the favicon slot while the tab is loading.
+        #[cfg(target_os = "macos")]
+        let loading = self.webviews.get(tab_id).is_some_and(|wv| wv.is_loading());
+        #[cfg(not(target_os = "macos"))]
+        let loading = false;
+        let mut tab = div()
+            .id(SharedString::from(format!("webtab-{tab_id}")))
+            .group(tgroup.clone())
+            // Browser-style: tabs share the bar width (flex-grow), shrinking
+            // only down to a min — past which they overflow and the strip
+            // scrolls (showing the ‹N / N› pills).
+            .flex_1().flex().items_center().gap(z(6.0))
+            .h(z(26.0)).px(z(9.0)).min_w(z(96.0))
+            .rounded(z(7.0)).text_size(z(12.5)).text_color(ink)
+            .cursor_pointer()
+            // The full title as a tooltip (useful when the label is truncated).
+            .tooltip(move |_w, cx| cx.new(|_| TextTooltip(tip.clone())).into());
+        if active {
+            // The active tab is marked like herdr's panel selector button:
+            // a subtle `selected` fill with brighter, medium-weight text.
+            tab = tab.bg(c("selected")).font_weight(FontWeight::MEDIUM);
+        } else {
+            // Inactive tabs carry no fill — just muted text, with a hover affordance.
+            tab = tab.hover(|s| s.bg(c("hover")));
+        }
+        // Loading spinner, else the site's favicon, else the globe placeholder.
+        let icon = if loading {
+            gpui::svg().path("mods/workspace-chrome/spinner.svg")
+                .size(z(14.0)).flex_none().text_color(ink)
+                .with_timed_transformation(gpui::TimedTransformation::rotation(
+                    std::time::Duration::from_millis(800),
+                    gpui::Transformation::default(),
+                ))
+                .into_any_element()
+        } else {
+            match self.web_favicons.get(tab_id) {
+                Some(img) => gpui::img(img.clone()).size(z(14.0)).flex_none().into_any_element(),
+                None => gpui::svg().path("mods/my-sheet-tabs/globe.svg").size(z(14.0)).flex_none().text_color(ink).into_any_element(),
+            }
+        };
+        // Close × — always on the active tab, on hover for the rest.
+        let close_x = div()
+            .id(SharedString::from(format!("webtab-x-{tab_id}")))
+            .flex_none().size(z(16.0)).flex().items_center().justify_center()
+            .cursor_pointer()
+            .when(!active, |d| d.opacity(0.0).group_hover(tgroup.clone(), |s| s.opacity(1.0)))
+            .tooltip(|_window, cx| cx.new(|_| TextTooltip("Close tab".into())).into())
+            .child(gpui::svg().path("mods/pane/close.svg").size(z(12.0)).text_color(c("dim")))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                cx.stop_propagation();
+                this.run("web.tab.close", json!({ "pane": p_cl, "tab": t_cl }), w, cx)
+            }));
+        tab
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.run("web.tab.select", json!({ "pane": p_sel, "tab": t_sel }), w, cx)
+            }))
+            // Drag to reorder within the strip; drop a tab onto this one to move it
+            // here. A faint insertion highlight marks the target.
+            .on_drag(WebTabDrag { pane: p_drag, tab: t_drag }, move |_drag, _pos, _w, cx| {
+                cx.new(|_| WebTabDragPreview(drag_label.clone()))
+            })
+            .drag_over::<WebTabDrag>(|style, _drag, _w, _cx| style.bg(c("hover")))
+            .on_drop::<WebTabDrag>(cx.listener(move |this, drag: &WebTabDrag, _w, cx| {
+                if drag.pane == p_drop {
+                    this.web_reorder_tab(&p_drop, &drag.tab, &t_drop, cx);
+                }
+            }))
+            .child(icon)
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(close_x)
+            .into_any_element()
+    }
+
+    /// A "‹N / N›" overflow pill for off-screen tabs; clicking opens a dropdown of
+    /// the hidden tabs. `elem` is a stable element id, `left` which edge.
+    fn render_web_overflow_pill(&self, pane: &str, elem: &'static str, text: String, left: bool, hidden: Vec<String>, block_url: &str, cx: &Context<Self>) -> AnyElement {
+        use settings::z;
+        let open = self.web_tab_menu.as_ref() == Some(&(pane.to_string(), left));
+        let p_tog = pane.to_string();
+        // Record this pill's window bounds each frame so an open dropdown can anchor
+        // to the exact pill it belongs to.
+        let bounds_store = self.web_pill_bounds.clone();
+        let bkey = (pane.to_string(), left);
+        let probe = gpui::canvas(
+            move |bounds, _w, _cx| { bounds_store.borrow_mut().insert(bkey.clone(), bounds); },
+            |_, _: (), _, _| {},
+        ).absolute().top_0().left_0().size_full();
+        let n = hidden.len();
+        let tip = SharedString::from(if n == 1 { "1 more tab".to_string() } else { format!("{n} more tabs") });
+        let mut ind = div()
+            .id(SharedString::from(elem))
+            .relative()
+            .flex_none()
+            // Capture clicks here: the pill is an absolute overlay above the
+            // horizontally-scrollable tab row, which would otherwise swallow them.
+            .occlude()
+            .h(z(22.0)).px(z(7.0)).flex().items_center()
+            .rounded(z(11.0)).text_size(z(11.5)).font_weight(FontWeight::MEDIUM)
+            .bg(c("raised")).cursor_pointer()
+            .text_color(if open { c("foreground") } else { c("muted") })
+            .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+            .tooltip(move |_w, cx| cx.new(|_| TextTooltip(tip.clone())).into())
+            .child(probe)
+            .child(text)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let now = Some((p_tog.clone(), left));
+                let just_dismissed = this.web_menu_dismiss_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
+                this.web_menu_dismiss_at = None;
+                this.web_tab_menu = if this.web_tab_menu == now || just_dismissed {
+                    None
+                } else {
+                    this.focus_web_pane(&p_tog, window, cx);
+                    now
+                };
+                cx.notify();
+            }));
+        if open {
+            let items: Vec<_> = hidden.iter().map(|t| {
+                let (pp, tt) = (pane.to_string(), t.clone());
+                div()
+                    .id(SharedString::from(format!("webmenu-{t}")))
+                    .flex().items_center().gap(z(9.0)).px(z(8.0)).h(z(31.0)).min_w_0()
+                    .rounded(z(7.0)).cursor_pointer().text_color(c("foreground"))
+                    .hover(|s| s.bg(c("hover")))
+                    .child(match self.web_favicons.get(t) {
+                        Some(img) => gpui::img(img.clone()).size(z(14.0)).flex_none().into_any_element(),
+                        None => gpui::svg().path("mods/my-sheet-tabs/globe.svg").size(z(14.0)).flex_none().text_color(c("muted")).into_any_element(),
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(self.web_tab_label(pane, t, block_url)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.run("web.tab.select", json!({ "pane": pp, "tab": tt }), w, cx)
+                    }))
+            }).collect();
+            // Anchor the dropdown to the pill's measured bounds: top edge of the menu
+            // on the pill's bottom corner (left pill drops left-aligned, right pill
+            // right-aligned). `attach` flips above and the snap margin slides it in.
+            let pill = self.web_pill_bounds.borrow().get(&(pane.to_string(), left)).cloned();
+            let (corner, anchor) = if left {
+                (gpui::Anchor::BottomLeft, gpui::Anchor::TopLeft)
+            } else {
+                (gpui::Anchor::BottomRight, gpui::Anchor::TopRight)
+            };
+            let mut anchored = gpui::anchored().anchor(anchor).snap_to_window_with_margin(px(8.0)).offset(gpui::point(px(0.0), z(4.0)));
+            anchored = match pill {
+                Some(b) => anchored.attach(b, corner),
+                None => anchored.position_mode(gpui::AnchoredPositionMode::Local).offset(gpui::point(px(0.0), z(30.0))),
+            };
+            ind = ind.child(
+                gpui::deferred(
+                    anchored.child(
+                        div().id("webtab-menu-list")
+                            .flex().flex_col().w(z(260.0)).max_h(z(310.0)).overflow_y_scroll()
+                            .bg(c("popover")).border_1().border_color(c("border"))
+                            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.8))
+                            // Any click outside the menu closes it.
+                            .on_mouse_down_out(cx.listener(|this, _, _w, cx| {
+                                this.web_tab_menu = None;
+                                this.web_menu_dismiss_at = Some(std::time::Instant::now());
+                                cx.notify();
+                            }))
+                            .children(items),
+                    ),
+                )
+                .with_priority(1),
+            );
+        }
+        ind.into_any_element()
+    }
+
+    /// The "⋯" more menu for tab `id`, when open: find/copy/screenshot, zoom,
+    /// viewport presets, open-external, allowed-sites, reload, clear data.
+    fn render_web_more_menu(&self, id: &str, effective: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        use settings::z;
+        if self.web_more_menu.as_deref() != Some(id) {
+            return None;
+        }
+        // An action row; every item closes the menu after running.
+        let mk = |key: &str, text: &str| {
+            div().id(SharedString::from(format!("webmore-{id}-{key}")))
+                .flex().items_center().h(z(31.0)).px(z(8.0)).min_w_0()
+                .rounded(z(7.0)).cursor_pointer().text_color(c("foreground"))
+                .hover(|s| s.bg(c("hover")))
+                .child(text.to_string())
+        };
+        let sep = || div().h(px(1.0)).my(z(4.0)).mx(z(6.0)).bg(c("border"));
+        let ext_u = effective.to_string();
+        let copy_u = effective.to_string();
+        let (zin, zout, zreset, zreload) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
+        // Viewport presets. A check marks the active one; picking re-lays
+        // the page at that device width / aspect ratio.
+        let cur_vp = self.web_viewport.get(id).copied().unwrap_or(Viewport::Responsive);
+        let vp_header = div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(11.5))
+            .text_color(c("dim")).child("Viewport");
+        let presets: [(&str, Viewport); 5] = [
+            ("Responsive", Viewport::Responsive),
+            ("Mobile", Viewport::Width(390.0)),
+            ("Tablet", Viewport::Width(834.0)),
+            ("4:3", Viewport::Aspect(4.0 / 3.0)),
+            ("16:10", Viewport::Aspect(16.0 / 10.0)),
+        ];
+        let vp_rows: Vec<_> = presets.into_iter().map(|(label, v)| {
+            let vid = id.to_string();
+            let active = cur_vp == v;
+            div().id(SharedString::from(format!("webvp-{id}-{label}")))
+                .flex().items_center().justify_between().h(z(31.0)).px(z(8.0)).min_w_0()
+                .rounded(z(7.0)).cursor_pointer().text_color(c("foreground"))
+                .hover(|s| s.bg(c("hover")))
+                .child(label.to_string())
+                .when(active, |d| d.child(gpui::svg().path("mods/workspace-chrome/check.svg").size(z(14.0)).flex_none().text_color(c("muted"))))
+                .on_click(cx.listener(move |this, _, _w, cx| {
+                    this.web_viewport.insert(vid.clone(), v);
+                    this.web_more_menu = None;
+                    this.nudge_webview_present(cx);
+                    cx.notify();
+                }))
+        }).collect();
+        let (fid, sid, clid, aid) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
+        let red = div().id(SharedString::from(format!("webmore-{id}-clear")))
+            .flex().items_center().h(z(31.0)).px(z(8.0)).min_w_0()
+            .rounded(z(7.0)).cursor_pointer().text_color(c("ansi1"))
+            .hover(|s| s.bg(c("hover")))
+            .child("Clear browsing data")
+            .on_click(cx.listener(move |this, _, _w, cx| {
+                if let Some(wv) = this.webviews.get(&clid) { wv.clear_data(); } this.web_more_menu = None; cx.notify();
+            }));
+        let menu = div().id(SharedString::from(format!("webmore-menu-{id}")))
+            .flex().flex_col().min_w(z(224.0)).max_h(z(440.0)).overflow_y_scroll()
+            .bg(c("popover")).border_1().border_color(c("border"))
+            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.8))
+            .on_mouse_down_out(cx.listener(move |this, _, _w, cx| { this.web_more_menu = None; this.web_menu_dismiss_at = Some(std::time::Instant::now()); cx.notify(); }))
+            .child(mk("find", "Find in page").on_click(cx.listener(move |this, _, w, cx| {
+                this.web_more_menu = None; this.open_web_find(&fid, w, cx);
+            })))
+            .child(mk("copy", "Copy URL").on_click(cx.listener(move |this, _, _w, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_u.clone())); this.web_more_menu = None; cx.notify();
+            })))
+            .child(mk("shot", "Save screenshot").on_click(cx.listener(move |this, _, w, cx| {
+                let saved = this.webviews.get(&sid).and_then(|wv| wv.screenshot());
+                this.web_more_menu = None;
+                if let Some(p) = saved {
+                    let body = format!("Saving to {}", p.display());
+                    this.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Screenshot","body":body,"level":"info"}}), w, cx);
+                }
+                cx.notify();
+            })))
+            .child(sep())
+            .child(mk("zoomin", "Zoom In").on_click(cx.listener(move |this, _, _w, cx| {
+                this.web_zoom(&zin, ZoomOp::In); this.web_more_menu = None; cx.notify();
+            })))
+            .child(mk("zoomout", "Zoom Out").on_click(cx.listener(move |this, _, _w, cx| {
+                this.web_zoom(&zout, ZoomOp::Out); this.web_more_menu = None; cx.notify();
+            })))
+            .child(mk("zoomreset", "Actual Size").on_click(cx.listener(move |this, _, _w, cx| {
+                this.web_zoom(&zreset, ZoomOp::Reset); this.web_more_menu = None; cx.notify();
+            })))
+            .child(sep())
+            .child(vp_header)
+            .children(vp_rows)
+            .child(sep())
+            .child(mk("ext", "Open in external browser").on_click(cx.listener(move |this, _, _w, cx| {
+                crate::links::open(&crate::links::Target::Url(ext_u.clone())); this.web_more_menu = None; cx.notify();
+            })))
+            .child(mk("allow", "Manage allowed sites…").on_click(cx.listener(move |this, _, _w, cx| {
+                this.web_more_menu = None;
+                this.web_allow_open = Some(aid.clone());
+                cx.notify();
+            })))
+            .child(sep())
+            .child(mk("reload", "Reload").on_click(cx.listener(move |this, _, _w, cx| {
+                this.web_more_menu = None; this.web_nav(&zreload, NavAct::Reload, cx); cx.notify();
+            })))
+            .child(red);
+        let menu_bounds = self.web_more_bounds.borrow().get(id).cloned();
+        let mut anchored = gpui::anchored().anchor(gpui::Anchor::TopRight)
+            .snap_to_window_with_margin(px(8.0)).offset(gpui::point(px(0.0), z(4.0)));
+        anchored = match menu_bounds {
+            Some(b) => anchored.attach(b, gpui::Anchor::BottomRight),
+            None => anchored.position_mode(gpui::AnchoredPositionMode::Local).offset(gpui::point(px(0.0), z(28.0))),
+        };
+        Some(gpui::deferred(anchored.child(menu)).with_priority(1).into_any_element())
+    }
+
+    /// The "Allowed sites" manager popover (opened from the ⋯ menu), when open:
+    /// lists the allowed hosts, adds the current site, or removes an entry.
+    fn render_web_allow_popover(&self, id: &str, effective: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        use settings::z;
+        if self.web_allow_open.as_deref() != Some(id) {
+            return None;
+        }
+        let hosts = web_allowed_hosts();
+        let cur_host = web_host(effective);
+        let can_add = cur_host.as_ref().is_some_and(|h| !hosts.iter().any(|a| a.eq_ignore_ascii_case(h)));
+        let header = div().px(z(8.0)).pt(z(4.0)).pb(z(4.0)).text_size(z(11.5))
+            .text_color(c("dim")).child("Allowed sites");
+        let empty = hosts.is_empty().then(|| {
+            div().px(z(8.0)).py(z(4.0)).text_size(z(12.0)).text_color(c("dim"))
+                .child("All sites are allowed. Add one to restrict browsing to it.")
+        });
+        let rows: Vec<_> = hosts.iter().map(|h| {
+            let gone = h.clone();
+            div().id(SharedString::from(format!("weballow-{id}-{h}")))
+                .flex().items_center().justify_between().gap(z(8.0)).h(z(31.0)).px(z(8.0)).min_w_0()
+                .rounded(z(7.0)).text_color(c("foreground"))
+                .child(div().flex_1().min_w_0().truncate().child(h.clone()))
+                .child(
+                    div().id(SharedString::from(format!("weballow-rm-{id}-{h}")))
+                        .flex_none().size(z(20.0)).flex().items_center().justify_center()
+                        .rounded(z(5.0)).cursor_pointer()
+                        .hover(|s| s.bg(c("hover")))
+                        .child(gpui::svg().path("mods/workspace-chrome/x.svg").size(z(12.0)).text_color(c("dim")))
+                        .on_click(cx.listener(move |_this, _, _w, cx| {
+                            let next: Vec<String> = web_allowed_hosts().into_iter().filter(|x| !x.eq_ignore_ascii_case(&gone)).collect();
+                            web_set_allowed_hosts(&next);
+                            cx.notify();
+                        })),
+                )
+        }).collect();
+        let add_row = (can_add).then(|| {
+            let add = cur_host.clone().unwrap_or_default();
+            div().id(SharedString::from(format!("weballow-add-{id}")))
+                .flex().items_center().gap(z(7.0)).h(z(31.0)).px(z(8.0)).min_w_0()
+                .rounded(z(7.0)).cursor_pointer().text_color(c("accent"))
+                .hover(|s| s.bg(c("hover")))
+                .child(gpui::svg().path("mods/workspace-chrome/plus.svg").size(z(13.0)).flex_none().text_color(c("accent")))
+                .child(div().min_w_0().truncate().child(format!("Add {add}")))
+                .on_click(cx.listener(move |_this, _, _w, cx| {
+                    let mut next = web_allowed_hosts();
+                    if !next.iter().any(|x| x.eq_ignore_ascii_case(&add)) { next.push(add.clone()); }
+                    web_set_allowed_hosts(&next);
+                    cx.notify();
+                }))
+        });
+        let panel = div().id(SharedString::from(format!("weballow-menu-{id}")))
+            .flex().flex_col().min_w(z(248.0)).max_w(z(320.0)).max_h(z(420.0)).overflow_y_scroll()
+            .bg(c("popover")).border_1().border_color(c("border"))
+            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.8))
+            .on_mouse_down_out(cx.listener(|this, _, _w, cx| { this.web_allow_open = None; cx.notify(); }))
+            .child(header)
+            .children(empty)
+            .children(rows)
+            .child(div().h(px(1.0)).my(z(4.0)).mx(z(6.0)).bg(c("border")))
+            .children(add_row);
+        let ab = self.web_more_bounds.borrow().get(id).cloned();
+        let mut anchored = gpui::anchored().anchor(gpui::Anchor::TopRight)
+            .snap_to_window_with_margin(px(8.0)).offset(gpui::point(px(0.0), z(4.0)));
+        anchored = match ab {
+            Some(b) => anchored.attach(b, gpui::Anchor::BottomRight),
+            None => anchored.position_mode(gpui::AnchoredPositionMode::Local).offset(gpui::point(px(0.0), z(28.0))),
+        };
+        Some(gpui::deferred(anchored.child(panel)).with_priority(2).into_any_element())
+    }
+
+    /// The address-bar history-autocomplete dropdown for tab `id`, when open.
+    fn render_web_suggestions(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        use settings::z;
+        if self.web_sugg_open.as_deref() != Some(id) || self.web_sugg_query.is_empty() {
+            return None;
+        }
+        let sel = self.web_sugg_sel;
+        let mut rows: Vec<AnyElement> = self.web_sugg.iter().enumerate().map(|(i, e)| {
+            let (go_pane, go_url) = (id.to_string(), e.url.clone());
+            let display = e.url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
+            let title = e.title.clone();
+            let has_title = !title.trim().is_empty();
+            // The site's real favicon (by host) if we have it, else a globe.
+            let icon = web_host(&e.url).and_then(|h| self.web_favicon_img.get(&h).cloned());
+            let icon_el = match icon {
+                Some(img) => gpui::img(img).size(z(14.0)).flex_none().into_any_element(),
+                None => gpui::svg().path("mods/my-sheet-tabs/globe.svg").size(z(14.0)).flex_none().text_color(c("muted")).into_any_element(),
+            };
+            div()
+                .id(SharedString::from(format!("web-sugg-{id}-{i}")))
+                .flex().items_center().gap(z(9.0)).h(z(32.0)).px(z(10.0)).min_w_0()
+                .rounded(z(7.0)).cursor_pointer()
+                .when(sel == Some(i), |d| d.bg(c("selected")))
+                .hover(|s| s.bg(c("hover")))
+                .child(icon_el)
+                // Title first (prominent), then a dim "— url"; url-only when no title.
+                .when(has_title, |d| d.child(
+                    div().flex_none().max_w(gpui::relative(0.5)).truncate().text_size(z(12.8)).text_color(c("foreground")).child(title),
+                ))
+                .when(has_title, |d| d.child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child("—")))
+                .child(div().flex_1().min_w_0().truncate().text_size(z(12.0)).text_color(c("dim")).child(display))
+                // mouse-down (not click) so it fires before the bar blurs.
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    this.web_sugg_open = None;
+                    this.web_sugg_sel = None;
+                    this.run("web.go", json!({ "id": go_pane, "url": go_url }), window, cx);
+                }))
+                .into_any_element()
+        }).collect();
+        // "Search the web" for the typed text (web.go searches a non-URL).
+        let (sq_pane, sq_query) = (id.to_string(), self.web_sugg_query.clone());
+        rows.push(
+            div()
+                .id(SharedString::from(format!("web-sugg-{id}-search")))
+                .flex().items_center().gap(z(9.0)).h(z(32.0)).px(z(10.0)).min_w_0()
+                .rounded(z(7.0)).cursor_pointer().hover(|s| s.bg(c("hover")))
+                .child(gpui::svg().path("mods/workspace-chrome/search.svg").size(z(14.0)).flex_none().text_color(c("muted")))
+                .child(div().flex_1().min_w_0().truncate().text_size(z(12.8)).text_color(c("foreground")).child(self.web_sugg_query.clone()))
+                .child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child("Search the web"))
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    this.web_sugg_open = None;
+                    this.web_sugg_sel = None;
+                    this.run("web.go", json!({ "id": sq_pane, "url": sq_query }), window, cx);
+                }))
+                .into_any_element(),
+        );
+        // Match the dropdown width to the address bar.
+        let bounds = self.web_addr_bounds.borrow().get(id).cloned();
+        let width = bounds.map(|b| b.size.width).unwrap_or(px(480.0));
+        let menu = div().flex().flex_col().gap(z(1.0)).p(z(4.0)).w(width)
+            .bg(c("popover")).border_1().border_color(c("border")).rounded(z(10.0)).shadow_lg()
+            .children(rows);
+        let mut anchored = gpui::anchored().anchor(gpui::Anchor::TopLeft)
+            .snap_to_window_with_margin(px(8.0)).offset(gpui::point(px(0.0), z(4.0)));
+        anchored = match bounds {
+            Some(b) => anchored.attach(b, gpui::Anchor::BottomLeft),
+            None => anchored.position_mode(gpui::AnchoredPositionMode::Local).offset(gpui::point(px(0.0), z(30.0))),
+        };
+        Some(gpui::deferred(anchored.child(menu)).with_priority(2).into_any_element())
+    }
+
+    /// The find-in-page bar (below the toolbar) for tab `id`, when open.
+    fn render_web_find_bar(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        use settings::z;
+        if self.web_find_open.as_deref() != Some(id) {
+            return None;
+        }
+        let find_input = self.web_find_inputs.get(id).cloned();
+        let inner = match &find_input {
+            Some(st) => div().flex_1().min_w_0().overflow_hidden().child(Input::new(st)).into_any_element(),
+            None => div().flex_1().into_any_element(),
+        };
+        let find_btn = |key: &str, icon: &'static str, fid: String, back: bool| {
+            div().id(SharedString::from(format!("webfind-{id}-{key}")))
+                .size(z(24.0)).flex_none().flex().items_center().justify_center()
+                .rounded_md().cursor_pointer().text_color(c("muted"))
+                .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                .child(gpui::svg().path(icon).size(z(14.0)).text_color(c("muted")))
+                .on_click(cx.listener(move |this, _, _w, cx| {
+                    let q = this.web_find_inputs.get(&fid).map(|i| i.read(cx).value().to_string()).unwrap_or_default();
+                    #[cfg(target_os = "macos")]
+                    if let Some(wv) = this.webviews.get(&fid) { wv.find(&q, back); this.nudge_webview_present(cx); }
+                    let _ = (q, back);
+                }))
+        };
+        // Match position/count "cur/total" reported by the find JS.
+        let count_label = self.web_find_count.get(id).map(|(cur, total)| {
+            div().flex_none().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child(format!("{cur}/{total}"))
+        });
+        let fclose = id.to_string();
+        Some(div().flex_none().h(z(38.0)).w_full().min_w_0()
+            .flex().items_center().gap(z(6.0)).px(z(10.0))
+            .border_b_1().border_color(c("border")).bg(c("background"))
+            .child(
+                div().flex_1().min_w_0().h(z(26.0)).px(z(10.0)).flex().items_center()
+                    .rounded(z(7.0)).bg(c("raised")).border_1().border_color(c("border"))
+                    .text_size(z(13.0)).child(inner),
+            )
+            .children(count_label)
+            .child(find_btn("prev", "mods/workspace-chrome/chevron-left.svg", id.to_string(), true))
+            .child(find_btn("next", "mods/workspace-chrome/chevron-right.svg", id.to_string(), false))
+            .child(
+                div().id(SharedString::from(format!("webfind-{id}-close")))
+                    .size(z(24.0)).flex_none().flex().items_center().justify_center()
+                    .rounded_md().cursor_pointer().text_color(c("muted"))
+                    .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                    .child(gpui::svg().path("mods/workspace-chrome/x.svg").size(z(13.0)).text_color(c("muted")))
+                    .on_click(cx.listener(move |this, _, _w, cx| {
+                        #[cfg(target_os = "macos")]
+                        if let Some(wv) = this.webviews.get(&fclose) { wv.find_clear(); }
+                        this.web_find_count.remove(&fclose);
+                        this.web_find_open = None;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element())
+    }
+
     fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
             Content::Terminal { .. } => match self.pane_term(&n.id) {
@@ -5391,20 +7170,503 @@ impl AppWindow {
                 None => div().into_any_element(),
             },
             Content::Web { url } => {
-                // Record that this web pane is shown this frame, and capture its
-                // rect each paint; the WebView itself is created/synced in render().
-                let id = n.id.clone();
-                self.web_shown.borrow_mut().push((id.clone(), url.clone()));
-                let bounds_map = self.bounds.clone();
-                let cid = id.clone();
-                div()
-                    .size_full()
+                // Per active center tab, so each tab shows its own local browser.
+                let pane = self.web_pane_scope(&n.id);
+                // Created in ensure_web_inputs (render_block has only `&self`).
+                let pane_focus = self.web_pane_focus.get(&pane).cloned();
+                let z = settings::z;
+                // Tabs within this pane; the active one is shown, others stay alive
+                // and hidden. The active tab id keys its WebView/input/URL.
+                let tabs = self.web_tabs.get(&pane).cloned().unwrap_or_else(|| vec![pane.clone()]);
+                let id = self.web_active.get(&pane).cloned().unwrap_or_else(|| pane.clone());
+                // The live URL for this session overrides the layout block's URL
+                // once the person navigates. Empty means the start screen, with no
+                // native view created yet (a GPUI overlay can't cover a WebView,
+                // which sits above the Metal layer, so the page must not exist).
+                let base = if id == pane { url.clone() } else { String::new() };
+                let effective = self.web_urls.borrow().get(&id).cloned().unwrap_or(base);
+                let has_page = !effective.trim().is_empty();
+                // Back/forward enable from the native view's history; nothing to
+                // navigate on the start screen.
+                #[cfg(target_os = "macos")]
+                let (can_back, can_forward) = self
+                    .webviews
+                    .get(&id)
+                    .map_or((false, false), |wv| (wv.can_back(), wv.can_forward()));
+                #[cfg(not(target_os = "macos"))]
+                let (can_back, can_forward) = (false, false);
+                // Active tab loading → the reload button shows a stop (×) instead.
+                #[cfg(target_os = "macos")]
+                let nav_loading = self.webviews.get(&id).is_some_and(|wv| wv.is_loading());
+                #[cfg(not(target_os = "macos"))]
+                let nav_loading = false;
+
+                // Built before `nav_button` (which borrows `cx`) since it needs `cx`.
+                let sugg_dropdown = self.render_web_suggestions(&id, cx);
+                // A herdr-drawn toolbar (GPUI, so it keeps the keyboard and the
+                // native look): back / forward / reload and a clickable address
+                // bar. In-page typing goes to the native view, which can't hold
+                // the keyboard here, so navigation is driven from this chrome.
+                let nav_button = |icon: &'static str, elem: String, act: NavAct, enabled: bool, isize: f32| {
+                    let pane_id = id.clone();
+                    let ink = if enabled { c("muted") } else { c("dim") };
+                    let glyph = gpui::svg().path(icon).size(z(isize)).flex_none().text_color(ink);
+                    let base = div()
+                        .id(SharedString::from(format!("web-{elem}")))
+                        .size(z(24.0)).flex_none()
+                        .flex().items_center().justify_center()
+                        .rounded_md();
+                    if enabled {
+                        base.text_color(c("muted")).cursor_pointer()
+                            .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                            .child(glyph)
+                            .on_click(cx.listener(move |this, _, _w, cx| this.web_nav(&pane_id, act, cx)))
+                    } else {
+                        base.opacity(0.4).child(glyph)
+                    }
+                };
+                // Inline address bar: a real GPUI text input (keeps the keyboard,
+                // Korean/IME, and no dialog). Clicking it pulls focus back from any
+                // page that grabbed it; Enter navigates (wired in ensure_web_inputs).
+                let addr_inner = match self.web_inputs.get(&id) {
+                    Some(state) => div().flex_1().min_w_0().overflow_hidden().child(Input::new(state)).into_any_element(),
+                    None => div().flex_1().min_w_0().text_color(c("dim")).child("Search or enter address").into_any_element(),
+                };
+                // An "open in external browser" affordance that fades in when the
+                // address bar is hovered (right edge of the bar).
+                let addr_group = SharedString::from(format!("web-addr-grp-{id}"));
+                let ext_url = effective.clone();
+                let ext_icon = has_page.then(|| {
+                    div()
+                        .id(SharedString::from(format!("web-{id}-ext")))
+                        .flex_none().size(z(20.0)).ml(z(4.0))
+                        .flex().items_center().justify_center()
+                        .rounded(z(5.0)).cursor_pointer()
+                        .text_size(z(13.0)).text_color(c("muted"))
+                        .opacity(0.0).group_hover(addr_group.clone(), |s| s.opacity(1.0))
+                        .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+                        .tooltip(|_w, cx| cx.new(|_| TextTooltip("Open in external browser".into())).into())
+                        .child("↗")
+                        .on_click(cx.listener(move |_this, _, _w, _cx| {
+                            crate::links::open(&crate::links::Target::Url(ext_url.clone()));
+                        }))
+                });
+                // Address-bar history autocomplete: a dropdown of matching visited
+                // pages (+ a "Search the web" row), anchored under the bar and sized
+                // to it. Click or ↑/↓+Enter to go.
+                let addr_store = self.web_addr_bounds.clone();
+                let addr_probe_key = id.clone();
+                let addr_probe = gpui::canvas(
+                    move |b, _w, _cx| { addr_store.borrow_mut().insert(addr_probe_key.clone(), b); },
+                    |_, _: (), _, _| {},
+                ).absolute().top_0().left_0().size_full();
+                let kb_pane = id.clone();
+                let addr = div()
+                    .id(SharedString::from(format!("web-{id}-addr")))
+                    .group(addr_group.clone())
+                    .relative()
+                    .flex_1().min_w_0().ml(z(4.0))
+                    .h(z(28.0)).px(z(10.0))
+                    .flex().items_center()
+                    .rounded(z(8.0)).bg(c("raised"))
+                    .border_1().border_color(c("border"))
+                    .text_size(z(13.0))
+                    .hover(|s| s.border_color(c("accent")))
+                    // ↑/↓ move through suggestions, Esc closes; Enter is left to the
+                    // input (its PressEnter uses the selected suggestion, if any).
+                    .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _window, cx| {
+                        if this.web_sugg_open.as_deref() != Some(kb_pane.as_str()) || this.web_sugg.is_empty() {
+                            return;
+                        }
+                        let n = this.web_sugg.len();
+                        match ev.keystroke.key.as_str() {
+                            "down" => {
+                                this.web_sugg_sel = Some(this.web_sugg_sel.map_or(0, |i| (i + 1).min(n - 1)));
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                            "up" => {
+                                this.web_sugg_sel = match this.web_sugg_sel {
+                                    None | Some(0) => None,
+                                    Some(i) => Some(i - 1),
+                                };
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                            "escape" => {
+                                this.web_sugg_open = None;
+                                this.web_sugg_sel = None;
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .child(addr_probe)
+                    .child(addr_inner)
+                    .children(ext_icon)
+                    .children(sugg_dropdown);
+                // The "Point at items" tool: toggles an in-page element picker; the
+                // clicked element's context is sent to the active agent.
+                let point_on = self.web_point.contains(&id);
+                let point_pane = id.clone();
+                let point_ink = if point_on { c("accent") } else { c("muted") };
+                let mut point_btn = div()
+                    .id(SharedString::from(format!("web-{id}-point")))
+                    .size(z(24.0)).flex_none().flex().items_center().justify_center()
+                    .rounded_md().cursor_pointer().text_color(point_ink)
+                    .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                    .tooltip(|_w, cx| cx.new(|_| TextTooltip("Point at items to ask about or change".into())).into())
+                    .child(gpui::svg().path("mods/workspace-chrome/pointer.svg").size(z(15.0)).text_color(point_ink))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let now = !this.web_point.contains(&point_pane);
+                        if now { this.web_point.insert(point_pane.clone()); } else { this.web_point.remove(&point_pane); }
+                        #[cfg(target_os = "macos")]
+                        if let Some(wv) = this.webviews.get(&point_pane) { wv.set_point_mode(now); }
+                        #[cfg(target_os = "macos")]
+                        if now { this.poll_web_point(cx); }
+                        // Hold GPUI focus while picking, so Esc cancels Point mode.
+                        if now { this.focus_web_pane(&point_pane, window, cx); }
+                        cx.notify();
+                    }));
+                if point_on {
+                    point_btn = point_btn.bg(c("raised"));
+                }
+                // The "⋯" more menu: browser options (opens a dropdown below the button).
+                let more_open = self.web_more_menu.as_deref() == Some(id.as_str());
+                let more_store = self.web_more_bounds.clone();
+                let more_key = id.clone();
+                let more_probe = gpui::canvas(
+                    move |b, _w, _cx| { more_store.borrow_mut().insert(more_key.clone(), b); },
+                    |_, _: (), _, _| {},
+                ).absolute().top_0().left_0().size_full();
+                let more_toggle = id.clone();
+                let mut more_btn = div()
+                    .id(SharedString::from(format!("web-{id}-more")))
+                    .relative()
+                    .size(z(24.0)).flex_none().flex().items_center().justify_center()
+                    .rounded_md().cursor_pointer().text_size(z(16.0))
+                    .text_color(if more_open { c("foreground") } else { c("muted") })
+                    .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                    .tooltip(|_w, cx| cx.new(|_| TextTooltip("More".into())).into())
+                    .child(more_probe)
+                    .child("⋯")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // Toggle: close if open; if a click-outside just closed it on
+                        // this same mouse-down, leave it closed instead of reopening.
+                        let just_dismissed = this.web_menu_dismiss_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
+                        this.web_menu_dismiss_at = None;
+                        this.web_more_menu = if this.web_more_menu.as_deref() == Some(more_toggle.as_str()) || just_dismissed {
+                            None
+                        } else {
+                            // Hold GPUI focus while the menu is open, so Esc closes it.
+                            this.focus_web_pane(&more_toggle, window, cx);
+                            Some(more_toggle.clone())
+                        };
+                        cx.notify();
+                    }));
+                more_btn = more_btn.children(self.render_web_more_menu(&id, &effective, cx));
+                // The "Allowed sites" manager popover (opened from the ⋯ menu).
+                more_btn = more_btn.children(self.render_web_allow_popover(&id, &effective, cx));
+                // A sheet-tabs-style tab bar: the active tab is the content's color
+                // with a rounded top and curved "feet", so it reads as one surface
+                // with the page below; inactive tabs sit on the bar behind it.
+                // Count tabs scrolled out of view on each side (from the previous
+                // frame's measured bounds), to show "N more" indicators like herdr.
+                let scroll = self.web_tab_scroll.get(&pane).cloned().unwrap_or_else(ScrollHandle::new);
+                let (mut hidden_left, mut hidden_right) = (0usize, 0usize);
+                let vp = scroll.bounds();
+                // `bounds_for_item` returns content-space (unscrolled) bounds; the
+                // on-screen position is `origin + offset` (offset.x is <= 0 when
+                // scrolled right). Match herdr's `hidden()`: a tab counts as hidden on
+                // a side when it is *at least partly* scrolled off that edge.
+                let off = scroll.offset();
+                if vp.size.width > px(1.0) {
+                    // The content extent is fixed in content space (independent of the
+                    // scroll offset). Only look for hidden tabs when the strip actually
+                    // overflows — otherwise overscroll on a fitting strip would flicker
+                    // the pills in and out.
+                    let (mut lo, mut hi): (Option<Pixels>, Option<Pixels>) = (None, None);
+                    for i in 0..tabs.len() {
+                        if let Some(b) = scroll.bounds_for_item(i) {
+                            let (l, r) = (b.origin.x, b.origin.x + b.size.width);
+                            lo = Some(lo.map_or(l, |v| if l < v { l } else { v }));
+                            hi = Some(hi.map_or(r, |v| if r > v { r } else { v }));
+                        }
+                    }
+                    let overflows = matches!((lo, hi), (Some(l), Some(h)) if h - l > vp.size.width + px(1.0));
+                    if overflows {
+                        for i in 0..tabs.len() {
+                            if let Some(b) = scroll.bounds_for_item(i) {
+                                let left = b.origin.x + off.x;
+                                let right = left + b.size.width;
+                                if left < vp.origin.x - px(1.0) {
+                                    hidden_left += 1;
+                                } else if right > vp.origin.x + vp.size.width + px(1.0) {
+                                    hidden_right += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                // Tabs sit right after the title and the "+" right after them; the
+                // strip shrinks and scrolls only when the tabs overflow. Tabs are
+                // vertically centered in the header so they line up with the "Browser"
+                // title and the other panels' titles.
+                let mut row = div()
+                    .id("webtabs-scroll")
+                    .track_scroll(&scroll)
+                    .flex_1().min_w_0().overflow_x_scroll()
+                    .flex().flex_row().items_center().gap(z(2.0));
+                for t in &tabs {
+                    row = row.child(self.render_web_tab_chip(&pane, t, *t == id, &url, cx));
+                }
+                let new_pane = pane.clone();
+                // A 26px square (rounded 6) new-tab button, vertically centered.
+                let new_btn = div()
+                    .id("webtab-new")
+                    .flex_none().size(z(26.0)).flex().items_center().justify_center()
+                    .rounded(z(6.0)).cursor_pointer().text_color(c("muted"))
+                    .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+                    .tooltip(|_w, cx| cx.new(|_| TextTooltip("New tab".into())).into())
+                    .child(gpui::svg().path("mods/workspace-chrome/plus.svg").size(z(15.0)).text_color(c("muted")))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.run("web.tab.new", json!({ "pane": new_pane }), w, cx)
+                    }));
+                // "Browser" panel title, matching the other (bare) panels' title: medium
+                // weight, 12.5px; the header's gap spaces it from the tabs.
+                let title = div()
+                    .flex_none().text_size(z(12.5)).font_weight(FontWeight::MEDIUM)
+                    .text_color(c("foreground")).child("Browser");
+                // "N more" indicators on each side when tabs scroll off-screen;
+                // clicking opens a dropdown of the hidden tabs (herdr-style).
+                // The ‹N / N› pills float over the edges as absolute overlays, so they
+                // take no layout width: the tabs always fill the strip — flush to the
+                // "Browser" title on the left and the "+" on the right — and a pill
+                // appearing or vanishing while scrolling never shifts the tabs.
+                //
+                // Each pill sits on an opaque `background` backing (so the translucent
+                // `raised` pill reads as a solid button, not revealing the tabs behind
+                // it), with the fade placed just *inside* the backing so the tabs still
+                // visibly dissolve into it.
+                let pill_w = z(44.0);
+                let fade = |left: bool| {
+                    let opaque = c("background");
+                    let clear = c("background").opacity(0.0);
+                    let (a, b) = if left { (opaque, clear) } else { (clear, opaque) };
+                    div().absolute().top_0().bottom_0().w(z(28.0))
+                        .when(left, |d| d.left(pill_w))
+                        .when(!left, |d| d.right(pill_w))
+                        .bg(linear_gradient(90.0, linear_color_stop(a, 0.0), linear_color_stop(b, 1.0)))
+                };
+                let edge_pill = |left: bool, pill: AnyElement| {
+                    div().absolute().top_0().bottom_0().w(pill_w).bg(c("background")).flex().items_center()
+                        .when(left, |d| d.left_0().justify_start().pl(z(2.0)))
+                        .when(!left, |d| d.right_0().justify_end().pr(z(2.0)))
+                        .child(pill)
+                };
+                let left_pill = (hidden_left > 0).then(|| edge_pill(true,
+                    self.render_web_overflow_pill(&pane, "webtab-more-left", format!("‹ {hidden_left}"), true, tabs[..hidden_left].to_vec(), &url, cx)));
+                let right_pill = (hidden_right > 0).then(|| edge_pill(false,
+                    self.render_web_overflow_pill(&pane, "webtab-more-right", format!("{hidden_right} ›"), false, tabs[tabs.len() - hidden_right..].to_vec(), &url, cx)));
+                let row_area = div()
+                    .relative().flex_1().min_w_0().flex().items_center().overflow_hidden()
+                    .child(row)
+                    .when(hidden_left > 0, |d| d.child(fade(true)))
+                    .when(hidden_right > 0, |d| d.child(fade(false)))
+                    .children(left_pill)
+                    .children(right_pill);
+                // A contained panel header matching the other (bare) panels: 32px tall,
+                // px14, the "Browser" title and the tabs vertically centered in one row
+                // (so their text lines up with each other and with the sibling panels'
+                // titles). The tabs don't reach the panel's top edge.
+                let header = div()
+                    .flex_none().h(z(32.0)).w_full().min_w_0().overflow_hidden()
                     .bg(c("background"))
-                    .child(
-                        gpui::canvas(move |b, _, _| { bounds_map.borrow_mut().insert(cid.clone(), b); }, |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                    )
+                    .flex().flex_row().items_center().gap(z(8.0))
+                    .px(z(14.0))
+                    .child(title)
+                    .child(row_area)
+                    .child(new_btn);
+                let toolbar = div()
+                    .flex_none().h(z(40.0)).min_w_0()
+                    .flex().items_center().gap(z(2.0))
+                    .px(z(8.0))
+                    .border_b_1().border_color(c("border"))
+                    .child(nav_button("mods/workspace-chrome/arrow-left.svg", format!("{id}-back"), NavAct::Back, can_back, 16.0))
+                    .child(nav_button("mods/workspace-chrome/arrow-right.svg", format!("{id}-fwd"), NavAct::Forward, can_forward, 16.0))
+                    // While loading, the reload button becomes a stop (×) button.
+                    .child(if nav_loading {
+                        nav_button("mods/workspace-chrome/x.svg", format!("{id}-stop"), NavAct::Stop, true, 15.0)
+                    } else {
+                        nav_button("mods/workspace-chrome/rotate-cw.svg", format!("{id}-reload"), NavAct::Reload, has_page, 15.0)
+                    })
+                    .child(addr)
+                    .child(point_btn)
+                    .child(more_btn);
+
+                // The body: the native page (GPUI positions it to this element and
+                // owns its cursor/focus/order) or the start screen. The WebView is
+                // created in `ensure_webviews` before this runs.
+                #[cfg(target_os = "macos")]
+                let page_el: Option<NativeView> =
+                    if has_page { self.webviews.get(&id).map(|wv| wv.element()) } else { None };
+                #[cfg(not(target_os = "macos"))]
+                let page_el: Option<NativeView> = None;
+                let vp = self.web_viewport.get(&id).copied().unwrap_or(Viewport::Responsive);
+                let body = if has_page {
+                    match vp {
+                        // Fill the whole panel.
+                        Viewport::Responsive => div()
+                            .flex_1().min_w_0().min_h_0().overflow_hidden()
+                            .children(page_el),
+                        // Device width: center the page at a fixed width, letterboxed.
+                        Viewport::Width(w) => div()
+                            .flex_1().min_w_0().min_h_0().overflow_hidden()
+                            .flex().flex_col().items_center().bg(c("chrome"))
+                            .child(
+                                div().w(px(w)).max_w_full().h_full().flex_none()
+                                    .overflow_hidden().bg(c("background")).children(page_el),
+                            ),
+                        // Aspect ratio: the largest r-shaped box that fits, centered. Its
+                        // size is computed from the body area measured the previous frame.
+                        Viewport::Aspect(r) => {
+                            let (bw, bh) = self.web_body_size.borrow().get(&id).copied().unwrap_or((0.0, 0.0));
+                            let (fw, fh) = if bw > 1.0 && bh > 1.0 {
+                                if bw / bh > r { (bh * r, bh) } else { (bw, bw / r) }
+                            } else {
+                                (0.0, 0.0)
+                            };
+                            let store = self.web_body_size.clone();
+                            let sid = id.clone();
+                            let probe = gpui::canvas(
+                                move |b, _w, _cx| { store.borrow_mut().insert(sid.clone(), (f32::from(b.size.width), f32::from(b.size.height))); },
+                                |_, _: (), _, _| {},
+                            ).absolute().top_0().left_0().size_full();
+                            div()
+                                .flex_1().relative().min_w_0().min_h_0().overflow_hidden()
+                                .flex().items_center().justify_center().bg(c("chrome"))
+                                .child(probe)
+                                .child(
+                                    div().w(px(fw)).h(px(fh)).flex_none()
+                                        .overflow_hidden().bg(c("background")).children(page_el),
+                                )
+                        }
+                    }
+                } else {
+                    div()
+                        .flex_1().flex().flex_col().items_center().justify_center()
+                        .gap(z(8.0)).px(z(24.0))
+                        .child(
+                            gpui::svg().path("icons/globe.svg")
+                                .size(z(22.0)).text_color(c("dim")),
+                        )
+                        .child(
+                            div().text_size(z(12.5)).text_color(c("dim"))
+                                .child("Enter an address in the bar above"),
+                        )
+                };
+
+                // The find-in-page bar (below the toolbar) when open for this tab.
+                let find_bar = self.render_web_find_bar(&id, cx);
+
+                // A thin load-progress bar under the toolbar (Chrome-style).
+                #[cfg(target_os = "macos")]
+                let progress_bar = {
+                    let (loading, prog) = self.webviews.get(&id).map_or((false, 0.0), |wv| (wv.is_loading(), wv.loading_progress() as f32));
+                    (loading && prog < 0.999).then(|| {
+                        div().flex_none().h(z(2.0)).w_full().bg(c("background"))
+                            .child(div().h_full().w(gpui::relative(prog.max(0.08))).bg(c("accent")))
+                    })
+                };
+                #[cfg(not(target_os = "macos"))]
+                let progress_bar: Option<gpui::Div> = None;
+
+                // Keyboard shortcuts active while this web pane is focused.
+                let mut web_kc = gpui::KeyContext::default();
+                web_kc.add("HerdrWeb");
+                let (k_focus, k_reload, k_find, k_esc) = (id.clone(), id.clone(), id.clone(), id.clone());
+                let (k_new, k_close, k_reopen, k_sel) = (pane.clone(), pane.clone(), pane.clone(), pane.clone());
+                let (k_zin, k_zout, k_zreset) = (id.clone(), id.clone(), id.clone());
+                div()
+                    .size_full().min_w_0().overflow_hidden()
+                    .bg(c("background"))
+                    .when_some(pane_focus.as_ref(), |d, fh| d.track_focus(fh))
+                    .key_context(web_kc)
+                    .on_action(cx.listener(move |this, _: &WebNewTab, window, cx| {
+                        this.run("web.tab.new", json!({ "pane": k_new }), window, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebCloseTab, window, cx| {
+                        if let Some(tab) = this.web_active.get(&k_close).cloned() {
+                            this.run("web.tab.close", json!({ "pane": k_close, "tab": tab }), window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebReopenTab, window, cx| {
+                        if let Some(url) = this.web_closed.get_mut(&k_reopen).and_then(Vec::pop) {
+                            this.run("web.tab.new", json!({ "pane": k_reopen }), window, cx);
+                            if let Some(tab) = this.web_active.get(&k_reopen).cloned() {
+                                this.run("web.go", json!({ "id": tab, "url": url }), window, cx);
+                            }
+                        }
+                    }))
+                    .on_action(cx.listener(move |this, sel: &WebSelectTab, window, cx| {
+                        if let Some(tabs) = this.web_tabs.get(&k_sel) {
+                            // 1-based; 9 (or past the end) selects the last, like Chrome.
+                            let i = if sel.index >= 9 { tabs.len().saturating_sub(1) } else { sel.index.saturating_sub(1) };
+                            if let Some(tab) = tabs.get(i).cloned() {
+                                this.run("web.tab.select", json!({ "pane": k_sel, "tab": tab }), window, cx);
+                            }
+                        }
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebZoomIn, _window, cx| {
+                        this.web_zoom(&k_zin, ZoomOp::In); cx.notify();
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebZoomOut, _window, cx| {
+                        this.web_zoom(&k_zout, ZoomOp::Out); cx.notify();
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebZoomReset, _window, cx| {
+                        this.web_zoom(&k_zreset, ZoomOp::Reset); cx.notify();
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebFocusAddress, window, cx| {
+                        if let Some(inp) = this.web_inputs.get(&k_focus).cloned() {
+                            // Focus the bar and select the whole URL (Chrome ⌘L), so
+                            // the next keystroke replaces it.
+                            inp.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx); });
+                        }
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebReloadPage, _window, cx| {
+                        this.web_nav(&k_reload, NavAct::Reload, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebFindPage, window, cx| {
+                        this.open_web_find(&k_find, window, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebEscape, _window, cx| {
+                        // Esc closes the topmost transient UI: find bar, then any open
+                        // toolbar menu, then Point mode. Nothing of ours → let it propagate.
+                        if this.web_find_open.as_deref() == Some(k_esc.as_str()) {
+                            #[cfg(target_os = "macos")]
+                            if let Some(wv) = this.webviews.get(&k_esc) { wv.find_clear(); }
+                            this.web_find_count.remove(&k_esc);
+                            this.web_find_open = None;
+                            cx.notify();
+                        } else if this.web_more_menu.is_some() || this.web_tab_menu.is_some() || this.web_allow_open.is_some() {
+                            this.close_web_menus();
+                            cx.notify();
+                        } else if this.web_point.contains(&k_esc) {
+                            this.web_point.remove(&k_esc);
+                            #[cfg(target_os = "macos")]
+                            if let Some(wv) = this.webviews.get(&k_esc) { wv.set_point_mode(false); }
+                            cx.notify();
+                        } else {
+                            cx.propagate();
+                        }
+                    }))
+                    .flex().flex_col()
+                    .child(header)
+                    .child(toolbar)
+                    .children(progress_bar)
+                    .children(find_bar)
+                    .child(body)
                     .into_any_element()
             }
             Content::Mod { .. } => self.render_slot(&n.id, cx),
@@ -6449,49 +8711,62 @@ fn shadow(el: Div, s: Option<&str>) -> Div {
 }
 
 impl AppWindow {
-    /// Create, position, hide, or drop native WebViews for web panes, from what
-    /// render_block recorded this frame and what the model still holds.
+    /// Reflect live page URLs in their address bars and drop WebViews whose pane
+    /// is gone. GPUI (via each view's `NativeView` element) owns positioning,
+    /// visibility, z-order, cursor, focus, and keyboard — so nothing here does.
     #[cfg(target_os = "macos")]
     fn sync_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown: Vec<(String, String)> = self.web_shown.borrow().clone();
-        let mut created = false;
-        for (id, url) in &shown {
-            if !self.webviews.contains_key(id)
-                && let Some(wv) = crate::webview::WebView::new(window, url)
-            {
-                self.webviews.insert(id.clone(), wv);
-                created = true;
-            }
-            if let Some(b) = self.bounds.borrow().get(id).copied()
-                && let Some(wv) = self.webviews.get_mut(id)
-            {
-                wv.sync(b);
-            }
+        // Show any queued error page here (outside WKWebView's failure callback,
+        // where a load is ignored), then nudge GPUI to present it.
+        let mut showed_error = false;
+        for wv in self.webviews.values() {
+            showed_error |= wv.apply_pending_error();
         }
-        // A new view has no rect until the next paint records one; ask for
-        // another frame so sync() can position and reveal it.
-        if created {
-            cx.notify();
+        if showed_error {
+            self.nudge_webview_present(cx);
         }
-        // Web panes the model still holds, across tabs, so a background tab's page
-        // survives hidden instead of being destroyed.
-        let alive: std::collections::HashSet<String> = self
-            .model
-            .tabs()
-            .flat_map(|c| c.root.walk())
-            .filter(|n| matches!(n.content(), Some(Content::Web { .. })))
-            .map(|n| n.id.clone())
-            .collect();
-        let shown_ids: std::collections::HashSet<&str> = shown.iter().map(|(id, _)| id.as_str()).collect();
-        self.webviews.retain(|id, wv| {
-            if !alive.contains(id) {
-                return false; // pane closed: Drop removes the subview
+        // Reflect each page's real URL (link clicks, redirects, Back/Forward) in
+        // the address *bar only* — never in `web_urls`, which is the intended URL
+        // that drives loading. Skip panes whose bar the person is editing.
+        let ids: Vec<String> = self.webviews.keys().cloned().collect();
+        for id in &ids {
+            let Some(cur) = self.webviews.get(id).and_then(|wv| wv.current_url()) else { continue };
+            let Some(state) = self.web_inputs.get(id) else { continue };
+            if state.read(cx).focus_handle(cx).is_focused(window) {
+                continue;
             }
-            if !shown_ids.contains(id.as_str()) {
-                wv.hide();
+            if state.read(cx).value().as_ref() == cur.as_str() {
+                continue;
             }
-            true
-        });
+            state.update(cx, |s, cx| s.set_value(cur.clone(), window, cx));
+        }
+        // Record visited pages (for address-bar autocomplete): each tab's committed
+        // URL once it settles (not mid-load), when it changed since last recorded.
+        self.ensure_web_history();
+        let visits: Vec<(String, String, String)> = ids.iter().filter_map(|id| {
+            let wv = self.webviews.get(id)?;
+            if wv.is_loading() {
+                return None;
+            }
+            let url = wv.current_url()?;
+            if self.web_history_seen.get(id) == Some(&url) {
+                return None;
+            }
+            Some((id.clone(), url, wv.title().unwrap_or_default()))
+        }).collect();
+        for (id, url, title) in visits {
+            self.web_history_seen.insert(id, url.clone());
+            self.record_history(&url, &title);
+        }
+        // Keep the WebViews of every live browser instance — one per center tab,
+        // all its web-tabs (background tabs stay loaded). `prune_dead_web_panes`
+        // has already dropped instances whose center tab is gone, so whatever
+        // remains in `web_tabs` is live; release any other native view.
+        let alive: std::collections::HashSet<String> =
+            self.web_tabs.values().flatten().cloned().collect();
+        self.webviews.retain(|id, _| alive.contains(id));
+        // Persist the session (current URLs per tab) for restore on next launch.
+        self.save_web_session();
     }
 }
 
@@ -6502,10 +8777,14 @@ impl Render for AppWindow {
         crate::bench::frame_start();
         crate::terminal::next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
-        // Browser panes: cleared each frame; render_block repopulates which web
-        // panes are shown, and sync_webviews (after the tree is built) creates,
-        // positions, hides, or drops their native WebViews.
-        self.web_shown.borrow_mut().clear();
+        // Browser panes: ensure each web pane's native WebView and address-bar
+        // input exist before the tree (render_block) references them. GPUI then
+        // positions/shows each WebView via its NativeView element.
+        self.ensure_webviews(window, cx);
+        self.ensure_web_inputs(window, cx);
+        self.sync_web_tab_scroll();
+        #[cfg(target_os = "macos")]
+        self.drain_web_point(window, cx);
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
@@ -6559,6 +8838,32 @@ impl Render for AppWindow {
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
         let pane_drag = self.pane_drag_layer(cx);
+        // A window-level mouse-move handler so a divider drag keeps working even
+        // when the pointer is over a native WebView (whose BlockMouse hitbox
+        // swallows the root's bubble-phase `on_mouse_move`). Release is still
+        // handled by `on_mouse_up`/`on_mouse_up_out` below.
+        let drag_layer = {
+            let weak = cx.entity().downgrade();
+            gpui::canvas(
+                move |_, _, _| {},
+                move |_, _, window: &mut Window, _cx: &mut App| {
+                    let weak = weak.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _window, cx| {
+                        if phase != DispatchPhase::Bubble || ev.pressed_button != Some(MouseButton::Left) {
+                            return;
+                        }
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.drag.is_some() {
+                                this.drag_to(ev.position);
+                                cx.notify();
+                            }
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .size_full()
+        };
         div()
             .id("herdr")
             .track_focus(&self.focus)
@@ -6636,6 +8941,7 @@ impl Render for AppWindow {
                 this.finish_divider_drag(window, cx);
             }))
             .child(tree)
+            .child(drag_layer)
             .children(overlays)
             .children(tracker)
             .children(win_tracker)
