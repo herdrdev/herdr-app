@@ -3966,6 +3966,81 @@ fn nested_view_build_error(cx: &mut TestAppContext, name: &str, source: &str) ->
     })
 }
 
+#[gpui::test]
+fn a_failed_render_blocks_covered_pointer_input_and_copies_details(cx: &mut TestAppContext) {
+    let inputs = Rc::new(RefCell::new(Vec::new()));
+    crate::export_module(HostModule::new("pointer-probe").function("record", {
+        let inputs = inputs.clone();
+        move |args| {
+            inputs.borrow_mut().push(args.string(0)?.to_owned());
+            Ok(HostValue::Null)
+        }
+    }))
+    .expect("register pointer probe");
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { record } from "pointer-probe";
+
+export default class PointerProbe extends View {
+  render() {
+    if (this.fail) throw new Error("render failed on purpose");
+    return v_flex().size_full()
+      .child(div().id("covered").w_full().h(80)
+        .on_click(() => record("click"))
+        .on_hover(hovered => { if (hovered) record("hover"); })
+        .on_scroll_wheel(() => record("scroll")))
+      .child(div().id("toggle").w_full().h(80).on_click((_, cx) => {
+        record("toggle");
+        this.fail = true;
+        cx.notify();
+      }));
+  }
+}
+"#;
+    let (_runtime, _window, _view, mut context) = mount_script_source(cx, source);
+    context.simulate_resize(gpui::size(px(900.), px(300.)));
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let exercise = |context: &mut VisualTestContext| {
+        let covered = point(px(20.), px(24.));
+        context.simulate_mouse_move(covered, None, Modifiers::default());
+        context.simulate_click(covered, Modifiers::default());
+        context.simulate_event(gpui::ScrollEvent {
+            position: covered,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            ..Default::default()
+        });
+    };
+    exercise(&mut context);
+    let toggle = point(px(20.), px(120.));
+    context.simulate_mouse_move(toggle, None, Modifiers::default());
+    context.simulate_click(toggle, Modifiers::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(inputs.take(), ["hover", "click", "scroll", "toggle"]);
+
+    exercise(&mut context);
+    let copy = context.update(|window, _| {
+        gpui_base::test_support::find(window, &[], &"shell-failure-copy".into())
+            .expect("copy button")
+            .bounds()
+            .center()
+    });
+    context.simulate_mouse_move(copy, None, Modifiers::default());
+    context.simulate_click(copy, Modifiers::default());
+    assert_eq!(inputs.take(), Vec::<String>::new());
+    context.update(|_, cx| {
+        let details = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("Copy details should write to the clipboard");
+        assert!(details.contains("render failed on purpose"), "{details}");
+    });
+
+    context.simulate_click(toggle, Modifiers::default());
+    assert_eq!(inputs.take(), ["toggle"]);
+}
+
 struct Empty;
 
 /// Test-only window root that lets an already-created script-view entity take
@@ -10628,7 +10703,7 @@ fn mount_virtual_list(
     gpui::Entity<ScriptView>,
     VisualTestContext,
 ) {
-    mount_list_source(cx, &virtual_list_source(extra))
+    mount_script_source(cx, &virtual_list_source(extra))
 }
 
 fn scroll_by(context: &mut VisualTestContext, dy: f32) {
@@ -11299,7 +11374,7 @@ export default class Rows extends View {
 /// A 200px box of 20px rows shows about ten of them, and scrolling moves which
 /// ten the script is asked for. Shared by the two lists that take a range.
 fn assert_the_visible_window_follows_the_scroll(cx: &mut TestAppContext, source: &str) {
-    let (_runtime, _window, view, mut context) = mount_list_source(cx, source);
+    let (_runtime, _window, view, mut context) = mount_script_source(cx, source);
 
     let (start, end) = reported_range(&redraw_and_read(&mut context, &view));
     assert_eq!(start, 0, "an unscrolled list starts at its first item");
@@ -11328,7 +11403,7 @@ fn assert_the_visible_window_follows_the_scroll(cx: &mut TestAppContext, source:
 /// Rows are twenty pixels tall and the list starts at the top of the window, so
 /// the third one covers 40..60 and its stable key is `2`.
 fn assert_a_click_reports_the_row_key(cx: &mut TestAppContext, source: &str, y: f32) {
-    let (_runtime, _window, view, mut context) = mount_list_source(cx, source);
+    let (_runtime, _window, view, mut context) = mount_script_source(cx, source);
 
     context.simulate_click(point(px(150.), px(y)), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
@@ -11346,7 +11421,7 @@ fn assert_a_click_reports_the_row_key(cx: &mut TestAppContext, source: &str, y: 
 /// throwaway element would leave every later frame going to the real root
 /// instead, and a lazy list only says anything once it has been laid out more
 /// than once.
-fn mount_list_source(
+fn mount_script_source(
     cx: &mut TestAppContext,
     source: &str,
 ) -> (
@@ -11390,7 +11465,7 @@ fn a_uniform_list_reports_which_row_was_clicked(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_list_measures_each_item_and_follows_the_scroll(cx: &mut TestAppContext) {
-    let (_runtime, _window, view, mut context) = mount_list_source(cx, measured_list_source());
+    let (_runtime, _window, view, mut context) = mount_script_source(cx, measured_list_source());
 
     let (start, end) = reported_range(&redraw_and_read(&mut context, &view));
     assert_eq!(start, 0, "an unscrolled list starts at its first item");
