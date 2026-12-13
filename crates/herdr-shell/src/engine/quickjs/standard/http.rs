@@ -9,7 +9,10 @@ use rquickjs::{
 
 use super::{
     super::{host, scheduler},
-    http_server::{self, Actor, ListenerMeta, PendingRequest, ResponseStream, Server},
+    http_server::{
+        self, Actor, ListenerMeta, PendingRequest, ReplyHead, RequestExchange, ResponseStream,
+        Server,
+    },
 };
 
 pub(super) struct HttpModule;
@@ -22,6 +25,15 @@ impl ModuleDef for HttpModule {
         exports.export("listen", Func::from(listen).into_js(ctx)?)?;
         Ok(())
     }
+}
+
+fn expect_plain_object<'js>(ctx: &Ctx<'js>, value: Value<'js>, error: &str) -> Result<Object<'js>> {
+    if value.is_array() {
+        return Err(Exception::throw_type(ctx, error));
+    }
+    value
+        .into_object()
+        .ok_or_else(|| Exception::throw_type(ctx, error))
 }
 
 fn reject_unknown_keys(
@@ -53,28 +65,6 @@ fn parse_u64_range(ctx: &Ctx<'_>, value: Value<'_>, min: u64, max: u64, error: &
     Ok(number as u64)
 }
 
-fn parse_optional_string<'js>(
-    ctx: &Ctx<'js>,
-    value: Value<'js>,
-    error: &str,
-) -> Result<Option<String>> {
-    if value.is_null() || value.is_undefined() {
-        return Ok(None);
-    }
-    String::from_js(ctx, value)
-        .map(Some)
-        .map_err(|_| Exception::throw_type(ctx, error))
-}
-
-fn parse_optional_bool(ctx: &Ctx<'_>, value: Value<'_>, error: &str) -> Result<bool> {
-    if value.is_null() || value.is_undefined() {
-        return Ok(false);
-    }
-    value
-        .as_bool()
-        .ok_or_else(|| Exception::throw_type(ctx, error))
-}
-
 fn parse_bytes<'js>(ctx: &Ctx<'js>, value: Value<'js>, type_error: &str) -> Result<Vec<u8>> {
     if value.is_string() {
         return Ok(String::from_js(ctx, value)?.into_bytes());
@@ -87,45 +77,71 @@ fn parse_bytes<'js>(ctx: &Ctx<'js>, value: Value<'js>, type_error: &str) -> Resu
     Ok(bytes.to_vec())
 }
 
-fn parse_response_headers<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Vec<(String, String)>> {
-    const ERROR: &str = "http.respond headers must be an object of string values";
+fn parse_response_headers<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+    api: &str,
+) -> Result<Vec<(String, String)>> {
     if value.is_null() || value.is_undefined() {
         return Ok(Vec::new());
     }
-    if value.is_array() {
-        return Err(Exception::throw_type(ctx, ERROR));
-    }
-    let Some(object) = value.into_object() else {
-        return Err(Exception::throw_type(ctx, ERROR));
-    };
+    let error = format!("{api} headers must be an object of string values");
+    let object = expect_plain_object(ctx, value, &error)?;
     let mut headers = Vec::new();
     for entry in object.props::<String, Value>() {
         let (name, value) = entry?;
-        let value = String::from_js(ctx, value).map_err(|_| Exception::throw_type(ctx, ERROR))?;
+        let value = String::from_js(ctx, value).map_err(|_| Exception::throw_type(ctx, &error))?;
         headers.push((name, value));
     }
     Ok(headers)
 }
 
-fn parse_drain(ctx: &Ctx<'_>, options: Opt<Value<'_>>) -> Result<Duration> {
+fn parse_reply_head<'js>(
+    ctx: &Ctx<'js>,
+    options: Opt<Value<'js>>,
+    allowed: &[&str],
+    api: &str,
+    expected: &str,
+    shape_error: &str,
+) -> Result<(Object<'js>, ReplyHead)> {
     let Some(value) = options.0 else {
+        return Err(Exception::throw_type(ctx, shape_error));
+    };
+    let object = expect_plain_object(ctx, value, shape_error)?;
+    reject_unknown_keys(ctx, &object, allowed, api, expected)?;
+    let status = parse_u64_range(
+        ctx,
+        object.get("status")?,
+        200,
+        599,
+        &format!("{api} requires status 200-599"),
+    )? as u16;
+    let headers = parse_response_headers(ctx, object.get("headers")?, api)?;
+    let head = http_server::reply_head(api, status, headers)
+        .map_err(|message| Exception::throw_type(ctx, &message))?;
+    Ok((object, head))
+}
+
+fn take_exchange(
+    ctx: &Ctx<'_>,
+    exchange: &RefCell<Option<RequestExchange>>,
+    api: &str,
+) -> Result<RequestExchange> {
+    exchange
+        .borrow_mut()
+        .take()
+        .ok_or_else(|| Exception::throw_type(ctx, &format!("{api}: request already answered")))
+}
+
+fn parse_drain<'js>(ctx: &Ctx<'js>, options: Opt<Value<'js>>) -> Result<Duration> {
+    let Some(value) = options.0.filter(|v| !v.is_null() && !v.is_undefined()) else {
         return Ok(Duration::ZERO);
     };
-    if value.is_null() || value.is_undefined() {
-        return Ok(Duration::ZERO);
-    }
-    if value.is_array() {
-        return Err(Exception::throw_type(
-            ctx,
-            "http.close(options) expects an object with optional drainMs",
-        ));
-    }
-    let Some(object) = value.into_object() else {
-        return Err(Exception::throw_type(
-            ctx,
-            "http.close(options) expects an object with optional drainMs",
-        ));
-    };
+    let object = expect_plain_object(
+        ctx,
+        value,
+        "http.close(options) expects an object with optional drainMs",
+    )?;
     reject_unknown_keys(ctx, &object, &["drainMs"], "http.close", "drainMs")?;
     let drain_value: Value = object.get("drainMs")?;
     if drain_value.is_null() || drain_value.is_undefined() {
@@ -154,12 +170,12 @@ fn listen<'js>(ctx: Ctx<'js>, options: Opt<Value<'js>>) -> Result<Promise<'js>> 
             "http.listen requires an owning view",
         ));
     }
-    let Some(options) = options.0.filter(|v| !v.is_array()).and_then(Value::into_object) else {
-        return Err(Exception::throw_type(
-            &ctx,
-            "http.listen(options) expects an object with port and optional host or allowCrossOrigin",
-        ));
+    const SHAPE_ERROR: &str =
+        "http.listen(options) expects an object with port and optional host or allowCrossOrigin";
+    let Some(value) = options.0 else {
+        return Err(Exception::throw_type(&ctx, SHAPE_ERROR));
     };
+    let options = expect_plain_object(&ctx, value, SHAPE_ERROR)?;
     reject_unknown_keys(
         &ctx,
         &options,
@@ -167,8 +183,13 @@ fn listen<'js>(ctx: Ctx<'js>, options: Opt<Value<'js>>) -> Result<Promise<'js>> 
         "http.listen",
         "host, port, or allowCrossOrigin",
     )?;
-    let host = parse_optional_string(&ctx, options.get("host")?, "http.listen host must be a string")?
-        .unwrap_or_else(|| "127.0.0.1".into());
+    let host_value: Value = options.get("host")?;
+    let host = if host_value.is_null() || host_value.is_undefined() {
+        "127.0.0.1".to_owned()
+    } else {
+        String::from_js(&ctx, host_value)
+            .map_err(|_| Exception::throw_type(&ctx, "http.listen host must be a string"))?
+    };
     let address = host
         .parse::<IpAddr>()
         .ok()
@@ -181,18 +202,20 @@ fn listen<'js>(ctx: Ctx<'js>, options: Opt<Value<'js>>) -> Result<Promise<'js>> 
         u16::MAX as u64,
         "http.listen port must be an integer from 0 to 65535",
     )? as u16;
-    let allow_cross_origin = parse_optional_bool(
-        &ctx,
-        options.get("allowCrossOrigin")?,
-        "http.listen allowCrossOrigin must be a boolean",
-    )?;
+    let cross_value: Value = options.get("allowCrossOrigin")?;
+    let allow_cross_origin = if cross_value.is_null() || cross_value.is_undefined() {
+        false
+    } else {
+        cross_value.as_bool().ok_or_else(|| {
+            Exception::throw_type(&ctx, "http.listen allowCrossOrigin must be a boolean")
+        })?
+    };
     let runtime_id = crate::scope::current_runtime()
-        .map(|runtime| Rc::as_ptr(&runtime) as usize)
+        .map(|runtime| runtime.id())
         .unwrap_or(0);
-    let application = crate::scope::policy().application().to_owned();
     let meta = ListenerMeta {
         runtime_id,
-        application,
+        application: crate::scope::policy().application().to_owned(),
         allow_cross_origin,
     };
     scheduler::awaiting(&ctx, "http.listen", async move {
@@ -210,7 +233,7 @@ impl<'js> IntoJs<'js> for BoundServer {
     fn into_js(self, ctx: &Ctx<'js>) -> Result<Value<'js>> {
         let BoundServer { server, actor } = self;
         let object = Object::new(ctx.clone())?;
-        object.set("port", server.port)?;
+        object.set("port", server.port())?;
         let incoming = server.clone();
         object.set(
             "nextRequest",
@@ -234,7 +257,7 @@ impl<'js> IntoJs<'js> for BoundServer {
                 })
             }),
         )?;
-        // Owner cancellation records the closing address and drops this future,
+        // Owner cancellation marks the listener closing and drops this future,
         // releasing the listening socket and every active connection.
         scheduler::spawn_owned(
             ctx,
@@ -256,23 +279,14 @@ impl<'js> IntoJs<'js> for JsResponseStream {
         object.set(
             "write",
             Func::from(move |ctx: Ctx<'js>, chunk: Opt<Value<'js>>| -> Result<Promise<'js>> {
+                const TYPE_ERROR: &str =
+                    "http.stream.write(chunk) expects a string or Uint8Array";
                 let Some(value) = chunk.0.filter(|v| !v.is_null() && !v.is_undefined()) else {
-                    return Err(Exception::throw_type(
-                        &ctx,
-                        "http.stream.write(chunk) expects a string or Uint8Array",
-                    ));
+                    return Err(Exception::throw_type(&ctx, TYPE_ERROR));
                 };
-                let bytes = parse_bytes(
-                    &ctx,
-                    value,
-                    "http.stream.write(chunk) expects a string or Uint8Array",
-                )?;
-                if bytes.len() > http_server::BODY_LIMIT {
-                    return Err(Exception::throw_type(
-                        &ctx,
-                        "http.stream chunk exceeds 1 MiB",
-                    ));
-                }
+                let bytes = parse_bytes(&ctx, value, TYPE_ERROR)?;
+                http_server::validate_body_len("http.stream", "chunk", bytes.len())
+                    .map_err(|message| Exception::throw_type(&ctx, &message))?;
                 let writer = writer.clone();
                 scheduler::awaiting(&ctx, "http.stream.write", async move {
                     writer.write(bytes).await
@@ -305,12 +319,7 @@ impl<'js> IntoJs<'js> for NextRequest {
         let headers = Object::new(ctx.clone())?;
         headers.set_prototype(None)?;
         for (name, value) in request.headers {
-            let separator = if name == "cookie" { "; " } else { ", " };
-            let joined = match headers.get::<_, Option<String>>(name.as_str())? {
-                Some(previous) => format!("{previous}{separator}{value}"),
-                None => value,
-            };
-            headers.set(name.as_str(), joined)?;
+            headers.set(name.as_str(), value)?;
         }
         object.set("headers", headers)?;
         object.set("body", request.body)?;
@@ -330,27 +339,14 @@ impl<'js> IntoJs<'js> for NextRequest {
             "respond",
             Func::from(
                 move |ctx: Ctx<'js>, options: Opt<Value<'js>>| -> Result<Promise<'js>> {
-                    let Some(options) = options.0.filter(|v| !v.is_array()).and_then(Value::into_object) else {
-                        return Err(Exception::throw_type(
-                            &ctx,
-                            "http.respond(response) expects an object with status and optional headers or body",
-                        ));
-                    };
-                    reject_unknown_keys(
+                    let (options, head) = parse_reply_head(
                         &ctx,
-                        &options,
+                        options,
                         &["status", "headers", "body"],
                         "http.respond",
                         "status, headers, or body",
+                        "http.respond(response) expects an object with status and optional headers or body",
                     )?;
-                    let status = parse_u64_range(
-                        &ctx,
-                        options.get("status")?,
-                        200,
-                        599,
-                        "http.respond requires status 200-599",
-                    )? as u16;
-                    let headers = parse_response_headers(&ctx, options.get("headers")?)?;
                     let body_value: Value = options.get("body")?;
                     let body = if body_value.is_null() || body_value.is_undefined() {
                         Vec::new()
@@ -361,13 +357,9 @@ impl<'js> IntoJs<'js> for NextRequest {
                             "http.respond body must be a string or Uint8Array",
                         )?
                     };
-                    http_server::validate_body_len(body.len())
+                    http_server::validate_body_len("http.respond", "body", body.len())
                         .map_err(|message| Exception::throw_type(&ctx, &message))?;
-                    let head = http_server::reply_head(status, headers)
-                        .map_err(|message| Exception::throw_type(&ctx, &message))?;
-                    let exchange = respond_exchange.borrow_mut().take().ok_or_else(|| {
-                        Exception::throw_type(&ctx, "http.respond: request already answered")
-                    })?;
+                    let exchange = take_exchange(&ctx, &respond_exchange, "http.respond")?;
                     scheduler::awaiting(&ctx, "http.respond", exchange.respond(head, body))
                 },
             ),
@@ -376,32 +368,15 @@ impl<'js> IntoJs<'js> for NextRequest {
             "stream",
             Func::from(
                 move |ctx: Ctx<'js>, options: Opt<Value<'js>>| -> Result<Promise<'js>> {
-                    let Some(options) = options.0.filter(|v| !v.is_array()).and_then(Value::into_object) else {
-                        return Err(Exception::throw_type(
-                            &ctx,
-                            "http.stream(response) expects an object with status and optional headers",
-                        ));
-                    };
-                    reject_unknown_keys(
+                    let (_, head) = parse_reply_head(
                         &ctx,
-                        &options,
+                        options,
                         &["status", "headers"],
                         "http.stream",
                         "status or headers",
+                        "http.stream(response) expects an object with status and optional headers",
                     )?;
-                    let status = parse_u64_range(
-                        &ctx,
-                        options.get("status")?,
-                        200,
-                        599,
-                        "http.respond requires status 200-599",
-                    )? as u16;
-                    let headers = parse_response_headers(&ctx, options.get("headers")?)?;
-                    let head = http_server::reply_head(status, headers)
-                        .map_err(|message| Exception::throw_type(&ctx, &message))?;
-                    let exchange = exchange.borrow_mut().take().ok_or_else(|| {
-                        Exception::throw_type(&ctx, "http.respond: request already answered")
-                    })?;
+                    let exchange = take_exchange(&ctx, &exchange, "http.stream")?;
                     scheduler::awaiting(&ctx, "http.stream", async move {
                         exchange.start_stream(head).await.map(JsResponseStream)
                     })

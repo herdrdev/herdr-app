@@ -19,6 +19,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::Path,
     rc::{Rc, Weak},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -1368,7 +1369,10 @@ fn queue_component_app_effect(
     true
 }
 
+static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct ShellRuntime {
+    id: u64,
     /// Declared first because fields drop in declaration order and every
     /// `Persistent` handle must be released while the context still exists.
     /// QuickJS aborts the process if a value outlives its runtime.
@@ -1854,6 +1858,7 @@ impl ShellRuntime {
         js_runtime.set_interrupt_handler(Some(Box::new(sandbox::interrupt_handler())));
 
         let runtime = Rc::new(Self {
+            id: NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed),
             callbacks: RefCell::new(CallbackArena::default()),
             components,
             component_state_proof,
@@ -2234,9 +2239,13 @@ impl ShellRuntime {
         self.metrics.read()
     }
 
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Active HTTP listeners owned by views in this runtime.
     pub fn http_listeners(&self) -> Vec<standard::HttpListenerStatus> {
-        standard::active_listeners_for_runtime(self as *const Self as usize)
+        standard::active_listeners_for_runtime(self.id)
     }
 
     /// This runtime's retained state.

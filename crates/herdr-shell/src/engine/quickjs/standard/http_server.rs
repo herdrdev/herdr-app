@@ -56,7 +56,7 @@ pub struct HttpListenerStatus {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ListenerMeta {
-    pub runtime_id: usize,
+    pub runtime_id: u64,
     pub application: String,
     pub allow_cross_origin: bool,
 }
@@ -67,7 +67,6 @@ struct Timeouts {
     body_read: Duration,
     response: Duration,
     write: Duration,
-    #[cfg(test)]
     max_connections: usize,
 }
 
@@ -78,24 +77,12 @@ impl Default for Timeouts {
             body_read: BODY_READ_TIMEOUT,
             response: RESPONSE_TIMEOUT,
             write: RESPONSE_WRITE_TIMEOUT,
-            #[cfg(test)]
             max_connections: MAX_CONCURRENT_CONNECTIONS,
         }
     }
 }
 
 impl Timeouts {
-    fn max_connections(self) -> usize {
-        #[cfg(test)]
-        {
-            self.max_connections.max(1)
-        }
-        #[cfg(not(test))]
-        {
-            MAX_CONCURRENT_CONNECTIONS
-        }
-    }
-
     fn hard_cap(self) -> Duration {
         let receive = self.header_read.max(self.body_read);
         let sum = receive
@@ -106,53 +93,64 @@ impl Timeouts {
     }
 }
 
-static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
-
-struct ActiveListenerEntry {
-    id: u64,
-    runtime_id: usize,
-    application: String,
-    addr: SocketAddr,
-    active: Arc<AtomicUsize>,
-}
-
-static ACTIVE_LISTENERS: OnceLock<Mutex<Vec<ActiveListenerEntry>>> = OnceLock::new();
-
-fn active_listeners() -> MutexGuard<'static, Vec<ActiveListenerEntry>> {
-    ACTIVE_LISTENERS
-        .get_or_init(|| Mutex::new(Vec::new()))
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn register_active(
-    runtime_id: usize,
+static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
+
+struct ListenerEntry {
+    id: u64,
+    runtime_id: u64,
     application: String,
     addr: SocketAddr,
     active: Arc<AtomicUsize>,
+    closing: bool,
+    done: Receiver<()>,
+}
+
+static LISTENERS: OnceLock<Mutex<Vec<ListenerEntry>>> = OnceLock::new();
+
+fn listeners() -> MutexGuard<'static, Vec<ListenerEntry>> {
+    lock_unpoisoned(LISTENERS.get_or_init(|| Mutex::new(Vec::new())))
+}
+
+fn register_listener(
+    runtime_id: u64,
+    application: String,
+    addr: SocketAddr,
+    active: Arc<AtomicUsize>,
+    done: Receiver<()>,
 ) -> u64 {
     let id = NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed);
-    active_listeners().push(ActiveListenerEntry {
+    listeners().push(ListenerEntry {
         id,
         runtime_id,
         application,
         addr,
         active,
+        closing: false,
+        done,
     });
     id
 }
 
-fn unregister_active(id: u64) {
-    if let Some(mutex) = ACTIVE_LISTENERS.get() {
-        mutex
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|entry| entry.id != id);
+fn mark_closing(id: u64) {
+    if let Some(entry) = listeners().iter_mut().find(|entry| entry.id == id) {
+        entry.closing = true;
     }
 }
 
-pub(crate) fn active_listeners_for_runtime(runtime_id: usize) -> Vec<HttpListenerStatus> {
-    let mut out: Vec<HttpListenerStatus> = active_listeners()
+fn unregister_listener(id: u64) {
+    if let Some(mutex) = LISTENERS.get() {
+        lock_unpoisoned(mutex).retain(|entry| entry.id != id);
+    }
+}
+
+pub(crate) fn active_listeners_for_runtime(runtime_id: u64) -> Vec<HttpListenerStatus> {
+    let mut out: Vec<HttpListenerStatus> = listeners()
         .iter()
         .filter(|entry| entry.runtime_id == runtime_id)
         .map(|entry| HttpListenerStatus {
@@ -166,41 +164,12 @@ pub(crate) fn active_listeners_for_runtime(runtime_id: usize) -> Vec<HttpListene
     out
 }
 
-static CLOSING_LISTENERS: OnceLock<Mutex<Vec<(SocketAddr, Receiver<()>)>>> = OnceLock::new();
-
-fn closing_listeners() -> MutexGuard<'static, Vec<(SocketAddr, Receiver<()>)>> {
-    CLOSING_LISTENERS
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn register_closing(addr: SocketAddr, done: Receiver<()>) {
-    let mut list = closing_listeners();
-    list.retain(|(_, existing)| !existing.is_closed());
-    if !done.is_closed() {
-        list.push((addr, done));
-    }
-}
-
-fn prune_closing() {
-    if let Some(mutex) = CLOSING_LISTENERS.get() {
-        mutex
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|(_, done)| !done.is_closed());
-    }
-}
-
 async fn wait_for_closing(addr: SocketAddr) {
     loop {
-        let pending = {
-            let mut list = closing_listeners();
-            list.retain(|(_, done)| !done.is_closed());
-            list.iter()
-                .find(|(closing_addr, _)| *closing_addr == addr)
-                .map(|(_, done)| done.clone())
-        };
+        let pending = listeners()
+            .iter()
+            .find(|entry| entry.addr == addr && entry.closing && !entry.done.is_closed())
+            .map(|entry| entry.done.clone());
         let Some(done) = pending else { break };
         let _ = done.recv().await;
     }
@@ -211,12 +180,6 @@ enum Lifecycle {
     Running,
     Closed,
     Failed(String),
-}
-
-fn lock_lifecycle(lifecycle: &Mutex<Lifecycle>) -> MutexGuard<'_, Lifecycle> {
-    lifecycle
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 enum ReplyBody {
@@ -290,12 +253,14 @@ pub(super) struct ReplyHead {
     headers: Vec<(HeaderName, HeaderValue)>,
 }
 
-enum ModReply {
-    Buffered(Response<ReplyBody>),
-    Stream {
-        head: ReplyHead,
-        rx: Receiver<Bytes>,
-    },
+enum ModReplyBody {
+    Buffered(Bytes),
+    Stream(Receiver<Bytes>),
+}
+
+struct ModReply {
+    head: ReplyHead,
+    body: ModReplyBody,
 }
 
 /// Shared terminal outcome for one HTTP exchange. Closing wakes every waiter
@@ -325,10 +290,7 @@ impl OutcomeWriter {
     }
 
     fn record(&self, outcome: Result<(), String>) {
-        let mut slot = self
-            .result
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slot = lock_unpoisoned(&self.result);
         if slot.is_none() {
             *slot = Some(outcome);
         }
@@ -349,10 +311,7 @@ impl Drop for OutcomeWriter {
 impl ExchangeOutcome {
     pub async fn wait_result(&self) -> Option<Result<(), String>> {
         let _ = self.closed.recv().await;
-        self.result
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        lock_unpoisoned(&self.result).clone()
     }
 
     /// Resolves to `true` if the peer disconnected, timed out, or the listener
@@ -385,8 +344,11 @@ impl RequestExchange {
     }
 
     pub async fn respond(self, head: ReplyHead, body: Vec<u8>) -> Result<(), String> {
-        let response = build_response(head, ReplyBody::Full(Some(Bytes::from(body))))?;
-        let delivered = self.reply.send(ModReply::Buffered(response)).await.is_ok();
+        let reply = ModReply {
+            head,
+            body: ModReplyBody::Buffered(Bytes::from(body)),
+        };
+        let delivered = self.reply.send(reply).await.is_ok();
         drop(self.reply);
         match (delivered, self.outcome.wait_result().await) {
             (true, Some(outcome)) => outcome,
@@ -398,7 +360,11 @@ impl RequestExchange {
 
     pub async fn start_stream(self, head: ReplyHead) -> Result<ResponseStream, String> {
         let (tx, rx) = async_channel::bounded(1);
-        let delivered = self.reply.send(ModReply::Stream { head, rx }).await.is_ok();
+        let reply = ModReply {
+            head,
+            body: ModReplyBody::Stream(rx),
+        };
+        let delivered = self.reply.send(reply).await.is_ok();
         drop(self.reply);
         if delivered {
             Ok(ResponseStream {
@@ -422,9 +388,6 @@ pub(super) struct ResponseStream {
 
 impl ResponseStream {
     pub async fn write(&self, chunk: Vec<u8>) -> Result<(), String> {
-        if chunk.len() > BODY_LIMIT {
-            return Err("http.stream chunk exceeds 1 MiB".into());
-        }
         if chunk.is_empty() {
             return if self.chunks.is_closed() {
                 self.closed_error().await
@@ -457,8 +420,8 @@ impl ResponseStream {
 
 #[derive(Clone)]
 pub(super) struct Server {
-    pub port: u16,
-    bound: Option<SocketAddr>,
+    bound: SocketAddr,
+    listener_id: u64,
     requests: Receiver<PendingRequest>,
     stop: Sender<Duration>,
     done: Receiver<()>,
@@ -466,8 +429,12 @@ pub(super) struct Server {
 }
 
 impl Server {
+    pub fn port(&self) -> u16 {
+        self.bound.port()
+    }
+
     fn terminal_state(&self) -> Option<Result<Option<PendingRequest>, String>> {
-        match self.lifecycle_state() {
+        match lock_unpoisoned(&self.lifecycle).clone() {
             Lifecycle::Closed => Some(Ok(None)),
             Lifecycle::Failed(error) => Some(Err(error)),
             Lifecycle::Running => None,
@@ -498,13 +465,11 @@ impl Server {
     }
 
     pub fn note_closing(&self) {
-        if let Some(addr) = self.bound {
-            register_closing(addr, self.done.clone());
-        }
+        mark_closing(self.listener_id);
     }
 
     pub fn stop(&self, drain: Duration) {
-        let mut state = lock_lifecycle(&self.lifecycle);
+        let mut state = lock_unpoisoned(&self.lifecycle);
         if matches!(*state, Lifecycle::Running) {
             *state = Lifecycle::Closed;
         }
@@ -520,10 +485,6 @@ impl Server {
 
     pub async fn closed(&self) {
         let _ = self.done.recv().await;
-    }
-
-    fn lifecycle_state(&self) -> Lifecycle {
-        lock_lifecycle(&self.lifecycle).clone()
     }
 }
 
@@ -551,8 +512,8 @@ impl Listener {
 /// port as well.
 pub(super) struct Actor {
     listener: Option<Listener>,
-    bound: Option<SocketAddr>,
-    listener_id: Option<u64>,
+    bound: SocketAddr,
+    listener_id: u64,
     active_connections: Arc<AtomicUsize>,
     allow_cross_origin: bool,
     requests: Sender<PendingRequest>,
@@ -564,28 +525,21 @@ pub(super) struct Actor {
 
 impl Actor {
     fn record_failure(&self, message: String) {
-        let mut state = lock_lifecycle(&self.lifecycle);
+        let mut state = lock_unpoisoned(&self.lifecycle);
         if matches!(*state, Lifecycle::Running) {
             *state = Lifecycle::Failed(message);
         }
-    }
-
-    fn is_stopped(&self) -> bool {
-        self.stop.is_closed() || !matches!(*lock_lifecycle(&self.lifecycle), Lifecycle::Running)
     }
 }
 
 impl Drop for Actor {
     fn drop(&mut self) {
         drop(self.listener.take());
-        if let Some(id) = self.listener_id.take() {
-            unregister_active(id);
-        }
+        unregister_listener(self.listener_id);
         self.record_failure("HTTP listener stopped unexpectedly".to_owned());
         self.stop.close();
         self.requests.close();
         self.done.close();
-        prune_closing();
     }
 }
 
@@ -643,8 +597,7 @@ fn bind_with_timeouts(
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
     let listener = Async::new(listener).map_err(|e| e.to_string())?;
     Ok(from_listener(
-        local_addr.port(),
-        Some(local_addr),
+        local_addr,
         Listener::Tcp(listener),
         timeouts,
         meta,
@@ -652,8 +605,7 @@ fn bind_with_timeouts(
 }
 
 fn from_listener(
-    port: u16,
-    bound: Option<SocketAddr>,
+    bound: SocketAddr,
     listener: Listener,
     timeouts: Timeouts,
     meta: ListenerMeta,
@@ -663,18 +615,17 @@ fn from_listener(
     let (done, closed) = async_channel::bounded(1);
     let lifecycle = Arc::new(Mutex::new(Lifecycle::Running));
     let active_connections = Arc::new(AtomicUsize::new(0));
-    let listener_id = bound.map(|addr| {
-        register_active(
-            meta.runtime_id,
-            meta.application,
-            addr,
-            Arc::clone(&active_connections),
-        )
-    });
+    let listener_id = register_listener(
+        meta.runtime_id,
+        meta.application,
+        bound,
+        Arc::clone(&active_connections),
+        closed.clone(),
+    );
     (
         Server {
-            port,
             bound,
+            listener_id,
             requests: incoming,
             stop,
             done: closed,
@@ -699,13 +650,11 @@ struct SlotGuard {
     slot: usize,
     free: Sender<usize>,
     active: Arc<AtomicUsize>,
-    slot_freed: Sender<()>,
 }
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         self.active.fetch_sub(1, Ordering::AcqRel);
-        let _ = self.slot_freed.try_send(());
         let _ = self.free.try_send(self.slot);
     }
 }
@@ -732,13 +681,12 @@ impl Actor {
         // 3. `self` (`Actor`) drops, releasing the listening socket (if still
         //    held), unregistering status, and closing `requests` and `done`.
         let executor = Executor::new();
-        let max_connections = self.timeouts.max_connections();
+        let max_connections = self.timeouts.max_connections.max(1);
         let mut slots: Vec<Option<Task<()>>> = (0..max_connections).map(|_| None).collect();
         let (free_tx, free_rx) = async_channel::bounded::<usize>(max_connections);
         for slot in 0..max_connections {
             let _ = free_tx.try_send(slot);
         }
-        let (slot_freed_tx, slot_freed_rx) = async_channel::bounded::<()>(1);
 
         let stop = self.stop.clone();
         let stop_wait = async move {
@@ -749,8 +697,7 @@ impl Actor {
         };
         let drain = executor
             .run(future::or(stop_wait, async {
-                self.accept(&executor, &mut slots, &free_tx, &free_rx, &slot_freed_tx)
-                    .await;
+                self.accept(&executor, &mut slots, &free_tx, &free_rx).await;
                 None
             }))
             .await
@@ -764,7 +711,7 @@ impl Actor {
                 .run(future::or(
                     async move {
                         while active.load(Ordering::Acquire) > 0 {
-                            if slot_freed_rx.recv().await.is_err() {
+                            if free_rx.recv().await.is_err() {
                                 break;
                             }
                         }
@@ -787,7 +734,6 @@ impl Actor {
         slots: &mut [Option<Task<()>>],
         free_tx: &Sender<usize>,
         free_rx: &Receiver<usize>,
-        slot_freed_tx: &Sender<()>,
     ) {
         let listener = self.listener.as_ref().expect("listener owned by actor");
 
@@ -797,7 +743,7 @@ impl Actor {
             };
             slots[slot] = None;
 
-            if self.is_stopped() {
+            if self.stop.is_closed() {
                 break;
             }
 
@@ -813,7 +759,7 @@ impl Actor {
                 }
             };
 
-            if self.is_stopped() {
+            if self.stop.is_closed() {
                 drop(stream);
                 break;
             }
@@ -827,7 +773,6 @@ impl Actor {
                 slot,
                 free: free_tx.clone(),
                 active: Arc::clone(&self.active_connections),
-                slot_freed: slot_freed_tx.clone(),
             };
             slots[slot] = Some(executor.spawn(async move {
                 let _guard = guard;
@@ -875,13 +820,12 @@ fn is_loopback_host_name(host: &str) -> bool {
         || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-fn is_same_origin(origin: &str, bound: Option<SocketAddr>, request_host: Option<&str>) -> bool {
-    let Some(rest) = origin.strip_prefix("http://").or_else(|| {
-        origin
-            .get(..7)
-            .filter(|p| p.eq_ignore_ascii_case("http://"))
-            .map(|_| &origin[7..])
-    }) else {
+fn is_same_origin(origin: &str, bound: SocketAddr, request_host: Option<&str>) -> bool {
+    let Some(rest) = origin
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("http://"))
+        .map(|_| &origin[7..])
+    else {
         return false;
     };
     if rest.contains('/') || rest.contains('?') || rest.contains('#') {
@@ -890,11 +834,7 @@ fn is_same_origin(origin: &str, bound: Option<SocketAddr>, request_host: Option<
     let Some((origin_host, origin_port)) = parse_authority_host(rest) else {
         return false;
     };
-    let origin_port = origin_port.unwrap_or(80);
-    let Some(bound) = bound else {
-        return is_loopback_host_name(origin_host);
-    };
-    if origin_port != bound.port() {
+    if origin_port.unwrap_or(80) != bound.port() {
         return false;
     }
     if bound.ip().is_loopback() {
@@ -907,7 +847,7 @@ fn is_same_origin(origin: &str, bound: Option<SocketAddr>, request_host: Option<
 
 /// Guards against loopback DNS rebinding and cross-site browser requests.
 fn request_allowed(
-    bound: Option<SocketAddr>,
+    bound: SocketAddr,
     allow_cross_origin: bool,
     method: &Method,
     headers: &HeaderMap,
@@ -920,7 +860,7 @@ fn request_allowed(
         let Some((host, _)) = parse_authority_host(host_str) else {
             return false;
         };
-        if bound.is_some_and(|a| a.ip().is_loopback()) && !is_loopback_host_name(host) {
+        if bound.ip().is_loopback() && !is_loopback_host_name(host) {
             return false;
         }
         request_host_name = Some(host);
@@ -957,89 +897,29 @@ fn request_allowed(
     true
 }
 
-const PHASE_IDLE: u8 = 0;
+const PHASE_PRE_RESPONSE: u8 = 0;
 const PHASE_BUFFERED: u8 = 1;
 const PHASE_STREAM: u8 = 2;
 
-/// Tracks the connection's write phase in atomics and wakes the deadline loop
-/// through a coalescing 1-slot channel so rapid write-progress oscillations can
-/// never drop transitions.
-struct WritePhase {
-    entered: AtomicBool,
-    phase: AtomicU8,
-    stalled: AtomicBool,
-    progress: AtomicU64,
-    notify: Sender<()>,
-}
-
-impl WritePhase {
-    fn new() -> (Arc<Self>, Receiver<()>) {
-        let (notify, rx) = async_channel::bounded(1);
-        (
-            Arc::new(Self {
-                entered: AtomicBool::new(false),
-                phase: AtomicU8::new(PHASE_IDLE),
-                stalled: AtomicBool::new(false),
-                progress: AtomicU64::new(0),
-                notify,
-            }),
-            rx,
-        )
-    }
-
-    fn wake(&self) {
-        let _ = self.notify.try_send(());
-    }
-
-    fn enter_service(&self) {
-        self.entered.store(true, Ordering::Release);
-    }
-
-    fn is_streaming(&self) -> bool {
-        self.phase.load(Ordering::Acquire) == PHASE_STREAM
-    }
-
-    fn start_buffered(&self) {
-        if self
-            .phase
-            .compare_exchange(PHASE_IDLE, PHASE_BUFFERED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            self.wake();
-        }
-    }
-
-    fn enter_stream(&self) {
-        self.phase.store(PHASE_STREAM, Ordering::Release);
-        self.wake();
-    }
-
-    fn observe_pre_service_write(&self) {
-        if !self.entered.load(Ordering::Acquire) {
-            self.start_buffered();
-        }
-    }
-
-    fn observe_stream_pending(&self) {
-        if self.is_streaming() && !self.stalled.swap(true, Ordering::AcqRel) {
-            self.wake();
-        }
-    }
-
-    fn observe_stream_progress(&self) {
-        if self.is_streaming() {
-            self.progress.fetch_add(1, Ordering::AcqRel);
-            if self.stalled.swap(false, Ordering::AcqRel) {
-                self.wake();
-            }
-        }
-    }
+#[derive(Clone)]
+struct ConnectionContext {
+    remote_ip: String,
+    bound: SocketAddr,
+    allow_cross_origin: bool,
+    requests: Sender<PendingRequest>,
+    outcome_writer: Arc<OutcomeWriter>,
+    outcome_reader: ExchangeOutcome,
+    mod_reply_accepted: Arc<AtomicBool>,
+    stream_idle_timed_out: Arc<AtomicBool>,
+    response_phase: Arc<AtomicU8>,
+    accepted_at: Instant,
+    timeouts: Timeouts,
 }
 
 async fn serve_stream<I>(
     io: I,
     remote_ip: String,
-    bound: Option<SocketAddr>,
+    bound: SocketAddr,
     allow_cross_origin: bool,
     requests: Sender<PendingRequest>,
     timeouts: Timeouts,
@@ -1047,136 +927,81 @@ async fn serve_stream<I>(
 where
     I: Read + Write + Unpin,
 {
-    let accepted_at = Instant::now();
     let (outcome_writer, outcome_reader) = OutcomeWriter::new();
     let outcome_writer = Arc::new(outcome_writer);
-    let (write_phase, write_events_rx) = WritePhase::new();
     let mod_reply_accepted = Arc::new(AtomicBool::new(false));
     let stream_idle_timed_out = Arc::new(AtomicBool::new(false));
+    let write_timed_out = Arc::new(AtomicBool::new(false));
+    let response_phase = Arc::new(AtomicU8::new(PHASE_PRE_RESPONSE));
+
     let io = TrackedIo {
         inner: io,
-        write_phase: Arc::clone(&write_phase),
+        write_timeout: timeouts.write,
+        phase: Arc::clone(&response_phase),
+        write_timed_out: Arc::clone(&write_timed_out),
+        deadline_phase: PHASE_PRE_RESPONSE,
+        write_deadline: None,
     };
 
-    let connection = {
-        let outcome_writer = Arc::clone(&outcome_writer);
-        let mod_reply_accepted = Arc::clone(&mod_reply_accepted);
-        let stream_idle_timed_out = Arc::clone(&stream_idle_timed_out);
-        let write_phase = Arc::clone(&write_phase);
-        let service_idle = Arc::clone(&stream_idle_timed_out);
-        async move {
-            let service = service_fn(move |request| {
-                write_phase.enter_service();
-                let write_phase = Arc::clone(&write_phase);
-                let handled = handle(
-                    request,
-                    remote_ip.clone(),
-                    bound,
-                    allow_cross_origin,
-                    requests.clone(),
-                    Arc::clone(&outcome_writer),
-                    outcome_reader.clone(),
-                    Arc::clone(&mod_reply_accepted),
-                    Arc::clone(&service_idle),
-                    Arc::clone(&write_phase),
-                    accepted_at,
-                    timeouts,
+    let conn = ConnectionContext {
+        remote_ip,
+        bound,
+        allow_cross_origin,
+        requests,
+        outcome_writer: Arc::clone(&outcome_writer),
+        outcome_reader,
+        mod_reply_accepted: Arc::clone(&mod_reply_accepted),
+        stream_idle_timed_out: Arc::clone(&stream_idle_timed_out),
+        response_phase: Arc::clone(&response_phase),
+        accepted_at: Instant::now(),
+        timeouts,
+    };
+
+    let connection = async move {
+        let service = service_fn(move |request| {
+            let conn = conn.clone();
+            async move {
+                let response = handle(request, &conn).await;
+                let _ = conn.response_phase.compare_exchange(
+                    PHASE_PRE_RESPONSE,
+                    PHASE_BUFFERED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
                 );
-                async move {
-                    let response = handled.await;
-                    write_phase.start_buffered();
-                    response
-                }
-            });
-            http1::Builder::new()
-                .timer(SmolTimer)
-                .keep_alive(false)
-                .max_buf_size(HEADER_LIMIT)
-                .max_headers(MAX_HEADERS)
-                .header_read_timeout(timeouts.header_read)
-                .serve_connection(io, service)
-                .await
-                .map_err(|error| {
-                    if stream_idle_timed_out.load(Ordering::Acquire) {
-                        "HTTP stream idle timed out".to_owned()
-                    } else if error.is_incomplete_message() {
-                        "HTTP client disconnected".to_owned()
-                    } else {
-                        format!("HTTP connection ended: {error}")
-                    }
-                })
-        }
-    };
-
-    let write_deadline = {
-        let write_phase = Arc::clone(&write_phase);
-        async move {
-            let mut deadline: Option<Instant> = None;
-            let mut last_progress = 0u64;
-            loop {
-                match write_phase.phase.load(Ordering::Acquire) {
-                    PHASE_BUFFERED => {
-                        deadline.get_or_insert_with(|| Instant::now() + timeouts.write);
-                    }
-                    PHASE_STREAM => {
-                        let progress = write_phase.progress.load(Ordering::Acquire);
-                        if progress != last_progress {
-                            last_progress = progress;
-                            deadline = None;
-                        }
-                        if write_phase.stalled.load(Ordering::Acquire) {
-                            deadline.get_or_insert_with(|| Instant::now() + timeouts.write);
-                        } else {
-                            deadline = None;
-                        }
-                    }
-                    _ => deadline = None,
-                }
-                match deadline {
-                    Some(at) => {
-                        enum Step {
-                            Wake(bool),
-                            Expired,
-                        }
-                        match future::race(
-                            async { Step::Wake(write_events_rx.recv().await.is_ok()) },
-                            async {
-                                Timer::at(at).await;
-                                Step::Expired
-                            },
-                        )
-                        .await
-                        {
-                            Step::Expired => return Err("HTTP response write timed out".to_owned()),
-                            Step::Wake(true) => {}
-                            Step::Wake(false) => {
-                                return future::pending::<Result<(), String>>().await;
-                            }
-                        }
-                    }
-                    None => {
-                        if write_events_rx.recv().await.is_err() {
-                            return future::pending::<Result<(), String>>().await;
-                        }
-                    }
-                }
+                response
             }
+        });
+        http1::Builder::new()
+            .timer(SmolTimer)
+            .keep_alive(false)
+            .max_buf_size(HEADER_LIMIT)
+            .max_headers(MAX_HEADERS)
+            .header_read_timeout(timeouts.header_read)
+            .serve_connection(io, service)
+            .await
+            .map_err(|error| {
+                if write_timed_out.load(Ordering::Acquire) {
+                    "HTTP response write timed out".to_owned()
+                } else if stream_idle_timed_out.load(Ordering::Acquire) {
+                    "HTTP stream idle timed out".to_owned()
+                } else if error.is_incomplete_message() {
+                    "HTTP client disconnected".to_owned()
+                } else {
+                    format!("HTTP connection ended: {error}")
+                }
+            })
+    };
+
+    let hard_cap = async move {
+        Timer::after(timeouts.hard_cap()).await;
+        if response_phase.load(Ordering::Acquire) == PHASE_STREAM {
+            future::pending::<Result<(), String>>().await
+        } else {
+            Err("HTTP connection timed out".to_owned())
         }
     };
 
-    let hard_cap = {
-        let write_phase = Arc::clone(&write_phase);
-        async move {
-            Timer::after(timeouts.hard_cap()).await;
-            if write_phase.is_streaming() {
-                future::pending::<Result<(), String>>().await
-            } else {
-                Err("HTTP connection timed out".to_owned())
-            }
-        }
-    };
-
-    let outcome = future::race(connection, future::race(write_deadline, hard_cap)).await;
+    let outcome = future::race(connection, hard_cap).await;
     let completion_outcome = match &outcome {
         Ok(()) if mod_reply_accepted.load(Ordering::Acquire) => Ok(()),
         // Hyper ended cleanly before the mod's reply: the client hung up.
@@ -1188,18 +1013,20 @@ where
 }
 
 fn simple(status: StatusCode) -> Response<ReplyBody> {
-    Response::builder()
-        .status(status)
-        .body(ReplyBody::Full(None))
-        .expect("valid status")
+    let mut response = Response::new(ReplyBody::Full(None));
+    *response.status_mut() = status;
+    response
 }
 
-fn build_response(head: ReplyHead, body: ReplyBody) -> Result<Response<ReplyBody>, String> {
-    let mut response = Response::builder().status(head.status);
+fn build_response(head: ReplyHead, body: ReplyBody) -> Response<ReplyBody> {
+    let mut response = Response::new(body);
+    *response.status_mut() = head.status;
+    let headers = response.headers_mut();
+    headers.reserve(head.headers.len());
     for (name, value) in head.headers {
-        response = response.header(name, value);
+        headers.append(name, value);
     }
-    response.body(body).map_err(|e| e.to_string())
+    response
 }
 
 enum BodyReadOutcome {
@@ -1214,23 +1041,12 @@ enum ModReplyOutcome {
     TimedOut,
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle(
     request: Request<Incoming>,
-    remote_ip: String,
-    bound: Option<SocketAddr>,
-    allow_cross_origin: bool,
-    requests: Sender<PendingRequest>,
-    outcome_writer: Arc<OutcomeWriter>,
-    outcome_reader: ExchangeOutcome,
-    mod_reply_accepted: Arc<AtomicBool>,
-    stream_idle_timed_out: Arc<AtomicBool>,
-    write_phase: Arc<WritePhase>,
-    accepted_at: Instant,
-    timeouts: Timeouts,
+    conn: &ConnectionContext,
 ) -> Result<Response<ReplyBody>, Infallible> {
     let (parts, body) = request.into_parts();
-    if !request_allowed(bound, allow_cross_origin, &parts.method, &parts.headers) {
+    if !request_allowed(conn.bound, conn.allow_cross_origin, &parts.method, &parts.headers) {
         return Ok(simple(StatusCode::FORBIDDEN));
     }
     if body
@@ -1240,12 +1056,18 @@ async fn handle(
     {
         return Ok(simple(StatusCode::PAYLOAD_TOO_LARGE));
     }
-    let mut headers = Vec::new();
+    let mut headers: Vec<(String, String)> = Vec::with_capacity(parts.headers.len());
     for (name, value) in &parts.headers {
         let Ok(value) = value.to_str() else {
             return Ok(simple(StatusCode::BAD_REQUEST));
         };
-        headers.push((name.as_str().to_owned(), value.to_owned()));
+        let name = name.as_str();
+        if let Some((_, existing)) = headers.iter_mut().find(|(k, _)| k == name) {
+            existing.push_str(if name == "cookie" { "; " } else { ", " });
+            existing.push_str(value);
+        } else {
+            headers.push((name.to_owned(), value.to_owned()));
+        }
     }
 
     let read_body = async {
@@ -1257,7 +1079,7 @@ async fn handle(
     // Combined headers + body receive deadline: defaults keep total receive
     // within 10s, while tests can tighten `body_read` independently.
     let body_deadline =
-        (accepted_at + timeouts.header_read).min(Instant::now() + timeouts.body_read);
+        (conn.accepted_at + conn.timeouts.header_read).min(Instant::now() + conn.timeouts.body_read);
     let body_timeout = async {
         Timer::at(body_deadline).await;
         BodyReadOutcome::TimedOut
@@ -1290,18 +1112,18 @@ async fn handle(
             .map(|p| p.as_str())
             .unwrap_or("/")
             .to_owned(),
-        remote_ip,
+        remote_ip: conn.remote_ip.clone(),
         headers,
         body,
-        outcome: outcome_reader.clone(),
+        outcome: conn.outcome_reader.clone(),
         exchange: RequestExchange {
             reply: reply_tx,
-            outcome: outcome_reader,
+            outcome: conn.outcome_reader.clone(),
         },
     };
 
     let wait_for_reply = async {
-        if requests.send(pending).await.is_err() {
+        if conn.requests.send(pending).await.is_err() {
             return ModReplyOutcome::ListenerClosed;
         }
         match reply_rx.recv().await {
@@ -1310,46 +1132,41 @@ async fn handle(
         }
     };
     let response_timeout = async {
-        Timer::after(timeouts.response).await;
+        Timer::after(conn.timeouts.response).await;
         ModReplyOutcome::TimedOut
     };
 
     match future::race(wait_for_reply, response_timeout).await {
-        ModReplyOutcome::Reply(ModReply::Buffered(response)) => {
-            mod_reply_accepted.store(true, Ordering::Release);
-            Ok(response)
-        }
-        ModReplyOutcome::Reply(ModReply::Stream { head, rx }) => {
-            let stream_body = ReplyBody::Stream {
-                rx: Box::pin(rx),
-                idle_timeout: timeouts.response,
-                idle_timer: Box::pin(Timer::after(timeouts.response)),
-                idle_timed_out: stream_idle_timed_out,
+        ModReplyOutcome::Reply(ModReply { head, body }) => {
+            let reply_body = match body {
+                ModReplyBody::Buffered(bytes) => ReplyBody::Full(Some(bytes)),
+                ModReplyBody::Stream(rx) => {
+                    conn.response_phase.store(PHASE_STREAM, Ordering::Release);
+                    ReplyBody::Stream {
+                        rx: Box::pin(rx),
+                        idle_timeout: conn.timeouts.response,
+                        idle_timer: Box::pin(Timer::after(conn.timeouts.response)),
+                        idle_timed_out: Arc::clone(&conn.stream_idle_timed_out),
+                    }
+                }
             };
-            match build_response(head, stream_body) {
-                Ok(response) => {
-                    mod_reply_accepted.store(true, Ordering::Release);
-                    write_phase.enter_stream();
-                    Ok(response)
-                }
-                Err(error) => {
-                    outcome_writer.record(Err(error));
-                    Ok(simple(StatusCode::INTERNAL_SERVER_ERROR))
-                }
-            }
+            conn.mod_reply_accepted.store(true, Ordering::Release);
+            Ok(build_response(head, reply_body))
         }
         ModReplyOutcome::ListenerClosed => {
-            outcome_writer.record(Err("HTTP listener closed".to_owned()));
+            conn.outcome_writer.record(Err("HTTP listener closed".to_owned()));
             reply_rx.close();
             Ok(simple(StatusCode::SERVICE_UNAVAILABLE))
         }
         ModReplyOutcome::Dropped => {
-            outcome_writer.record(Err("HTTP request was not answered".to_owned()));
+            conn.outcome_writer
+                .record(Err("HTTP request was not answered".to_owned()));
             reply_rx.close();
             Ok(simple(StatusCode::SERVICE_UNAVAILABLE))
         }
         ModReplyOutcome::TimedOut => {
-            outcome_writer.record(Err("HTTP response timed out".to_owned()));
+            conn.outcome_writer
+                .record(Err("HTTP response timed out".to_owned()));
             reply_rx.close();
             Ok(simple(StatusCode::GATEWAY_TIMEOUT))
         }
@@ -1357,15 +1174,16 @@ async fn handle(
 }
 
 pub(super) fn reply_head(
+    api: &str,
     status: u16,
     headers: Vec<(String, String)>,
 ) -> Result<ReplyHead, String> {
-    if !(200..=599).contains(&status) {
-        return Err("http.respond requires status 200-599".into());
-    }
-    let status = StatusCode::from_u16(status).map_err(|_| "http.respond requires status 200-599")?;
+    let status = StatusCode::from_u16(status)
+        .ok()
+        .filter(|code| (200..=599).contains(&code.as_u16()))
+        .ok_or_else(|| format!("{api} requires status 200-599"))?;
     if headers.len() > MAX_HEADERS {
-        return Err("http.respond exceeds 64 headers".into());
+        return Err(format!("{api} exceeds {MAX_HEADERS} headers"));
     }
     let header_bytes = headers
         .iter()
@@ -1376,12 +1194,12 @@ pub(super) fn reply_head(
         })
         .unwrap_or(usize::MAX);
     if header_bytes > HEADER_LIMIT {
-        return Err("http.respond headers exceed 16 KiB".into());
+        return Err(format!("{api} headers exceed 16 KiB"));
     }
     let mut parsed = Vec::with_capacity(headers.len());
     for (name, value) in headers {
         let name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| "http.respond has an invalid header name")?;
+            .map_err(|_| format!("{api} has an invalid header name"))?;
         // Hyper owns message framing. Scripts cannot override it.
         if matches!(
             name,
@@ -1390,10 +1208,10 @@ pub(super) fn reply_head(
                 | header::CONNECTION
                 | header::UPGRADE
         ) {
-            return Err("http.respond cannot set a framing header".into());
+            return Err(format!("{api} cannot set a framing header"));
         }
         let value = HeaderValue::from_str(&value)
-            .map_err(|_| "http.respond has an invalid header value")?;
+            .map_err(|_| format!("{api} has an invalid header value"))?;
         parsed.push((name, value));
     }
     Ok(ReplyHead {
@@ -1402,9 +1220,9 @@ pub(super) fn reply_head(
     })
 }
 
-pub(super) fn validate_body_len(len: usize) -> Result<(), String> {
+pub(super) fn validate_body_len(api: &str, kind: &str, len: usize) -> Result<(), String> {
     if len > BODY_LIMIT {
-        return Err("http.respond body exceeds 1 MiB".into());
+        return Err(format!("{api} {kind} exceeds 1 MiB"));
     }
     Ok(())
 }
@@ -1442,9 +1260,68 @@ impl HyperTimer for SmolTimer {
     }
 }
 
+/// Enforces total write timeouts for buffered responses and per-stall write
+/// timeouts for pre-response auto-errors and streaming responses directly on
+/// the connection task.
 struct TrackedIo<I> {
     inner: I,
-    write_phase: Arc<WritePhase>,
+    write_timeout: Duration,
+    phase: Arc<AtomicU8>,
+    write_timed_out: Arc<AtomicBool>,
+    deadline_phase: u8,
+    write_deadline: Option<(Instant, Pin<Box<Timer>>)>,
+}
+
+impl<I> TrackedIo<I> {
+    fn poll_write_op<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        op: impl FnOnce(&mut I, &mut Context<'_>) -> Poll<io::Result<T>>,
+        made_progress: impl FnOnce(&T) -> bool,
+    ) -> Poll<io::Result<T>> {
+        let phase = self.phase.load(Ordering::Acquire);
+        if self.deadline_phase != phase {
+            self.write_deadline = None;
+            self.deadline_phase = phase;
+        }
+        if phase == PHASE_BUFFERED {
+            let (at, _) = self.write_deadline.get_or_insert_with(|| {
+                let at = Instant::now() + self.write_timeout;
+                (at, Box::pin(Timer::at(at)))
+            });
+            if Instant::now() >= *at {
+                return self.timeout_error();
+            }
+        }
+        match op(&mut self.inner, cx) {
+            Poll::Pending => {
+                let (_, timer) = self.write_deadline.get_or_insert_with(|| {
+                    let at = Instant::now() + self.write_timeout;
+                    (at, Box::pin(Timer::at(at)))
+                });
+                if timer.as_mut().poll(cx).is_ready() {
+                    self.timeout_error()
+                } else {
+                    Poll::Pending
+                }
+            }
+            Poll::Ready(Ok(value)) => {
+                if phase != PHASE_BUFFERED && made_progress(&value) {
+                    self.write_deadline = None;
+                }
+                Poll::Ready(Ok(value))
+            }
+            other => other,
+        }
+    }
+
+    fn timeout_error<T>(&self) -> Poll<io::Result<T>> {
+        self.write_timed_out.store(true, Ordering::Release);
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "HTTP response write timed out",
+        )))
+    }
 }
 
 impl<I: Read + Unpin> Read for TrackedIo<I> {
@@ -1463,46 +1340,15 @@ impl<I: Write + Unpin> Write for TrackedIo<I> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.write_phase.observe_pre_service_write();
-        match Pin::new(&mut self.inner).poll_write(cx, buf) {
-            Poll::Pending => {
-                self.write_phase.observe_stream_pending();
-                Poll::Pending
-            }
-            Poll::Ready(Ok(n)) if n > 0 => {
-                self.write_phase.observe_stream_progress();
-                Poll::Ready(Ok(n))
-            }
-            other => other,
-        }
+        self.poll_write_op(cx, |io, cx| Pin::new(io).poll_write(cx, buf), |&n| n > 0)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match Pin::new(&mut self.inner).poll_flush(cx) {
-            Poll::Pending => {
-                self.write_phase.observe_stream_pending();
-                Poll::Pending
-            }
-            Poll::Ready(Ok(())) => {
-                self.write_phase.observe_stream_progress();
-                Poll::Ready(Ok(()))
-            }
-            other => other,
-        }
+        self.poll_write_op(cx, |io, cx| Pin::new(io).poll_flush(cx), |_| true)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match Pin::new(&mut self.inner).poll_shutdown(cx) {
-            Poll::Pending => {
-                self.write_phase.observe_stream_pending();
-                Poll::Pending
-            }
-            Poll::Ready(Ok(())) => {
-                self.write_phase.observe_stream_progress();
-                Poll::Ready(Ok(()))
-            }
-            other => other,
-        }
+        self.poll_write_op(cx, |io, cx| Pin::new(io).poll_shutdown(cx), |_| true)
     }
 }
 
@@ -1562,12 +1408,12 @@ mod tests {
     use std::{
         io::{Read as _, Write as _},
         net::Ipv4Addr,
-        thread,
     };
 
     use super::*;
 
     const TEST_WAIT: Duration = Duration::from_secs(3);
+    const TEST_BOUND: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80);
 
     fn fast_timeouts() -> Timeouts {
         Timeouts {
@@ -1579,18 +1425,35 @@ mod tests {
         }
     }
 
-    fn raw_request_bytes(port: u16, request: &[u8]) -> String {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    fn ok_head(headers: Vec<(String, String)>) -> ReplyHead {
+        reply_head("http.respond", 200, headers).unwrap()
+    }
+
+    fn connect_peer(port: u16) -> TcpStream {
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
         stream.set_write_timeout(Some(TEST_WAIT)).expect("write timeout");
         stream.set_read_timeout(Some(TEST_WAIT)).expect("read timeout");
+        stream
+    }
+
+    fn raw_request_bytes(port: u16, request: &[u8]) -> String {
+        let mut stream = connect_peer(port);
         stream.write_all(request).expect("write request");
         let mut out = String::new();
         stream.read_to_string(&mut out).expect("read response");
         out
     }
 
-    fn raw_request(port: u16, request: &str) -> String {
-        raw_request_bytes(port, request.as_bytes())
+    fn spawn_request(port: u16, request: impl Into<Vec<u8>>) -> Task<String> {
+        let bytes = request.into();
+        smol::unblock(move || raw_request_bytes(port, &bytes))
+    }
+
+    fn spawn_get(port: u16, path: &str) -> Task<String> {
+        spawn_request(
+            port,
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
     }
 
     fn is_peer_closed(error: &io::Error) -> bool {
@@ -1610,26 +1473,34 @@ mod tests {
         }
     }
 
-    fn with_server_meta<F, Fut>(timeouts: Timeouts, meta: ListenerMeta, body: F)
+    fn with_server_ex<F, Fut>(timeouts: Timeouts, meta: ListenerMeta, body: F)
     where
-        F: FnOnce(Server, u16) -> Fut,
+        F: FnOnce(Arc<Executor<'static>>, Server, u16) -> Fut,
         Fut: Future<Output = ()>,
     {
         smol::block_on(async {
             let (server, actor) =
                 bind_with_timeouts(IpAddr::V4(Ipv4Addr::LOCALHOST), 0, timeouts, meta)
                     .expect("bind loopback");
-            let port = server.port;
-            let ex = Executor::new();
+            let port = server.port();
+            let ex = Arc::new(Executor::new());
             let actor_task = ex.spawn(actor.run());
             ex.run(async {
-                body(server.clone(), port).await;
+                body(Arc::clone(&ex), server.clone(), port).await;
                 server.stop(Duration::ZERO);
                 server.closed().await;
             })
             .await;
             actor_task.await;
         });
+    }
+
+    fn with_server_meta<F, Fut>(timeouts: Timeouts, meta: ListenerMeta, body: F)
+    where
+        F: FnOnce(Server, u16) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        with_server_ex(timeouts, meta, |_, server, port| body(server, port));
     }
 
     fn with_server<F, Fut>(timeouts: Timeouts, body: F)
@@ -1641,17 +1512,12 @@ mod tests {
     }
 
     async fn assert_healthy(server: &Server, port: u16, path: &str) {
-        let raw = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-        let client = thread::spawn(move || raw_request(port, &raw));
+        let client = spawn_get(port, path);
         let request = server.next().await.expect("next ok").expect("live request");
         assert_eq!(request.path, path);
         assert_eq!(request.remote_ip, "127.0.0.1");
-        request
-            .exchange
-            .respond(reply_head(200, vec![]).unwrap(), b"ok".to_vec())
-            .await
-            .unwrap();
-        let response = smol::unblock(move || client.join().unwrap()).await;
+        request.exchange.respond(ok_head(vec![]), b"ok".to_vec()).await.unwrap();
+        let response = client.await;
         assert!(response.starts_with("HTTP/1.1 200") && response.contains("ok"), "{response}");
     }
 
@@ -1687,82 +1553,76 @@ mod tests {
         }
 
         for status in [200, 204, 599] {
-            assert_eq!(reply_head(status, vec![]).unwrap().status.as_u16(), status);
+            assert_eq!(reply_head("http.respond", status, vec![]).unwrap().status.as_u16(), status);
         }
         for status in [0, 100, 199, 600, 999] {
-            assert_eq!(reply_head(status, vec![]).err(), Some("http.respond requires status 200-599".into()));
+            assert_eq!(reply_head("http.respond", status, vec![]).err(), Some("http.respond requires status 200-599".into()));
         }
-        assert!(validate_body_len(BODY_LIMIT).is_ok());
-        assert_eq!(validate_body_len(BODY_LIMIT + 1).unwrap_err(), "http.respond body exceeds 1 MiB");
+        assert_eq!(reply_head("http.stream", 999, vec![]).err(), Some("http.stream requires status 200-599".into()));
+        assert!(validate_body_len("http.respond", "body", BODY_LIMIT).is_ok());
+        assert_eq!(validate_body_len("http.respond", "body", BODY_LIMIT + 1).unwrap_err(), "http.respond body exceeds 1 MiB");
+        assert_eq!(validate_body_len("http.stream", "chunk", BODY_LIMIT + 1).unwrap_err(), "http.stream chunk exceeds 1 MiB");
 
         let max_count: Vec<_> = (0..MAX_HEADERS).map(|i| (format!("x-h-{i}"), "v".into())).collect();
-        assert!(reply_head(200, max_count).is_ok());
+        assert!(reply_head("http.respond", 200, max_count).is_ok());
         let too_many: Vec<_> = (0..=MAX_HEADERS).map(|i| (format!("x-h-{i}"), "v".into())).collect();
-        assert_eq!(reply_head(200, too_many).err(), Some("http.respond exceeds 64 headers".into()));
+        assert_eq!(reply_head("http.respond", 200, too_many).err(), Some("http.respond exceeds 64 headers".into()));
 
         let half = HEADER_LIMIT / 2;
-        assert!(reply_head(200, vec![("x-pad".into(), "v".repeat(HEADER_LIMIT - 9))]).is_ok());
-        assert!(reply_head(200, vec![("x-a".into(), "v".repeat(half - 7)), ("x-b".into(), "v".repeat(HEADER_LIMIT - half - 7))]).is_ok());
+        assert!(reply_head("http.respond", 200, vec![("x-pad".into(), "v".repeat(HEADER_LIMIT - 9))]).is_ok());
+        assert!(reply_head("http.respond", 200, vec![("x-a".into(), "v".repeat(half - 7)), ("x-b".into(), "v".repeat(HEADER_LIMIT - half - 7))]).is_ok());
         for over in [
             vec![("x-pad".into(), "v".repeat(HEADER_LIMIT - 8))],
             vec![("x-a".into(), "v".repeat(half - 7)), ("x-b".into(), "v".repeat(HEADER_LIMIT - half - 6))],
         ] {
-            assert_eq!(reply_head(200, over).err(), Some("http.respond headers exceed 16 KiB".into()));
+            assert_eq!(reply_head("http.respond", 200, over).err(), Some("http.respond headers exceed 16 KiB".into()));
         }
 
         for name in ["Content-Length", "content-length", "Transfer-Encoding", "transfer-encoding", "Connection", "CONNECTION", "Upgrade", "upgrade"] {
-            assert_eq!(reply_head(200, vec![(name.into(), "v".into())]).err(), Some("http.respond cannot set a framing header".into()));
+            assert_eq!(reply_head("http.respond", 200, vec![(name.into(), "v".into())]).err(), Some("http.respond cannot set a framing header".into()));
         }
         for name in ["", "bad header", "x-bad\r\n", "bad:name"] {
-            assert_eq!(reply_head(200, vec![(name.into(), "ok".into())]).err(), Some("http.respond has an invalid header name".into()));
+            assert_eq!(reply_head("http.respond", 200, vec![(name.into(), "ok".into())]).err(), Some("http.respond has an invalid header name".into()));
         }
         for value in ["ok\r\nX-Injected: 1", "has\nnewline", "nul\0byte", "del\x7fchar"] {
-            assert_eq!(reply_head(200, vec![("x-test".into(), value.into())]).err(), Some("http.respond has an invalid header value".into()));
+            assert_eq!(reply_head("http.respond", 200, vec![("x-test".into(), value.into())]).err(), Some("http.respond has an invalid header value".into()));
         }
     }
 
     #[test]
     fn loopback_blocks_dns_rebinding_and_cross_site_browser_requests_by_default() {
         with_server(fast_timeouts(), |server, port| async move {
-            // DNS rebinding Host header -> 403
-            let rebind = thread::spawn(move || {
-                raw_request(port, &format!("GET /secret HTTP/1.1\r\nHost: evil.example:{port}\r\nConnection: close\r\n\r\n"))
-            });
-            let resp = smol::unblock(move || rebind.join().unwrap()).await;
-            assert!(resp.starts_with("HTTP/1.1 403"), "expected 403 for DNS rebinding: {resp:?}");
-
-            // Cross-origin browser fetch -> 403
-            let cross_origin = thread::spawn(move || {
-                raw_request(port, &format!("POST /run HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
-            });
-            let resp = smol::unblock(move || cross_origin.join().unwrap()).await;
-            assert!(resp.starts_with("HTTP/1.1 403"), "expected 403 for cross-origin POST: {resp:?}");
-
-            // Cross-site non-navigation GET (e.g. <img>) -> 403
-            let cross_img = thread::spawn(move || {
-                raw_request(port, &format!("GET /pixel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\nConnection: close\r\n\r\n"))
-            });
-            let resp = smol::unblock(move || cross_img.join().unwrap()).await;
-            assert!(resp.starts_with("HTTP/1.1 403"), "expected 403 for cross-site img: {resp:?}");
+            for (label, raw) in [
+                ("DNS rebinding", format!("GET /secret HTTP/1.1\r\nHost: evil.example:{port}\r\nConnection: close\r\n\r\n")),
+                ("cross-origin POST", format!("POST /run HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")),
+                ("cross-site img", format!("GET /pixel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\nConnection: close\r\n\r\n")),
+            ] {
+                let resp = spawn_request(port, raw).await;
+                assert!(resp.starts_with("HTTP/1.1 403"), "expected 403 for {label}: {resp:?}");
+            }
 
             // Top-level OAuth navigation redirect (GET + Sec-Fetch-Mode: navigate) -> allowed
-            let oauth = thread::spawn(move || {
-                raw_request(port, &format!("GET /callback?code=abc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nConnection: close\r\n\r\n"))
-            });
+            let oauth = spawn_request(
+                port,
+                format!("GET /callback?code=abc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nConnection: close\r\n\r\n"),
+            );
             let req = server.next().await.expect("next ok").expect("oauth nav reaches mod");
             assert_eq!(req.path, "/callback?code=abc");
-            req.exchange.respond(reply_head(200, vec![]).unwrap(), b"nav-ok".to_vec()).await.unwrap();
-            let resp = smol::unblock(move || oauth.join().unwrap()).await;
+            req.exchange.respond(ok_head(vec![]), b"nav-ok".to_vec()).await.unwrap();
+            let resp = oauth.await;
             assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("nav-ok"), "{resp}");
 
-            // Same-origin browser POST -> allowed
-            let same_origin = thread::spawn(move || {
-                raw_request(port, &format!("POST /api HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"))
-            });
+            // Same-origin browser POST + repeated headers -> allowed and joined
+            let same_origin = spawn_request(
+                port,
+                format!("POST /api HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nSec-Fetch-Site: same-origin\r\nX-Multi: one\r\nX-Multi: two\r\nCookie: a=1\r\nCookie: b=2\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"),
+            );
             let req = server.next().await.expect("next ok").expect("same-origin reaches mod");
             assert_eq!(req.body, "hi");
-            req.exchange.respond(reply_head(200, vec![]).unwrap(), b"same-ok".to_vec()).await.unwrap();
-            let resp = smol::unblock(move || same_origin.join().unwrap()).await;
+            assert!(req.headers.iter().any(|(k, v)| k == "x-multi" && v == "one, two"));
+            assert!(req.headers.iter().any(|(k, v)| k == "cookie" && v == "a=1; b=2"));
+            req.exchange.respond(ok_head(vec![]), b"same-ok".to_vec()).await.unwrap();
+            let resp = same_origin.await;
             assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("same-ok"), "{resp}");
         });
 
@@ -1772,18 +1632,20 @@ mod tests {
             ..Default::default()
         };
         with_server_meta(fast_timeouts(), meta, |server, port| async move {
-            let rebind = thread::spawn(move || {
-                raw_request(port, &format!("GET /secret HTTP/1.1\r\nHost: evil.example:{port}\r\nConnection: close\r\n\r\n"))
-            });
-            let resp = smol::unblock(move || rebind.join().unwrap()).await;
+            let resp = spawn_request(
+                port,
+                format!("GET /secret HTTP/1.1\r\nHost: evil.example:{port}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
             assert!(resp.starts_with("HTTP/1.1 403"), "DNS rebinding still blocked: {resp:?}");
 
-            let cross = thread::spawn(move || {
-                raw_request(port, &format!("POST /api HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://app.example\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
-            });
+            let cross = spawn_request(
+                port,
+                format!("POST /api HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://app.example\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            );
             let req = server.next().await.expect("next ok").expect("cross-origin allowed when opted in");
-            req.exchange.respond(reply_head(200, vec![]).unwrap(), b"cors-ok".to_vec()).await.unwrap();
-            let resp = smol::unblock(move || cross.join().unwrap()).await;
+            req.exchange.respond(ok_head(vec![]), b"cors-ok".to_vec()).await.unwrap();
+            let resp = cross.await;
             assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("cors-ok"), "{resp}");
         });
     }
@@ -1791,10 +1653,8 @@ mod tests {
     #[test]
     fn chunked_oversized_body_returns_413_and_non_utf8_body_returns_400() {
         with_server(fast_timeouts(), |server, port| async move {
-            let chunked = thread::spawn(move || {
-                let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-                stream.set_write_timeout(Some(TEST_WAIT)).unwrap();
-                stream.set_read_timeout(Some(TEST_WAIT)).unwrap();
+            let resp = smol::unblock(move || {
+                let mut stream = connect_peer(port);
                 stream
                     .write_all(b"POST /chunked-big HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
                     .unwrap();
@@ -1816,17 +1676,15 @@ mod tests {
                     assert!(is_peer_closed(&err), "unexpected read error: {err}");
                 }
                 out
-            });
-            let resp = smol::unblock(move || chunked.join().unwrap()).await;
+            })
+            .await;
             assert!(resp.starts_with("HTTP/1.1 413"), "expected 413, got: {resp:?}");
 
-            let bad_utf8 = thread::spawn(move || {
-                raw_request_bytes(
-                    port,
-                    b"POST /bad-utf8 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\xff\xfe\xfd\x80",
-                )
-            });
-            let resp = smol::unblock(move || bad_utf8.join().unwrap()).await;
+            let resp = spawn_request(
+                port,
+                b"POST /bad-utf8 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\xff\xfe\xfd\x80".as_slice(),
+            )
+            .await;
             assert!(resp.starts_with("HTTP/1.1 400"), "expected 400, got: {resp:?}");
 
             assert_healthy(&server, port, "/after-rejected").await;
@@ -1837,30 +1695,18 @@ mod tests {
     fn slow_header_times_out_without_killing_listener() {
         let mut timeouts = fast_timeouts();
         timeouts.header_read = Duration::from_millis(80);
-        smol::block_on(async {
-            let (tx, rx) = async_channel::bounded(1);
-            let err = serve_stream(
-                StalledWriteIo { input: b"GET /slow HTTP/1.1\r\nHost: localhost\r\n", offset: 0 },
-                "127.0.0.1".into(),
-                None,
-                false,
-                tx,
-                timeouts,
-            )
-            .await
-            .expect_err("slow header must fail");
-            assert!(err.starts_with("HTTP connection ended:") && err.contains("timeout"), "{err}");
-            assert!(rx.try_recv().is_err(), "slow header must not reach the mod");
-        });
+        let (outcome, reached_mod) = serve_stalled(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n", timeouts);
+        let err = outcome.expect_err("slow header must fail");
+        assert!(err.starts_with("HTTP connection ended:") && err.contains("timeout"), "{err}");
+        assert!(!reached_mod, "slow header must not reach the mod");
 
         with_server(timeouts, |server, port| async move {
-            let slow_client = thread::spawn(move || {
-                let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-                stream.set_read_timeout(Some(TEST_WAIT)).unwrap();
+            let read = smol::unblock(move || {
+                let mut stream = connect_peer(port);
                 stream.write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n").unwrap();
                 stream.read(&mut [0u8; 64])
-            });
-            let read = smol::unblock(move || slow_client.join().unwrap()).await;
+            })
+            .await;
             assert_closed(read, "slow header peer should be closed");
             assert_healthy(&server, port, "/after-slow-header").await;
         });
@@ -1871,17 +1717,16 @@ mod tests {
         let mut timeouts = fast_timeouts();
         timeouts.body_read = Duration::from_millis(80);
         with_server(timeouts, |server, port| async move {
-            let slow_body_client = thread::spawn(move || {
-                let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-                stream.set_read_timeout(Some(TEST_WAIT)).unwrap();
+            let response = smol::unblock(move || {
+                let mut stream = connect_peer(port);
                 stream
                     .write_all(b"POST /slow-body HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\nConnection: close\r\n\r\npart")
                     .unwrap();
                 let mut buf = String::new();
                 let _ = stream.read_to_string(&mut buf);
                 buf
-            });
-            let response = smol::unblock(move || slow_body_client.join().unwrap()).await;
+            })
+            .await;
             assert!(response.starts_with("HTTP/1.1 408"), "expected 408 on slow body, got: {response:?}");
             assert_healthy(&server, port, "/after-slow-body").await;
         });
@@ -1892,19 +1737,17 @@ mod tests {
         let mut timeouts = fast_timeouts();
         timeouts.response = Duration::from_millis(80);
         with_server(timeouts, |server, port| async move {
-            let client = thread::spawn(move || {
-                raw_request(port, "GET /slow-mod HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            });
+            let client = spawn_get(port, "/slow-mod");
             let request = server.next().await.expect("next ok").expect("live request");
             assert_eq!(request.path, "/slow-mod");
 
-            let response = smol::unblock(move || client.join().unwrap()).await;
+            let response = client.await;
             assert!(response.starts_with("HTTP/1.1 504"), "expected 504 on mod response timeout, got: {response:?}");
 
             assert!(request.outcome.wait_disconnect().await, "timeout must report aborted");
             let message = request
                 .exchange
-                .respond(reply_head(200, vec![]).unwrap(), b"too late".to_vec())
+                .respond(ok_head(vec![]), b"too late".to_vec())
                 .await
                 .expect_err("late respond must be Err");
             assert_eq!(message, "HTTP response timed out");
@@ -1948,70 +1791,89 @@ mod tests {
         }
     }
 
-    #[test]
-    fn response_write_timeout_cancels_delivery_and_rejects_completion() {
+    fn serve_stalled(input: &'static [u8], timeouts: Timeouts) -> (Result<(), String>, bool) {
+        smol::block_on(async {
+            let (tx, rx) = async_channel::bounded(1);
+            let outcome = serve_stream(
+                StalledWriteIo { input, offset: 0 },
+                "127.0.0.1".into(),
+                TEST_BOUND,
+                false,
+                tx,
+                timeouts,
+            )
+            .await;
+            (outcome, rx.try_recv().is_ok())
+        })
+    }
+
+    fn with_stalled_write<F, Fut>(input: &'static [u8], body: F)
+    where
+        F: FnOnce(Receiver<PendingRequest>) -> Fut,
+        Fut: Future<Output = ()>,
+    {
         smol::block_on(async {
             let mut timeouts = fast_timeouts();
             timeouts.write = Duration::from_millis(80);
             let (tx, rx) = async_channel::bounded(1);
-            let io = StalledWriteIo {
-                input: b"GET /stall HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                offset: 0,
-            };
+            let io = StalledWriteIo { input, offset: 0 };
             let ex = Executor::new();
-            let conn_task = ex.spawn(serve_stream(io, "127.0.0.1".into(), None, false, tx, timeouts));
-            let completion = ex
-                .run(async {
-                    let request = rx.recv().await.expect("pending request");
-                    assert_eq!(request.path, "/stall");
-                    request
-                        .exchange
-                        .respond(reply_head(200, vec![]).unwrap(), b"payload".to_vec())
-                        .await
-                })
-                .await;
-            assert_eq!(completion, Err("HTTP response write timed out".to_owned()));
+            let conn_task = ex.spawn(serve_stream(io, "127.0.0.1".into(), TEST_BOUND, false, tx, timeouts));
+            ex.run(body(rx)).await;
             assert_eq!(conn_task.await, Err("HTTP response write timed out".to_owned()));
         });
+    }
+
+    #[test]
+    fn response_write_timeout_cancels_delivery_and_rejects_completion() {
+        with_stalled_write(
+            b"GET /stall HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            |rx| async move {
+                let request = rx.recv().await.expect("pending request");
+                assert_eq!(request.path, "/stall");
+                let completion = request
+                    .exchange
+                    .respond(ok_head(vec![]), b"payload".to_vec())
+                    .await;
+                assert_eq!(completion, Err("HTTP response write timed out".to_owned()));
+            },
+        );
     }
 
     #[test]
     fn stream_response_delivers_chunks_handles_disconnect_and_enforces_idle_and_write_timeouts() {
         // 1. Clean SSE chunked delivery + wait_disconnect resolves false.
         with_server(fast_timeouts(), |server, port| async move {
-            let client = thread::spawn(move || {
-                raw_request(port, "GET /events HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            });
+            let client = spawn_get(port, "/events");
             let req = server.next().await.expect("next ok").expect("live request");
             let outcome = req.outcome.clone();
             let stream = req
                 .exchange
-                .start_stream(reply_head(200, vec![("Content-Type".into(), "text/event-stream".into())]).unwrap())
+                .start_stream(ok_head(vec![("Content-Type".into(), "text/event-stream".into())]))
                 .await
                 .unwrap();
             stream.write(b"data: one\n\n".to_vec()).await.unwrap();
             stream.write(b"data: two\n\n".to_vec()).await.unwrap();
             stream.close().await.unwrap();
             assert!(!outcome.wait_disconnect().await, "clean stream must resolve wait_disconnect false");
-            let resp = smol::unblock(move || client.join().unwrap()).await;
+            let resp = client.await;
             assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
             assert!(resp.to_ascii_lowercase().contains("transfer-encoding: chunked"), "{resp}");
             assert!(resp.contains("data: one\n\n") && resp.contains("data: two\n\n"), "{resp}");
 
             // 2. Client disconnects mid-stream -> wait_disconnect resolves true and write rejects.
-            let mut peer = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-            peer.set_read_timeout(Some(TEST_WAIT)).unwrap();
+            let mut peer = connect_peer(port);
             peer.write_all(b"GET /drop-sse HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
             let req = server.next().await.expect("next ok").expect("live request");
             let outcome = req.outcome.clone();
             let stream = req
                 .exchange
-                .start_stream(reply_head(200, vec![("Content-Type".into(), "text/event-stream".into())]).unwrap())
+                .start_stream(ok_head(vec![("Content-Type".into(), "text/event-stream".into())]))
                 .await
                 .unwrap();
             stream.write(b"data: first\n\n".to_vec()).await.unwrap();
-            let mut buf = [0u8; 256];
             let n = smol::unblock(move || {
+                let mut buf = [0u8; 256];
                 let n = peer.read(&mut buf).unwrap();
                 drop(peer);
                 n
@@ -2020,10 +1882,7 @@ mod tests {
             assert!(n > 0);
             assert!(outcome.wait_disconnect().await, "client drop mid-stream must wake wait_disconnect");
             let err = stream.write(b"data: after\n\n".to_vec()).await.expect_err("write after drop must fail");
-            assert!(
-                err == "HTTP client disconnected" || err.starts_with("HTTP connection ended: "),
-                "{err}"
-            );
+            assert!(err == "HTTP client disconnected" || err.starts_with("HTTP connection ended: "), "{err}");
             assert_healthy(&server, port, "/after-sse").await;
         });
 
@@ -2031,9 +1890,8 @@ mod tests {
         let mut idle_timeouts = fast_timeouts();
         idle_timeouts.response = Duration::from_millis(80);
         with_server(idle_timeouts, |server, port| async move {
-            let client = thread::spawn(move || {
-                let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-                stream.set_read_timeout(Some(TEST_WAIT)).unwrap();
+            let client = smol::unblock(move || {
+                let mut stream = connect_peer(port);
                 stream.write_all(b"GET /idle-sse HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
                 let mut out = Vec::new();
                 let _ = stream.read_to_end(&mut out);
@@ -2041,72 +1899,39 @@ mod tests {
             });
             let req = server.next().await.expect("next ok").expect("live request");
             let outcome = req.outcome.clone();
-            let stream = req
-                .exchange
-                .start_stream(reply_head(200, vec![]).unwrap())
-                .await
-                .unwrap();
+            let stream = req.exchange.start_stream(ok_head(vec![])).await.unwrap();
             assert!(outcome.wait_disconnect().await);
             assert_eq!(stream.close().await.unwrap_err(), "HTTP stream idle timed out");
-            let _ = smol::unblock(move || client.join().unwrap()).await;
+            let _ = client.await;
         });
 
-        // 4. Stalled stream write rejects blocked write() and close() via write_deadline.
-        smol::block_on(async {
-            let mut timeouts = fast_timeouts();
-            timeouts.write = Duration::from_millis(80);
-            let (tx, rx) = async_channel::bounded(1);
-            let io = StalledWriteIo {
-                input: b"GET /stall-sse HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                offset: 0,
-            };
-            let ex = Executor::new();
-            let conn_task = ex.spawn(serve_stream(io, "127.0.0.1".into(), None, false, tx, timeouts));
-            let (write_result, close_result, disconnected) = ex
-                .run(async {
-                    let req = rx.recv().await.expect("pending request");
-                    let outcome = req.outcome.clone();
-                    let stream = req
-                        .exchange
-                        .start_stream(reply_head(200, vec![]).unwrap())
-                        .await
-                        .unwrap();
-                    // Fill Hyper's 16 KiB write buffer and the 1-slot chunk channel, then
-                    // assert the next write blocks until write_deadline aborts the stream.
-                    stream.write(vec![b'a'; 32 * 1024]).await.unwrap();
-                    stream.write(vec![b'b'; 32 * 1024]).await.unwrap();
-                    let write_result = stream.write(b"data: blocked\n\n".to_vec()).await;
-                    let close_result = stream.close().await;
-                    let disconnected = outcome.wait_disconnect().await;
-                    (write_result, close_result, disconnected)
-                })
-                .await;
-            assert_eq!(write_result, Err("HTTP response write timed out".to_owned()));
-            assert_eq!(close_result, Err("HTTP response write timed out".to_owned()));
-            assert!(disconnected);
-            assert_eq!(conn_task.await, Err("HTTP response write timed out".to_owned()));
-        });
-    }
-
-    fn serve_stalled(input: &'static [u8]) -> (Result<(), String>, bool) {
-        smol::block_on(async {
-            let mut timeouts = fast_timeouts();
-            timeouts.write = Duration::from_millis(80);
-            let (tx, rx) = async_channel::bounded(1);
-            let outcome =
-                serve_stream(StalledWriteIo { input, offset: 0 }, "127.0.0.1".into(), None, false, tx, timeouts)
-                    .await;
-            (outcome, rx.try_recv().is_ok())
-        })
+        // 4. Stalled stream write rejects blocked write() and close() via TrackedIo write timeout.
+        with_stalled_write(
+            b"GET /stall-sse HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            |rx| async move {
+                let req = rx.recv().await.expect("pending request");
+                let outcome = req.outcome.clone();
+                let stream = req.exchange.start_stream(ok_head(vec![])).await.unwrap();
+                // Fill Hyper's 16 KiB write buffer and the 1-slot chunk channel, then
+                // assert the next write blocks until the write timeout aborts the stream.
+                stream.write(vec![b'a'; 32 * 1024]).await.unwrap();
+                stream.write(vec![b'b'; 32 * 1024]).await.unwrap();
+                assert_eq!(stream.write(b"data: blocked\n\n".to_vec()).await, Err("HTTP response write timed out".to_owned()));
+                assert_eq!(stream.close().await, Err("HTTP response write timed out".to_owned()));
+                assert!(outcome.wait_disconnect().await);
+            },
+        );
     }
 
     #[test]
     fn auto_error_responses_are_bounded_by_write_timeout() {
+        let mut timeouts = fast_timeouts();
+        timeouts.write = Duration::from_millis(80);
         for (label, input) in [
             ("malformed request", b"NOT A REQUEST\r\n\r\n".as_slice()),
             ("oversized request", b"POST /big HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2000000\r\nConnection: close\r\n\r\n".as_slice()),
         ] {
-            let (outcome, reached_mod) = serve_stalled(input);
+            let (outcome, reached_mod) = serve_stalled(input, timeouts);
             assert_eq!(outcome, Err("HTTP response write timed out".to_owned()), "{label}");
             assert!(!reached_mod, "{label} must not reach the mod");
         }
@@ -2120,13 +1945,8 @@ mod tests {
                 let (reply_tx, reply_rx) = async_channel::bounded(1);
                 let (writer, outcome) = OutcomeWriter::new();
                 drop(reply_rx);
-                let exchange = RequestExchange {
-                    reply: reply_tx,
-                    outcome,
-                };
-                let responding = ex.spawn(
-                    exchange.respond(reply_head(200, vec![]).unwrap(), b"late".to_vec()),
-                );
+                let exchange = RequestExchange { reply: reply_tx, outcome };
+                let responding = ex.spawn(exchange.respond(ok_head(vec![]), b"late".to_vec()));
                 Timer::after(Duration::from_millis(20)).await;
                 assert!(!responding.is_finished(), "respond must wait for the cause");
                 writer.finish(Err("HTTP client disconnected".into()));
@@ -2135,15 +1955,10 @@ mod tests {
                 let (reply_tx, reply_rx) = async_channel::bounded(1);
                 let (writer, outcome) = OutcomeWriter::new();
                 drop(reply_rx);
-                let exchange = RequestExchange {
-                    reply: reply_tx,
-                    outcome,
-                };
+                let exchange = RequestExchange { reply: reply_tx, outcome };
                 drop(writer);
                 assert_eq!(
-                    exchange
-                        .respond(reply_head(200, vec![]).unwrap(), b"late".to_vec())
-                        .await,
+                    exchange.respond(ok_head(vec![]), b"late".to_vec()).await,
                     Err("HTTP request is no longer open".to_owned())
                 );
             })
@@ -2154,7 +1969,7 @@ mod tests {
     #[test]
     fn client_disconnect_rejects_respond_and_keeps_listener_alive() {
         with_server(fast_timeouts(), |server, port| async move {
-            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            let mut stream = connect_peer(port);
             stream
                 .write_all(b"GET /disconnect HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 .unwrap();
@@ -2166,12 +1981,11 @@ mod tests {
             assert!(request.outcome.wait_disconnect().await, "disconnect must wake wait_disconnect");
             let message = request
                 .exchange
-                .respond(reply_head(200, vec![]).unwrap(), b"late".to_vec())
+                .respond(ok_head(vec![]), b"late".to_vec())
                 .await
                 .expect_err("respond after disconnect must fail");
             assert!(
-                message == "HTTP client disconnected"
-                    || message.starts_with("HTTP connection ended: "),
+                message == "HTTP client disconnected" || message.starts_with("HTTP connection ended: "),
                 "disconnect must report its cause: {message}"
             );
 
@@ -2181,67 +1995,47 @@ mod tests {
 
     #[test]
     fn graceful_drain_lets_inflight_request_finish_before_closing() {
-        smol::block_on(async {
-            let runtime_id = 0xfeed_faceusize;
-            let meta = ListenerMeta {
-                runtime_id,
-                application: "drain-mod".into(),
-                allow_cross_origin: false,
-            };
-            let (server, actor) =
-                bind_with_timeouts(IpAddr::V4(Ipv4Addr::LOCALHOST), 0, fast_timeouts(), meta)
-                    .expect("bind loopback");
-            let port = server.port;
-            let ex = Executor::new();
-            let actor_task = ex.spawn(actor.run());
+        let runtime_id = 0xfeed_face_u64;
+        let meta = ListenerMeta {
+            runtime_id,
+            application: "drain-mod".into(),
+            allow_cross_origin: false,
+        };
+        with_server_ex(fast_timeouts(), meta, |ex, server, port| async move {
+            let client = spawn_get(port, "/drain");
+            let request = server.next().await.expect("next ok").expect("live request");
 
-            ex.run(async {
-                let client = thread::spawn(move || {
-                    raw_request(port, "GET /drain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                });
-                let request = server.next().await.expect("next ok").expect("live request");
+            let listed = active_listeners_for_runtime(runtime_id);
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].application, "drain-mod");
+            assert_eq!(listed[0].port, port);
+            assert_eq!(listed[0].active_connections, 1);
 
-                let listed = active_listeners_for_runtime(runtime_id);
-                assert_eq!(listed.len(), 1);
-                assert_eq!(listed[0].application, "drain-mod");
-                assert_eq!(listed[0].port, port);
-                assert_eq!(listed[0].active_connections, 1);
+            // Queue a second request that the mod has not pulled yet; stop()
+            // must answer it 503 immediately instead of stalling drain.
+            let queued_client = spawn_get(port, "/queued");
+            let deadline = Instant::now() + TEST_WAIT;
+            while active_listeners_for_runtime(runtime_id)[0].active_connections < 2 {
+                assert!(Instant::now() < deadline, "queued request never arrived");
+                Timer::after(Duration::from_millis(5)).await;
+            }
 
-                // Queue a second request that the mod has not pulled yet; stop()
-                // must answer it 503 immediately instead of stalling drain.
-                let queued_client = thread::spawn(move || {
-                    raw_request(port, "GET /queued HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                });
-                let deadline = Instant::now() + TEST_WAIT;
-                while active_listeners_for_runtime(runtime_id)[0].active_connections < 2 {
-                    assert!(Instant::now() < deadline, "queued request never arrived");
-                    Timer::after(Duration::from_millis(5)).await;
-                }
+            server.stop(Duration::from_millis(500));
+            let queued_resp = queued_client.await;
+            assert!(queued_resp.starts_with("HTTP/1.1 503"), "un-pulled request must get 503: {queued_resp:?}");
 
-                server.stop(Duration::from_millis(500));
-                let queued_resp = smol::unblock(move || queued_client.join().unwrap()).await;
-                assert!(queued_resp.starts_with("HTTP/1.1 503"), "un-pulled request must get 503: {queued_resp:?}");
-
-                let closing = ex.spawn({
-                    let server = server.clone();
-                    async move { server.closed().await }
-                });
-                Timer::after(Duration::from_millis(30)).await;
-                assert!(!closing.is_finished(), "drain must wait for active request");
-                request
-                    .exchange
-                    .respond(reply_head(200, vec![]).unwrap(), b"drained-ok".to_vec())
-                    .await
-                    .unwrap();
-                closing.await;
-                let resp = smol::unblock(move || client.join().unwrap()).await;
-                assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("drained-ok"), "{resp}");
-            })
-            .await;
-
-            actor_task.await;
-            assert!(active_listeners_for_runtime(runtime_id).is_empty());
+            let closing = ex.spawn({
+                let server = server.clone();
+                async move { server.closed().await }
+            });
+            Timer::after(Duration::from_millis(30)).await;
+            assert!(!closing.is_finished(), "drain must wait for active request");
+            request.exchange.respond(ok_head(vec![]), b"drained-ok".to_vec()).await.unwrap();
+            closing.await;
+            let resp = client.await;
+            assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("drained-ok"), "{resp}");
         });
+        assert!(active_listeners_for_runtime(runtime_id).is_empty());
     }
 
     #[test]
@@ -2249,8 +2043,7 @@ mod tests {
         smol::block_on(async {
             let (accept_tx, accept_rx) = async_channel::bounded(4);
             let (server, actor) = from_listener(
-                0,
-                None,
+                TEST_BOUND,
                 Listener::Mock(accept_rx),
                 fast_timeouts(),
                 ListenerMeta::default(),
@@ -2286,31 +2079,18 @@ mod tests {
 
     #[test]
     fn explicit_close_returns_none_while_unexpected_actor_drop_rejects() {
-        smol::block_on(async {
-            let (server, actor) = bind_with_timeouts(
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
-                0,
-                fast_timeouts(),
-                ListenerMeta::default(),
-            )
-            .expect("bind loopback");
-            let ex = Executor::new();
-            let actor_task = ex.spawn(actor.run());
-            ex.run(async {
-                let pending = ex.spawn({
-                    let server = server.clone();
-                    async move { server.next().await }
-                });
-                Timer::after(Duration::from_millis(10)).await;
-                server.stop(Duration::ZERO);
-                server.stop(Duration::ZERO);
-                server.closed().await;
-                server.closed().await;
-                assert!(pending.await.expect("intentional close ok").is_none());
-                assert!(server.next().await.expect("subsequent next ok").is_none());
-            })
-            .await;
-            actor_task.await;
+        with_server_ex(fast_timeouts(), ListenerMeta::default(), |ex, server, _| async move {
+            let pending = ex.spawn({
+                let server = server.clone();
+                async move { server.next().await }
+            });
+            Timer::after(Duration::from_millis(10)).await;
+            server.stop(Duration::ZERO);
+            server.stop(Duration::ZERO);
+            server.closed().await;
+            server.closed().await;
+            assert!(pending.await.expect("intentional close ok").is_none());
+            assert!(server.next().await.expect("subsequent next ok").is_none());
         });
 
         let (server, actor) = bind_with_timeouts(
@@ -2342,7 +2122,7 @@ mod tests {
                 ListenerMeta::default(),
             )
             .expect("bind loopback");
-            let port = server.port;
+            let port = server.port();
             server.note_closing();
             let ex = Executor::new();
             let release = ex.spawn(async move {
@@ -2354,7 +2134,7 @@ mod tests {
                 .await;
             release.await;
             let (replacement, replacement_actor) = rebound.expect("rebind after closing listener");
-            assert_eq!(replacement.port, port);
+            assert_eq!(replacement.port(), port);
             drop(replacement_actor);
         });
     }
@@ -2362,29 +2142,20 @@ mod tests {
     #[test]
     fn bounded_concurrency_serves_four_independently_and_releases_on_drop() {
         with_server(fast_timeouts(), |server, port| async move {
-            let mut clients = Vec::new();
-            for i in 0..4 {
-                let path = format!("/slot-{i}");
-                let req_path = path.clone();
-                clients.push((
-                    path,
-                    thread::spawn(move || {
-                        raw_request(
-                            port,
-                            &format!("GET {req_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
-                        )
-                    }),
-                ));
-            }
+            let clients: Vec<_> = (0..4)
+                .map(|i| {
+                    let path = format!("/slot-{i}");
+                    let task = spawn_get(port, &path);
+                    (path, task)
+                })
+                .collect();
 
             let mut held = Vec::new();
             for _ in 0..4 {
                 held.push(server.next().await.expect("next ok").expect("live request"));
             }
 
-            let fifth = thread::spawn(move || {
-                raw_request(port, "GET /slot-4 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            });
+            let fifth = spawn_get(port, "/slot-4");
             let early = future::race(
                 async { Some(server.next().await) },
                 async {
@@ -2401,29 +2172,22 @@ mod tests {
 
             let fifth_req = server.next().await.expect("next ok").expect("fifth request");
             assert_eq!(fifth_req.path, "/slot-4");
-            fifth_req
-                .exchange
-                .respond(reply_head(200, vec![]).unwrap(), b"answered:/slot-4".to_vec())
-                .await
-                .unwrap();
+            fifth_req.exchange.respond(ok_head(vec![]), b"answered:/slot-4".to_vec()).await.unwrap();
 
             for req in held {
                 let path = req.path.clone();
-                req.exchange
-                    .respond(reply_head(200, vec![]).unwrap(), format!("answered:{path}").into_bytes())
-                    .await
-                    .unwrap();
+                req.exchange.respond(ok_head(vec![]), format!("answered:{path}").into_bytes()).await.unwrap();
             }
 
             for (path, client) in clients {
-                let resp = smol::unblock(move || client.join().unwrap()).await;
+                let resp = client.await;
                 if path == dropped_path {
                     assert!(resp.starts_with("HTTP/1.1 503"), "expected 503 for {path}: {resp:?}");
                 } else {
                     assert!(resp.starts_with("HTTP/1.1 200") && resp.contains(&format!("answered:{path}")), "{path}: {resp}");
                 }
             }
-            let fifth_resp = smol::unblock(move || fifth.join().unwrap()).await;
+            let fifth_resp = fifth.await;
             assert!(fifth_resp.starts_with("HTTP/1.1 200") && fifth_resp.contains("answered:/slot-4"), "{fifth_resp}");
         });
     }

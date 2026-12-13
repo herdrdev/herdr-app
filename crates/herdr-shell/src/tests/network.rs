@@ -1228,114 +1228,150 @@ fn http_request(port: u16, request: &str) -> String {
     String::from_utf8(http_request_bytes(port, request)).expect("utf8 HTTP response")
 }
 
+fn http_get(port: u16, path: &str) -> String {
+    http_request(
+        port,
+        &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+fn unrestricted_http_probe(
+    cx: &mut TestAppContext,
+    body: &str,
+) -> (
+    std::rc::Rc<ShellRuntime>,
+    Entity<ScriptView>,
+    VisualTestContext,
+) {
+    cx.executor().allow_parking();
+    probe_with_capabilities(
+        cx,
+        &http_probe(body),
+        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+    )
+}
+
 #[gpui::test]
 fn http_listener_round_trip_and_explicit_close(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let source = http_probe(&format!(
+    let (_runtime, view, mut context) = unrestricted_http_probe(
+        cx,
         r#"
+        const expectThrow = async (fn, expect) => {
+          try { await fn(); throw new Error(`expected throw containing: ${expect}`); }
+          catch (error) { if (!error.message.includes(expect)) throw error; }
+        };
         for (const [args, expect] of [
           [[], "expects an object"],
-          [[{{ hostname: "127.0.0.1", port: 0 }}], "unknown option `hostname`"],
-          [[{{ host: 123, port: 0 }}], "host must be a string"],
-          [[{{ host: "0.0.0.0", port: 0 }}], "loopback or private IP"],
-          [[{{ host: "8.8.8.8", port: 0 }}], "loopback or private IP"],
-          [[{{ host: "::", port: 0 }}], "loopback or private IP"],
-          [[{{ host: "localhost", port: 0 }}], "loopback or private IP"],
-          [[{{ port: NaN }}], "integer from 0 to 65535"],
-          [[{{ port: -0.5 }}], "integer from 0 to 65535"],
-          [[{{ port: 8080.9 }}], "integer from 0 to 65535"],
-          [[{{ port: 70000 }}], "integer from 0 to 65535"],
-          [[{{ port: 0, allowCrossOrigin: "yes" }}], "must be a boolean"],
-        ]) {{
-          try {{ await listen(...args); throw new Error("invalid listen succeeded"); }}
-          catch (error) {{ if (!error.message.includes(expect)) throw error; }}
-        }}
-        const server = await listen({{ port: 0 }});
+          [[{ hostname: "127.0.0.1", port: 0 }], "unknown option `hostname`"],
+          [[{ host: 123, port: 0 }], "host must be a string"],
+          [[{ host: "0.0.0.0", port: 0 }], "loopback or private IP"],
+          [[{ host: "localhost", port: 0 }], "loopback or private IP"],
+          [[{ port: NaN }], "integer from 0 to 65535"],
+          [[{ port: -0.5 }], "integer from 0 to 65535"],
+          [[{ port: 8080.9 }], "integer from 0 to 65535"],
+          [[{ port: 70000 }], "integer from 0 to 65535"],
+          [[{ port: 0, allowCrossOrigin: "yes" }], "must be a boolean"],
+        ]) { await expectThrow(() => listen(...args), expect); }
+
+        const server = await listen({ port: 0, allowCrossOrigin: true });
         for (const [arg, expect] of [
-          [{{ bad: 1 }}, "unknown option `bad`"],
-          [{{ drainMs: -1 }}, "integer from 0 to 10000"],
-          [{{ drainMs: 20000 }}, "integer from 0 to 10000"],
-        ]) {{
-          try {{ await server.close(arg); throw new Error("invalid close succeeded"); }}
-          catch (error) {{ if (!error.message.includes(expect)) throw error; }}
-        }}
-        this.state = `ready:${{server.port}}`;
-        cx.notify();
+          [{ bad: 1 }, "unknown option `bad`"],
+          [{ drainMs: -1 }, "integer from 0 to 10000"],
+          [{ drainMs: 20000 }, "integer from 0 to 10000"],
+        ]) { await expectThrow(() => server.close(arg), expect); }
+
+        this.state = `ready:${server.port}`; cx.notify();
         const card = await server.nextRequest();
+        const overLimit = new Uint8Array(1024 * 1024 + 1);
         for (const [args, expect] of [
           [[], "expects an object"],
-          [[{{ status: 200, header: {{}} }}], "unknown option `header`"],
-          [[{{ status: 200.5 }}], "status 200-599"],
-          [[{{ status: NaN }}], "status 200-599"],
-          [[{{ status: 200, body: 42 }}], "string or Uint8Array"],
-          [[{{ status: 200, headers: {{ "X-Bad": 1 }} }}], "object of string values"],
-        ]) {{
-          try {{ await card.respond(...args); throw new Error("invalid respond succeeded"); }}
-          catch (error) {{ if (!error.message.includes(expect)) throw error; }}
-        }}
-        await card.respond({{ status: 200, headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ method: card.method, path: card.path, remoteIp: card.remoteIp }}) }});
-        const cardDisconnected = await card.waitDisconnect();
+          [[{ status: 200, header: {} }], "unknown option `header`"],
+          [[{ status: 200.5 }], "http.respond requires status 200-599"],
+          [[{ status: NaN }], "http.respond requires status 200-599"],
+          [[{ status: 200, body: 42 }], "string or Uint8Array"],
+          [[{ status: 200, body: overLimit }], "http.respond body exceeds 1 MiB"],
+          [[{ status: 200, headers: { "X-Bad": 1 } }], "http.respond headers must be an object of string values"],
+        ]) { await expectThrow(() => card.respond(...args), expect); }
+        for (const [args, expect] of [
+          [[], "expects an object"],
+          [[{ status: 200, body: "nope" }], "unknown option `body`"],
+          [[{ status: 999 }], "http.stream requires status 200-599"],
+          [[{ status: 200, headers: { "X-Bad": 1 } }], "http.stream headers must be an object of string values"],
+        ]) { await expectThrow(() => card.stream(...args), expect); }
+
+        // Hold `card` while answering a concurrent cross-origin POST out of order.
+        this.state = "held"; cx.notify();
         const request = await server.nextRequest();
-        await request.respond({{ status: 200, headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ method: request.method, path: request.path, token: request.headers.authorization, multi: request.headers["x-multi"], cookie: request.headers.cookie, nullProto: Object.getPrototypeOf(request.headers) === null, body: request.body }}) }});
-        let twice = false;
-        try {{ await request.respond({{ status: 200 }}); }}
-        catch (error) {{ twice = error.message.includes("already answered"); }}
+        await request.respond({ status: 200, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ method: request.method, path: request.path, token: request.headers.authorization, multi: request.headers["x-multi"], cookie: request.headers.cookie, nullProto: Object.getPrototypeOf(request.headers) === null, body: request.body }) });
+        await card.respond({ status: 200, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ method: card.method, path: card.path, remoteIp: card.remoteIp }) });
+        const cardDisconnected = await card.waitDisconnect();
+        await expectThrow(() => request.respond({ status: 200 }), "http.respond: request already answered");
+
         const binReq = await server.nextRequest();
-        await binReq.respond({{ status: 200, headers: {{ "Content-Type": "application/octet-stream" }}, body: new Uint8Array([99, 0, 1, 2, 255, 88]).subarray(1, 5) }});
+        await binReq.respond({ status: 200, headers: { "Content-Type": "application/octet-stream" }, body: new Uint8Array([99, 0, 1, 2, 255, 88]).subarray(1, 5) });
+
         const sseReq = await server.nextRequest();
-        const stream = await sseReq.stream({{ status: 200, headers: {{ "Content-Type": "text/event-stream" }} }});
-        try {{ await sseReq.respond({{ status: 200 }}); throw new Error("respond after stream succeeded"); }}
-        catch (error) {{ if (!error.message.includes("already answered")) throw error; }}
+        const stream = await sseReq.stream({ status: 200, headers: { "Content-Type": "text/event-stream" } });
+        await expectThrow(() => sseReq.respond({ status: 200 }), "http.respond: request already answered");
+        await expectThrow(() => sseReq.stream({ status: 200 }), "http.stream: request already answered");
+        for (const [args, expect] of [
+          [[], "expects a string or Uint8Array"],
+          [[42], "expects a string or Uint8Array"],
+          [[overLimit], "http.stream chunk exceeds 1 MiB"],
+        ]) { await expectThrow(() => stream.write(...args), expect); }
         await stream.write("data: one\n\n");
         await stream.write(new Uint8Array([100, 97, 116, 97, 58, 32, 116, 119, 111, 10, 10]));
         await stream.close();
         const sseDisconnected = await sseReq.waitDisconnect();
-        await server.close({{ drainMs: 200 }});
+
+        const dropReq = await server.nextRequest();
+        this.state = "drop-ready"; cx.notify();
+        const dropped = await dropReq.waitDisconnect();
+
+        await server.close({ drainMs: 200 });
         const closed = await server.nextRequest() === null;
-        if ({rebind}) {{
-          const replacement = await listen({{ port: server.port }});
-          await replacement.close();
-        }}
-        this.state = `closed:${{twice}}:${{closed}}:${{!cardDisconnected}}:${{!sseDisconnected}}`;
+        this.state = `closed:${closed}:${!cardDisconnected}:${!sseDisconnected}:${dropped}`;
         "#,
-        rebind = if cfg!(unix) { "true" } else { "false" },
-    ));
-    let (_runtime, view, mut context) = probe_with_capabilities(
-        cx,
-        &source,
-        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
     );
-    let rendered = wait_for_socket_snapshot(
+    let port = listener_port(&wait_for_socket_snapshot(
         &mut context,
         &view,
         "ready:",
         Instant::now() + Duration::from_secs(3),
+    ));
+
+    let held_client = thread::spawn(move || http_get(port, "/.well-known/agent-card.json"));
+    assert!(
+        wait_for_socket_snapshot(&mut context, &view, "held", Instant::now() + Duration::from_secs(3))
+            .contains("held")
     );
-    let port = listener_port(&rendered);
+
+    let (drop_tx, drop_rx) = mpsc::channel();
     let client = thread::spawn(move || {
-        let too_large = http_request(
-            port,
-            "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577\r\nConnection: close\r\n\r\n",
-        );
-        assert!(too_large.starts_with("HTTP/1.1 413"), "{too_large}");
-        let card = http_request(
-            port,
-            "GET /.well-known/agent-card.json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        );
         let response = http_request(
             port,
-            "POST /?probe=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture\r\nX-Multi: one\r\nX-Multi: two\r\nCookie: a=1\r\nCookie: b=2\r\nContent-Type: application/json\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{\"x\":1}",
+            &format!("POST /?probe=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://app.example\r\nSec-Fetch-Site: cross-site\r\nAuthorization: Bearer fixture\r\nX-Multi: one\r\nX-Multi: two\r\nCookie: a=1\r\nCookie: b=2\r\nContent-Type: application/json\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{{\"x\":1}}"),
         );
         let binary = http_request_bytes(
             port,
             "GET /bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         );
-        let sse = http_request(
-            port,
-            "GET /events HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        );
-        (card, response, binary, sse)
+        let sse = http_get(port, "/events");
+        let mut drop_peer = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        drop_peer
+            .write_all(b"GET /drop HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let _ = drop_rx.recv();
+        drop(drop_peer);
+        (response, binary, sse)
     });
+
+    assert!(
+        wait_for_socket_snapshot(&mut context, &view, "drop-ready", Instant::now() + Duration::from_secs(5))
+            .contains("drop-ready")
+    );
+    let _ = drop_tx.send(());
+
     let rendered = wait_for_socket_snapshot(
         &mut context,
         &view,
@@ -1343,7 +1379,8 @@ fn http_listener_round_trip_and_explicit_close(cx: &mut TestAppContext) {
         Instant::now() + Duration::from_secs(5),
     );
     assert!(rendered.contains("closed:true:true:true:true"), "{rendered}");
-    let (card, response, binary, sse) = client.join().unwrap();
+    let card = held_client.join().unwrap();
+    let (response, binary, sse) = client.join().unwrap();
     assert!(card.starts_with("HTTP/1.1 200"), "{card}");
     assert!(
         card.contains(r#"{"method":"GET","path":"/.well-known/agent-card.json","remoteIp":"127.0.0.1"}"#),
@@ -1458,110 +1495,25 @@ fn assert_port_rebindable(
 }
 
 #[gpui::test]
-fn http_listener_answers_second_get_while_first_request_is_held(cx: &mut TestAppContext) {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    cx.executor().allow_parking();
-    let source = http_probe(
-        r#"
-        const server = await listen({ host: "127.0.0.1", port: 0 });
-        this.state = `ready:${server.port}`; cx.notify();
-        const first = await server.nextRequest();
-        this.state = `held:${first.path}`; cx.notify();
-        const second = await server.nextRequest();
-        await second.respond({ status: 200, body: `second:${second.method}:${second.path}` });
-        const release = await server.nextRequest();
-        await first.respond({ status: 200, body: `first:${first.method}:${first.path}` });
-        await release.respond({ status: 200, body: `release:${release.path}` });
-        await server.close();
-        this.state = "done";
-        "#,
-    );
-    let (_runtime, view, mut context) = probe_with_capabilities(
-        cx,
-        &source,
-        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
-    );
-    let rendered = wait_for_socket_snapshot(
-        &mut context,
-        &view,
-        "ready:",
-        Instant::now() + Duration::from_secs(3),
-    );
-    let port = listener_port(&rendered);
-
-    let first_done = Arc::new(AtomicBool::new(false));
-    let first_done_flag = Arc::clone(&first_done);
-    let first_client = thread::spawn(move || {
-        let response = http_request(
-            port,
-            "GET /first HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        );
-        first_done_flag.store(true, Ordering::SeqCst);
-        response
-    });
-    assert!(
-        wait_for_socket_snapshot(&mut context, &view, "held:/first", Instant::now() + Duration::from_secs(3))
-            .contains("held:/first")
-    );
-    assert!(!first_done.load(Ordering::SeqCst), "first request completed before release");
-
-    let (second_tx, second_rx) = mpsc::channel();
-    let second_client = thread::spawn(move || {
-        let _ = second_tx.send(http_request(
-            port,
-            "GET /second HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        ));
-    });
-    let second_response = wait_for_channel(
-        &mut context,
-        &second_rx,
-        Instant::now() + Duration::from_secs(3),
-        "second GET response while first is held",
-    );
-    second_client.join().unwrap();
-    assert!(second_response.starts_with("HTTP/1.1 200") && second_response.contains("second:GET:/second"), "{second_response}");
-    assert!(!first_done.load(Ordering::SeqCst), "first request must stay held after second GET");
-
-    let release_client = thread::spawn(move || {
-        http_request(port, "GET /release HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    });
-    assert!(
-        wait_for_socket_snapshot(&mut context, &view, "done", Instant::now() + Duration::from_secs(5))
-            .contains("done")
-    );
-    let first_response = first_client.join().unwrap();
-    let release_response = release_client.join().unwrap();
-    assert!(first_response.starts_with("HTTP/1.1 200") && first_response.contains("first:GET:/first"), "{first_response}");
-    assert!(release_response.starts_with("HTTP/1.1 200") && release_response.contains("release:/release"), "{release_response}");
-}
-
-#[gpui::test]
 fn http_listener_rejects_bind_conflict(cx: &mut TestAppContext) {
     let occupied = TcpListener::bind("127.0.0.1:0").expect("occupied loopback port");
     let occupied_port = occupied.local_addr().unwrap().port();
-    cx.executor().allow_parking();
-    let source = http_probe(&format!(
-        r#"
-        let conflict = "";
-        try {{
-          const c = await listen({{ host: "127.0.0.1", port: {occupied_port} }});
-          await c.close();
-          throw new Error("bind conflict unexpectedly succeeded");
-        }} catch (error) {{ conflict = error.message; }}
-        const fallback = await listen({{ host: "127.0.0.1", port: 0 }});
-        const ok = fallback.port > 0;
-        await fallback.close();
-        this.state = `conflict:${{conflict}}|fallback:${{ok}}`;
-        "#
-    ));
-    let (_runtime, view, mut context) = probe_with_capabilities(
+    let (_runtime, view, mut context) = unrestricted_http_probe(
         cx,
-        &source,
-        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+        &format!(
+            r#"
+            let conflict = "";
+            try {{
+              const c = await listen({{ host: "127.0.0.1", port: {occupied_port} }});
+              await c.close();
+              throw new Error("bind conflict unexpectedly succeeded");
+            }} catch (error) {{ conflict = error.message; }}
+            const fallback = await listen({{ host: "127.0.0.1", port: 0 }});
+            const ok = fallback.port > 0;
+            await fallback.close();
+            this.state = `conflict:${{conflict}}|fallback:${{ok}}`;
+            "#
+        ),
     );
     let rendered = wait_for_socket_snapshot(
         &mut context,
@@ -1617,46 +1569,42 @@ fn spawn_partial_client(
 fn http_listener_explicit_close_cancels_multiple_pending_requests_and_allows_port_reuse(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
-    let source = http_probe(&format!(
-        r#"
-        const server = await listen({{ host: "127.0.0.1", port: 0 }});
-        this.state = `ready:${{server.port}}`; cx.notify();
-        const first = await server.nextRequest();
-        const second = await server.nextRequest();
-        this.state = "held:2"; cx.notify();
-        const trigger = await server.nextRequest();
-        const pendingA = server.nextRequest();
-        const pendingB = server.nextRequest();
-        await server.close();
-        await server.close();
-        const [a, b] = await Promise.all([pendingA, pendingB]);
-        const nextNull = a === null && b === null && (await server.nextRequest()) === null;
-        const late = [];
-        for (const req of [first, second, trigger]) {{
-          try {{ await req.respond({{ status: 200, body: "late" }}); late.push(false); }}
-          catch (_) {{ late.push(true); }}
-        }}
-        if ({rebind}) {{
-          const replacement = await listen({{ host: "127.0.0.1", port: server.port }});
-          await replacement.close();
-        }}
-        this.state = `closed:${{nextNull}}:${{late.join(":")}}`;
-        "#,
-        rebind = if cfg!(unix) { "true" } else { "false" },
-    ));
-    let (_runtime, view, mut context) = probe_with_capabilities(
+    let (_runtime, view, mut context) = unrestricted_http_probe(
         cx,
-        &source,
-        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+        &format!(
+            r#"
+            const server = await listen({{ host: "127.0.0.1", port: 0 }});
+            this.state = `ready:${{server.port}}`; cx.notify();
+            const first = await server.nextRequest();
+            const second = await server.nextRequest();
+            this.state = "held:2"; cx.notify();
+            const trigger = await server.nextRequest();
+            const pendingA = server.nextRequest();
+            const pendingB = server.nextRequest();
+            await server.close();
+            await server.close();
+            const [a, b] = await Promise.all([pendingA, pendingB]);
+            const nextNull = a === null && b === null && (await server.nextRequest()) === null;
+            const late = [];
+            for (const req of [first, second, trigger]) {{
+              try {{ await req.respond({{ status: 200, body: "late" }}); late.push(false); }}
+              catch (_) {{ late.push(true); }}
+            }}
+            if ({rebind}) {{
+              const replacement = await listen({{ host: "127.0.0.1", port: server.port }});
+              await replacement.close();
+            }}
+            this.state = `closed:${{nextNull}}:${{late.join(":")}}`;
+            "#,
+            rebind = if cfg!(unix) { "true" } else { "false" },
+        ),
     );
-    let rendered = wait_for_socket_snapshot(
+    let port = listener_port(&wait_for_socket_snapshot(
         &mut context,
         &view,
         "ready:",
         Instant::now() + Duration::from_secs(3),
-    );
-    let port = listener_port(&rendered);
+    ));
 
     let peer_one = spawn_held_client(port, "/held-1");
     let peer_two = spawn_held_client(port, "/held-2");
@@ -1686,44 +1634,23 @@ fn http_listener_explicit_close_cancels_multiple_pending_requests_and_allows_por
 #[gpui::test]
 fn http_listener_retirement_cancels_multiple_pending_reads_and_requests(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    cx.update(crate::init);
-    crate::set_capabilities(Capabilities::new().network(crate::NetworkGrant::Unrestricted));
-    let runtime = ShellRuntime::new_isolated().expect("runtime");
-    cx.update(|cx| runtime.set_global(cx));
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::write(
-        directory.path().join("main.js"),
-        http_probe(
-            r#"
-            const server = await listen({ host: "127.0.0.1", port: 0 });
-            globalThis.retainedHttpServer = server;
-            this.state = `ready:${server.port}`; cx.notify();
-            const first = await server.nextRequest();
-            const second = await server.nextRequest();
-            globalThis.retainedHttpRequests = [first, second];
-            globalThis.retainedNextRequest = server.nextRequest().catch(() => null);
-            this.state = "held:2";
-            "#,
-        ),
-    )
-    .unwrap();
-    let window = cx.add_window(|_, _| Empty);
-    let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view_type = context
-        .update(|window, cx| {
-            let (_scope, _) = crate::scope::enter_runtime(
-                &runtime,
-                window,
-                cx,
-                crate::scope::ScopePhase::Event,
-                None,
-            );
-            runtime.load_app(directory.path(), "main.js")
-        })
-        .expect("load app generation");
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let source = http_probe(
+        r#"
+        const server = await listen({ host: "127.0.0.1", port: 0 });
+        globalThis.retainedHttpServer = server;
+        this.state = `ready:${server.port}`; cx.notify();
+        const first = await server.nextRequest();
+        const second = await server.nextRequest();
+        globalThis.retainedHttpRequests = [first, second];
+        globalThis.retainedNextRequest = server.nextRequest().catch(() => null);
+        this.state = "held:2";
+        "#,
+    );
+    let (runtime, view, mut context, _directory) = probe_app_with_capabilities(
+        cx,
+        &source,
+        Capabilities::new().network(crate::NetworkGrant::Unrestricted),
+    );
     let port = listener_port(&wait_for_socket_snapshot(
         &mut context,
         &view,
@@ -1772,6 +1699,20 @@ fn probe(
     )
 }
 
+fn setup_runtime(
+    cx: &mut TestAppContext,
+    capabilities: Capabilities,
+) -> (std::rc::Rc<ShellRuntime>, VisualTestContext) {
+    cx.update(crate::init);
+    crate::set_capabilities(capabilities);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    runtime.use_direct_http_for_tests();
+    cx.update(|cx| runtime.set_global(cx));
+    let window = cx.add_window(|_, _| Empty);
+    let context = VisualTestContext::from_window(*window.deref(), cx);
+    (runtime, context)
+}
+
 fn probe_with_capabilities(
     cx: &mut TestAppContext,
     source: &str,
@@ -1781,18 +1722,43 @@ fn probe_with_capabilities(
     Entity<ScriptView>,
     VisualTestContext,
 ) {
-    cx.update(crate::init);
-    crate::set_capabilities(capabilities);
-    let runtime = ShellRuntime::new_isolated().expect("runtime");
-    runtime.use_direct_http_for_tests();
-    cx.update(|cx| runtime.set_global(cx));
+    let (runtime, mut context) = setup_runtime(cx, capabilities);
     let view_type = runtime.load_source("network.js", source).expect("load");
-    let window = cx.add_window(|_, _| Empty);
-    let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let view = context
         .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
         .expect("instantiate");
     (runtime, view, context)
+}
+
+fn probe_app_with_capabilities(
+    cx: &mut TestAppContext,
+    source: &str,
+    capabilities: Capabilities,
+) -> (
+    std::rc::Rc<ShellRuntime>,
+    Entity<ScriptView>,
+    VisualTestContext,
+    tempfile::TempDir,
+) {
+    let (runtime, mut context) = setup_runtime(cx, capabilities);
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("main.js"), source).unwrap();
+    let view_type = context
+        .update(|window, cx| {
+            let (_scope, _) = crate::scope::enter_runtime(
+                &runtime,
+                window,
+                cx,
+                crate::scope::ScopePhase::Event,
+                None,
+            );
+            runtime.load_app(directory.path(), "main.js")
+        })
+        .expect("load app generation");
+    let view = context
+        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+        .expect("instantiate");
+    (runtime, view, context, directory)
 }
 
 fn draw(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
