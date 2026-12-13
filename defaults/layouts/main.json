@@ -462,9 +462,17 @@
           "id": "work-bottom",
           "type": "row",
           "size": {
-            "px": 8
+            "px": 32
           },
-          "children": []
+          "children": [
+            {
+              "type": "block",
+              "id": "usage",
+              "content": {
+                "mod": "mm-usage"
+              }
+            }
+          ]
         }
       ]
     },
