@@ -1,5 +1,15 @@
 # Herdr changelog
 
+## [0.1.21-megamind.2] - 2026-12-13
+
+### New
+- **Space Pass (temporary multiplayer):** invite external guests to a single Space with TTL (`2 h`, `1 day`, `7 days`), manage/revoke active passes, join via `Join with a Space Pass`, see guest message provenance badges, and handle `410` expired/revoked passes cleanly.
+- **Agent account usage (`mm-usage`):** view Claude and Codex account usage in the bottom bar and switch agent accounts directly.
+
+### Fixed
+- **Cross-platform mod sync:** `scripts/megamind-sync` no longer depends on `rsync`, fixing Windows release builds.
+- **Security:** updated `p521` (`0.14.1`) and `ecdsa` (`0.17.1`) to resolve `RUSTSEC-2026-0662`.
+
 ## [0.1.21] - 2026-12-08
 
 ### New

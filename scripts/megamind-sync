@@ -1,11 +1,38 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Copies the Megamind mods (megamind/mods/*) into defaults/mods so the build ships them.
+# Portable across macOS, Linux, and Windows (Git Bash + python3/python) — no rsync required.
 # Run before a release build; CI runs it too.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for dir in megamind/mods/*/; do
-  name=$(basename "$dir")
-  rm -rf "defaults/mods/$name"
-  rsync -a --delete --exclude jsconfig.json --exclude gpui-kit.d.ts --exclude herdr.d.ts --exclude "*.html" --exclude dev "$dir" "defaults/mods/$name/"
-done
-echo "synced: $(ls megamind/mods | tr '\n' ' ')"
+
+PY="$(command -v python3 || command -v python || true)"
+[ -n "$PY" ] || { echo "python3 or python is required to sync megamind mods" >&2; exit 1; }
+
+"$PY" - <<'PY'
+import fnmatch
+import shutil
+from pathlib import Path
+
+src_root = Path("megamind/mods")
+dst_root = Path("defaults/mods")
+excludes = ("jsconfig.json", "gpui-kit.d.ts", "herdr.d.ts", "*.html", "dev")
+
+def ignored(dirpath, names):
+    out = set()
+    for name in names:
+        for pat in excludes:
+            if fnmatch.fnmatch(name, pat):
+                out.add(name)
+                break
+    return out
+
+synced = []
+for mod in sorted(p for p in src_root.iterdir() if p.is_dir()):
+    target = dst_root / mod.name
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(mod, target, ignore=ignored)
+    synced.append(mod.name)
+
+print("synced:", " ".join(synced))
+PY
