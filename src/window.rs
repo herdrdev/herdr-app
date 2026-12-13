@@ -6817,7 +6817,7 @@ impl AppWindow {
                         div().id("webtab-menu-list")
                             .flex().flex_col().w(z(260.0)).max_h(z(310.0)).overflow_y_scroll()
                             .bg(c("popover")).border_1().border_color(c("border"))
-                            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.8))
+                            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.5))
                             // Any click outside the menu closes it.
                             .on_mouse_down_out(cx.listener(|this, _, _w, cx| {
                                 this.web_tab_menu = None;
@@ -6892,7 +6892,7 @@ impl AppWindow {
         let menu = div().id(SharedString::from(format!("webmore-menu-{id}")))
             .flex().flex_col().min_w(z(224.0)).max_h(z(440.0)).overflow_y_scroll()
             .bg(c("popover")).border_1().border_color(c("border"))
-            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.8))
+            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.5))
             .on_mouse_down_out(cx.listener(move |this, _, _w, cx| { this.web_more_menu = None; this.web_menu_dismiss_at = Some(std::time::Instant::now()); cx.notify(); }))
             .child(mk("find", "Find in page").on_click(cx.listener(move |this, _, w, cx| {
                 this.web_more_menu = None; this.open_web_find(&fid, w, cx);
@@ -6999,7 +6999,7 @@ impl AppWindow {
         let panel = div().id(SharedString::from(format!("weballow-menu-{id}")))
             .flex().flex_col().min_w(z(248.0)).max_w(z(320.0)).max_h(z(420.0)).overflow_y_scroll()
             .bg(c("popover")).border_1().border_color(c("border"))
-            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.8))
+            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.5))
             .on_mouse_down_out(cx.listener(|this, _, _w, cx| { this.web_allow_open = None; cx.notify(); }))
             .child(header)
             .children(empty)
@@ -7043,7 +7043,7 @@ impl AppWindow {
                 .child(icon_el)
                 // Title first (prominent), then a dim "— url"; url-only when no title.
                 .when(has_title, |d| d.child(
-                    div().flex_none().max_w(gpui::relative(0.5)).truncate().text_size(z(12.8)).text_color(c("foreground")).child(title),
+                    div().flex_none().max_w(gpui::relative(0.5)).truncate().text_size(z(12.5)).text_color(c("foreground")).child(title),
                 ))
                 .when(has_title, |d| d.child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child("—")))
                 .child(div().flex_1().min_w_0().truncate().text_size(z(12.0)).text_color(c("dim")).child(display))
@@ -7063,7 +7063,7 @@ impl AppWindow {
                 .flex().items_center().gap(z(9.0)).h(z(32.0)).px(z(10.0)).min_w_0()
                 .rounded(z(7.0)).cursor_pointer().hover(|s| s.bg(c("hover")))
                 .child(gpui::svg().path("mods/workspace-chrome/search.svg").size(z(14.0)).flex_none().text_color(c("muted")))
-                .child(div().flex_1().min_w_0().truncate().text_size(z(12.8)).text_color(c("foreground")).child(self.web_sugg_query.clone()))
+                .child(div().flex_1().min_w_0().truncate().text_size(z(12.5)).text_color(c("foreground")).child(self.web_sugg_query.clone()))
                 .child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child("Search the web"))
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| {
                     this.web_sugg_open = None;
@@ -7102,7 +7102,7 @@ impl AppWindow {
             div().id(SharedString::from(format!("webfind-{id}-{key}")))
                 .size(z(24.0)).flex_none().flex().items_center().justify_center()
                 .rounded_md().cursor_pointer().text_color(c("muted"))
-                .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                 .child(gpui::svg().path(icon).size(z(14.0)).text_color(c("muted")))
                 .on_click(cx.listener(move |this, _, _w, cx| {
                     let q = this.web_find_inputs.get(&fid).map(|i| i.read(cx).value().to_string()).unwrap_or_default();
@@ -7116,12 +7116,16 @@ impl AppWindow {
             div().flex_none().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child(format!("{cur}/{total}"))
         });
         let fclose = id.to_string();
+        // Same height as the other chrome rows; no border (the chrome wrapper
+        // draws the single divider between the whole chrome block and the page).
         Some(div().flex_none().h(z(38.0)).w_full().min_w_0()
             .flex().items_center().gap(z(6.0)).px(z(10.0))
-            .border_b_1().border_color(c("border")).bg(c("background"))
+            .bg(c("background"))
             .child(
-                div().flex_1().min_w_0().h(z(26.0)).px(z(10.0)).flex().items_center()
-                    .rounded(z(7.0)).bg(c("raised")).border_1().border_color(c("border"))
+                // Match the address bar's input: same radius, height, and hover accent.
+                div().flex_1().min_w_0().h(z(28.0)).px(z(10.0)).flex().items_center()
+                    .rounded(z(8.0)).bg(c("raised")).border_1().border_color(c("border"))
+                    .hover(|s| s.border_color(c("accent")))
                     .text_size(z(13.0)).child(inner),
             )
             .children(count_label)
@@ -7131,7 +7135,7 @@ impl AppWindow {
                 div().id(SharedString::from(format!("webfind-{id}-close")))
                     .size(z(24.0)).flex_none().flex().items_center().justify_center()
                     .rounded_md().cursor_pointer().text_color(c("muted"))
-                    .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                    .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                     .child(gpui::svg().path("mods/workspace-chrome/x.svg").size(z(13.0)).text_color(c("muted")))
                     .on_click(cx.listener(move |this, _, _w, cx| {
                         #[cfg(target_os = "macos")]
@@ -7218,7 +7222,7 @@ impl AppWindow {
                         .rounded_md();
                     if enabled {
                         base.text_color(c("muted")).cursor_pointer()
-                            .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                            .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                             .child(glyph)
                             .on_click(cx.listener(move |this, _, _w, cx| this.web_nav(&pane_id, act, cx)))
                     } else {
@@ -7246,7 +7250,7 @@ impl AppWindow {
                         .opacity(0.0).group_hover(addr_group.clone(), |s| s.opacity(1.0))
                         .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                         .tooltip(|_w, cx| cx.new(|_| TextTooltip("Open in external browser".into())).into())
-                        .child("↗")
+                        .child(gpui::svg().path("mods/workspace-chrome/external.svg").size(z(13.0)).flex_none().text_color(c("muted")))
                         .on_click(cx.listener(move |_this, _, _w, _cx| {
                             crate::links::open(&crate::links::Target::Url(ext_url.clone()));
                         }))
@@ -7315,9 +7319,9 @@ impl AppWindow {
                     .id(SharedString::from(format!("web-{id}-point")))
                     .size(z(24.0)).flex_none().flex().items_center().justify_center()
                     .rounded_md().cursor_pointer().text_color(point_ink)
-                    .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                    .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                     .tooltip(|_w, cx| cx.new(|_| TextTooltip("Point at items to ask about or change".into())).into())
-                    .child(gpui::svg().path("mods/workspace-chrome/pointer.svg").size(z(15.0)).text_color(point_ink))
+                    .child(gpui::svg().path("mods/workspace-chrome/pointer.svg").size(z(16.0)).text_color(point_ink))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let now = !this.web_point.contains(&point_pane);
                         if now { this.web_point.insert(point_pane.clone()); } else { this.web_point.remove(&point_pane); }
@@ -7345,12 +7349,13 @@ impl AppWindow {
                     .id(SharedString::from(format!("web-{id}-more")))
                     .relative()
                     .size(z(24.0)).flex_none().flex().items_center().justify_center()
-                    .rounded_md().cursor_pointer().text_size(z(16.0))
+                    .rounded_md().cursor_pointer()
                     .text_color(if more_open { c("foreground") } else { c("muted") })
-                    .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                    .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                     .tooltip(|_w, cx| cx.new(|_| TextTooltip("More".into())).into())
                     .child(more_probe)
-                    .child("⋯")
+                    .child(gpui::svg().path("mods/workspace-chrome/more.svg").size(z(16.0)).flex_none()
+                        .text_color(if more_open { c("foreground") } else { c("muted") }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // Toggle: close if open; if a click-outside just closed it on
                         // this same mouse-down, leave it closed instead of reopening.
@@ -7429,7 +7434,7 @@ impl AppWindow {
                     .rounded(z(6.0)).cursor_pointer().text_color(c("muted"))
                     .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                     .tooltip(|_w, cx| cx.new(|_| TextTooltip("New tab".into())).into())
-                    .child(gpui::svg().path("mods/workspace-chrome/plus.svg").size(z(15.0)).text_color(c("muted")))
+                    .child(gpui::svg().path("mods/workspace-chrome/plus.svg").size(z(16.0)).text_color(c("muted")))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.run("web.tab.new", json!({ "pane": new_pane }), w, cx)
                     }));
@@ -7480,8 +7485,10 @@ impl AppWindow {
                 // px14, the "Browser" title and the tabs vertically centered in one row
                 // (so their text lines up with each other and with the sibling panels'
                 // titles). The tabs don't reach the panel's top edge.
+                // Chrome rows share one height so they read as a consistent stack.
+                let chrome_h = z(38.0);
                 let header = div()
-                    .flex_none().h(z(32.0)).w_full().min_w_0().overflow_hidden()
+                    .flex_none().h(chrome_h).w_full().min_w_0().overflow_hidden()
                     .bg(c("background"))
                     .flex().flex_row().items_center().gap(z(8.0))
                     .px(z(14.0))
@@ -7489,17 +7496,16 @@ impl AppWindow {
                     .child(row_area)
                     .child(new_btn);
                 let toolbar = div()
-                    .flex_none().h(z(40.0)).min_w_0()
+                    .flex_none().h(chrome_h).min_w_0()
                     .flex().items_center().gap(z(2.0))
                     .px(z(8.0))
-                    .border_b_1().border_color(c("border"))
                     .child(nav_button("mods/workspace-chrome/arrow-left.svg", format!("{id}-back"), NavAct::Back, can_back, 16.0))
                     .child(nav_button("mods/workspace-chrome/arrow-right.svg", format!("{id}-fwd"), NavAct::Forward, can_forward, 16.0))
                     // While loading, the reload button becomes a stop (×) button.
                     .child(if nav_loading {
-                        nav_button("mods/workspace-chrome/x.svg", format!("{id}-stop"), NavAct::Stop, true, 15.0)
+                        nav_button("mods/workspace-chrome/x.svg", format!("{id}-stop"), NavAct::Stop, true, 16.0)
                     } else {
-                        nav_button("mods/workspace-chrome/rotate-cw.svg", format!("{id}-reload"), NavAct::Reload, has_page, 15.0)
+                        nav_button("mods/workspace-chrome/rotate-cw.svg", format!("{id}-reload"), NavAct::Reload, has_page, 16.0)
                     })
                     .child(addr)
                     .child(point_btn)
@@ -7662,10 +7668,17 @@ impl AppWindow {
                         }
                     }))
                     .flex().flex_col()
-                    .child(header)
-                    .child(toolbar)
+                    // The chrome rows (header + toolbar + find bar) read as one block
+                    // with a single divider at its bottom; the load-progress bar sits
+                    // directly above the page.
+                    .child(
+                        div().flex_none().flex().flex_col()
+                            .border_b_1().border_color(c("border"))
+                            .child(header)
+                            .child(toolbar)
+                            .children(find_bar),
+                    )
                     .children(progress_bar)
-                    .children(find_bar)
                     .child(body)
                     .into_any_element()
             }
