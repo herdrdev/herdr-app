@@ -1,5 +1,16 @@
 # Herdr changelog
 
+## [0.1.21-megamind.3] - 2026-12-13
+
+### New
+- **For you:** the Megamind column opens with the asks waiting for you on top. With the next Megamind CLI (mm) update, answers your agents write also show there and go out by themselves in 30 s unless you stop them (Auto-reply, on by default).
+- **One place for updates:** Settings › Updates now checks and updates the desktop app, the Megamind CLI (mm) and Agent together.
+- **Share a space in one click:** the + after a space's people in the Spaces list copies a one-day guest link.
+- **Real people under each space:** the initials under a shared space are its members and guests, with their names on hover.
+
+### Fixed
+- **Signed out of Megamind:** the chat now says so and offers Sign in again, instead of a generic error.
+
 ## [0.1.21-megamind.2] - 2026-12-13
 
 ### New
