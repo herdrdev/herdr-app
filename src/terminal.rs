@@ -1267,6 +1267,9 @@ impl TerminalView {
         } else if n == 0 {
             return;
         } else if g.vt.alt_screen() {
+            if !g.vt.alternate_scroll() {
+                return;
+            }
             let key = if up { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
             let mut out = Vec::new();
             for _ in 0..n {
@@ -4748,7 +4751,22 @@ mod tests {
             terminal.scroll(&wheel, window, cx);
             assert!(terminal.typed_at.replace(None).is_some(), "wheel sent arrow keys to the program");
 
-            terminal.grid.borrow_mut().vt.write(b"\x1b[?1003h\x1b[?1006h");
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1007l");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.get().is_none(), "disabled alternate scroll must send nothing");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1007h");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "re-enabling alternate scroll restores arrows");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1007l\x1b[?1049l");
+            let rows = terminal.grid.borrow().vt.rows;
+            terminal.grid.borrow_mut().vt.write(&b"line\r\n".repeat(rows as usize + 1));
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.scroll_metrics().unwrap().from_bottom > 0);
+            assert!(terminal.typed_at.get().is_none());
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1049h\x1b[?1007l\x1b[?1003h\x1b[?1006h");
             terminal.scroll(&wheel, window, cx);
             assert!(terminal.typed_at.replace(None).is_some(), "wheel sent mouse input to the program");
 
