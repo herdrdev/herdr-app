@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Megamind no automático: protótipo</title>
+<style>
+@font-face { font-family: Geist; src: url(../../assets/fonts/Geist.ttf); font-weight: 100 900; }
+:root {
+  --side:#0a0b0d; --card:#0f1013; --edge:#1c1d20; --raise:#17181b; --hover:#151618; --div:#1f2023;
+  --fg:#eeeeef; --term:#d4d4d6; --muted:#8a8a8d; --dim:#5d5e61;
+  --teal:#5fa8ab; --working:#e0b43a; --done:#4a86f0; --blocked:#ef7d45; --ok:#46b27a;
+  --btn:#eeeeef; --btn-fg:#111214;
+}
+* { box-sizing:border-box; }
+html, body { margin:0; min-height:100%; background:#1d1e21; }
+body { font:13px/1.35 Geist, -apple-system, sans-serif; color:var(--fg); -webkit-font-smoothing:antialiased; display:flex; flex-direction:column; align-items:center; gap:18px; padding:22px 0 30px; }
+.mono { font-family:"JetBrains Mono", ui-monospace, monospace; }
+button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
+
+/* story controls, outside the app */
+.story { width:1440px; display:flex; flex-direction:column; gap:10px; }
+.story h1 { margin:0; font-size:17px; font-weight:600; }
+.story p { margin:0; color:#a7a7aa; font-size:13.5px; max-width:1000px; }
+.steps { display:flex; gap:8px; flex-wrap:wrap; }
+.steps button { height:32px; padding:0 14px; border-radius:8px; background:#2a2c30; color:#d8d8da; font-size:13px; }
+.steps button.on { background:var(--btn); color:var(--btn-fg); }
+.steps .play { margin-left:auto; border:1px solid #3a3c41; background:none; }
+.why { display:grid; grid-template-columns:repeat(5, 1fr); gap:10px; }
+.why div { background:#25272b; border-radius:9px; padding:10px 12px; font-size:12.5px; color:#bdbdc0; }
+.why b { display:block; color:var(--fg); font-size:13px; margin-bottom:3px; }
+.why s { color:#7b7b7e; }
+
+/* window */
+.win { position:relative; width:1440px; height:860px; background:var(--side); border-radius:11px; overflow:hidden; display:flex; box-shadow:0 30px 80px rgba(0,0,0,.45); }
+.lights { position:absolute; left:14px; top:15px; display:flex; gap:8px; }
+.lights i { width:12px; height:12px; border-radius:6px; background:#ff5f57; } .lights i:nth-child(2){background:#febc2e} .lights i:nth-child(3){background:#28c840}
+
+/* left: spaces only */
+.side { width:236px; flex:none; display:flex; flex-direction:column; padding-top:44px; }
+.co { display:flex; align-items:center; gap:7px; padding:12px 16px 5px; color:var(--muted); font-size:12.5px; }
+.org { width:15px; height:15px; border-radius:4px; overflow:hidden; background:#fff; flex:none; } .org img { width:100%; height:100%; display:block; }
+.sp { margin:0 8px; height:30px; border-radius:7px; display:flex; align-items:center; gap:9px; padding:0 8px; font-size:13px; white-space:nowrap; cursor:pointer; }
+.sp:hover { background:var(--hover); } .sp.sel { background:var(--raise); }
+.sp .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.sp .br { color:var(--dim); font-size:11.5px; }
+.sp.idle { color:var(--dim); } .sp.idle .go { opacity:0; color:var(--muted); font-size:11.5px; } .sp.idle:hover .go { opacity:1; }
+.dot { width:7px; height:7px; border-radius:50%; flex:none; margin:0 2px; }
+.d-done { background:var(--done); } .d-idle { border:1.3px solid var(--dim); width:8px; height:8px; margin:0 1.5px; }
+.spin { width:11px; height:11px; border-radius:50%; border:1.6px solid color-mix(in srgb, var(--working) 25%, transparent); border-top-color:var(--working); border-right-color:var(--working); animation:spin 1s linear infinite; flex:none; }
+@keyframes spin { to { transform:rotate(360deg) } }
+.foot { margin-top:auto; padding:10px 14px; border-top:1px solid var(--div); display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; }
+.foot .bar { flex:1; height:4px; border-radius:2px; background:var(--raise); overflow:hidden; } .foot .bar i { display:block; height:100%; width:38%; background:var(--teal); }
+
+/* center: the agent */
+.main { flex:1; min-width:0; display:flex; flex-direction:column; padding:8px 0 8px; }
+.top { height:36px; display:flex; align-items:center; gap:10px; padding:0 14px 0 6px; }
+.top .t { font-size:13.5px; font-weight:600; } .top .s { color:var(--muted); font-size:12.5px; }
+.top .people { margin-left:auto; display:flex; } .top .people .face { margin-left:-6px; border:2px solid var(--side); }
+.share { height:28px; padding:0 12px; border-radius:7px; background:var(--btn); color:var(--btn-fg); font-size:12.5px; font-weight:600; display:flex; align-items:center; gap:6px; }
+.card { flex:1; min-height:0; background:var(--card); border:1px solid var(--edge); border-radius:10px; display:flex; flex-direction:column; overflow:hidden; }
+.term { flex:1; padding:14px 22px; font-size:13px; line-height:1.45; color:var(--term); white-space:pre-wrap; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; }
+.term .dim { color:var(--muted); } .term .acc { color:#b9a3f0; } .term .ok { color:var(--ok); }
+.empty { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; color:var(--muted); }
+.empty b { color:var(--fg); font-size:15px; font-weight:600; }
+
+/* right: for you */
+.right { width:340px; flex:none; display:flex; flex-direction:column; padding-top:8px; }
+.rh { height:36px; display:flex; align-items:center; gap:8px; padding:0 16px; font-size:14px; font-weight:600; }
+.rh .n { color:var(--muted); font-weight:400; font-size:12.5px; }
+.rh .auto { margin-left:auto; display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; font-weight:400; cursor:pointer; }
+.sw { width:26px; height:15px; border-radius:8px; background:#2b2d31; position:relative; transition:.15s; } .sw::after { content:""; position:absolute; left:2px; top:2px; width:11px; height:11px; border-radius:50%; background:#8a8a8d; transition:.15s; }
+.on .sw { background:var(--teal); } .on .sw::after { left:13px; background:#fff; }
+.feed { flex:1; min-height:0; overflow:auto; padding:4px 12px 12px; display:flex; flex-direction:column; gap:8px; }
+.it { background:var(--card); border:1px solid var(--edge); border-radius:10px; padding:11px 12px; display:flex; flex-direction:column; gap:7px; animation:in .35s ease-out; }
+@keyframes in { from { opacity:0; transform:translateY(-6px) } }
+.it .hd { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); }
+.it .hd .who { color:var(--fg); font-weight:600; font-size:12.5px; }
+.it .hd .tm { margin-left:auto; }
+.it .tx { font-size:13px; line-height:1.4; }
+.it .q { color:var(--muted); font-size:12.5px; border-left:2px solid var(--div); padding-left:8px; }
+.it .st { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--muted); }
+.it .st.w { color:var(--working); } .it .st.d { color:var(--ok); }
+.it .draft { background:var(--raise); border-radius:7px; padding:8px 9px; font-size:12.5px; line-height:1.4; }
+.it .acts { display:flex; gap:6px; align-items:center; }
+.b { height:26px; padding:0 10px; border-radius:6px; background:var(--raise); font-size:12px; } .b:hover { background:#202125; }
+.b.p { background:var(--btn); color:var(--btn-fg); font-weight:600; }
+.it .acts .cd { margin-left:auto; color:var(--muted); font-size:11.5px; }
+.it.quiet { padding:8px 12px; background:none; border-style:dashed; }
+.it.quiet .tx { color:var(--muted); font-size:12.5px; }
+.reply { display:flex; align-items:center; gap:6px; height:30px; border-radius:7px; background:var(--raise); padding:0 8px; color:var(--dim); font-size:12.5px; }
+.face { width:20px; height:20px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:8.5px; font-weight:700; color:#222; flex:none; }
+.ai { width:20px; height:20px; border-radius:50%; background:var(--raise); display:flex; align-items:center; justify-content:center; flex:none; color:var(--muted); }
+
+/* overlays */
+.toast { position:absolute; left:50%; bottom:22px; transform:translateX(-50%); background:#25272b; border:1px solid #34363a; border-radius:9px; padding:10px 14px; display:flex; gap:10px; align-items:center; font-size:13px; box-shadow:0 12px 36px rgba(0,0,0,.5); animation:in .25s ease-out; }
+.toast .k { color:var(--muted); font-size:12px; }
+.login { position:absolute; inset:0; background:var(--side); display:flex; align-items:center; justify-content:center; }
+.login .box { width:380px; display:flex; flex-direction:column; gap:12px; align-items:center; text-align:center; }
+.login h2 { margin:0; font-size:20px; font-weight:600; } .login p { margin:0; color:var(--muted); }
+.login .big { height:38px; width:100%; border-radius:8px; background:var(--btn); color:var(--btn-fg); font-weight:600; font-size:14px; }
+.login ul { list-style:none; margin:8px 0 0; padding:0; width:100%; display:flex; flex-direction:column; gap:7px; text-align:left; }
+.login li { display:flex; align-items:center; gap:9px; color:var(--muted); font-size:13px; } .login li.ok { color:var(--fg); }
+.login li .c { width:14px; height:14px; border-radius:50%; border:1.4px solid var(--dim); flex:none; }
+.login li.ok .c { border:0; background:var(--ok); }
+</style>
+</head>
+<body>
+
+<div class="story">
+  <h1>Megamind no automático</h1>
+  <p>A pessoa não monta nada: entra, e o Megamind já sabe as empresas, as pastas e o que espera por ela. Pedidos viram trabalho do agente sozinhos; ela só confirma ou para. Clique nos passos, ou em "Ver tudo".</p>
+  <div class="steps" id="steps">
+    <button data-s="login">1. Entrar</button>
+    <button data-s="ask">2. Chega um pedido</button>
+    <button data-s="done">3. O agente termina</button>
+    <button data-s="start">4. Começar um projeto</button>
+    <button data-s="share">5. Convidar alguém</button>
+    <button class="play" id="play">▶ Ver tudo</button>
+  </div>
+  <div class="why">
+    <div><b>Entrar: 1 clique</b>login no navegador; empresas, pastas e o último space vêm sozinhos. <s>Hoje: login, escolher empresa, ligar pastas.</s></div>
+    <div><b>Pedido: 0 cliques</b>o agente abre no space certo e começa. <s>Hoje: abrir coluna, achar a pessoa, aprovar.</s></div>
+    <div><b>Responder: 0 ou 1</b>o rascunho do agente sai sozinho em 30 s, ou você para. <s>Hoje: ~6 cliques.</s></div>
+    <div><b>Projeto: 1 clique</b>space, branch e agente juntos. <s>Hoje: ~5 passos num diálogo.</s></div>
+    <div><b>Convidar: 1 clique</b>link de 1 dia copiado. <s>Hoje: 6 passos.</s></div>
+  </div>
+</div>
+
+<div class="win" id="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+
+  <div class="side" id="side"></div>
+
+  <div class="main">
+    <div class="top" id="top"></div>
+    <div class="card" id="center"></div>
+  </div>
+
+  <div class="right">
+    <div class="rh">For you <span class="n" id="count"></span>
+      <span class="auto on" id="auto" title="When your agent finishes an ask, send its answer after 30 s unless you stop it">Auto-reply <span class="sw"></span></span>
+    </div>
+    <div class="feed" id="feed"></div>
+  </div>
+
+  <div id="layer"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const ARCA = "assets/arca-tech-ltda.png", OMNI = "assets/omni-ogtech.png";
+const colors = { B: "#f2c4c4", D: "#f2d7a8", L: "#d9c8f0", E: "#c8e0f0", G: "#bfe3cf" };
+const face = (n) => `<span class="face" style="background:${colors[n[0]] || "#ddd"}">${n[0]}</span>`;
+const agentIc = `<span class="ai"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2v3M6 9h0M10 9h0"/></svg></span>`;
+
+let S;
+const reset = () => S = {
+  spaces: [
+    { co: "Omni", id: "deploy", name: "deploy-notes", br: "main", st: "idle" },
+    { co: "Omni", id: "app", name: "megamind-app", br: "feat/auto", st: "done" },
+    { co: "ARCA", id: "frete", name: "frete-api", br: "main", st: "idle" },
+    { co: "ARCA", id: "site", name: "site", br: "", st: "new" },
+    { co: "ARCA", id: "billing", name: "billing", br: "", st: "new" },
+  ],
+  open: "app", feed: [], log: [], auto: true, timers: [],
+};
+reset();
+
+function render() {
+  // left
+  let h = "", last = "";
+  for (const s of S.spaces) {
+    if (s.co !== last) { h += `<div class="co"><span class="org"><img src="${s.co === "ARCA" ? ARCA : OMNI}"></span>${s.co}</div>`; last = s.co; }
+    const ic = s.st === "working" ? `<span class="spin"></span>` : s.st === "done" ? `<span class="dot d-done"></span>` : `<span class="dot d-idle"></span>`;
+    h += s.st === "new"
+      ? `<div class="sp idle" data-start="${s.id}">${ic}<span class="nm">${s.name}</span><span class="go">Start ▸</span></div>`
+      : `<div class="sp ${S.open === s.id ? "sel" : ""}" data-open="${s.id}">${ic}<span class="nm">${s.name}</span><span class="br">${s.br}</span></div>`;
+  }
+  h += `<div class="foot">Claude <span class="bar"><i></i></span> 38%</div>`;
+  $("side").innerHTML = h;
+
+  // center
+  const s = S.spaces.find((x) => x.id === S.open);
+  $("top").innerHTML = s ? `<span class="t">${s.name}</span><span class="s">${s.co} · ${s.br}</span>
+    <span class="people">${face("Gabriel")}${s.co === "Omni" ? face("Bernardo") + face("Danilo") : face("Enzo")}</span>
+    <button class="share" id="share">Share</button>` : "";
+  const lines = S.log.length ? S.log : [`<span class="dim">pi · ${s?.name ?? ""}</span>`, "", "Ready. Tell me what to do, or wait for an ask."];
+  $("center").innerHTML = `<div class="term mono"><div>${lines.join("\n")}</div></div>`;
+
+  // right
+  $("feed").innerHTML = S.feed.map(item).join("") || `<div class="it quiet"><div class="tx">Nothing for you. Your agents and asks show up here.</div></div>`;
+  const n = S.feed.filter((f) => !f.quiet).length;
+  $("count").textContent = n ? n : "";
+  $("auto").classList.toggle("on", S.auto);
+}
+
+function item(f) {
+  if (f.kind === "ask") return `<div class="it">
+    <div class="hd">${face(f.from)}<span class="who">${f.from}</span> asked · ${f.co}<span class="tm">${f.tm}</span></div>
+    <div class="tx">${f.title}</div>
+    ${f.state === "working" ? `<div class="st w"><span class="spin"></span>Your agent is on it in <b>&nbsp;${f.space}</b></div>` : ""}
+    ${f.state === "ready" ? `<div class="st d">✓ Your agent finished</div><div class="draft">${f.draft}</div>
+      <div class="acts"><button class="b p" data-send="${f.id}">Send</button><button class="b" data-stop="${f.id}">${f.left != null ? "Stop" : "Edit"}</button>
+      ${f.left != null ? `<span class="cd">sends in ${f.left}s</span>` : ""}</div>` : ""}
+    ${f.state === "sent" ? `<div class="st d">✓ Sent to ${f.from}</div>` : ""}
+  </div>`;
+  if (f.kind === "dm") return `<div class="it">
+    <div class="hd">${face(f.from)}<span class="who">${f.from}</span> · ${f.co}<span class="tm">${f.tm}</span></div>
+    <div class="tx">${f.text}</div><div class="reply">Reply…<span style="margin-left:auto">↵</span></div></div>`;
+  return `<div class="it quiet"><div class="hd">${agentIc}<span class="tx">${f.text}</span><span class="tm">${f.tm}</span></div></div>`;
+}
+
+const later = (ms, f) => S.timers.push(setTimeout(() => { f(); render(); }, ms));
+const space = (id) => S.spaces.find((s) => s.id === id);
+const toast = (html, ms = 2600) => { $("layer").innerHTML = `<div class="toast">${html}</div>`; later(ms, () => ($("layer").innerHTML = "")); };
+
+const steps = {
+  login() {
+    const box = (ok) => `<div class="login"><div class="box">
+      <h2>Megamind</h2><p>Your companies, your people and your agents, in one place.</p>
+      <button class="big">Sign in with the browser</button>
+      <ul>${["Signed in as gabriel@ogtecnologia.com.br", "Found 2 companies: ARCA, Omni", "Linked 3 project folders on this Mac", "Opening megamind-app, where you left off"]
+        .map((t, i) => `<li class="${i < ok ? "ok" : ""}"><span class="c"></span>${t}</li>`).join("")}</ul></div></div>`;
+    $("layer").innerHTML = box(0);
+    [1, 2, 3, 4].forEach((k) => later(500 + k * 650, () => ($("layer").innerHTML = box(k))));
+    later(3700, () => ($("layer").innerHTML = ""));
+  },
+  ask() {
+    S.feed.unshift({ id: "a1", kind: "ask", from: "Bernardo", co: "Omni", tm: "now", title: "Pode mandar ao grupo o resumo do deploy de ontem?", state: "working", space: "deploy-notes" });
+    toast(`${face("Bernardo")}<span><b>Bernardo</b> asked you · your agent started in deploy-notes</span>`);
+    space("deploy").st = "working"; S.open = "deploy";
+    S.log = [`<span class="dim">pi · deploy-notes · ask from Bernardo</span>`, "", `<span class="acc">›</span> Pode mandar ao grupo o resumo do deploy de ontem?`, "", "Reading the deploy log of yesterday…"];
+    later(900, () => S.log.length === 5 && S.log.push("Found 3 releases: hub omni cb4eb2d, hub arca cb4eb2d, mm 0.3.1."));
+    later(1800, () => S.log.length === 6 && S.log.push("Writing the summary…"));
+  },
+  done() {
+    const f = S.feed.find((x) => x.id === "a1") ?? (steps.ask(), S.feed[0]);
+    f.state = "ready"; space("deploy").st = "done";
+    S.log = S.log.slice(0, 5).concat("Found 3 releases: hub omni cb4eb2d, hub arca cb4eb2d, mm 0.3.1.", "Writing the summary…");
+    f.draft = "Deploy de ontem: hubs Omni e ARCA em cb4eb2d (API /person v2) e mm 0.3.1 publicado. Tudo verificado, sem incidentes.";
+    S.log.push(`<span class="ok">✓ Done.</span> Draft ready for Bernardo.`);
+    if (!S.auto) return;
+    f.left = 30;
+    const tick = () => { if (f.left == null || f.state !== "ready") return; f.left -= 1; if (f.left <= 0) send(f); else later(1000, tick); };
+    later(1000, tick);
+  },
+  start() {
+    const s = space("site"); s.st = "working"; s.br = "gabriel/site"; S.open = "site";
+    S.log = [`<span class="dim">pi · site · new space</span>`, "", "Cloned arca/site into ~/Projects/site", "Branch gabriel/site from main", "", "Ready. What should we do in site?"];
+    toast(`<span>Space <b>site</b> ready · branch gabriel/site · agent open</span>`);
+    later(1200, () => (s.st = "idle"));
+  },
+  share() {
+    toast(`<span>Link copied · <b>guest access to ${space(S.open)?.name}</b> for 1 day</span><span class="k">Change</span>`, 3200);
+  },
+};
+function send(f) {
+  f.state = "sent"; f.left = null;
+  S.feed = S.feed.filter((x) => x !== f);
+  S.feed.unshift({ kind: "note", quiet: true, text: `Sent to Bernardo: “${f.draft.slice(0, 48)}…”`, tm: "now" });
+}
+
+// seed: something already waiting
+S.feed = [
+  { kind: "dm", from: "Danilo", co: "Omni", tm: "09:12", text: "Consegue olhar o PR do mm-usage hoje?" },
+  { kind: "note", quiet: true, text: "Your agent finished “Space Pass UI” in megamind-app", tm: "08:40" },
+];
+render();
+
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("button, [data-open], [data-start], #auto");
+  if (!t) return;
+  if (t.dataset.s) { document.querySelectorAll(".steps button").forEach((b) => b.classList.toggle("on", b === t)); steps[t.dataset.s](); }
+  else if (t.id === "play") playAll();
+  else if (t.dataset.open) { S.open = t.dataset.open; S.log = []; }
+  else if (t.dataset.start) { if (t.dataset.start === "site") steps.start(); else { const s = space(t.dataset.start); s.st = "idle"; s.br = "gabriel/" + s.id; S.open = s.id; S.log = []; toast(`<span>Space <b>${s.name}</b> ready · agent open</span>`); } }
+  else if (t.id === "share") steps.share();
+  else if (t.id === "auto") S.auto = !S.auto;
+  else if (t.dataset.send) send(S.feed.find((x) => x.id === t.dataset.send));
+  else if (t.dataset.stop) { const f = S.feed.find((x) => x.id === t.dataset.stop); f.left = null; }
+  render();
+});
+
+function playAll() {
+  S.timers.forEach(clearTimeout); reset();
+  S.feed = [{ kind: "dm", from: "Danilo", co: "Omni", tm: "09:12", text: "Consegue olhar o PR do mm-usage hoje?" }];
+  const order = ["login", "ask", "done", "start", "share"], at = [0, 4400, 8200, 15500, 19000];
+  order.forEach((s, i) => later(at[i], () => { document.querySelectorAll(".steps button").forEach((b) => b.classList.toggle("on", b.dataset.s === s)); steps[s](); }));
+  render();
+}
+// Screenshots: megamind-auto.html#ask,done runs those steps in order.
+for (const s of location.hash.slice(1).split(",").filter((x) => steps[x])) { steps[s](); render(); }
+</script>
+</body>
+</html>
