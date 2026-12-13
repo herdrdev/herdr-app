@@ -4,6 +4,8 @@ import { Hub } from "../chat.js";
 import { openEvents } from "../events.js";
 import { calls, state } from "herdr";
 import { shareSpace } from "../share.js";
+import { randomUUID } from "crypto";
+import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 
 const assert = (x, m) => { if (!x) throw Error("FAIL: " + m); };
@@ -42,9 +44,26 @@ await hub.send(cx, "Gera os testes de frete\npor região", () => {});
 await until(async () => { await hub.load(cat, true); return hub.messages.some((m) => m.kind === "ask" && m.ask.title === "Gera os testes de frete"); }, "ask in the DM");
 assert(hub.messages.some((m) => m.body === "oi founder"), "dm message");
 
-// One-step answer of an ask addressed to me.
 const a = hub.company(env.slug).asks.find((x) => x.title === "mm review");
-await hub.answer(cx, env.slug, a, "done", "Feito por aqui.");
+if (hub.outbox) {
+  // My agent answers someone else's ask: mm holds it (outbox_v1); "For you" stops it, then sends it.
+  const api = (await import("../api.js")), ep = await api.endpoint(), post = (path, body) => fetch(ep.url + path, { method: "POST",
+    headers: { Authorization: "Bearer " + ep.token, "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+  const sid = randomUUID();
+  // Outside the mapped folder, so the inbox_open item below still goes to the App.
+  await post("/v1/sessions", { session_id: sid, cwd: tmpdir(), pid: process.pid, harness: "pi" });
+  const reply = (status, result) => post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "reply", arguments: { company: env.slug, session_id: sid, id: a.id, status, result } } });
+  await reply("accepted", "Vou ver."); // the agent takes it (goes out at once), then answers (held)
+  await reply("done", "Feito pelo agente.");
+  await until(async () => { await hub.load(cat, false); return hub.outbox.items.some((o) => o.request_id === a.id && o.send_at); }, "held answer: " + JSON.stringify(hub.outbox));
+  const o = hub.outbox.items.find((o) => o.request_id === a.id);
+  assert(o.result === "Feito pelo agente." && hub.company(env.slug).asks.find((x) => x.id === a.id)?.status !== "done", "not sent while held");
+  await hub.outboxDo(cx, o.id, "hold");
+  assert(hub.outbox.items.find((x) => x.id === o.id)?.send_at === null, "stopped: " + JSON.stringify(hub.outbox) + hub.error);
+  await hub.outboxDo(cx, o.id, "send");
+  assert(!hub.outbox.items.some((x) => x.id === o.id), "sent: " + hub.error);
+  await fetch(ep.url + "/v1/sessions/" + sid, { method: "DELETE", headers: { Authorization: "Bearer " + ep.token } }); // a live agent would take the next item
+} else await hub.answer(cx, env.slug, a, "done", "Feito por aqui."); // One-step answer of an ask addressed to me.
 await until(async () => { await hub.load(cat, true); return hub.company(env.slug).asks.find((x) => x.id === a.id)?.status === "done"; }, "ask answered");
 
 // Space Pass: invite a guest to a space, list and revoke.
