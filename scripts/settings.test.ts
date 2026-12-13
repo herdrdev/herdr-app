@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import { componentUpdates } from "../defaults/frame/settings/component-updates.js";
 import { readFile } from "node:fs/promises";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
@@ -134,7 +135,8 @@ const values: Record<string, any> = {
 };
 const names = [...source.matchAll(/^import \{([^}]*)\}/gm)].flatMap(m => m[1].split(",").map(n => n.trim()));
 const args = names.map(name => values[name] ?? (() => undefined));
-const Settings = new Function(...names, source.replace(/^import .*;\n/gm, "").replace("export default class Settings", "return class Settings"))(...args);
+const settingsClass = new Function(...names, source.replace(/^import .*;\n/gm, "").replace("export default class Settings", "return class Settings"));
+const Settings = settingsClass(...args);
 
 function settled(invoke: (cx: unknown) => void) {
   return new Promise<void>((done) => {
@@ -387,4 +389,109 @@ test("Settings saves Windows as no distro", async () => {
   await settled((cx) => view.selectWsl(null, cx));
   expect(view.person).toEqual({ font: "Geist" });
   expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist" });
+});
+
+// Exercise the actual Settings handlers, but never install on the test machine.
+
+function updateView(release = true) {
+  const state = {
+    app: { updates: release, version: "0.1.21-megamind.1" }, core: {}, checks: release,
+    mode: "auto", off_because: "", checking: false,
+  };
+  const runs: string[] = [];
+  const calls: string[][] = [];
+  const repo = "GabrielMendonca1/agent";
+  const target = "macos-aarch64";
+  const latest = "0.1.21-megamind.2";
+  const url = `https://megamind.ogtecnologia.com.br/app-releases/app/${latest}/herdr-app-${target}.tar.gz`;
+  const disk = {
+    agent: { release: { repo, tag: "v1.0.9" } } as any, mm: "0.3.2", mmLatest: "0.3.3", fail: false,
+  };
+  const host = {
+    ...values, componentUpdates, updates: () => state, window: () => ({ platform: "macos" }),
+    checking: () => false, home: () => "/users/test", run: (cmd: string) => runs.push(cmd),
+    readTextFile: async () => JSON.stringify(disk.agent),
+    exec: async (file: string, argv: string[]) => {
+      calls.push([file, ...argv]);
+      const ok = (stdout: string) => ({ code: 0, stdout });
+      if (file.endsWith("/mm")) return ok(disk.mm);
+      if (file === "/usr/bin/curl") {
+        const feed = argv.at(-1)!;
+        if (feed.endsWith("mm/latest")) return ok(disk.mmLatest);
+        if (feed.endsWith("app/latest.json")) return ok(JSON.stringify({ version: latest, targets: { [target]: { url } } }));
+        return ok(JSON.stringify({ schema: 1, repo, tag: "v1.0.10", assets: { "darwin-arm64": { assetId: "mac" } } }));
+      }
+      if (file === "/usr/bin/open" && argv[0] === url) return ok("");
+      if (file === "/bin/sh" && !disk.fail) disk.mm = argv.at(-1)!;
+      if (file === "/usr/bin/env") disk.agent = { release: { repo, tag: "v1.0.10" } };
+      return ok("");
+    },
+    div: recordElement, h_flex: recordElement, v_flex: recordElement, svg: recordElement,
+  } as Record<string, any>;
+  const Class = settingsClass(...names.map(n => host[n]));
+  const view = new Class();
+  view.components = {};
+  let task: Promise<void> | undefined;
+  const cx = { notify() {}, spawn: (fn: any) => { task = fn(cx); } };
+  const ui = () => view.updates({});
+  const click = (id: string) => { control(ui(), id)!.click!(null, cx); return task; };
+  const scan = () => { view.checkComponents(cx); return task; };
+  return { view, disk, state, scan, click, ui, runs, calls };
+}
+
+test("Check now checks all components without updating, and one click only installs its own verified version", async () => {
+  const { view, click, ui, runs, calls } = updateView();
+  await click("st-check-updates");
+  expect(runs).toEqual(["app.check_updates"]);
+  expect(calls.filter(c => c[0].endsWith("curl"))).toHaveLength(2);
+  expect(view.components.agent.latest).toBe("v1.0.10");
+  expect(view.components.mm.latest).toBe("0.3.3");
+  const pending = click("st-mm-update");
+  expect(control(ui(), "st-agent-update")).toBeUndefined();
+  await pending;
+  expect(view.components.mm.version).toBe("0.3.3");
+  expect(view.components.agent.version).toBe("v1.0.9");
+  await click("st-agent-update");
+  expect(calls.find(c => c[0] === "/usr/bin/env")).toEqual(["/usr/bin/env", "AGENT_VERSION=v1.0.10", "/users/test/.local/bin/agent", "update"]);
+  expect(view.components.agent.version).toBe("v1.0.10");
+});
+
+test("source builds offer a browser download, not a native swap; switching local Agent is explicit", async () => {
+  const { disk, click, scan, ui, runs, calls } = updateView(false);
+  disk.agent = { officialVersion: "1.9.0", wrapper: "pi-wrapper" };
+  await scan();
+  const text = [...renderedItems(ui())];
+  for (const label of ["Megamind Desktop", "Megamind CLI (mm)", "Agent", "Local · Pi 1.9.0", "Switch to release"]) expect(text).toContain(label);
+  await click("st-desktop-update");
+  expect(calls.at(-1)?.[0]).toBe("/usr/bin/open");
+  expect(runs).toEqual([]);
+});
+
+test("manual-only mode avoids automatic network checks; disabled updates never run tools", async () => {
+  const { state, scan, ui, calls, click } = updateView();
+  state.mode = "off";
+  await scan();
+  expect(calls).toEqual([["/users/test/.local/bin/mm", "version"]]);
+  await click("st-check-updates");
+  const count = calls.length;
+  state.off_because = "HERDR_APP_NO_UPDATE";
+  await scan();
+  expect(calls.length).toBe(count);
+  expect(control(ui(), "st-check-updates")).toBeUndefined();
+  expect(control(ui(), "st-mm-update")).toBeUndefined();
+});
+
+test("invalid feeds, custom agents and unchanged binaries cannot report successful updates", async () => {
+  const { disk, view, click, scan, ui } = updateView();
+  disk.mmLatest = "0.4.0; unsafe";
+  disk.agent.release.baseUrl = "https://example.org";
+  await scan();
+  expect(control(ui(), "st-mm-update")).toBeUndefined();
+  expect(control(ui(), "st-agent-update")).toBeUndefined();
+  disk.mmLatest = "0.4.0";
+  disk.fail = true;
+  await scan();
+  await click("st-mm-update");
+  expect(view.components.mm.version).toBe("0.3.2");
+  expect(view.components.mm.status).toContain("not confirmed");
 });

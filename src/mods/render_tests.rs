@@ -1389,6 +1389,32 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settings_megamind_components_share_one_check(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for platform in ["macos", "windows"] {
+        for app in ["source", "available"] {
+            let mut values = fixture(true, json!({"section":"updates"}), updates(app, "current"));
+            values.insert("window".into(), json!({"platform":platform}));
+            values.insert("checking".into(), json!(true)); // No live installs or network in a render test.
+            let setup = r#"this.components = {
+                desktop: { latest: '0.1.21-megamind.2', status: 'Local build' },
+                mm: { version: '0.3.2', status: 'Up to date.' },
+                agent: { version: 'Local · Pi 1.9.0', local: true, latest: 'v1.0.4', status: 'Local' }
+            };"#;
+            let tree = describe_with_values(cx, &staged, "frame/settings", values, Some(setup)).unwrap();
+            for label in ["Megamind Desktop", "Megamind CLI (mm)", "Agent", "Switch to release", "herdr-core"] {
+                assert!(tree.contains(label), "{label}: {tree}");
+            }
+            assert_eq!(tree.matches("st-check-updates").count(), 1);
+            assert_eq!(tree.contains("st-desktop-update"), app == "source");
+            assert_eq!(tree.contains("st-app-download"), app == "available");
+            assert!(!tree.contains("st-mm-update"));
+        }
+    }
+}
+
+#[gpui::test]
 fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();

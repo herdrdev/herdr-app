@@ -28,6 +28,7 @@ O objetivo é seguir o upstream de perto e customizar o mínimo.
 | `distribution/install.ps1`, `distribution/uninstall.ps1`, `scripts/install-windows.ps1` | marca: atalho `Megamind.lnk`, `DisplayName` `Megamind` em Aplicativos instalados e mensagens. O binário continua `herdr-app.exe`; a chave do registro (`Uninstall\Herdr`) e o `Publisher` não mudaram |
 | `scripts/test_distribution.py`, `scripts/test-uninstall-windows.ps1`, `scripts/fixtures/codesign/*` | testes e fixtures acompanham os nomes acima |
 | `README.md` | caminho do app no macOS |
+| `defaults/frame/settings/main.js`, `component-updates.js`, `scripts/settings.test.ts`, `src/mods/render_tests.rs` | Updates reúne Desktop, mm e Agent. O Desktop usa o updater nativo nas releases. mm usa o instalador oficial com SHA-256 fixado (revisar o script antes de trocar o hash); Agent usa o wrapper oficial e a tag de `active.json` |
 | `defaults/frame/welcome/main.js` | título "Bem-vindo ao Megamind" (o login virou o mod `mm-onboard`) |
 | `defaults/frame/welcome/herdr.png` | logo do Megamind no welcome (nome mantido: outros mods o referenciam) |
 | `megamind/mods/*` | mods do Megamind (fonte). `scripts/megamind-sync` copia para `defaults/mods` antes do build; `scripts/megamind-dev` espelha no app aberto (a cada 1 s) para hot reload |

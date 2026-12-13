@@ -1001,8 +1001,12 @@ What's about the user, never a look:
   Package-managed cores stay with their package manager; Settings shows available releases.
   A core update error can be dismissed with its × or `overlay.close {id:"core-update-error"}`
   until the error changes or the update recovers.
-  Settings → Updates keeps app and core actions together;
-  its What's new button opens the waiting update's release range, or this
+  Settings → Updates also checks Megamind CLI (`mm`) and Agent on macOS and
+  native Windows when opened (only on Check now in Off mode). These installs
+  are manual. Updating `mm` reconnects its service; Agent changes apply to new
+  sessions. Switch to release replaces a local Agent build with the published
+  distribution. Local Desktop builds offer a browser download, not an in-place swap.
+  The What's new button opens the waiting update's release range, or this
   version's notes, in the What's new window. Reading never clears the waiting-update dot.
   Rare spotlight releases open What’s new after restart, once; otherwise a
   quiet Updated pill lasts for that launch. A build from source never updates.

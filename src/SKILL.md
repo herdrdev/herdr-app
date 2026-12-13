@@ -24,6 +24,9 @@ its terminals.
 checks are off. When Settings → Updates finds a version available, use
 `app.download_update` to stage it and `app.update` to restart into it.
 Package-managed cores are checked but updated through their package manager.
+On macOS and native Windows, Settings → Updates also checks `mm` and Agent.
+Their update buttons are manual and separate from `app.check_updates`. Agent's
+release tag is not the Pi version reported by `agent --version`.
 Dismiss a core update error with its × or `overlay.close {id:"core-update-error"}`;
 it stays dismissed until the error changes or the update recovers.
 

@@ -2,7 +2,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { componentUpdates } from "./component-updates.js";
+import { hc, exec, home, checking, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -48,6 +49,7 @@ export default class Settings extends View {
     this.previewsOf = "";
     this.layoutTitles = Object.create(null);
     this.showData = false;
+    this.components = {};
     this.machineList = null;
     this.machineLoading = false;
     this.machineError = null;
@@ -64,6 +66,7 @@ export default class Settings extends View {
       if (this.section === "machines") await this.loadMachines();
       cx.notify();
     });
+    if (this.section === "updates") this.checkComponents(cx);
     // After "Check now": follow the look (the answer comes from the app), then
     // "Up to date" for a moment.
     cx.timer.every(300, (cx) => {
@@ -761,7 +764,7 @@ export default class Settings extends View {
     });
   }
 
-  olderCore(remote, local) {
+  olderVersion(remote, local) {
     const parse = (v) => /^(\d+)\.(\d+)\.(\d+)(?:-([^+]+))?(?:\+.*)?$/.exec(v ?? "");
     const a = parse(remote), b = parse(local);
     if (!a || !b) return false;
@@ -788,7 +791,7 @@ export default class Settings extends View {
     const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center();
     if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
     else {
-      if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx)));
+      if (this.olderVersion(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx)));
       for (const [action, label] of [["rename", "Rename"], ["rm", "Remove"]]) {
         controls.child(this.button(t, `st-m-${action}-${m.name}`, label, (_e, cx) => {
           this.machineEdit = { machine: m.name, action, name: m.name };
@@ -982,6 +985,76 @@ export default class Settings extends View {
 
   // Updates --------------------------------------------------------------
 
+  componentPlatform() {
+    const platform = window()?.platform;
+    // In WSL exec and home refer to the guest, not the Windows install.
+    if (platform === "macos" || (platform === "windows" && !settings()?.wsl)) return platform;
+    return null;
+  }
+
+  checkComponents(cx, manual = false) {
+    const u = updates();
+    const platform = this.componentPlatform();
+    if (!platform || checking() || u.off_because || this.componentBusy || this.scanning) return;
+    const online = manual || u.mode !== "off";
+    this.updater = componentUpdates(platform, { exec, readTextFile, home });
+    this.scanning = true;
+    const ids = u.app.updates ? ["mm", "agent"] : ["desktop", "mm", "agent"];
+    cx.spawn(async (cx) => {
+      await Promise.all(ids.map(async (id) => {
+        const item = this.components[id] = { status: online ? "Checking…" : "Reading version…" };
+        try {
+          const local = id === "desktop" ? { version: u.app.version } : await this.updater.installed(id);
+          Object.assign(item, local);
+          if (local.custom) { item.status = "Managed by a custom release channel."; return; }
+          if (!online) { item.status = "Choose Check now to look for updates."; return; }
+          const latest = await this.updater.latest(id);
+          const clean = (v) => v.replace(/^v/, "");
+          // Upstream and branded builds of the same base have different suffixes.
+          const source = id === "desktop" && latest.startsWith(`${local.version}-megamind.`);
+          if (local.local || source || this.olderVersion(clean(local.version), clean(latest))) {
+            item.latest = latest;
+            item.status = local.local ? `Switch to release ${latest} for new sessions.`
+              : id === "desktop" ? `Local build · Install ${latest} for in-app updates.`
+              : id === "mm" ? `${latest} available. Updating reconnects the local service.`
+              : `${latest} available for new sessions.`;
+          } else {
+            item.status = id === "desktop" ? "Local build · No newer release." : "Up to date.";
+          }
+        } catch {
+          item.status = item.version ? "Could not check for updates. Try again." : "Could not read the local installation.";
+        }
+      }));
+      this.scanning = false;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  applyComponent(id, cx) {
+    const item = this.components[id];
+    if (!item?.latest || this.scanning || this.componentBusy || updates().off_because) return;
+    this.componentBusy = id;
+    item.status = id === "desktop" ? "Opening download…" : "Updating…";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const after = await this.updater.apply(id, item);
+        if (id === "desktop") {
+          item.status = "Download opened in your browser. Install the release manually.";
+        } else {
+          this.components[id] = { ...after, status: id === "agent" ? "Updated. Start a new session to use it." : "Updated." };
+        }
+      } catch {
+        item.status = "Update not confirmed. Check again before retrying.";
+        delete item.latest;
+      } finally {
+        this.componentBusy = null;
+        cx.notify();
+      }
+    });
+  }
+
   updates(t) {
     const u = updates();
     const a = u.app;
@@ -992,21 +1065,29 @@ export default class Settings extends View {
       return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     };
     const asked = this.asked && Date.now() - this.asked < 3000;
-    const current = !a.ready && !a.available && !c.ready;
-    const result = u.checking ? null : u.checked
-      ? `${current ? `${asked ? "✓ " : ""}Up to date. ` : ""}Checked at ${at(u.checked)}.`
-      : u.check_failed
-        ? "No successful check. Check your connection and try again."
-        : u.mode === "off" ? "Automatic checks are off." : "Checks for updates every hour.";
-    const check = u.checking
-      ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking…")
+    const tools = !u.off_because && this.componentPlatform();
+    const busy = this.scanning || u.checking || this.componentBusy;
+    const check = busy
+      ? h_flex().gap(6).items_center()
+          .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900))
+          .child(div().text_size(13).text_color(t.dim).child(this.componentBusy ? "Updating…" : "Checking…"))
       : this.button(t, "st-check-updates", "Check now", (_e, cx) => {
-          this.asked = Date.now();
-          run("app.check_updates");
+          if (checks) {
+            this.asked = Date.now();
+            run("app.check_updates");
+          }
+          this.checkComponents(cx, true);
           cx.notify();
         });
     const primary = (id, label, f) =>
       div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+    const component = (id) => {
+      const item = this.components[id];
+      if (!item) return [tools ? "Checking…" : "", null];
+      const action = id === "desktop" ? "Download release" : item.local ? "Switch to release" : "Update";
+      return [item.status, item.latest && !busy && tools
+        ? primary(`st-${id}-update`, action, (_e, cx) => this.applyComponent(id, cx)) : null];
+    };
     const disabled = "Updates are turned off by HERDR_APP_NO_UPDATE.";
     const ready = !u.off_because && a.updates && a.ready;
     const staged = !ready ? null : u.mode === "auto"
@@ -1016,7 +1097,7 @@ export default class Settings extends View {
     if (u.off_because) {
       app = [disabled, null];
     } else if (!a.updates) {
-      app = ["This build updates with git.", null];
+      app = tools ? component("desktop") : ["Local build · Update from source.", null];
     } else if (a.downloading) {
       app = [a.available ? `Downloading ${a.available}…` : "Downloading…", null];
     } else if (a.available || a.error) {
@@ -1025,7 +1106,10 @@ export default class Settings extends View {
         a.available ? primary("st-app-download", a.error ? "Try again" : "Download", () => run("app.download_update")) : null,
       ];
     } else {
-      app = [null, null];
+      app = [ready ? null : u.checking ? "Checking…"
+        : u.check_failed ? "Check your connection and try again."
+        : u.checked ? `${asked ? "✓ " : ""}Up to date. Checked at ${at(u.checked)}.`
+        : u.mode === "off" ? "Automatic checks are off." : "Checks for updates every hour.", null];
     }
     const core = u.off_because
       ? ["In-app core updates are off.", null]
@@ -1038,32 +1122,47 @@ export default class Settings extends View {
             : c.ready
               ? [`${c.ready} is available. Your terminals keep running through the update.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
               : checks
-                ? [null, null]
-                : ["This build does not check for new core releases.", null];
+                ? ["Keeps your terminals running across updates.", null]
+                : ["Managed separately for local builds.", null];
 
     const descriptions = {
       auto: "Checks hourly and installs downloaded updates when you quit or restart.",
       notify: "Checks hourly. You choose when to download and restart.",
       off: "Checks only when you choose Check now.",
     };
-    return v_flex().w_full().gap(26)
+    const title = (icon, name, version) => h_flex().items_center().gap(7).flex_wrap()
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(15).text_color(t.dim))
+      .child(div().font_semibold().child(name))
+      .when(Boolean(version), (el) => el.child(div().text_size(12).text_color(t.muted).child(version)));
+    const rows = [
+      this.row(t, title("monitor", "Megamind Desktop", a.version), [app[0], staged].filter(Boolean).join(" "), h_flex().max_w_full().flex_wrap().gap(8)
+        .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
+        .when(Boolean(app[1]), (el) => el.child(app[1]))
+        .when(Boolean(ready), (el) => el.child(primary("st-app-update", "Restart to update", () => run("app.update"))))),
+    ];
+    if (tools) {
+      for (const [id, icon, name] of [["mm", "terminal", "Megamind CLI (mm)"], ["agent", "layers", "Agent"]]) {
+        const version = this.components[id]?.version;
+        const [status, action] = component(id);
+        rows.push(this.row(t, title(icon, name, version), status, action ?? div()));
+      }
+    }
+    return v_flex().w_full().gap(20)
+      .child(v_flex().w_full().gap(8)
+        .child(h_flex().items_center().justify_between().px(2)
+          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Updates"))
+          .when(checks || Boolean(tools), (el) => el.child(check)))
+        .child(this.card(t, rows)))
       .when(checks, (el) => el.child(this.group(t, "Update mode", [
-        this.row(t, "App updates", descriptions[u.mode], this.segmented(t, "st-updates", [
+        this.row(t, "Desktop updates", descriptions[u.mode], this.segmented(t, "st-updates", [
           ["auto", "Automatic"], ["notify", "Notify only"], ["off", "Off"],
         ], u.mode, (value, cx) => this.change((p) => {
           if (value === "auto") delete p.updates;
           else p.updates = value;
         }, cx))),
-        this.row(t, "Check for updates", result, check),
       ])))
-      .child(this.group(t, "Herdr", [
-        this.row(t, `Herdr ${a.version}`, [app[0], staged].filter(Boolean).join(" "), h_flex().max_w_full().flex_wrap().gap(8)
-          .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
-          .when(Boolean(app[1]), (el) => el.child(app[1]))
-          .when(Boolean(ready), (el) => el.child(primary("st-app-update", "Restart to update", () => run("app.update"))))),
-      ]))
-      .child(this.group(t, "herdr-core", [
-        this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
+      .child(this.group(t, "Runtime", [
+        this.row(t, title("server", "herdr-core", c.version), core[0], core[1] ?? div()),
       ]));
   }
 
@@ -1135,7 +1234,7 @@ export default class Settings extends View {
   render(cx) {
     const t = theme();
     const u = updates();
-    const waiting = Boolean(u.app.ready || (u.app.available && !(u.mode === "auto" && u.app.downloading)) || (u.core.ready && !u.core.managed));
+    const waiting = Object.values(this.components).some((item) => item.latest) || Boolean(u.app.ready || (u.app.available && !(u.mode === "auto" && u.app.downloading)) || (u.core.ready && !u.core.managed));
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const compact = viewport.width / zoom < 700;
@@ -1162,6 +1261,7 @@ export default class Settings extends View {
               this.picking = null;
               this.machineEdit = null;
               this.handle.focus();
+              if (s.id === "updates") this.checkComponents(cx);
               if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(); cx.notify(); });
               cx.notify();
             })
