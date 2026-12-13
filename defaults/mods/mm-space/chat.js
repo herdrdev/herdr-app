@@ -99,16 +99,9 @@ export class Hub {
     return this.act(cx, async () => { await this.api("/hub/" + esc(slug) + "/me/requests/" + esc(ask.id) + "/reply", "POST", { status, result }); this.reply = null; done?.(); });
   }
 
-  // Space Pass: one-time invites to a space (members), and joining or leaving one (guests).
-  async passes(slug, space) { this.pass = { space, items: (await this.call(slug, "/spaces/" + esc(space) + "/passes")).items, made: this.pass?.space === space ? this.pass.made : null }; }
-  invite(cx, slug, space, guest_name, ttl_hours) {
-    return this.act(cx, async () => { const r = await this.call(slug, "/spaces/" + esc(space) + "/passes", "POST", { guest_name, ttl_hours }); await this.passes(slug, space); this.pass.made = r; });
-  }
+  // Space Pass: guests of a space (members revoke), and joining or leaving one (guests).
+  async passes(slug, space) { this.pass = { space, items: (await this.call(slug, "/spaces/" + esc(space) + "/passes")).items }; }
   revoke(cx, slug, space, id) { return this.act(cx, async () => { await this.call(slug, "/spaces/" + esc(space) + "/passes/" + esc(id), "DELETE"); await this.passes(slug, space); }); }
-  // One click: a one-day guest link to this space, copied.
-  share(cx, slug, space, copy) {
-    return this.act(cx, async () => { const r = await this.call(slug, "/spaces/" + esc(space) + "/passes", "POST", { guest_name: "Guest", ttl_hours: 24 }); copy(r.join_url); await this.passes(slug, space); this.pass.made = r; });
-  }
   outboxDo(cx, id, verb, data) {
     return this.act(cx, async () => { await this.api("/v1/outbox/" + esc(id) + (verb ? "/" + verb : ""), verb ? "POST" : "DELETE", data); this.outbox = await this.api("/v1/outbox"); });
   }

@@ -2,7 +2,8 @@
 import { endpoint } from "../api.js";
 import { Hub } from "../chat.js";
 import { openEvents } from "../events.js";
-import { calls } from "herdr";
+import { calls, state } from "herdr";
+import { shareSpace } from "../share.js";
 import { createInterface } from "node:readline";
 
 const assert = (x, m) => { if (!x) throw Error("FAIL: " + m); };
@@ -22,7 +23,7 @@ assert(group, "group conversation");
 
 // A light tick is one request per company; nothing is read while the conversation is unchanged.
 requests = 0; await hub.load(cat, false);
-assert(requests === 1, "light tick: " + requests);
+assert(requests === (hub.outbox ? 2 : 1), "light tick: " + requests); // conversations, and the outbox when mm has one
 
 const cx = { spawn: (f) => f(cx), notify() {} };
 hub.cat = cat;
@@ -31,7 +32,7 @@ await hub.send(cx, "teste do painel", () => {});
 await until(async () => { await hub.load(cat, false); return hub.messages.at(-1)?.body === "teste do painel"; }, "group message read back");
 assert(hub.messages.at(-1).author_id === env.user && hub.messages.at(-1).author_kind === "human", "posted as the person");
 requests = 0; await hub.load(cat, false);
-assert(requests === 1, "no read when unchanged: " + requests);
+assert(requests === (hub.outbox ? 2 : 1), "no read when unchanged: " + requests);
 
 // DM, then "Ask their agent": the request shows up in the DM as an ask.
 await hub.show(cx, { slug: env.slug, kind: "dm", title: "founder", with: "@founder", person: "founder" });
@@ -50,11 +51,20 @@ await until(async () => { await hub.load(cat, true); return hub.company(env.slug
 const { id: space } = await hub.call(env.slug, "/spaces", "POST", { project: "hello-world", name: "Revisão", branch: "main" });
 await until(async () => { await hub.load(cat, false); return hub.company(env.slug).convs.some((c) => c.channel === "space:" + space); }, "space conversation");
 await hub.show(cx, { slug: env.slug, kind: "space", title: "Revisão", with: "space:" + space });
-let copied = ""; await hub.share(cx, env.slug, space, (url) => (copied = url));
-assert(copied && copied === hub.pass?.made?.join_url && hub.pass.items.some((p) => p.guest_name === "Guest"), "shared: " + JSON.stringify(hub.pass) + hub.error);
-assert(hub.outbox === null, "no outbox on this mm");
-await hub.revoke(cx, env.slug, space, hub.pass.made.pass_id ?? hub.pass.items[0].id);
+const made1 = await hub.call(env.slug, "/spaces/" + space + "/passes", "POST", { guest_name: "Guest", ttl_hours: 24 });
+await hub.passes(env.slug, space);
+assert(made1.join_url && hub.pass.items.some((p) => p.guest_name === "Guest"), "pass listed: " + JSON.stringify(hub.pass));
+assert(hub.outbox === null || Array.isArray(hub.outbox.items), "outbox: " + JSON.stringify(hub.outbox));
+await hub.revoke(cx, env.slug, space, made1.pass_id ?? hub.pass.items[0].id);
 assert(hub.pass.items.every((p) => p.status === "revoked"), "pass revoked: " + JSON.stringify(hub.pass.items));
+
+// Share from the Spaces list: a local space goes to the hub once, then gets a guest link.
+state.spaces = [{ id: "w1", name: "Frete", folder: "/tmp/mm-frete" }];
+state.shared["mm.catalog"] = { ...cat, projects: { [env.slug]: [{ id: "hello-world", folder: "/tmp/mm-frete" }] } };
+const s1 = await shareSpace("w1"), s2 = await shareSpace("w1");
+const made = (await hub.call(env.slug, "/spaces?project=hello-world")).items.filter((s) => s.name === "Frete");
+assert(s1.join_url && s2.join_url && s1.join_url !== s2.join_url && made.length === 1, "share from the list: " + JSON.stringify(made));
+state.spaces = []; state.shared = {};
 
 // Events: inbox_open, the way main.js subscribes.
 const events = [];

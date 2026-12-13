@@ -580,18 +580,25 @@ export class SpaceList {
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
     const people = tree ? [] : shared("space.people")?.[w.id] ?? [];
-    return people.length ? v_flex().flex_none().child(row).child(this.people(people, t)) : row;
+    return people.length ? v_flex().flex_none().child(row).child(this.people(people, t, w.id)) : row;
   }
 
   // Megamind: who is in the space, one line of initials under it (wraps when full),
   // from shared "space.people" (FORK.md).
-  people(list, t) {
+  // The "+" at the end shares the space: mm-space makes a one-day guest link and copies it.
+  people(list, t, id) {
     return h_flex().flex_none().pl(15).pb(2).items_start()
       .child(div().w(9).h(9).flex_none().border_l(1).border_b(1).rounded_bl(5).border_color(t.border))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(3).pl(4).children(list.slice(0, 9).map((p) =>
         div().size(16).rounded_full().flex().items_center().justify_center()
           .bg(p.color ?? t.raised).text_size(8).font_semibold().text_color(p.fg ?? t.foreground).child(p.initials ?? "?")))
-        .when(list.length > 9, (el) => el.child(div().h(16).px(2).flex().items_center().text_size(10.5).text_color(t.dim).child(`+${list.length - 9}`))));
+        .when(list.length > 9, (el) => el.child(div().h(16).px(2).flex().items_center().text_size(10.5).text_color(t.dim).child(`+${list.length - 9}`)))
+        .child(div().id(`share-${id}`).size(16).rounded_full().flex().items_center().justify_center().cursor_pointer()
+          .border(1).border_dashed().border_color(t.border).text_size(11).text_color(t.muted).tooltip("Share: copy a guest link")
+          .hover((s) => s.text_color(t.foreground).border_color(t.muted))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "mm-space", kind: "popup", width: 300, height: 150, props: { share: id } }); })
+          .child("+")));
   }
 
   compact({ w }, t, fill) {

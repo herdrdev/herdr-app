@@ -1,6 +1,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
-import { run, theme, shared, setShared, checking, spaces } from "herdr";
+import { run, theme, shared, setShared, checking, spaces, closeOverlay, props } from "herdr";
+import { shareSpace } from "./share.js";
 import { Hub, ACTIVE } from "./chat.js";
 import { endpoint } from "./api.js";
 import { openEvents } from "./events.js";
@@ -27,7 +28,8 @@ function when(iso) {
 }
 
 export default class MegamindChat extends View {
-  init(_props, cx) {
+  init(props, cx) {
+    if (props?.share) return this.initShare(props, cx);
     this.hub = new Hub(); this.filter = localStorage.getItem("filter") || "all"; this.expanded = new Set();
     this.search = InputState.new({ placeholder: "Search people or conversations" });
     this.search.on("change", (_e, cx) => cx.notify());
@@ -44,6 +46,26 @@ export default class MegamindChat extends View {
   }
 
   async close() { this.stream?.close(); }
+
+  // Popup from the Spaces list: makes the link at once and copies it.
+  initShare(props, cx) {
+    this.share = { space: spaces().find((s) => s.id === props.share)?.name ?? "this space" };
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      try { const r = await shareSpace(props.share); cx.write_to_clipboard(r.join_url); Object.assign(this.share, r); }
+      catch (e) { this.share.error = e.message || "Could not make the link."; }
+      cx.notify();
+    });
+  }
+
+  shareView(t) {
+    const s = this.share;
+    return v_flex().id("mm-share").size_full().p(14).gap(8).bg(t.popover ?? t.chrome).text_color(t.foreground).text_size(13)
+      .child(div().font_semibold().child(s.join_url ? "Link copied" : s.error ? "Could not share" : "Sharing " + s.space + "…"))
+      .child(text(12.5, s.error ? t.blocked : t.muted, s.error || (s.join_url ? "Anyone with it joins " + s.space + " as a guest until " + when(s.expires_at) + ". It works once." : "Making a one-day guest link.")))
+      .when(Boolean(s.join_url), (el) => el.child(text(12, t.dim, s.join_url).truncate()))
+      .child(div().flex_1()).child(h_flex().justify_end().child(this.button(t, "share-ok", "Done", () => closeOverlay(props().overlay), true)));
+  }
 
   // The App that opens agents (inbox_open); chat and hub_inbox say something changed.
   listen(cx) {
@@ -143,12 +165,10 @@ export default class MegamindChat extends View {
           })))));
   }
 
-  // Members of a space invite guests: a one-time link, valid for a while; active passes can be revoked.
+    // Guests of the space (shared from the Spaces list), each revocable.
   passPanel(t, o) {
-    const h = this.hub, space = o.with.slice(6), made = h.pass.made, live = h.pass.items.filter((p) => !["revoked", "expired"].includes(p.status));
+    const h = this.hub, space = o.with.slice(6), live = h.pass.items.filter((p) => !["revoked", "expired"].includes(p.status));
     return v_flex().px(14).pb(8).gap(6)
-      .child(h_flex().gap(8).items_center().child(this.button(t, "share", "Share", (cx) => h.share(cx, o.slug, space, (url) => cx.write_to_clipboard(url)), true))
-        .child(text(12, t.dim, made?.join_url ? "Link copied · one guest, until " + when(made.expires_at) : "Copies a one-day guest link to this space").flex_1().truncate()))
       .children(live.map((p) => h_flex().gap(8).items_center().text_size(12.5).child(this.face(t, 18, p.guest_name))
         .child(div().flex_1().truncate().child(p.guest_name)).child(text(11.5, t.dim, (p.status === "active" ? "until " : "invite until ") + when(p.status === "active" ? p.expires_at : p.invite_expires_at)))
         .child(this.button(t, "revoke-" + p.id, "Revoke", (cx) => h.revoke(cx, o.slug, space, p.id)))));
@@ -274,6 +294,7 @@ export default class MegamindChat extends View {
 
   render() {
     const t = theme();
+    if (this.share) return this.shareView(t);
     return v_flex().id("mm-space").size_full().bg(t.chrome).text_color(t.foreground).text_size(13).child(this.hub.open ? this.conversation(t) : this.list(t));
   }
 }
