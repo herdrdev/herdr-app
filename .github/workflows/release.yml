@@ -259,7 +259,9 @@ jobs:
   # A website download, never a dependency of update publishing below.
   mac-dmg:
     needs: [sign-macos, publish]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.triggering_actor == 'GabrielMendonca1'
+    if: >-
+      !cancelled() && needs.sign-macos.result == 'success' && needs.publish.result == 'success'
+      && github.event_name == 'push' && github.ref_type == 'tag' && github.triggering_actor == 'GabrielMendonca1'
     environment: release
     runs-on: [self-hosted, megamind-mac]
     timeout-minutes: 40

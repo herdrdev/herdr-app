@@ -39,7 +39,7 @@ export default class MegamindChat extends View {
     this.joinUrl.on("submit", (_e, cx) => this.hub.join(cx, this.joinUrl.value().trim(), () => { this.joinUrl.set_value(""); this.joining = false; }));
     if (checking()) return;
     const tick = (cx, full) => { this.hub.cat = shared("mm.catalog"); this.hub.refresh(cx, this.hub.cat, full); this.listen(cx); };
-    tick(cx, true);
+    cx.timer.after(0, (cx) => tick(cx, true));
     cx.timer.every(5000, (cx) => tick(cx));
   }
 

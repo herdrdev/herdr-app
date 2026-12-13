@@ -124,7 +124,7 @@ export default class MegamindUsage extends View {
   init(_props, cx) {
     this.menu = props()?.menu ?? null; // a provider id in the account popup
     if (checking() || this.menu) return;
-    this.refresh(cx);
+    cx.timer.after(0, (cx) => this.refresh(cx));
     cx.timer.every(EVERY, (cx) => this.refresh(cx));
   }
 

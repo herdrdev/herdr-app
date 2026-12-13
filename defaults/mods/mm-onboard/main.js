@@ -9,7 +9,7 @@ export default class MegamindOnboard extends View {
   init(_props, cx) {
     this.state = "loading"; // loading | missing | ready
     if (checking()) return;
-    this.load(cx);
+    cx.timer.after(0, (cx) => this.load(cx));
     cx.timer.every(2000, (cx) => { if (!this.setup) this.load(cx); });
   }
 

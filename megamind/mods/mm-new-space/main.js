@@ -67,11 +67,13 @@ export default class MegamindNewSpace extends View {
       input.on("focus", (_e, cx) => { this.focus = key; cx.notify(); });
     }
     this.handle = cx.focus_handle();
-    cx.spawn(async (cx) => {
-      const mine = await personalProjects();
-      this.options.push(...mine.map((x) => ({ c: PERSONAL, p: x })));
-      if (this.want && this.pick === 0) this.choose(this.want);
-      cx.notify();
+    cx.timer.after(0, (cx) => {
+      cx.spawn(async (cx) => {
+        const mine = await personalProjects();
+        this.options.push(...mine.map((x) => ({ c: PERSONAL, p: x })));
+        if (this.want && this.pick === 0) this.choose(this.want);
+        cx.notify();
+      });
     });
     cx.timer.after(60, () => this.name.focus());
   }

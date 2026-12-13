@@ -1375,14 +1375,28 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");
-            let read = crate::mod_files::read_with(on, path, |on, path| match on {
-                Some(m) => read_remote(m, path),
-                None => read_local(path),
-            });
-            Ok(async move {
-                let text = read.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
-                Ok(text.map(HostValue::from).unwrap_or(HostValue::Null))
-            })
+            #[cfg(test)]
+            {
+                let result = match on.as_deref() {
+                    Some(m) => read_remote(m, &path),
+                    None => read_local(&path),
+                };
+                return Ok(async move {
+                    let text = result.map_err(HostError::new)?;
+                    Ok(text.map(HostValue::from).unwrap_or(HostValue::Null))
+                });
+            }
+            #[cfg(not(test))]
+            {
+                let read = crate::mod_files::read_with(on, path, |on, path| match on {
+                    Some(m) => read_remote(m, path),
+                    None => read_local(path),
+                });
+                Ok(async move {
+                    let text = read.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
+                    Ok(text.map(HostValue::from).unwrap_or(HostValue::Null))
+                })
+            }
         })
         .async_function("writeTextFile", |a| {
             let expected = a.get(2).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });

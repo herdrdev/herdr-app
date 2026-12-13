@@ -30,7 +30,7 @@ export default class MegamindProjects extends View {
     this.avatar = {};
     this.company = localStorage.getItem("company");
     if (checking()) return;
-    this.refresh(cx);
+    cx.timer.after(0, (cx) => this.refresh(cx));
     cx.timer.every(15000, (cx) => this.refresh(cx));
   }
 
