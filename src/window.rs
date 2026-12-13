@@ -156,6 +156,22 @@ struct HistEntry {
     last: u64,
 }
 
+/// Cached result of probing a detected dev server's `/`. `is_page` is false for
+/// listeners that don't serve HTML (filtered off the start page).
+struct WebServerProbe {
+    at: std::time::Instant,
+    is_page: bool,
+    title: Option<String>,
+    favicon: Option<Arc<gpui::Image>>,
+}
+
+/// A dev-server card ready to render: the server plus its probed title/favicon.
+struct WebServerCard {
+    server: crate::web_servers::DetectedServer,
+    title: Option<String>,
+    favicon: Option<Arc<gpui::Image>>,
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -224,6 +240,21 @@ fn decode_data_url_image(data_url: &str) -> Option<gpui::Image> {
     };
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
     (!bytes.is_empty()).then(|| gpui::Image::from_bytes(format, bytes))
+}
+
+/// A favicon's raw bytes to a gpui image, sniffing the format by magic number
+/// (SVG and anything unrecognized are left to the globe fallback).
+fn image_from_favicon_bytes(bytes: Vec<u8>) -> Option<gpui::Image> {
+    let format = match bytes.as_slice() {
+        [0x89, b'P', b'N', b'G', ..] => gpui::ImageFormat::Png,
+        [0xFF, 0xD8, 0xFF, ..] => gpui::ImageFormat::Jpeg,
+        [b'G', b'I', b'F', b'8', ..] => gpui::ImageFormat::Gif,
+        [b'B', b'M', ..] => gpui::ImageFormat::Bmp,
+        [0x00, 0x00, 0x01, 0x00, ..] => gpui::ImageFormat::Ico,
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => gpui::ImageFormat::Webp,
+        _ => return None,
+    };
+    Some(gpui::Image::from_bytes(format, bytes))
 }
 
 /// Turn what the person typed in the address bar into a URL to load: a real
@@ -910,6 +941,12 @@ pub struct AppWindow {
     /// to shared.json `web.favicons`) and its decoded image (cache).
     web_favicon_data: HashMap<String, String>,
     web_favicon_img: HashMap<String, Arc<gpui::Image>>,
+    /// Local dev servers detected by the background scan, shown on the browser
+    /// start page (filtered to the active Space's folder at render time).
+    web_servers: Vec<crate::web_servers::DetectedServer>,
+    /// Per `host:port`, what probing that dev server found (title/favicon, or
+    /// that it isn't a web page). Keeps non-web listeners off the start page.
+    web_server_probes: HashMap<String, WebServerProbe>,
     /// Whether the background web-activity poll loop is running.
     web_poll: bool,
     /// Monotonic counter for unique new-tab ids.
@@ -970,6 +1007,8 @@ impl AppWindow {
             web_addr_bounds: Rc::new(RefCell::new(HashMap::new())),
             web_favicon_data: HashMap::new(),
             web_favicon_img: HashMap::new(),
+            web_servers: Vec::new(),
+            web_server_probes: HashMap::new(),
             web_poll: false,
             web_tab_seq: 0,
             restarting_mods: false,
@@ -1118,6 +1157,91 @@ impl AppWindow {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(400)).await;
+            }
+        }));
+        // Detect local dev servers for the browser start page, and probe each
+        // (HTTP GET /) for a title/favicon — which also filters out listeners
+        // that aren't web pages. `lsof` and `curl` are blocking, so this runs on
+        // a background thread, and only while a start page for a local Space is
+        // on screen. Probe results are cached per host:port for 15s.
+        w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            const PROBE_TTL: Duration = Duration::from_secs(15);
+            loop {
+                let snapshot = this
+                    .update(cx, |this, _| {
+                        if !this.web_wants_server_scan() {
+                            return None;
+                        }
+                        // Probe servers in any local Space's folder, so other
+                        // Spaces' servers can be offered too.
+                        let folders: Vec<String> =
+                            this.local_space_folders().into_iter().map(|(_, f)| f).collect();
+                        let now = std::time::Instant::now();
+                        let fresh: std::collections::HashSet<String> = this
+                            .web_server_probes
+                            .iter()
+                            .filter(|(_, p)| now.duration_since(p.at) < PROBE_TTL)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        Some((folders, fresh))
+                    })
+                    .ok()
+                    .flatten();
+                if let Some((folders, fresh)) = snapshot {
+                    let (servers, probes) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let servers = crate::web_servers::scan();
+                            let folder_paths: Vec<std::path::PathBuf> =
+                                folders.iter().map(std::path::PathBuf::from).collect();
+                            let mut probes: Vec<(String, Option<crate::web_servers::PageProbe>)> = Vec::new();
+                            for s in &servers {
+                                if let Some(cwd) = s.cwd.as_deref()
+                                    && folder_paths.iter().any(|f| cwd.starts_with(f))
+                                {
+                                    let key = format!("{}:{}", s.host, s.port);
+                                    if !fresh.contains(&key) {
+                                        probes.push((key, crate::web_servers::probe(&s.host, s.port)));
+                                    }
+                                }
+                            }
+                            (servers, probes)
+                        })
+                        .await;
+                    if this
+                        .update(cx, |this, cx| {
+                            let now = std::time::Instant::now();
+                            this.web_servers = servers;
+                            for (key, result) in probes {
+                                let probe = match result {
+                                    Some(p) => WebServerProbe {
+                                        at: now,
+                                        is_page: true,
+                                        title: p.title,
+                                        favicon: p.favicon.and_then(image_from_favicon_bytes).map(Arc::new),
+                                    },
+                                    None => WebServerProbe { at: now, is_page: false, title: None, favicon: None },
+                                };
+                                this.web_server_probes.insert(key, probe);
+                            }
+                            // Forget probes for servers that are gone and long stale.
+                            let live: std::collections::HashSet<String> = this
+                                .web_servers
+                                .iter()
+                                .map(|s| format!("{}:{}", s.host, s.port))
+                                .collect();
+                            this.web_server_probes
+                                .retain(|k, p| live.contains(k) || now.duration_since(p.at) < PROBE_TTL);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                // Poll quickly so a freshly shown start page fills in fast; the
+                // probe cache keeps this from re-probing each tick.
+                cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         }));
         if let Some(events) = w.file_events.clone() {
@@ -4067,9 +4191,15 @@ impl AppWindow {
         let v: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
         let field = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let (url, title, tag, selector, text) = (field("url"), field("title"), field("tag"), field("selector"), field("text"));
-        let msg = format!(
-            "From the herdr browser — {title} ({url})\nElement <{tag}> `{selector}`:\n{text}\n\n"
-        );
+        let (html, css) = (field("html"), field("css"));
+        let mut msg = format!("From the herdr browser — {title} ({url})\nElement <{tag}> `{selector}`:\n{text}\n");
+        if !html.is_empty() {
+            msg.push_str(&format!("\nHTML:\n{html}\n"));
+        }
+        if !css.is_empty() {
+            msg.push_str(&format!("\nComputed CSS:\n{css}\n"));
+        }
+        msg.push('\n');
         let toast = |this: &mut Self, body: &str, window: &mut Window, cx: &mut Context<Self>| {
             this.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Point","body":body,"level":"info"}}), window, cx);
         };
@@ -4149,6 +4279,100 @@ impl AppWindow {
             Some(t) => format!("{node_id}@{}", t.id),
             None => node_id.to_string(),
         }
+    }
+
+    /// Whether the background dev-server scan should run: the active Space is on
+    /// this machine, and some web tab is currently on its start page (no URL),
+    /// so the result would actually be shown.
+    fn web_wants_server_scan(&self) -> bool {
+        if self.model.active_space().is_none_or(|s| s.machine.is_some()) {
+            return false;
+        }
+        let urls = self.web_urls.borrow();
+        self.web_active
+            .values()
+            .any(|tab| urls.get(tab).map(|u| u.trim().is_empty()).unwrap_or(true))
+    }
+
+    /// Dev-server cards for the start page: servers whose process runs inside
+    /// the active Space's folder and that probed as web pages, with their
+    /// title/favicon. Non-pages and unprobed servers are left out.
+    /// A renderable card for a server, but only if it probed as a web page.
+    fn web_server_card(&self, s: &crate::web_servers::DetectedServer) -> Option<WebServerCard> {
+        let probe = self.web_server_probes.get(&format!("{}:{}", s.host, s.port))?;
+        probe.is_page.then(|| WebServerCard {
+            server: s.clone(),
+            title: probe.title.clone(),
+            favicon: probe.favicon.clone(),
+        })
+    }
+
+    /// Each local Space's display name and live folder (remote Spaces excluded).
+    fn local_space_folders(&self) -> Vec<(String, String)> {
+        let home = home();
+        self.model
+            .spaces
+            .iter()
+            .filter(|s| s.machine.is_none())
+            .filter_map(|s| {
+                let folder = self.model.space_folder(s);
+                (!folder.is_empty()).then(|| (self.model.space_name(s, &home), folder))
+            })
+            .collect()
+    }
+
+    /// The active Space's live folder, or empty for none / a remote Space.
+    fn active_space_folder(&self) -> String {
+        self.model
+            .active_space()
+            .filter(|s| s.machine.is_none())
+            .map(|s| self.model.space_folder(s))
+            .unwrap_or_default()
+    }
+
+    /// Dev-server cards for the start page: servers whose process runs inside
+    /// the active Space's folder and that probed as web pages, with their
+    /// title/favicon. Non-pages and unprobed servers are left out.
+    fn web_space_servers(&self) -> Vec<WebServerCard> {
+        let space_folder = self.active_space_folder();
+        if space_folder.is_empty() {
+            return Vec::new();
+        }
+        let folder = std::path::Path::new(&space_folder);
+        let mut cards: Vec<WebServerCard> = self
+            .web_servers
+            .iter()
+            .filter(|s| s.cwd.as_deref().is_some_and(|cwd| cwd.starts_with(folder)))
+            .filter_map(|s| self.web_server_card(s))
+            .collect();
+        cards.sort_by_key(|c| c.server.port);
+        cards
+    }
+
+    /// Web-page servers running in *other* local Spaces (not the active one),
+    /// each labeled with its owning Space, so this tab can reach them too.
+    fn web_other_servers(&self) -> Vec<(String, WebServerCard)> {
+        let active = self.active_space_folder();
+        let active = std::path::Path::new(&active);
+        let spaces = self.local_space_folders();
+        let mut out: Vec<(String, WebServerCard)> = self
+            .web_servers
+            .iter()
+            .filter_map(|s| {
+                let cwd = s.cwd.as_deref()?;
+                if cwd.starts_with(active) {
+                    return None;
+                }
+                // The most specific local Space whose folder contains this server.
+                let (name, _) = spaces
+                    .iter()
+                    .filter(|(_, folder)| cwd.starts_with(folder))
+                    .max_by_key(|(_, folder)| folder.len())?;
+                Some((name.clone(), self.web_server_card(s)?))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.server.port.cmp(&b.1.server.port)));
+        out
     }
 
     /// Restore the saved browser session once the layout (with its tab ids) is
@@ -6857,12 +7081,17 @@ impl AppWindow {
         let cur_vp = self.web_viewport.get(id).copied().unwrap_or(Viewport::Responsive);
         let vp_header = div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(11.5))
             .text_color(c("dim")).child("Viewport");
-        let presets: [(&str, Viewport); 5] = [
+        // Device-width presets (à la Orca's Viewport Size): render the page at a
+        // fixed width to check responsive layouts.
+        let presets: [(&str, Viewport); 8] = [
             ("Responsive", Viewport::Responsive),
-            ("Mobile", Viewport::Width(390.0)),
-            ("Tablet", Viewport::Width(834.0)),
-            ("4:3", Viewport::Aspect(4.0 / 3.0)),
-            ("16:10", Viewport::Aspect(16.0 / 10.0)),
+            ("Mobile S · 320", Viewport::Width(320.0)),
+            ("Mobile M · 375", Viewport::Width(375.0)),
+            ("Mobile L · 425", Viewport::Width(425.0)),
+            ("Tablet · 768", Viewport::Width(768.0)),
+            ("Laptop · 1024", Viewport::Width(1024.0)),
+            ("Laptop L · 1440", Viewport::Width(1440.0)),
+            ("Desktop · 1920", Viewport::Width(1920.0)),
         ];
         let vp_rows: Vec<_> = presets.into_iter().map(|(label, v)| {
             let vid = id.to_string();
@@ -6881,6 +7110,7 @@ impl AppWindow {
                 }))
         }).collect();
         let (fid, sid, clid, aid) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
+        let hrid = id.to_string();
         let red = div().id(SharedString::from(format!("webmore-{id}-clear")))
             .flex().items_center().h(z(31.0)).px(z(8.0)).min_w_0()
             .rounded(z(7.0)).cursor_pointer().text_color(c("ansi1"))
@@ -6934,6 +7164,12 @@ impl AppWindow {
             .child(sep())
             .child(mk("reload", "Reload").on_click(cx.listener(move |this, _, _w, cx| {
                 this.web_more_menu = None; this.web_nav(&zreload, NavAct::Reload, cx); cx.notify();
+            })))
+            .child(mk("hardreload", "Hard Reload").on_click(cx.listener(move |this, _, _w, cx| {
+                this.web_more_menu = None;
+                #[cfg(target_os = "macos")]
+                if let Some(wv) = this.webviews.get(&hrid) { wv.hard_reload(); }
+                cx.notify();
             })))
             .child(red);
         let menu_bounds = self.web_more_bounds.borrow().get(id).cloned();
@@ -7088,6 +7324,100 @@ impl AppWindow {
     }
 
     /// The find-in-page bar (below the toolbar) for tab `id`, when open.
+    /// The browser start page's "THIS SPACE" section: cards for local dev
+    /// servers running inside the active Space's folder. Clicking one opens it
+    /// in the current tab.
+    fn render_web_start_servers(
+        &self,
+        servers: Vec<WebServerCard>,
+        others: Vec<(String, WebServerCard)>,
+        id: &str,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        use settings::z;
+        // Use Herdr's own Space label (e.g. "~" for home, matching the sidebar)
+        // rather than inventing one from the folder's last path component.
+        let space_name = self
+            .model
+            .active_space()
+            .map(|s| self.model.space_name(s, &home()));
+        let header = match space_name.as_deref().filter(|n| !n.is_empty()) {
+            Some(name) => format!("This space · {name}"),
+            None => "This space".to_string(),
+        };
+        // One server card; `context` (an owning Space name) is prepended to the
+        // detail line for servers from other Spaces.
+        let card_view = |card: WebServerCard, context: Option<&str>| {
+            let server = card.server;
+            let tab = id.to_string();
+            let url = server.url();
+            let primary = card.title.clone().unwrap_or_else(|| server.address());
+            let detail = match card.title {
+                Some(_) => format!("{} · {}", server.address(), server.process),
+                None => server.process.clone(),
+            };
+            let secondary = match context {
+                Some(space) => format!("{space} · {detail}"),
+                None => detail,
+            };
+            let icon = match card.favicon {
+                Some(img) => gpui::img(img).size(z(16.0)).into_any_element(),
+                None => gpui::svg().path("icons/globe.svg").size(z(16.0)).text_color(c("muted")).into_any_element(),
+            };
+            div()
+                .id(SharedString::from(format!("web-srv-{id}-{}", server.port)))
+                .flex().items_center().gap(z(12.0))
+                .h(z(54.0)).px(z(12.0))
+                .rounded(z(10.0)).bg(c("raised"))
+                .border_1().border_color(c("border"))
+                .cursor_pointer()
+                .hover(|s| s.border_color(c("accent")))
+                .child(
+                    div().flex_none().size(z(34.0)).flex().items_center().justify_center()
+                        .rounded(z(8.0)).bg(c("background")).overflow_hidden()
+                        .child(icon),
+                )
+                .child(
+                    div().flex_1().min_w_0().flex().flex_col().gap(z(2.0))
+                        .child(
+                            div().truncate().text_size(z(13.0)).text_color(c("foreground"))
+                                .child(primary),
+                        )
+                        .child(
+                            div().flex().items_center().gap(z(6.0))
+                                .child(div().flex_none().size(z(6.0)).rounded_full().bg(c("ansi2")))
+                                .child(
+                                    div().min_w_0().truncate().text_size(z(12.0)).text_color(c("muted"))
+                                        .child(secondary),
+                                ),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run("web.go", json!({ "id": tab, "url": url }), window, cx);
+                }))
+        };
+        let section_header = |text: String| {
+            div().px(z(4.0)).pb(z(4.0))
+                .text_size(z(11.5)).font_weight(FontWeight::MEDIUM)
+                .text_color(c("muted")).child(text)
+        };
+        let mut col = div()
+            .w_full().max_w(z(560.0))
+            .flex().flex_col().gap(z(8.0))
+            .px(z(24.0)).pt(z(40.0)).pb(z(24.0))
+            .child(section_header(header))
+            .children(servers.into_iter().map(|card| card_view(card, None)));
+        if !others.is_empty() {
+            col = col
+                .child(div().h(z(8.0)))
+                .child(section_header("Other spaces".to_string()))
+                .children(others.into_iter().map(|(name, card)| card_view(card, Some(&name))));
+        }
+        div()
+            .flex_1().min_h_0().flex().flex_col().items_center().overflow_hidden()
+            .child(col)
+    }
+
     fn render_web_find_bar(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
         use settings::z;
         if self.web_find_open.as_deref() != Some(id) {
@@ -7560,17 +7890,23 @@ impl AppWindow {
                         }
                     }
                 } else {
-                    div()
-                        .flex_1().flex().flex_col().items_center().justify_center()
-                        .gap(z(8.0)).px(z(24.0))
-                        .child(
-                            gpui::svg().path("icons/globe.svg")
-                                .size(z(22.0)).text_color(c("dim")),
-                        )
-                        .child(
-                            div().text_size(z(12.5)).text_color(c("dim"))
-                                .child("Enter an address in the bar above"),
-                        )
+                    let own = self.web_space_servers();
+                    let others = self.web_other_servers();
+                    if own.is_empty() && others.is_empty() {
+                        div()
+                            .flex_1().flex().flex_col().items_center().justify_center()
+                            .gap(z(8.0)).px(z(24.0))
+                            .child(
+                                gpui::svg().path("icons/globe.svg")
+                                    .size(z(22.0)).text_color(c("dim")),
+                            )
+                            .child(
+                                div().text_size(z(12.5)).text_color(c("dim"))
+                                    .child("Enter an address in the bar above"),
+                            )
+                    } else {
+                        self.render_web_start_servers(own, others, &id, cx)
+                    }
                 };
 
                 // The find-in-page bar (below the toolbar) when open for this tab.

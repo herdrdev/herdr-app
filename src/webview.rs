@@ -470,7 +470,8 @@ box.style.cssText='position:fixed;z-index:2147483647;pointer-events:none;border:
 var cur=null;
 function mv(e){var el=document.elementFromPoint(e.clientX,e.clientY);if(!el||el===box){box.style.display='none';cur=null;return;}cur=el;var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';}
 function sel(el){if(!el||el===document.body)return 'body';if(el.id)return '#'+el.id;var n=el.tagName.toLowerCase();if(el.className&&typeof el.className==='string'){var c=el.className.trim().split(/\s+/).slice(0,2).filter(Boolean);if(c.length)n+='.'+c.join('.');}return n;}
-function clk(e){e.preventDefault();e.stopPropagation();var el=cur||e.target;var info={url:location.href,title:document.title,tag:el.tagName.toLowerCase(),selector:sel(el),text:(el.innerText||el.textContent||'').trim().slice(0,600)};try{window.webkit.messageHandlers.herdrPoint.postMessage(JSON.stringify(info));}catch(_){}
+function styles(el){try{var cs=getComputedStyle(el);var props=['display','position','width','height','margin','padding','color','background-color','font-size','font-weight','line-height','border','border-radius','box-shadow','flex','gap','align-items','justify-content','text-align','opacity','z-index','overflow'];var out=[];for(var i=0;i<props.length;i++){var v=cs.getPropertyValue(props[i]);if(v&&v!=='none'&&v!=='normal'&&v!=='auto'&&v!=='0px'&&v!=='rgba(0, 0, 0, 0)')out.push(props[i]+': '+v);}return out.join('; ');}catch(_){return '';}}
+function clk(e){e.preventDefault();e.stopPropagation();var el=cur||e.target;var info={url:location.href,title:document.title,tag:el.tagName.toLowerCase(),selector:sel(el),text:(el.innerText||el.textContent||'').trim().slice(0,600),html:(el.outerHTML||'').slice(0,2000),css:styles(el)};try{window.webkit.messageHandlers.herdrPoint.postMessage(JSON.stringify(info));}catch(_){}
 if(window.__herdrPickOff)window.__herdrPickOff();}
 function esc(e){if(e.key==='Escape'){e.preventDefault();e.stopPropagation();try{window.webkit.messageHandlers.herdrPoint.postMessage('__cancel__');}catch(_){}if(window.__herdrPickOff)window.__herdrPickOff();}}
 window.__herdrPick={mv:mv,clk:clk,esc:esc,box:box};
@@ -751,6 +752,15 @@ impl WebView {
         // SAFETY: main thread.
         unsafe {
             let _ = self.webview.reload();
+        }
+    }
+
+    /// Reload the page end-to-end, bypassing the cache (⌘⇧R).
+    pub fn hard_reload(&self) {
+        self.error_for.replace(None);
+        // SAFETY: main thread.
+        unsafe {
+            let _ = self.webview.reloadFromOrigin();
         }
     }
 
