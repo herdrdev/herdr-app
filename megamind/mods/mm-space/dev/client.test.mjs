@@ -53,8 +53,7 @@ if (hub.outbox) {
   // Outside the mapped folder, so the inbox_open item below still goes to the App.
   await post("/v1/sessions", { session_id: sid, cwd: tmpdir(), pid: process.pid, harness: "pi" });
   const reply = (status, result) => post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "reply", arguments: { company: env.slug, session_id: sid, id: a.id, status, result } } });
-  await reply("accepted", "Vou ver."); // the agent takes it (goes out at once), then answers (held)
-  await reply("done", "Feito pelo agente.");
+  await reply("done", "Feito pelo agente."); // straight from "sent": mm accepts it first when it sends
   await until(async () => { await hub.load(cat, false); return hub.outbox.items.some((o) => o.request_id === a.id && o.send_at); }, "held answer: " + JSON.stringify(hub.outbox));
   const o = hub.outbox.items.find((o) => o.request_id === a.id);
   assert(o.result === "Feito pelo agente." && hub.company(env.slug).asks.find((x) => x.id === a.id)?.status !== "done", "not sent while held");
