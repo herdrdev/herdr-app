@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { closeOverlay, exec, hc, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -54,6 +54,8 @@ export function icon(name, size) {
   return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 }
 
+const herdEnabled = () => Boolean(shared("herd.enabled"));
+
 export class SidebarMenu {
   constructor(options, cx) {
     this.options = options;
@@ -64,7 +66,8 @@ export class SidebarMenu {
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
-        try { this.coreMachines = await coreMachines(); cx.notify(); } catch {}
+        await coreMachines().then(list => { this.coreMachines = list; }).catch(() => null);
+        cx.notify();
       });
       return;
     }
@@ -103,8 +106,16 @@ export class SidebarMenu {
           else run("space.new", { machine: name ?? "" });
         },
       })),
-      { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
-      { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
+      ...(herdEnabled() ? [
+        { label: "Add a machine…", icon: "plus", separated: true, action: () => {
+          close();
+          openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: "herd" } });
+        } },
+        { label: "Your herd settings", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
+      ] : [
+        { label: "Add a machine", icon: "plus", separated: true, action: () => { close(); run("mod.open", { name: "machine-add" }); } },
+        { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
+      ]),
     ];
   }
 

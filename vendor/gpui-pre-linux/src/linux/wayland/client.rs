@@ -583,6 +583,18 @@ impl WaylandClientStatePtr {
             .expect("The pointer should always be valid when dispatching in wayland")
     }
 
+    pub(crate) fn take_pending_activation_token(&self) -> Option<String> {
+        let client = self.0.upgrade()?;
+        let token = client
+            .borrow()
+            .common
+            .borrow()
+            .pending_activation_token
+            .clone();
+        let taken = token.borrow_mut().take();
+        taken
+    }
+
     /// Reports that the outputs may have changed. The client state and
     /// `LinuxCommon` must not be borrowed, since GPUI reads the displays while
     /// handling it.
