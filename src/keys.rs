@@ -313,6 +313,10 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
         KeyBinding::new("cmd-l", crate::window::WebFocusAddress, Some("HerdrWeb")),
         KeyBinding::new("cmd-r", crate::window::WebReloadPage, Some("HerdrWeb")),
         KeyBinding::new("cmd-f", crate::window::WebFindPage, Some("HerdrWeb")),
+        // History back / forward (Chrome/Safari ⌘[ ⌘]). Not ⌘← / ⌘→: those move the
+        // caret to line start/end while typing in the address bar.
+        KeyBinding::new("cmd-[", crate::window::WebBack, Some("HerdrWeb")),
+        KeyBinding::new("cmd-]", crate::window::WebForward, Some("HerdrWeb")),
         KeyBinding::new("escape", crate::window::WebEscape, Some("HerdrWeb")),
         // Browser tab shortcuts (only while a web pane is focused): new / close /
         // reopen-closed, and ⌘1–⌘9 to jump to a tab (9 = last, like Chrome).

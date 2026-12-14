@@ -95,7 +95,7 @@ enum ZoomOp {
 // so they can be `reserve_action`-ed on the webview — applying before the native
 // page sees the key — without reserving every command. Bound in `keys::install`
 // under the "HerdrWeb" context and handled on the browser pane.
-gpui::actions!(herdr_web, [WebFocusAddress, WebReloadPage, WebFindPage, WebEscape, WebNewTab, WebCloseTab, WebReopenTab, WebZoomIn, WebZoomOut, WebZoomReset]);
+gpui::actions!(herdr_web, [WebFocusAddress, WebReloadPage, WebFindPage, WebEscape, WebNewTab, WebCloseTab, WebReopenTab, WebBack, WebForward, WebZoomIn, WebZoomOut, WebZoomReset]);
 
 /// How many closed browser tabs to keep for ⌘⇧T (and the "Recently closed"
 /// list), per browser instance, so the stack doesn't grow unbounded.
@@ -4752,6 +4752,8 @@ impl AppWindow {
                 el.reserve_action::<WebNewTab>();
                 el.reserve_action::<WebCloseTab>();
                 el.reserve_action::<WebReopenTab>();
+                el.reserve_action::<WebBack>();
+                el.reserve_action::<WebForward>();
                 el.reserve_action::<WebSelectTab>();
                 el.reserve_action::<WebZoomIn>();
                 el.reserve_action::<WebZoomOut>();
@@ -8352,6 +8354,7 @@ impl AppWindow {
                 let (k_focus, k_reload, k_find, k_esc) = (id.clone(), id.clone(), id.clone(), id.clone());
                 let (k_new, k_close, k_reopen, k_sel) = (pane.clone(), pane.clone(), pane.clone(), pane.clone());
                 let (k_zin, k_zout, k_zreset) = (id.clone(), id.clone(), id.clone());
+                let (k_back, k_fwd) = (id.clone(), id.clone());
                 div()
                     .size_full().min_w_0().overflow_hidden()
                     .bg(c("background"))
@@ -8411,6 +8414,12 @@ impl AppWindow {
                     }))
                     .on_action(cx.listener(move |this, _: &WebReloadPage, _window, cx| {
                         this.web_nav(&k_reload, NavAct::Reload, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebBack, _window, cx| {
+                        this.web_nav(&k_back, NavAct::Back, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &WebForward, _window, cx| {
+                        this.web_nav(&k_fwd, NavAct::Forward, cx);
                     }))
                     .on_action(cx.listener(move |this, _: &WebFindPage, window, cx| {
                         this.open_web_find(&k_find, window, cx);

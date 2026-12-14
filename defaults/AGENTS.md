@@ -795,9 +795,16 @@ The main ones:
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
-- Browser (macOS only): `web.open {url?, title?, space?}` opens a web page in a
-  new tab (`title`: the tab's name; a bare host gets `https://`). One page per
-  tab, no address bar. Without `url`, a person is asked for one (Cmd+Shift+B).
+- Browser (macOS only): a full browser pane with an address bar, tabs, history,
+  find, and page zoom. `web.open {url?}` reveals the browser pane and loads a URL
+  (a bare host gets `https://`; without `url`, a person is asked for one,
+  Cmd+Shift+B). `web.go {url, id?}` navigates a pane's tab (`id`: a specific tab,
+  else the shown pane's active tab; a non-URL becomes a web search).
+  `web.back {id?}`, `web.forward {id?}`, `web.reload {id?}` walk history / reload.
+  Tabs live in the pane: `web.tab.new {pane}`, `web.tab.select {pane, tab}`,
+  `web.tab.close {pane, tab}`. While a web pane is focused: ⌘L address bar,
+  ⌘R reload, ⌘F find, ⌘[ / ⌘] back/forward, ⌘T/⌘W/⌘⇧T new/close/reopen tab,
+  ⌘1–⌘9 select tab, ⌘+/⌘-/⌘0 zoom.
 - New spaces and tabs are shown at once, unless the person moved to another
   space, tab, or pane while the launch started (use the returned ids rather than
   assuming focus). `focus: false` on `space.new` or
