@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs::File,
+    fs::{File, TryLockError},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -8,7 +8,6 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use fs2::FileExt as _;
 use sha2::{Digest as _, Sha256};
 use wait_timeout::ChildExt as _;
 
@@ -572,9 +571,9 @@ impl CacheLock {
             .with_context(|| format!("opening Git dependency cache lock {}", path.display()))?;
         let started = Instant::now();
         loop {
-            match file.try_lock_exclusive() {
+            match file.try_lock() {
                 Ok(()) => return Ok(Self(file)),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(TryLockError::WouldBlock) => {
                     if started.elapsed() >= LOCK_TIMEOUT {
                         bail!(
                             "timed out waiting for another process to finish Git dependency `{name}`"
@@ -582,7 +581,9 @@ impl CacheLock {
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                Err(error) => return Err(error).context("locking Git dependency cache"),
+                Err(TryLockError::Error(error)) => {
+                    return Err(error).context("locking Git dependency cache");
+                }
             }
         }
     }

@@ -9,6 +9,7 @@ assert(released && candidate, "Pass the 0.1.18 release binary and the candidate 
 assert(process.platform === "linux", "This test needs the Linux sandbox.");
 const name = "default-upgrade-" + process.pid;
 const home = "/var/tmp/herdr-app-" + name + "/home";
+const offlineSession = name + "-offline";
 const env = { ...process.env, HERDR_APP_SANDBOX: name, HERDR_APP_HOME: home };
 let binary = released;
 
@@ -21,6 +22,15 @@ function sandbox(...args: string[]) {
   assert.equal(out.exitCode, 0, args.join(" ") + (stdout ? "\n" + stdout : ""));
   return stdout;
 }
+function offlineHc(...args: string[]) {
+  const out = Bun.spawnSync(["hc", ...args], {
+    env: { ...env, HC_SESSION: offlineSession, XDG_STATE_HOME: resolve(home, "../state") },
+    stderr: "inherit",
+    stdout: "pipe",
+  });
+  assert.equal(out.exitCode, 0, args.join(" "));
+  return out.stdout.toString();
+}
 const run = (action: string, args = {}) => JSON.parse(sandbox("do", action, JSON.stringify(args)));
 const file = (path: string) => Bun.file(home + "/" + path);
 const read = (path: string) => file(path).json();
@@ -29,10 +39,13 @@ const store = (mod: string) => read("data/" + mod + "/store.json");
 const clicks = async () => (await read("layouts/.state/main.json")).nodes;
 const panelChoices = async () => JSON.parse((await store("sheet-tabs")).panels);
 
-async function sidebarStores() {
+async function sidebarStorePath(key: string) {
   const dir = "data/sheet-side";
-  const files = await readdir(home + "/" + dir);
-  return Promise.all(files.filter(name => name.endsWith(".json")).map(name => read(dir + "/" + name)));
+  for (const name of await readdir(home + "/" + dir)) {
+    const path = dir + "/" + name;
+    if (name.endsWith(".json") && key in await read(path)) return path;
+  }
+  throw new Error("No sidebar store contains " + key);
 }
 async function until(check: () => Promise<void>) {
   for (let i = 0; ; i++) {
@@ -98,8 +111,17 @@ try {
   await stop();
 
   const oldTabs = await store("tabs");
-  const oldAgents = { changed: JSON.stringify({ [first.terminal]: { s: "working", at: 123 } }), pins: '["offline/t999"]' };
-  const oldSpaces = { "machines.folded": "[null]" };
+  const offline = JSON.parse(offlineHc("run", "--bg", "--no-parent", "--json", ...argv));
+  const pendingPin = "agent-offline/" + offline.address;
+  const oldAge = { s: "working", at: Date.now() - 42 * 60 * 1000 };
+  const oldAgents = { changed: JSON.stringify({ [first.terminal]: oldAge }), pins: JSON.stringify([pendingPin]) };
+  const repair = {
+    offline: {
+      machine: { name: "offline", target: "ssh-wrapper", via: true, session: "dev", state: "unreachable" },
+      removed: true, busy: false, error: "Couldn't connect.",
+    },
+  };
+  const oldSpaces = { "machines.folded": "[null]", "machines.reconnecting": JSON.stringify(repair) };
   await write("data/agents/store.json", oldAgents);
   await write("data/spaces/store.json", oldSpaces);
   const shared = await read("shared.json");
@@ -115,24 +137,42 @@ try {
     const nodes = await clicks();
     assert.equal(nodes.sidebar.size.px, 44);
     assert.equal(nodes.panel.size.px, 411);
-    assert.deepEqual(await panelChoices(), { [second.space]: "changes" });
-    const newStores = await sidebarStores();
-    const ages = newStores.find(value => "agents.changed" in value);
-    assert(JSON.parse(ages["agents.changed"])[first.terminal].at > 123);
-    assert(newStores.every(value => !("machines.folded" in value)));
+    assert.deepEqual(await panelChoices(), { [first.space]: "files", [second.space]: "changes" });
+    const ages = await read(await sidebarStorePath("agents.changed"));
+    assert.deepEqual(JSON.parse(ages["agents.changed"])[first.terminal], oldAge);
   });
   assert.equal((await read("layouts/main.json")).preview, "mods/sheet-tabs/preview.svg");
+  assert.equal(await file("layouts/main-edited.json").exists(), false);
+  const spacesStorePath = await sidebarStorePath("machines.reconnecting");
+  assert.deepEqual(await read(spacesStorePath), oldSpaces);
   assert.equal((await read("shared.json"))["space.colors"][second.space], "#8b5cf6");
   assert.equal((await read("shared.json"))['["sidebar.width","main"]'], 390);
   assert.deepEqual(await store("agents"), oldAgents);
+  const pinsStorePath = await sidebarStorePath("agents.pendingPins");
+  const pendingPins = async () => JSON.parse((await read(pinsStorePath))["agents.pendingPins"]);
+  assert.deepEqual(await pendingPins(), [pendingPin]);
+  sandbox("hc", "machine", "add", "--name", "agent-offline", "--via", "sh -c", "--session", offlineSession);
+  await until(async () => {
+    assertPinned(pendingPin);
+    assert.deepEqual(await pendingPins(), []);
+  });
+  run("terminal.pin", { terminal: pendingPin, pinned: false });
+  const pinLabel = () => JSON.parse(sandbox("hc", "get", pendingPin, "--json")).labels?.["herdr.pinned"];
+  await until(async () => assert(!pinLabel()));
+  start(candidate);
+  await until(async () => assert.equal(shown().space, second.space));
+  assert.deepEqual(await pendingPins(), []);
+  assert(!pinLabel());
+  assert.deepEqual(await store("agents"), oldAgents);
+  console.log("The offline pin was restored on reconnect and stayed unpinned after removal and restart.");
   assert.deepEqual(await store("spaces"), oldSpaces);
   assert.deepEqual(await store("tabs"), oldTabs);
 
   run("space.select", { id: first.space });
-  await until(async () => assert.equal((await panelChoices())[first.space], null));
-  run("layout.select", { stack: "panel-body", child: "files" });
-  run("layout.show", { id: "panel" });
-  await until(async () => assert.equal((await panelChoices())[first.space], "files"));
+  await until(async () => {
+    assert.equal(shown().space, first.space);
+    await hasPanel("files");
+  });
   const newTabs = await panelChoices();
 
   start(released);
@@ -141,6 +181,11 @@ try {
   assert.equal(await file("layouts/main-edited.json").exists(), false);
   assert.deepEqual(await panelChoices(), newTabs);
   assertPinned(first.terminal);
+
+  // Re-pair while on the old layout. The live new Spaces list must clear its own
+  // stale repair in the same file that received the imported fold and repair.
+  sandbox("hc", "machine", "rm", "agent-offline");
+  sandbox("hc", "machine", "add", "--name", "offline", "--via", "sh -c", "--session", offlineSession);
 
   for (let restart = 0; restart < 3; restart++) {
     start(candidate);
@@ -151,6 +196,12 @@ try {
     });
     assert.equal(await file("layouts/main-edited.json").exists(), false);
   }
+  await until(async () => assert.deepEqual(await read(spacesStorePath), {
+    "machines.folded": "[null]",
+    "machines.reconnecting": "{}",
+  }));
+  assert.deepEqual(await store("spaces"), oldSpaces);
+  console.log("The live Spaces list cleared the saved repair after reconnect and kept the imported machine fold.");
   run("layout.reset", { name: "main" });
   await until(async () => {
     assert.equal((await clicks().catch(() => ({}))).sidebar, undefined);
@@ -162,6 +213,39 @@ try {
   assert.deepEqual(await store("tabs"), oldTabs);
   assertPinned(first.terminal);
   console.log("Layout clicks, shared colors and core pins survived the update. The old and new mods kept separate stores.");
+
+  // Real edits are still rescued when crossing the version boundary either way.
+  await stop();
+  const editedCandidate = { ...await read("layouts/main.json"), padding: 31 };
+  await write("layouts/main.json", editedCandidate);
+  start(released);
+  await until(async () => {
+    shown();
+    assert.deepEqual(await read("layouts/main-edited.json"), editedCandidate);
+    assert.equal((await read("layouts/main.json")).preview, undefined);
+  });
+  await stop();
+  const editedRelease = { ...await read("layouts/main.json"), padding: 37 };
+  await write("layouts/main.json", editedRelease);
+  start(candidate);
+  await until(async () => {
+    shown();
+    assert.deepEqual(await read("layouts/main-edited-2.json"), editedRelease);
+    assert.equal((await read("layouts/main.json")).preview, "mods/sheet-tabs/preview.svg");
+  });
+
+  // Option order is meaningful to the candidate's Settings and layout.
+  await stop();
+  const reordered = await read("layouts/main.json");
+  reordered.options = Object.fromEntries(Object.entries(reordered.options).reverse());
+  await write("layouts/main.json", reordered);
+  start(candidate);
+  await until(async () => {
+    shown();
+    const editedOptions = (await read("layouts/main-edited-3.json")).options;
+    assert.deepEqual(Object.keys(editedOptions), Object.keys(reordered.options));
+  });
+  console.log("Stock layouts upgraded and downgraded without rescue copies. Actual edits, including option order, were rescued.");
 
   // A selected personal layout can mount a mod as soon as saved options apply.
   await stop();
@@ -211,5 +295,6 @@ try {
   });
   console.log("The personal layout's mod saw the user's configuration and program table at init.");
 } finally {
-  sandbox("down");
+  try { sandbox("down"); }
+  finally { offlineHc("server", "stop"); }
 }
