@@ -143,6 +143,12 @@ fn unix_agent_argv(sh: String, cmd: Vec<String>, login: bool) -> Vec<String> {
 
 fn launch_failure(record: &Value, output: &str) -> Option<String> {
     let code = record["exit_code"].as_i64().filter(|c| *c != 0)?;
+    // Windows sudo ends with ERROR_CANCELLED (or its HRESULT) when the person says no.
+    let sudo = record.pointer("/argv/0").and_then(Value::as_str)
+        .is_some_and(|a| a.rsplit(['/', '\\']).next().is_some_and(|n| n.eq_ignore_ascii_case("sudo.exe") || n == "sudo"));
+    if sudo && record["reason"].as_str() == Some("exited") && matches!(code, 1223 | -2147023673 | 2147943623) {
+        return Some("The administrator prompt was cancelled.".into());
+    }
     let elapsed = record["finished_ms"].as_u64()?.checked_sub(record["created_ms"].as_u64()?)?;
     if record["reason"].as_str() != Some("exited") || elapsed > 2000 {
         return None;
@@ -478,6 +484,8 @@ struct TerminalLaunch {
     pane: String,
     focus: bool,
     argv: Option<Vec<String>>,
+    /// Windows: the shell picked for it (`shell`, `admin`), started in its folder.
+    shell: Option<crate::shells::Launch>,
     cwd: String,
     follow: bool,
     size: Option<(u16, u16)>,
@@ -1169,6 +1177,7 @@ impl AppWindow {
             match loaded {
                 Ok(p) => {
                     self.option_projection_dirty = true;
+                    crate::shells::set_preferred(p.shell.clone());
                     self.person = p;
                     let _ = std::fs::remove_file(file("settings.error"));
                 }
@@ -2963,14 +2972,25 @@ impl AppWindow {
         let job = cx.background_executor().spawn(async move {
             let on = launch.machine.as_deref();
             let argv = launch.argv.as_deref().unwrap_or_default();
-            let labels = json!({
+            let mut labels = json!({
                 "herdr.space": crate::mirror::local(&launch.space, on),
                 "herdr.tab": crate::mirror::local(&launch.tab, on),
                 "herdr.seen": "0",
                 "herdr.launch": launch.pane,
             });
+            // A picked shell is remembered, so a split of it starts the same one.
+            if let Some(shell) = &launch.shell {
+                labels["herdr.shell"] = json!(shell.kind.id());
+            }
             let result = run_following_folder(launch.cwd.clone(), launch.follow, on, |cwd| {
-                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone());
+                let run = |argv: Vec<String>, cwd: Option<String>| {
+                    // Administrator shells get their folder in the argv (sudo --chdir).
+                    let (argv, env) = match &launch.shell {
+                        Some(shell) => shell.command(cwd.as_deref().unwrap_or_default()),
+                        None => (argv, Vec::new()),
+                    };
+                    core.run(argv, cwd, env, labels.clone(), on, launch.size, display.clone())
+                };
                 match run(argv.to_vec(), cwd.clone()) {
                     // A machine without sh may have PowerShell instead.
                     Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh")
@@ -3120,7 +3140,7 @@ impl AppWindow {
                 name: name.trim().to_owned(),
                 tab_name: ctx_name.unwrap_or_default().trim().to_owned(),
             },
-            argv: Self::agent_argv(argv, task, on),
+            argv: Self::agent_argv(argv, task, on), shell: None,
             machine, space, tab: ctx, pane, focus, cwd: folder, follow, size,
         }
     }
@@ -3138,7 +3158,7 @@ impl AppWindow {
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         Ok(TerminalLaunch {
             target: LaunchTarget::Tab { name: name.trim().to_owned() },
-            argv: Self::agent_argv(argv, task, on.as_deref()),
+            argv: Self::agent_argv(argv, task, on.as_deref()), shell: None,
             machine: on, space, tab: ctx, pane, focus, cwd: folder, follow, size,
         })
     }
@@ -3189,7 +3209,7 @@ impl AppWindow {
             .and_then(|_| self.initial_size(&root, &new, window));
         Ok(TerminalLaunch {
             target: LaunchTarget::Split { target, axis },
-            machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size,
+            machine: on, space, tab: ctx, pane: new, focus: true, argv, shell: None, cwd, follow, size,
         })
     }
 
@@ -3577,7 +3597,7 @@ impl AppWindow {
             Self::argv(args),
             Self::arg(args, "task"),
         );
-        let launch = match name {
+        let mut launch = match name {
             "space.new" => {
                 let (title, folder, argv, task) = tab_args();
                 let focus = Self::focus(args).ok_or("space.new focus is true or false")?;
@@ -3613,7 +3633,24 @@ impl AppWindow {
             }
             _ => return Ok(None),
         };
+        self.choose_shell(&mut launch, args)?;
         Ok(Some(launch))
+    }
+
+    /// Windows: the shell a new terminal starts (`pick_shell`).
+    fn choose_shell(&self, launch: &mut TerminalLaunch, args: &Value) -> Result<(), String> {
+        let asked = Self::arg(args, "shell").filter(|s| !s.is_empty());
+        let admin = match args.get("admin") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or("admin is true or false")?,
+        };
+        let inherited = match &launch.target {
+            LaunchTarget::Split { target, .. } => self.model.address_of(target).and_then(|a| self.live.get(&a)).and_then(crate::shells::picked),
+            _ => None,
+        };
+        let shells = crate::shells::current();
+        launch.shell = pick_shell(&shells, asked, admin, launch.argv.is_some(), launch.machine.is_none(), inherited, self.person.shell.as_deref())?;
+        Ok(())
     }
 
     /// Asks the person for a new name (space.rename, tab.rename, pane.rename), then runs it with it.
@@ -6158,6 +6195,38 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
     }
 }
 
+/// Windows: the shell a new terminal starts. The one asked for (`shell`,
+/// `admin`); for a split, the one picked for the terminal it splits
+/// (`inherited`), never as administrator; else the person's (settings.json
+/// `shell`) while it's here; else none: the core's own, as before. Agents
+/// (`program`) and other machines' terminals keep theirs.
+fn pick_shell(shells: &crate::shells::Shells, asked: Option<&str>, admin: bool, program: bool, here: bool, inherited: Option<crate::shells::Kind>, preferred: Option<&str>) -> Result<Option<crate::shells::Launch>, String> {
+    let wanted = asked.is_some() || admin;
+    if program {
+        return if wanted { Err("shell and admin start a shell, not a program: leave out argv".into()) } else { Ok(None) };
+    }
+    if !here || shells.list.is_empty() {
+        return if !wanted {
+            Ok(None)
+        } else if !here {
+            Err("shell and admin are for terminals on this computer".into())
+        } else if crate::wsl::active().is_some() {
+            Err("shell and admin are for Windows terminals; this computer's run in WSL (Settings › Machines)".into())
+        } else {
+            Err("shell and admin are for Windows terminals".into())
+        };
+    }
+    let kind = match asked {
+        Some(id) => crate::shells::parse_id(id)?,
+        None => match inherited.filter(|k| shells.has(*k)).or_else(|| preferred.and_then(crate::shells::Kind::from_id).filter(|k| shells.has(*k))) {
+            Some(kind) => kind,
+            None if admin => shells.default_kind(None),
+            None => return Ok(None),
+        },
+    };
+    shells.plan(kind, admin).map(Some)
+}
+
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
 fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
     let result = run(Some(folder.clone()).filter(|f| !f.is_empty()));
@@ -7147,6 +7216,46 @@ mod tests {
         record["reason"] = "killed".into();
         assert!(super::launch_failure(&record, "").is_none());
         assert!(super::launch_failure(&serde_json::Value::Null, "").is_none());
+    }
+
+    #[test]
+    fn a_cancelled_administrator_prompt_says_so_whenever_it_ends() {
+        let record = |argv0: &str, code: i64| serde_json::json!({"reason":"exited", "exit_code":code, "created_ms":1000, "finished_ms":60000, "argv":[argv0, "--inline", "cmd.exe"]});
+        for code in [1223, -2147023673, 2147943623] {
+            assert_eq!(super::launch_failure(&record(r"C:\Windows\System32\sudo.exe", code), "").as_deref(), Some("The administrator prompt was cancelled."));
+        }
+        assert!(super::launch_failure(&record(r"C:\Windows\System32\sudo.exe", 1), "").is_none(), "an administrator shell that ran a while");
+        assert!(super::launch_failure(&record("cmd.exe", 1223), "").is_none());
+    }
+
+    #[test]
+    fn new_terminals_start_the_shell_asked_for_else_the_split_ones_else_the_persons() {
+        use crate::shells::{test_shells, Kind, Shells};
+        let all = test_shells();
+        let pick = |asked, admin, inherited, preferred| super::pick_shell(&all, asked, admin, false, true, inherited, preferred)
+            .map(|l| l.map(|l| (l.kind, l.admin())));
+        // Nothing asked or picked before: the core's own shell, as before.
+        assert_eq!(pick(None, false, None, None), Ok(None));
+        assert_eq!(pick(Some("cmd"), false, None, None), Ok(Some((Kind::Cmd, false))));
+        assert_eq!(pick(Some("cmd"), true, Some(Kind::GitBash), Some("pwsh")), Ok(Some((Kind::Cmd, true))));
+        // A split: the shell picked for the terminal it splits, never as administrator.
+        assert_eq!(pick(None, false, Some(Kind::GitBash), Some("cmd")), Ok(Some((Kind::GitBash, false))));
+        assert_eq!(pick(None, false, None, Some("cmd")), Ok(Some((Kind::Cmd, false))));
+        // Administrator alone: the default shell.
+        assert_eq!(pick(None, true, None, None), Ok(Some((Kind::Pwsh, true))));
+        assert_eq!(pick(None, true, None, Some("powershell")), Ok(Some((Kind::PowerShell, true))));
+        assert!(pick(Some("bash"), false, None, None).unwrap_err().contains("no shell"));
+        // A preferred shell that went away: the core's own, so a new tab still opens.
+        let no_bash = Shells { list: all.list.iter().filter(|s| s.kind != Kind::GitBash).cloned().collect(), ..all.clone() };
+        assert_eq!(super::pick_shell(&no_bash, None, false, false, true, Some(Kind::GitBash), Some("git-bash")), Ok(None));
+        assert!(super::pick_shell(&no_bash, Some("git-bash"), false, false, true, None, None).unwrap_err().contains("isn't on this computer"));
+        // Agents, other machines, and where there are no Windows shells keep what they had.
+        assert_eq!(super::pick_shell(&all, None, false, true, true, None, Some("cmd")), Ok(None));
+        assert!(super::pick_shell(&all, Some("cmd"), false, true, true, None, None).unwrap_err().contains("leave out argv"));
+        assert_eq!(super::pick_shell(&all, None, false, false, false, Some(Kind::Cmd), Some("cmd")), Ok(None));
+        assert!(super::pick_shell(&all, None, true, false, false, None, None).unwrap_err().contains("this computer"));
+        assert_eq!(super::pick_shell(&Shells::none(), None, false, false, true, None, Some("cmd")), Ok(None));
+        assert!(super::pick_shell(&Shells::none(), Some("cmd"), false, false, true, None, None).unwrap_err().contains("Windows terminals"));
     }
 
     #[gpui::test]

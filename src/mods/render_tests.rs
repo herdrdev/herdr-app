@@ -167,6 +167,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("updates".into(), update),
         ("telemetry".into(), json!({"enabled":true,"setting":true,"sends":true,"off_because":null,"endpoint":"https://invalid.example", "draft":{},"queued":[],"last_sent":null})),
         ("window".into(), json!({"platform":"linux","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true})),
+        ("shells".into(), json!({"list":[],"admin":{"ok":false,"reason":null}})),
         ("placement".into(), Value::Null),
         ("home".into(), json!("/fixture")), ("appHome".into(), json!("/fixture/app")),
         ("keys".into(), Value::Array(serde_json::from_str::<BTreeMap<String, BTreeMap<String, String>>>(include_str!("../../defaults/keys.json")).unwrap().into_iter().flat_map(|(section, bindings)| bindings.into_iter().map(move |(keys, action)| json!({"section":section,"keys":keys,"action":action}))).collect())),
@@ -1725,6 +1726,40 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         }
     }
     eprintln!("18 local-state/overlay cases, each twice: {:?}", start.elapsed());
+}
+
+#[gpui::test]
+fn windows_menus_pick_the_shell_of_new_tabs_spaces_and_splits(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let windows = json!({"list":[{"id":"pwsh","name":"PowerShell 7","default":true},{"id":"cmd","name":"Command Prompt","default":false}],
+        "admin":{"ok":false,"reason":"Windows sudo runs in a new window. Set it to Inline in Settings › System › For developers."}});
+    let none = json!({"list":[],"admin":{"ok":false,"reason":null}});
+    let render = |cx: &mut TestAppContext, name: &str, extra: Value, shells: &Value| {
+        let mut p = props();
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut values = fixture(true, p, updates("current", "current"));
+        values.insert("window".into(), json!({"platform": "windows"}));
+        values.insert("shells".into(), shells.clone());
+        describe_with_values(cx, &staged, name, values, None).unwrap()
+    };
+    let pane = json!({"tab": "pane", "target": {"pane": "p1", "terminal": "t1"}});
+    let tree = render(cx, "mods/menu", pane.clone(), &windows);
+    assert!(tree.contains("Split right with\u{2026}") && tree.contains("Split down with\u{2026}"), "{tree}");
+    assert!(tree.find("Split down").unwrap() < tree.find("Split right with").unwrap() && tree.find("Split down with").unwrap() < tree.find("Zoom").unwrap(), "{tree}");
+    assert!(!render(cx, "mods/menu", pane, &none).contains("with\u{2026}"), "one shell or none: nothing to pick");
+    // Another machine's terminal starts that machine's shell.
+    let remote = render(cx, "mods/menu", json!({"tab": "pane", "target": {"pane": "p2", "terminal": "remote/t2"}}), &windows);
+    assert!(remote.contains("Split right") && !remote.contains("with\u{2026}"), "{remote}");
+    assert!(render(cx, "mods/menu", json!({"tab": "global", "target": {}}), &windows).contains("New space with\u{2026}"));
+    let picker = render(cx, "mods/shell-picker", json!({"to": "right", "pane": "p1"}), &windows);
+    for text in ["Split right", "PowerShell 7", "Command Prompt", "default", "new window"] {
+        assert!(picker.contains(text), "{text}: {picker}");
+    }
+    let new_tab = render(cx, "mods/new-menu", json!({}), &windows);
+    assert!(new_tab.contains("PowerShell 7") && new_tab.contains("Command Prompt") && new_tab.contains("New space with\u{2026}"), "{new_tab}");
+    let plain = render(cx, "mods/new-menu", json!({}), &none);
+    assert!(plain.contains("Terminal") && !plain.contains("Command Prompt") && !plain.contains("New space with"), "{plain}");
 }
 
 #[gpui::test]

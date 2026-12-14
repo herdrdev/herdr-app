@@ -87,6 +87,7 @@ let platform = "linux";
 let herdEnabled = true;
 const overlayChanges: unknown[][] = [];
 let wslList: { code: number; stdout: string; stderr: string } | Error;
+let shellKinds: { list: { id: string; name: string; default: boolean }[]; admin: { ok: boolean; reason: string | null } } = { list: [], admin: { ok: false, reason: null } };
 const commands: string[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
 const makeElement = () => record ? recordElement() : element;
@@ -105,6 +106,7 @@ mock.module("herdr", () => ({
   openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
   nextCommand: () => new Promise(() => {}),
   window: () => ({ platform }),
+  shells: () => shellKinds,
   updates: () => ({ app: {}, core: { version: "0.1.22" } }),
   hc: async (args: string[]) => herdHc ? herdHc(args) : ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
   exec: async () => {
@@ -405,6 +407,38 @@ test("Settings WSL Restart runs app.restart without requesting an update", () =>
     record = false;
     platform = "linux";
   }
+});
+
+test("Settings offers the shell of new Windows terminals only when there is more than one", () => {
+  const view = new Settings();
+  view.person = {};
+  view.wslDistros = [];
+  view.machineList = [];
+  record = true;
+  platform = "windows";
+  try {
+    shellKinds = { list: [{ id: "powershell", name: "Windows PowerShell", default: true }], admin: { ok: false, reason: null } };
+    expect(control(view.machines({}), "st-shell")).toBeUndefined();
+    shellKinds = { list: [{ id: "powershell", name: "Windows PowerShell", default: true }, { id: "cmd", name: "Command Prompt", default: false }], admin: { ok: false, reason: null } };
+    const row = control(view.machines({}), "st-shell")!;
+    expect([...renderedItems(row)]).toContain("New terminals");
+  } finally {
+    record = false;
+    platform = "linux";
+    shellKinds = { list: [], admin: { ok: false, reason: null } };
+  }
+});
+
+test("Settings saves the shell of new terminals at once, and Automatic removes it", async () => {
+  resetDisk('{"font":"Geist","wsl":"Ubuntu"}');
+  const view = new Settings();
+  view.handle = { focus() {} };
+  await view.load();
+  await settled((cx) => view.selectShell("cmd", cx));
+  expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist", wsl: "Ubuntu", shell: "cmd" });
+  await settled((cx) => view.selectShell(null, cx));
+  expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist", wsl: "Ubuntu" });
+  expect(view.person).toEqual({ font: "Geist", wsl: "Ubuntu" });
 });
 
 test("Settings saves the chosen distro at once and keeps what else settings.json holds", async () => {
