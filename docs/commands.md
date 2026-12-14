@@ -158,6 +158,14 @@ Where right-clicks in a terminal (default: the focused one) go when its program 
 | `to` | yes |
 | `terminal` | no |
 
+## `terminal.open_folder`
+
+Open the folder a terminal (default: the focused one) is in, in the system's file manager (Explorer, Finder or the desktop's). Terminals on this computer only; with WSL, the distro's folder opens in Explorer.
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
 ## `terminal.pin`
 
 Pin an agent to the top of the agent lists (pinned true) or unpin it (false). Pins are kept with the terminal, so every Herdr client shows them, and end with it.
