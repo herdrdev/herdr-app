@@ -169,6 +169,8 @@ those files or the generated guide. The app rewrites them on start.
 - Settings > Alerts chooses In-app or System delivery for app and agent
   notifications (`notifications` in settings.json). Use
   `herdr-app do app.test_notification` to send a test system notification.
+  Herdr clears its system alert when you view the agent, it resumes work or
+  its terminal closes. A finish replaces an earlier request for input.
 - `terminal_line_height` (default 1, 0.8..2) adjusts terminal rows;
   `terminal_cell_width` (default 1, 0.8..2) adjusts terminal columns;
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad
