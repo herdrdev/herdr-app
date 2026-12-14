@@ -21,7 +21,7 @@ O objetivo é seguir o upstream de perto e customizar o mínimo.
 | `FORK.md`, `PRODUCT.md`, `.github/workflows/upstream-sync.yml` | este fork (`PRODUCT.md`: o que é o Megamind, para quem; lido pelo skill de design impeccable) |
 | `src/update.rs` | marca: o pacote macOS se chama `Megamind.app` (`PACKED`, `exe_in` → `Contents/MacOS/Megamind`, teste de assinatura e comentários) ; feed padrão `https://megamind.ogtecnologia.com.br/app-releases` |
 | `src/core_bin/cli_link.rs` | marca: o link `~/.local/bin/herdr-app` reconhece `Megamind.app/Contents/MacOS/Megamind` (código e testes) |
-| `assets/icons/Megamind.icns` (antes `Herdr.icns`), `herdr-app.ico`, `herdr-ui-icon-clean.png`, `herdr-ui-icon-clean.svg` | marca: ícone do Megamind (`megamind-desktop/resources/build/icon.*`; o SVG reproduz o mesmo tile). Nomes `herdr-*` mantidos porque `build.rs`, `src/setup.rs` e os scripts os referenciam |
+| `assets/icons/Megamind.icns` (antes `Herdr.icns`), `herdr-app.ico`, `herdr-ui-icon-clean.png`, `herdr-ui-icon-clean.svg` | marca: Núcleo 01B, símbolo preto de 16 círculos em fundo branco. O SVG do app é a referência para PNG, ICNS e ICO. Nomes `herdr-*` mantidos porque `build.rs`, `src/setup.rs` e os scripts os referenciam |
 | `scripts/package`, `scripts/install-macos` | marca: bundle `Megamind.app`, executável `Megamind`, `CFBundleName`/`CFBundleDisplayName` `Megamind`, `CFBundleIdentifier` `br.com.ogtecnologia.megamind`, ícone `Megamind.icns`, textos de permissão |
 | `scripts/mac-dmg`, `scripts/mac-notary-test`, `.github/workflows/release.yml` | marca: caminhos `Megamind.app` / `Megamind.dmg` e nome do volume; o destino de upload (feed) não mudou |
 | `distribution/install.sh` | marca: instala e procura `Megamind.app`; nome exibido no `.desktop` do Linux e nas mensagens |
@@ -30,7 +30,7 @@ O objetivo é seguir o upstream de perto e customizar o mínimo.
 | `README.md` | caminho do app no macOS |
 | `defaults/frame/settings/main.js`, `component-updates.js`, `scripts/settings.test.ts`, `src/mods/render_tests.rs` | Updates reúne Desktop, mm e Agent. O Desktop usa o updater nativo nas releases. mm usa o instalador oficial com SHA-256 fixado (revisar o script antes de trocar o hash); Agent usa o wrapper oficial e a tag de `active.json` |
 | `defaults/frame/welcome/main.js` | título "Bem-vindo ao Megamind" (o login virou o mod `mm-onboard`) |
-| `defaults/frame/welcome/herdr.png` | logo do Megamind no welcome (nome mantido: outros mods o referenciam) |
+| `defaults/frame/welcome/herdr.png` | Núcleo 01B no welcome e nas novidades; mesma imagem de `megamind/mods/mm-projects/megamind.png` na barra lateral (nome mantido: outros mods o referenciam) |
 | `megamind/mods/*` | mods do Megamind (fonte). `scripts/megamind-sync` copia para `defaults/mods` antes do build; `scripts/megamind-dev` espelha no app aberto (a cada 1 s) para hot reload |
 | `.github/workflows/release.yml` | build no Mac do Gabriel (runner `megamind-mac`) e no Windows de `vars.WINDOWS_RUNNER`; roda `scripts/megamind-sync` antes do build (os mods do Megamind sempre saem atualizados); publica Mac e Windows no feed do megamind-cloud por scp (usuário `appreleases`, secret `APP_RELEASES_SSH_KEY`, variável `APP_RELEASES_HOST`); sem Linux; não espera o `ci.yml` |
 | `distribution/install.sh`, `install.ps1` | endereço padrão do feed do Megamind |
