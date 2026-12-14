@@ -97,6 +97,10 @@ enum ZoomOp {
 // under the "HerdrWeb" context and handled on the browser pane.
 gpui::actions!(herdr_web, [WebFocusAddress, WebReloadPage, WebFindPage, WebEscape, WebNewTab, WebCloseTab, WebReopenTab, WebZoomIn, WebZoomOut, WebZoomReset]);
 
+/// How many closed browser tabs to keep for ⌘⇧T (and the "Recently closed"
+/// list), per browser instance, so the stack doesn't grow unbounded.
+const WEB_CLOSED_CAP: usize = 25;
+
 /// Select the Nth browser tab (1-based; 9 = the last, like Chrome). A data action
 /// so one `reserve_action::<WebSelectTab>()` covers every ⌘1–⌘9 binding.
 #[derive(Clone, PartialEq, gpui::Action, serde::Deserialize)]
@@ -105,13 +109,12 @@ pub struct WebSelectTab {
     pub index: usize,
 }
 
-/// A browser pane's viewport emulation: fill the panel, a fixed device width, or
-/// a fixed aspect ratio (width / height) letterboxed to fit.
+/// A browser pane's viewport emulation: fill the panel, or a fixed device width
+/// (centered and letterboxed).
 #[derive(Clone, Copy, PartialEq)]
 enum Viewport {
     Responsive,
     Width(f32),
-    Aspect(f32),
 }
 
 /// A minimal text tooltip view (e.g. "Close tab"), for GPUI's `.tooltip(...)`.
@@ -921,8 +924,6 @@ pub struct AppWindow {
     web_find_inputs: HashMap<String, Entity<InputState>>,
     /// Per-tab find match position/count `(current, total)`.
     web_find_count: HashMap<String, (usize, usize)>,
-    /// Last measured body area per tab (w, h), to fit aspect-ratio viewports.
-    web_body_size: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     /// The pane whose "allowed sites" manager popover is open, if any.
     web_allow_open: Option<String>,
     /// The "add a URL" text input for the open allowed-sites popover.
@@ -935,9 +936,9 @@ pub struct AppWindow {
     web_point_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Per-tab decoded favicon (shown in the tab instead of the globe).
     web_favicons: HashMap<String, Arc<gpui::Image>>,
-    /// Per browser instance, a stack of closed tabs' last URLs, so ⌘⇧T reopens
-    /// the most recently closed tab at where it was.
-    web_closed: HashMap<String, Vec<String>>,
+    /// Per browser instance, a capped stack of closed tabs as `(index, url)`, so
+    /// ⌘⇧T reopens the most recently closed tab at the slot it was closed from.
+    web_closed: HashMap<String, Vec<(usize, String)>>,
     /// A web tab whose address bar should grab focus (select-all) on the next
     /// render — set when a new/reopened tab is created so the person can type.
     web_focus_addr: Option<String>,
@@ -1016,7 +1017,6 @@ impl AppWindow {
             web_find_open: None,
             web_find_inputs: HashMap::new(),
             web_find_count: HashMap::new(),
-            web_body_size: Rc::new(RefCell::new(HashMap::new())),
             web_allow_open: None,
             web_allow_input: None,
             web_point: HashSet::new(),
@@ -5339,25 +5339,31 @@ impl AppWindow {
                     return self.fail("web.tab.close needs pane and tab");
                 };
                 self.ensure_web_tabs();
-                // Remember where the tab was, so ⌘⇧T can reopen it there (skip the
-                // empty start screen — nothing to restore).
-                let closed_url = self.web_urls.borrow().get(&tab).cloned().filter(|u| !u.trim().is_empty());
-                if let Some(url) = closed_url {
-                    self.web_closed.entry(pane.clone()).or_default().push(url);
-                }
                 let Some(i) = self.web_tabs.get(&pane).and_then(|l| l.iter().position(|t| *t == tab)) else {
                     return;
                 };
+                // Remember where the tab was, so ⌘⇧T can reopen it there (skip the
+                // empty start screen — nothing to restore). Cap the stack so it
+                // doesn't grow without bound over a long session.
+                let closed_url = self.web_urls.borrow().get(&tab).cloned().filter(|u| !u.trim().is_empty());
+                if let Some(url) = closed_url {
+                    let stack = self.web_closed.entry(pane.clone()).or_default();
+                    stack.push((i, url));
+                    if stack.len() > WEB_CLOSED_CAP {
+                        let excess = stack.len() - WEB_CLOSED_CAP;
+                        stack.drain(0..excess);
+                    }
+                }
                 let was_active = self.web_active.get(&pane) == Some(&tab);
                 self.web_tabs.get_mut(&pane).expect("pane exists").remove(i);
                 self.drop_web_tab_state(&tab);
                 if self.web_tabs.get(&pane).is_some_and(|l| l.is_empty()) {
-                    // Closing the last tab leaves a fresh, empty start-screen tab (the
-                    // panel stays; a browser is never "no tabs").
-                    self.web_tab_seq += 1;
-                    let fresh = format!("{pane}#{}", self.web_tab_seq);
-                    self.web_tabs.get_mut(&pane).expect("pane exists").push(fresh.clone());
-                    self.web_active.insert(pane, fresh);
+                    // Closing the last tab leaves the panel with no tabs at all: it
+                    // shows the start screen and the "+" opens a new one. The pane
+                    // keeps its (now empty) entry so ensure_web_tabs won't resurrect
+                    // a tab; clearing web_active makes the render fall back to the
+                    // bare pane (no page).
+                    self.web_active.remove(&pane);
                 } else if was_active {
                     // Activate the tab that shifted into the closed one's slot, else the last.
                     let neighbor = self.web_tabs.get(&pane)
@@ -7028,11 +7034,11 @@ impl AppWindow {
         let mut tab = div()
             .id(SharedString::from(format!("webtab-{tab_id}")))
             .group(tgroup.clone())
-            // Browser-style: tabs share the bar width (flex-grow), shrinking
-            // only down to a min — past which they overflow and the strip
-            // scrolls (showing the ‹N / N› pills).
-            .flex_1().flex().items_center().gap(z(6.0))
-            .h(z(26.0)).px(z(9.0)).min_w(z(96.0))
+            // Like herdr's Space tabs: each tab hugs its label (capped, then
+            // truncated) rather than stretching to share the bar width. Left-
+            // aligned; when they overflow the strip scrolls (‹N / N› pills).
+            .flex_none().flex().items_center().gap(z(6.0))
+            .h(z(26.0)).px(z(9.0))
             .rounded(z(7.0)).text_size(z(12.5)).text_color(ink)
             .cursor_pointer()
             // The full title as a tooltip (useful when the label is truncated).
@@ -7088,7 +7094,11 @@ impl AppWindow {
                 }
             }))
             .child(icon)
-            .child(div().flex_1().min_w_0().truncate().child(label))
+            // Page titles run long (github.com's is a full sentence), so the label
+            // is capped tighter than a Space tab's — the tab hugs a compact width
+            // instead of stretching to the cap on every content site. Full title in
+            // the tooltip.
+            .child(div().max_w(z(130.0)).truncate().child(label))
             .child(close_x)
             .into_any_element()
     }
@@ -7632,6 +7642,8 @@ impl AppWindow {
         &self,
         servers: Vec<WebServerCard>,
         others: Vec<(String, WebServerCard)>,
+        closed: Vec<String>,
+        pane: &str,
         id: &str,
         cx: &Context<Self>,
     ) -> gpui::Div {
@@ -7713,6 +7725,33 @@ impl AppWindow {
                 .child(div().h(z(8.0)))
                 .child(section_header("Other spaces".to_string()))
                 .children(others.into_iter().map(|(name, card)| card_view(card, Some(&name))));
+        }
+        // "Recently closed": one row per closed URL, newest first, to reopen it in
+        // this tab. Clicking also drops it from the ⌘⇧T reopen stack.
+        if !closed.is_empty() {
+            let closed_row = |url: String| {
+                let (tab, scope, u) = (id.to_string(), pane.to_string(), url.clone());
+                let primary = web_host(&url).unwrap_or_else(|| url.clone());
+                div()
+                    .id(SharedString::from(format!("web-closed-{id}-{url}")))
+                    .flex().items_center().gap(z(10.0))
+                    .h(z(34.0)).px(z(10.0))
+                    .rounded(z(8.0)).cursor_pointer()
+                    .hover(|s| s.bg(c("hover")))
+                    .child(gpui::svg().path("mods/workspace-chrome/clock.svg").size(z(13.0)).flex_none().text_color(c("dim")))
+                    .child(div().flex_none().text_size(z(12.5)).text_color(c("foreground")).child(primary))
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(11.5)).text_color(c("dim")).child(url.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(list) = this.web_closed.get_mut(&scope) {
+                            list.retain(|(_, x)| x != &u);
+                        }
+                        this.run("web.go", json!({ "id": tab, "url": u }), window, cx);
+                    }))
+            };
+            col = col
+                .child(div().h(z(8.0)))
+                .child(section_header("Recently closed".to_string()))
+                .children(closed.into_iter().map(closed_row));
         }
         div()
             .flex_1().min_h_0().flex().flex_col().items_center().overflow_hidden()
@@ -7814,13 +7853,24 @@ impl AppWindow {
                 // and hidden. The active tab id keys its WebView/input/URL.
                 let tabs = self.web_tabs.get(&pane).cloned().unwrap_or_else(|| vec![pane.clone()]);
                 let id = self.web_active.get(&pane).cloned().unwrap_or_else(|| pane.clone());
+                // This browser fills one layout pane (`n.id`); reuse herdr's pane
+                // zoom to maximize it within the tab, like a terminal pane. Only
+                // offered when the tab holds more than one pane (zoom is otherwise
+                // a no-op).
+                let node_id = n.id.clone();
+                let (multi_pane, is_zoomed) = self.model.active_tab().map_or((false, false), |t| {
+                    (t.root.panes().len() > 1, t.zoomed.as_deref() == Some(node_id.as_str()))
+                });
                 // The live URL for this session overrides the layout block's URL
                 // once the person navigates. Empty means the start screen, with no
                 // native view created yet (a GPUI overlay can't cover a WebView,
                 // which sits above the Metal layer, so the page must not exist).
+                // A pane with every tab closed shows the start screen (and its "+"
+                // opens a new tab), regardless of the layout node's stored URL.
+                let no_tabs = tabs.is_empty();
                 let base = if id == pane { url.clone() } else { String::new() };
                 let effective = self.web_urls.borrow().get(&id).cloned().unwrap_or(base);
-                let has_page = !effective.trim().is_empty();
+                let has_page = !no_tabs && !effective.trim().is_empty();
                 // Back/forward enable from the native view's history; nothing to
                 // navigate on the start screen.
                 #[cfg(target_os = "macos")]
@@ -8071,7 +8121,10 @@ impl AppWindow {
                 let mut row = div()
                     .id("webtabs-scroll")
                     .track_scroll(&scroll)
-                    .flex_1().min_w_0().overflow_x_scroll()
+                    // Content-sized (not flex-grow) so the tabs — and the "+" after
+                    // them — hug the left; it shrinks and scrolls only once the tabs
+                    // would overflow the header.
+                    .min_w_0().overflow_x_scroll()
                     .flex().flex_row().items_center().gap(z(2.0));
                 for t in &tabs {
                     row = row.child(self.render_web_tab_chip(&pane, t, *t == id, &url, cx));
@@ -8088,6 +8141,27 @@ impl AppWindow {
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.run("web.tab.new", json!({ "pane": new_pane }), w, cx)
                     }));
+                // Maximize/restore: reuses herdr's pane zoom (and its icons), so a
+                // browser pane behaves like a terminal pane. Hidden when the tab has
+                // a single pane, where zoom does nothing.
+                let zoom_btn = multi_pane.then(|| {
+                    let zpane = node_id.clone();
+                    let (icon, tip) = if is_zoomed {
+                        ("mods/pane/unzoom.svg", "Restore")
+                    } else {
+                        ("mods/pane/zoom.svg", "Maximize")
+                    };
+                    div()
+                        .id("webtab-zoom")
+                        .flex_none().size(z(26.0)).flex().items_center().justify_center()
+                        .rounded(z(6.0)).cursor_pointer().text_color(c("muted"))
+                        .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+                        .tooltip(move |_w, cx| cx.new(|_| TextTooltip(tip.into())).into())
+                        .child(gpui::svg().path(icon).size(z(15.0)).text_color(c("muted")))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.run("pane.zoom", json!({ "pane": zpane }), w, cx)
+                        }))
+                });
                 // "Browser" panel title, matching the other (bare) panels' title: medium
                 // weight, 12.5px; the header's gap spaces it from the tabs.
                 let title = div()
@@ -8125,7 +8199,7 @@ impl AppWindow {
                 let right_pill = (hidden_right > 0).then(|| edge_pill(false,
                     self.render_web_overflow_pill(&pane, "webtab-more-right", format!("{hidden_right} ›"), false, tabs[tabs.len() - hidden_right..].to_vec(), &url, cx)));
                 let row_area = div()
-                    .relative().flex_1().min_w_0().flex().items_center().overflow_hidden()
+                    .relative().min_w_0().flex().items_center().overflow_hidden()
                     .child(row)
                     .when(hidden_left > 0, |d| d.child(fade(true)))
                     .when(hidden_right > 0, |d| d.child(fade(false)))
@@ -8144,7 +8218,11 @@ impl AppWindow {
                     .px(z(14.0))
                     .child(title)
                     .child(row_area)
-                    .child(new_btn);
+                    .child(new_btn)
+                    // Free space between the tabs/"+" cluster (left) and the
+                    // maximize button (far right).
+                    .child(div().flex_1().min_w_0())
+                    .children(zoom_btn);
                 let toolbar = div()
                     .flex_none().h(chrome_h).min_w_0()
                     .flex().items_center().gap(z(2.0))
@@ -8184,48 +8262,55 @@ impl AppWindow {
                                 div().w(px(w)).max_w_full().h_full().flex_none()
                                     .overflow_hidden().bg(c("background")).children(page_el),
                             ),
-                        // Aspect ratio: the largest r-shaped box that fits, centered. Its
-                        // size is computed from the body area measured the previous frame.
-                        Viewport::Aspect(r) => {
-                            let (bw, bh) = self.web_body_size.borrow().get(&id).copied().unwrap_or((0.0, 0.0));
-                            let (fw, fh) = if bw > 1.0 && bh > 1.0 {
-                                if bw / bh > r { (bh * r, bh) } else { (bw, bw / r) }
-                            } else {
-                                (0.0, 0.0)
-                            };
-                            let store = self.web_body_size.clone();
-                            let sid = id.clone();
-                            let probe = gpui::canvas(
-                                move |b, _w, _cx| { store.borrow_mut().insert(sid.clone(), (f32::from(b.size.width), f32::from(b.size.height))); },
-                                |_, _: (), _, _| {},
-                            ).absolute().top_0().left_0().size_full();
-                            div()
-                                .flex_1().relative().min_w_0().min_h_0().overflow_hidden()
-                                .flex().items_center().justify_center().bg(c("chrome"))
-                                .child(probe)
-                                .child(
-                                    div().w(px(fw)).h(px(fh)).flex_none()
-                                        .overflow_hidden().bg(c("background")).children(page_el),
-                                )
-                        }
                     }
+                } else if no_tabs {
+                    // Panel-level empty state (every tab closed) — distinct from a
+                    // new tab's start page, the way Orca shows its worktree landing
+                    // rather than a new-tab page. Centered like herdr's "No space
+                    // open", with a button to open the first tab.
+                    let new_pane = pane.clone();
+                    div()
+                        .flex_1().flex().items_center().justify_center()
+                        .child(div().w_full().max_w(z(420.0)).min_w_0()
+                            .flex().flex_col().items_center().gap(z(10.0))
+                            .p(z(12.0)).text_center().whitespace_normal()
+                            .child(div().flex().flex_col().items_center().gap(z(6.0))
+                                .child(div().text_size(z(16.0)).font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c("foreground")).child("No tabs open"))
+                                .child(div().w_full().text_size(z(13.0)).text_color(c("muted"))
+                                    .child("Open a tab to start browsing.")))
+                            .child(div().id("web-empty-newtab")
+                                .flex().items_center().gap(z(6.0)).h(z(30.0)).px(z(12.0))
+                                .rounded(z(8.0)).cursor_pointer()
+                                .bg(c("raised")).border_1().border_color(c("border"))
+                                .hover(|s| s.border_color(c("accent")))
+                                .child(gpui::svg().path("mods/workspace-chrome/plus.svg").size(z(14.0)).flex_none().text_color(c("muted")))
+                                .child(div().text_size(z(12.5)).text_color(c("foreground")).child("New tab"))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.run("web.tab.new", json!({ "pane": new_pane }), w, cx)
+                                }))))
                 } else {
                     let own = self.web_space_servers();
                     let others = self.web_other_servers();
-                    if own.is_empty() && others.is_empty() {
+                    // Most-recent first, de-duplicated, capped — for one-click reopen.
+                    let closed = {
+                        let mut seen = std::collections::HashSet::new();
+                        self.web_closed.get(&pane).into_iter().flatten().rev()
+                            .map(|(_, u)| u)
+                            .filter(|u| seen.insert((*u).clone()))
+                            .take(6).cloned().collect::<Vec<_>>()
+                    };
+                    if own.is_empty() && others.is_empty() && closed.is_empty() {
+                        // A blank new tab (nothing to suggest): a quiet hint to type
+                        // an address, not the heavier "No tabs" panel state above.
                         div()
                             .flex_1().flex().flex_col().items_center().justify_center()
                             .gap(z(8.0)).px(z(24.0))
-                            .child(
-                                gpui::svg().path("icons/globe.svg")
-                                    .size(z(22.0)).text_color(c("dim")),
-                            )
-                            .child(
-                                div().text_size(z(12.5)).text_color(c("dim"))
-                                    .child("Enter an address in the bar above"),
-                            )
+                            .child(gpui::svg().path("icons/globe.svg").size(z(22.0)).text_color(c("dim")))
+                            .child(div().text_size(z(12.5)).text_color(c("dim"))
+                                .child("Enter an address in the bar above"))
                     } else {
-                        self.render_web_start_servers(own, others, &id, cx)
+                        self.render_web_start_servers(own, others, closed, &pane, &id, cx)
                     }
                 };
 
@@ -8264,9 +8349,20 @@ impl AppWindow {
                         }
                     }))
                     .on_action(cx.listener(move |this, _: &WebReopenTab, window, cx| {
-                        if let Some(url) = this.web_closed.get_mut(&k_reopen).and_then(Vec::pop) {
+                        if let Some((idx, url)) = this.web_closed.get_mut(&k_reopen).and_then(Vec::pop) {
                             this.run("web.tab.new", json!({ "pane": k_reopen }), window, cx);
                             if let Some(tab) = this.web_active.get(&k_reopen).cloned() {
+                                // web.tab.new appends; move it back to the slot it was
+                                // closed from, so ⌘⇧T restores position like Chrome.
+                                if let Some(list) = this.web_tabs.get_mut(&k_reopen) {
+                                    if let Some(from) = list.iter().position(|t| *t == tab) {
+                                        let to = idx.min(list.len().saturating_sub(1));
+                                        if from != to {
+                                            let t = list.remove(from);
+                                            list.insert(to, t);
+                                        }
+                                    }
+                                }
                                 this.run("web.go", json!({ "id": tab, "url": url }), window, cx);
                             }
                         }
@@ -8335,7 +8431,8 @@ impl AppWindow {
                         div().flex_none().flex().flex_col()
                             .border_b_1().border_color(c("border"))
                             .child(header)
-                            .child(toolbar)
+                            // No tabs → no page chrome; the header's "+" opens one.
+                            .when(!no_tabs, move |d| d.child(toolbar))
                             .children(find_bar),
                     )
                     .children(progress_bar)
