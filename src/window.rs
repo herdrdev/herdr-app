@@ -1947,7 +1947,8 @@ impl AppWindow {
         for addr in looking {
             let Some(a) = self.model.agents.get(&addr) else { continue };
             let turn = a.turn;
-            if a.word.is_none() || !self.live.contains_key(&addr) || self.looked.get(&addr) == Some(&turn) {
+            // A background wait may finish on this same turn. Don't mark it seen early.
+            if a.word.is_none() || a.completion_deferred || !self.live.contains_key(&addr) || self.looked.get(&addr) == Some(&turn) {
                 continue;
             }
             self.looked.insert(addr.clone(), turn);
@@ -2594,12 +2595,13 @@ impl AppWindow {
             let word = rec.get("status").and_then(Value::as_str).map(str::to_owned);
             let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
-            let prev = self.model.agents.get(addr).and_then(|a| a.word.clone());
+            let bg_waiting = rec.pointer("/labels/wb.bg").and_then(Value::as_str) == Some("waiting");
             let child = rec.get("parent").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
-            if let Some(alert) = self.model.alert_for(addr, child, prev.as_deref(), word.as_deref(), looking) {
+            let (report_changed, alert) = self.model.report_agent(addr, child, word, app, bg_waiting, looking);
+            changed |= report_changed;
+            if let Some(alert) = alert {
                 alerts.push((addr.clone(), alert, looking));
             }
-            changed |= self.model.set_word(addr, word, app, looking);
             let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
             let label = rec.pointer("/labels/herdr.seen").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok());
             changed |= self.model.set_turn(addr, turn, label.max(self.written_seen.get(addr).copied()));
