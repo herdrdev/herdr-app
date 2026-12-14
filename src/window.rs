@@ -4906,20 +4906,37 @@ impl AppWindow {
             });
             let fid = id.to_string();
             cx.subscribe_in(&state, window, move |this, input, event: &InputEvent, _window, cx| {
-                if let InputEvent::PressEnter { shift, .. } = event {
-                    // Shift+Enter searches backward (previous match), like Chrome.
-                    let q = input.read(cx).value().to_string();
-                    if let Some(wv) = this.webviews.get(&fid) {
-                        wv.find(&q, *shift);
-                        this.nudge_webview_present(cx);
+                let q = input.read(cx).value().to_string();
+                match event {
+                    // Search as the person types, like Chrome/Safari: highlight the
+                    // first match without advancing. An emptied field clears results.
+                    InputEvent::Change => {
+                        if let Some(wv) = this.webviews.get(&fid) {
+                            if q.is_empty() {
+                                wv.find_clear();
+                                this.web_find_count.remove(&fid);
+                            } else {
+                                wv.find_from_start(&q);
+                            }
+                            this.nudge_webview_present(cx);
+                        }
                     }
+                    // Enter steps to the next match; Shift+Enter the previous, like Chrome.
+                    InputEvent::PressEnter { shift, .. } => {
+                        if let Some(wv) = this.webviews.get(&fid) {
+                            wv.find(&q, *shift);
+                            this.nudge_webview_present(cx);
+                        }
+                    }
+                    _ => {}
                 }
             })
             .detach();
             self.web_find_inputs.insert(id.to_string(), state);
         }
         if let Some(inp) = self.web_find_inputs.get(id).cloned() {
-            inp.update(cx, |s, cx| s.focus(window, cx));
+            // Focus and select any existing term, so ⌘F then typing replaces it (like ⌘L).
+            inp.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx); });
         }
         cx.notify();
     }

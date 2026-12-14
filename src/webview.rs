@@ -454,7 +454,8 @@ var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode:f
 var ql=q.toLowerCase(),node;
 while(node=w.nextNode()){var tv=node.nodeValue,tl=tv.toLowerCase(),i=0;while((i=tl.indexOf(ql,i))!==-1){try{var r=document.createRange();r.setStart(node,i);r.setEnd(node,i+q.length);ranges.push(r);}catch(_){}i+=q.length;}}
 idx=ranges.length?0:-1;
-}else if(ranges.length){idx=(idx+(dir==='prev'?-1:1)+ranges.length)%ranges.length;}
+}else if(dir==='start'){idx=ranges.length?0:-1;}
+else if(ranges.length){idx=(idx+(dir==='prev'?-1:1)+ranges.length)%ranges.length;}
 paint();post();
 };
 })();"#;
@@ -820,6 +821,13 @@ impl WebView {
         let q = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
         let dir = if backwards { "prev" } else { "next" };
         self.eval(&format!("window.__herdrFind&&window.__herdrFind({q},\"{dir}\")"));
+    }
+
+    /// Search for `query` and highlight its first match without advancing — for
+    /// live find as the person types (Enter then steps through with `find`).
+    pub fn find_from_start(&self, query: &str) {
+        let q = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
+        self.eval(&format!("window.__herdrFind&&window.__herdrFind({q},\"start\")"));
     }
 
     /// Clear the find highlights (when the find bar closes).
