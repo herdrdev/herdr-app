@@ -65,6 +65,19 @@ Closing the window leaves them running; closing a pane or tab ends its terminals
 After a reboot or core crash, kept panes come back in their last folders.
 A program that tells the terminal how to resume it ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume), pi does) starts again there; other panes get a fresh shell.
 
+### Shells on Windows
+
+On Windows, the **+** menu lists the shells Herdr finds: PowerShell 7, Windows PowerShell, Command Prompt and Git Bash.
+Right-click a terminal for **Split right with…** and **Split down with…**, or the sidebar for **New space with…**.
+A split starts the shell of the terminal it splits. Choose the shell new tabs and spaces start in Settings → Machines.
+When Herdr runs your terminals in WSL, these choices are hidden; WSL's shell is used.
+
+The 🛡 button, or Ctrl-click, opens a shell as administrator through Windows sudo.
+It needs Windows 11 24H2 or newer with **Settings → System → For developers → Enable sudo** on and set to **Inline**.
+Herdr can't follow an administrator terminal's folder, so its new tabs and splits start where it started.
+Splits never inherit administrator rights, and an administrator terminal comes back as a normal shell after a reboot or core crash.
+Other programs running as you can type into an administrator terminal.
+
 ## Work on another machine
 
 Add an SSH machine from Settings → Machines or the sidebar's Add machine action.
