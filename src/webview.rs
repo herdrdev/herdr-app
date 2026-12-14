@@ -10,6 +10,7 @@
 //! Written against objc2 0.6 / objc2-app-kit 0.3 / objc2-web-kit 0.3.
 //! Everything here must run on the main thread.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -167,6 +168,9 @@ struct NavDelegateIvars {
     /// A URL a page asked to open in a new window/tab (`target=_blank`, `window.open`),
     /// drained by the window to open a new browser tab.
     new_window: PointMsg,
+    /// Whether the "point" picker is active: re-injected after each navigation so
+    /// the picker survives redirects and refreshes while it's on.
+    point_on: Rc<Cell<bool>>,
 }
 
 define_class!(
@@ -214,6 +218,9 @@ define_class!(
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             unsafe { web_view.evaluateJavaScript_completionHandler(&NSString::from_str(FAVICON_JS), None) };
+            if self.ivars().point_on.get() {
+                unsafe { web_view.evaluateJavaScript_completionHandler(&NSString::from_str(&point_on_js()), None) };
+            }
         }
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
         fn decide_response(&self, _web_view: &WKWebView, response: &WKNavigationResponse, handler: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
@@ -334,7 +341,7 @@ define_class!(
 );
 
 impl NavDelegate {
-    fn new(mtm: MainThreadMarker, last_load: LastLoad, error_for: ErrorFor, pending_error: PendingError, download_msg: PointMsg, new_window: PointMsg) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, last_load: LastLoad, error_for: ErrorFor, pending_error: PendingError, download_msg: PointMsg, new_window: PointMsg, point_on: Rc<Cell<bool>>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(NavDelegateIvars {
             last_load,
             error_for,
@@ -342,6 +349,7 @@ impl NavDelegate {
             download_dest: RefCell::new(None),
             download_msg,
             new_window,
+            point_on,
         });
         // SAFETY: `NSObject`'s `init` is its designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -478,28 +486,85 @@ paint();post();
 };
 })();"#;
 
-/// Enters "point" mode in the page: hover outlines the element under the cursor;
-/// a click captures its context and posts it to the `herdrPoint` handler, then
-/// exits. Injected on demand (not at document start).
-const POINT_ON_JS: &str = r#"(function(){
+/// Enters "point" mode in the page: hover outlines the element under the cursor
+/// and names it in a label pinned to the viewport's top-left; a click captures its
+/// context and posts it to the `herdrPoint` handler, then exits. Injected on demand
+/// (not at document start). A template — `point_on_js` fills the `__…__` colors from
+/// the live theme so the outline and label match the app (and aren't a stray blue).
+const POINT_ON_TMPL: &str = r#"(function(){
 if(window.__herdrPick)return;
 var box=document.createElement('div');
-box.style.cssText='position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #4f8cff;background:rgba(79,140,255,0.14);border-radius:3px;display:none';
+box.style.cssText='position:fixed;z-index:2147483647;pointer-events:none;border:1px solid __ACCENT__;background:__ACCENT_FILL__;border-radius:3px;display:none';
 (document.body||document.documentElement).appendChild(box);
-var cur=null;
-function mv(e){var el=document.elementFromPoint(e.clientX,e.clientY);if(!el||el===box){box.style.display='none';cur=null;return;}cur=el;var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';}
-function sel(el){if(!el||el===document.body)return 'body';if(el.id)return '#'+el.id;var n=el.tagName.toLowerCase();if(el.className&&typeof el.className==='string'){var c=el.className.trim().split(/\s+/).slice(0,2).filter(Boolean);if(c.length)n+='.'+c.join('.');}return n;}
+// A label naming the hovered element, anchored to its outline's top-left corner
+// (DevTools-style), flipping just inside when there's no room above or to the left.
+var lbl=document.createElement('div');
+lbl.style.cssText='position:fixed;z-index:2147483647;pointer-events:none;box-sizing:border-box;max-width:calc(100vw - 16px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:__LBG__;color:__LFG__;border:1px solid __LBORDER__;border-radius:6px;padding:3px 8px;font:12px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;box-shadow:0 1px 4px rgba(0,0,0,0.28);display:none';
+(document.body||document.documentElement).appendChild(lbl);
+var cur=null,lx=0,ly=0;
+// A precise CSS selector (tag plus id or classes, DevTools' `h1#entry-title` form)
+// — sent to the agent so it can target the exact element.
+function sel(el){if(!el||el===document.body)return 'body';var n=el.tagName.toLowerCase();if(el.id){n+='#'+el.id;}else if(el.className&&typeof el.className==='string'){var c=el.className.trim().split(/\s+/).slice(0,2).filter(Boolean);if(c.length)n+='.'+c.join('.');}return n;}
+// The label: a leaf reads as its tag plus its own text (`h1 "Title"`), while a
+// container — where the tag alone (`div`) says little — reads as its selector
+// (`header.entry-header`) to tell it apart from its neighbours.
+function desc(el){if(el.children&&el.children.length)return sel(el);var n=(el===document.body)?'body':el.tagName.toLowerCase();var t=(el.textContent||'').replace(/\s+/g,' ').trim();if(t&&t.length<=60)return n+' "'+t+'"';return n;}
+function at(x,y){var el=document.elementFromPoint(x,y);if(!el||el===box||el===lbl){box.style.display='none';lbl.style.display='none';cur=null;return;}cur=el;var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';lbl.textContent=desc(el);lbl.style.display='block';var lw=lbl.offsetWidth,lh=lbl.offsetHeight;var lt=r.top-lh-2;if(lt<2)lt=r.top+2;if(lt<2)lt=2;var bot=window.innerHeight-lh-2;if(lt>bot)lt=Math.max(2,bot);var ll=r.left;if(ll<2)ll=2;var mx=window.innerWidth-lw-2;if(ll>mx)ll=Math.max(2,mx);lbl.style.left=ll+'px';lbl.style.top=lt+'px';}
+function mv(e){lx=e.clientX;ly=e.clientY;at(lx,ly);}
+// Scrolling moves elements under a stationary cursor: re-hit-test at the last
+// pointer so the outline tracks what's actually there, not a stale rect.
+function scl(){at(lx,ly);}
 function styles(el){try{var cs=getComputedStyle(el);var props=['display','position','width','height','margin','padding','color','background-color','font-size','font-weight','line-height','border','border-radius','box-shadow','flex','gap','align-items','justify-content','text-align','opacity','z-index','overflow'];var out=[];for(var i=0;i<props.length;i++){var v=cs.getPropertyValue(props[i]);if(v&&v!=='none'&&v!=='normal'&&v!=='auto'&&v!=='0px'&&v!=='rgba(0, 0, 0, 0)')out.push(props[i]+': '+v);}return out.join('; ');}catch(_){return '';}}
-function clk(e){e.preventDefault();e.stopPropagation();var el=cur||e.target;var info={url:location.href,title:document.title,tag:el.tagName.toLowerCase(),selector:sel(el),text:(el.innerText||el.textContent||'').trim().slice(0,600),html:(el.outerHTML||'').slice(0,2000),css:styles(el)};try{window.webkit.messageHandlers.herdrPoint.postMessage(JSON.stringify(info));}catch(_){}
+function stop(e){e.preventDefault();e.stopPropagation();if(e.stopImmediatePropagation)e.stopImmediatePropagation();}
+function clk(e){stop(e);var el=cur||e.target;var info={url:location.href,title:document.title,tag:el.tagName.toLowerCase(),selector:sel(el),text:(el.innerText||el.textContent||'').trim().slice(0,600),html:(el.outerHTML||'').slice(0,2000),css:styles(el)};try{window.webkit.messageHandlers.herdrPoint.postMessage(JSON.stringify(info));}catch(_){}
 if(window.__herdrPickOff)window.__herdrPickOff();}
-function esc(e){if(e.key==='Escape'){e.preventDefault();e.stopPropagation();try{window.webkit.messageHandlers.herdrPoint.postMessage('__cancel__');}catch(_){}if(window.__herdrPickOff)window.__herdrPickOff();}}
-window.__herdrPick={mv:mv,clk:clk,esc:esc,box:box};
-window.__herdrPickOff=function(){var p=window.__herdrPick;if(!p)return;document.removeEventListener('mousemove',p.mv,true);document.removeEventListener('click',p.clk,true);document.removeEventListener('keydown',p.esc,true);if(p.box&&p.box.parentNode)p.box.parentNode.removeChild(p.box);window.__herdrPick=null;document.documentElement.style.cursor='';};
-document.addEventListener('mousemove',mv,true);
-document.addEventListener('click',clk,true);
-document.addEventListener('keydown',esc,true);
-document.documentElement.style.cursor='crosshair';
+function esc(e){if(e.key==='Escape'){stop(e);try{window.webkit.messageHandlers.herdrPoint.postMessage('__cancel__');}catch(_){}if(window.__herdrPickOff)window.__herdrPickOff();}}
+// Clickable components often navigate on mousedown/pointerdown, which fire
+// before click: swallow every pointer/mouse event in the capture phase so the
+// page's own handlers never run. We still capture the element on click.
+var ls=[['mousemove',mv],['scroll',scl],['click',clk],['keydown',esc]];
+var swallow=['mousedown','mouseup','pointerdown','pointerup','auxclick','dblclick','contextmenu'];
+for(var i=0;i<swallow.length;i++)ls.push([swallow[i],stop]);
+// A stylesheet beats per-element cursor rules: buttons/links keep their
+// pointer cursor otherwise, so hovering one would switch away from crosshair.
+var sty=document.createElement('style');sty.textContent='*{cursor:crosshair!important}';
+(document.head||document.documentElement).appendChild(sty);
+window.__herdrPick={ls:ls,box:box,lbl:lbl,sty:sty};
+window.__herdrPickOff=function(){var p=window.__herdrPick;if(!p)return;for(var i=0;i<p.ls.length;i++)document.removeEventListener(p.ls[i][0],p.ls[i][1],true);if(p.box&&p.box.parentNode)p.box.parentNode.removeChild(p.box);if(p.lbl&&p.lbl.parentNode)p.lbl.parentNode.removeChild(p.lbl);if(p.sty&&p.sty.parentNode)p.sty.parentNode.removeChild(p.sty);window.__herdrPick=null;};
+for(var j=0;j<ls.length;j++)document.addEventListener(ls[j][0],ls[j][1],true);
 })();"#;
+
+/// Fill `POINT_ON_TMPL`'s color placeholders from the live theme: the outline uses
+/// the app's `accent` (the blue the address bar and the rest of the UI use), and the
+/// label uses the popover/foreground/border tokens.
+fn point_on_js() -> String {
+    let t = crate::settings::theme();
+    let col = |name: &str, fallback: &str| t.get(name).cloned().unwrap_or_else(|| fallback.to_owned());
+    let accent = col("accent", "#61afef");
+    let fill = accent_fill(&accent);
+    POINT_ON_TMPL
+        .replace("__ACCENT_FILL__", &fill)
+        .replace("__ACCENT__", &accent)
+        .replace("__LBG__", &col("popover", "#2b2f36"))
+        .replace("__LFG__", &col("foreground", "#eeeeef"))
+        .replace("__LBORDER__", &col("border", "#ffffff24"))
+}
+
+/// A `rgba(...)` fill at ~14% from a `#rrggbb` hex, for the picker's wash. Falls
+/// back to the default accent wash if the color can't be parsed.
+fn accent_fill(hex: &str) -> String {
+    let h = hex.trim_start_matches('#');
+    if h.len() >= 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        )
+    {
+        return format!("rgba({r},{g},{b},0.14)");
+    }
+    "rgba(97,175,239,0.14)".to_owned()
+}
 
 const POINT_OFF_JS: &str = "if(window.__herdrPickOff)window.__herdrPickOff();";
 
@@ -628,6 +693,9 @@ pub struct WebView {
     download_msg: PointMsg,
     /// A URL a page asked to open in a new window/tab, drained by the window.
     new_window_msg: PointMsg,
+    /// Whether the "point" picker is active; shared with the delegate so it re-injects
+    /// the picker after each navigation.
+    point_on: Rc<Cell<bool>>,
     /// Kept alive so the web view's weak navigation-delegate reference stays valid.
     _nav_delegate: Retained<NavDelegate>,
     /// Kept alive so the user-content controller's script-message handler stays valid.
@@ -701,8 +769,9 @@ impl WebView {
         let pending_error: PendingError = Rc::new(RefCell::new(None));
         let download_msg: PointMsg = Rc::new(RefCell::new(None));
         let new_window_msg: PointMsg = Rc::new(RefCell::new(None));
+        let point_on: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let nav_delegate =
-            NavDelegate::new(mtm, last_load.clone(), error_for.clone(), pending_error.clone(), download_msg.clone(), new_window_msg.clone());
+            NavDelegate::new(mtm, last_load.clone(), error_for.clone(), pending_error.clone(), download_msg.clone(), new_window_msg.clone(), point_on.clone());
         unsafe {
             webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*nav_delegate)));
             webview.setUIDelegate(Some(ProtocolObject::from_ref(&*nav_delegate)));
@@ -724,6 +793,7 @@ impl WebView {
             find_msg,
             download_msg,
             new_window_msg,
+            point_on,
             _nav_delegate: nav_delegate,
             _point_handler: point_handler,
         };
@@ -824,6 +894,14 @@ impl WebView {
     pub fn loading_progress(&self) -> f64 {
         // SAFETY: main thread; property read.
         unsafe { self.webview.estimatedProgress() }
+    }
+
+    /// Whether the pane is showing a built-in error page (or one is queued). Tools
+    /// that act on real page content, like the element picker, disable here —
+    /// there's nothing on the error page worth pointing at. Cleared by the next
+    /// `load`/`back`/`forward`/`reload`.
+    pub fn is_error_showing(&self) -> bool {
+        self.error_for.borrow().is_some()
     }
 
     /// Take the latest favicon data URL the page posted, if any.
@@ -940,7 +1018,8 @@ impl WebView {
 
     /// Turn the page's "point at an element" picker on or off.
     pub fn set_point_mode(&self, on: bool) {
-        self.eval(if on { POINT_ON_JS } else { POINT_OFF_JS });
+        self.point_on.set(on);
+        if on { self.eval(&point_on_js()); } else { self.eval(POINT_OFF_JS); }
     }
 
     /// Take the most recent element the picker posted, if any.

@@ -7947,17 +7947,18 @@ impl AppWindow {
                 // address bar is hovered (right edge of the bar).
                 let addr_group = SharedString::from(format!("web-addr-grp-{id}"));
                 let ext_url = effective.clone();
+                // A bare icon (no hover chip — it already sits inside the address bar),
+                // the same 16px as the toolbar icons, 8px off the text; the bar's own
+                // right padding mirrors the text's left inset so it sits symmetrically.
                 let ext_icon = has_page.then(|| {
                     div()
                         .id(SharedString::from(format!("web-{id}-ext")))
-                        .flex_none().size(z(22.0)).ml(z(2.0))
-                        .flex().items_center().justify_center()
-                        .rounded_md().cursor_pointer()
-                        .text_color(c("muted"))
+                        .flex_none().ml(z(8.0))
+                        .flex().items_center()
+                        .cursor_pointer()
                         .opacity(0.0).group_hover(addr_group.clone(), |s| s.opacity(1.0))
-                        .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                         .tooltip(|_w, cx| cx.new(|_| TextTooltip("Open in external browser".into())).into())
-                        .child(gpui::svg().path("mods/workspace-chrome/external.svg").size(z(15.0)).flex_none().text_color(c("muted")))
+                        .child(gpui::svg().path("mods/workspace-chrome/external.svg").size(z(16.0)).flex_none().text_color(c("muted")))
                         .on_click(cx.listener(move |_this, _, _w, _cx| {
                             crate::links::open(&crate::links::Target::Url(ext_url.clone()));
                         }))
@@ -8018,8 +8019,14 @@ impl AppWindow {
                     .children(ext_icon)
                     .children(sugg_dropdown);
                 // The "Point at items" tool: toggles an in-page element picker; the
-                // clicked element's context is sent to the active agent. There's
-                // nothing to point at on an empty start tab, so it's disabled there.
+                // clicked element's context is sent to the active agent. Disabled with
+                // nothing real to point at: an empty start tab, or a built-in error
+                // page (its elements aren't the site's).
+                #[cfg(target_os = "macos")]
+                let error_showing = self.webviews.get(&id).is_some_and(|wv| wv.is_error_showing());
+                #[cfg(not(target_os = "macos"))]
+                let error_showing = false;
+                let can_point = has_page && !error_showing;
                 let point_on = self.web_point.contains(&id);
                 let point_pane = id.clone();
                 let point_ink = if point_on { c("accent") } else { c("muted") };
@@ -8028,7 +8035,7 @@ impl AppWindow {
                     .relative()
                     .size(z(24.0)).flex_none().flex().items_center().justify_center()
                     .rounded_md();
-                let point_btn = if !has_page {
+                let point_btn = if !can_point {
                     point_base.opacity(0.4)
                         .child(gpui::svg().path("mods/workspace-chrome/pointer.svg").size(z(16.0)).text_color(c("dim")))
                 } else {
@@ -9527,6 +9534,22 @@ impl AppWindow {
         }
         if showed_error {
             self.nudge_webview_present(cx);
+        }
+        // Leaving the element picker on over a freshly shown error page would let it
+        // outline the error page itself. Turn it off wherever an error is showing.
+        if !self.web_point.is_empty() {
+            let off: Vec<String> = self
+                .web_point
+                .iter()
+                .filter(|id| self.webviews.get(*id).is_some_and(|wv| wv.is_error_showing()))
+                .cloned()
+                .collect();
+            for id in off {
+                self.web_point.remove(&id);
+                if let Some(wv) = self.webviews.get(&id) {
+                    wv.set_point_mode(false);
+                }
+            }
         }
         // Reflect each page's real URL (link clicks, redirects, Back/Forward) in
         // the address *bar only* — never in `web_urls`, which is the intended URL
