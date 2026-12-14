@@ -3887,6 +3887,25 @@ impl AppWindow {
                     })
                     .detach();
             }
+            "terminal.open_folder" => {
+                let t = Self::owned(a, "terminal").or_else(|| self.focused_terminal(window, cx).map(|t| t.address.clone()));
+                let Some(t) = t.filter(|t| self.live.contains_key(t)) else { return self.fail("no such running terminal") };
+                // `vps/t7`: its folder is on that machine, not here.
+                if t.contains('/') {
+                    return self.fail(format!("{t} runs on another machine; its folder isn't on this computer"));
+                }
+                let Some(cwd) = self.cwds.get(&t).cloned() else { return self.fail(format!("{t}'s folder isn't known yet")) };
+                // Off the UI thread: WSL converts the path with wsl.exe, and a
+                // network folder answers late.
+                let job = cx.background_executor().spawn(async move { crate::links::open_folder(&cwd) });
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Err(error) = job.await {
+                        tracing::warn!("terminal.open_folder failed: {error}");
+                        let _ = this.update_in(cx, |this, window, cx| this.command_error("terminal.open_folder", &error, window, cx));
+                    }
+                })
+                .detach();
+            }
             "terminal.pin" => {
                 let Some(pinned) = a.get("pinned").and_then(Value::as_bool) else { return self.fail("terminal.pin pinned is true or false") };
                 let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();

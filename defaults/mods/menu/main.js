@@ -13,6 +13,21 @@ function place(s) {
   return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 
+// The terminal a space's folder is taken from: its first one with a live folder, as in `place`.
+function firstTerminal(s) {
+  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
+  return panes().find((p) => tabs.has(p.tab) && p.terminal && p.cwd)?.terminal;
+}
+
+// The system's file manager, by the name people know it by.
+function folderLabel() {
+  const platform = window()?.platform;
+  return platform === "windows" ? "Open in Explorer" : platform === "macos" ? "Open in Finder" : "Open folder";
+}
+
+// Only a terminal on this computer: another machine's (`vps/t7`) folder isn't here.
+const local = (address) => Boolean(address) && !address.includes("/");
+
 // A space's checkout: "main" (a repo's own), "linked" (a worktree), or null.
 async function checkout(folder, on) {
   const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: folder, on });
@@ -44,6 +59,7 @@ function items(p, git) {
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),
+        ...(local(term?.address) ? [[folderLabel(), "terminal.open_folder", { terminal: term.address }]] : []),
         ...(term
           ? [
               toProgram
@@ -61,13 +77,17 @@ function items(p, git) {
         ["New tab", "tab.new", { space: tg.space }],
         ["Close", "tab.close", { id: tg.id }],
       ];
-    case "space":
+    case "space": {
+      const space = spaces().find((s) => s.id === tg.id);
+      const first = space && !space.machine ? firstTerminal(space) : null;
       return [
         ["Rename", "space.rename", { id: tg.id }],
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
+        ...(local(first) ? [[folderLabel(), "terminal.open_folder", { terminal: first }]] : []),
         ["Close", "space.close", { id: tg.id }],
       ];
+    }
     default:
       return [
         ["New space", "space.new", {}],
@@ -81,7 +101,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "terminal.open_folder" ? "folder" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 

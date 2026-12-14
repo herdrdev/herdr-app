@@ -849,6 +849,10 @@ The main ones:
   `terminal.right_click {to: "program" | "menu", terminal?}` (where right-clicks go
   when the program takes the mouse; kept as its label `herdr.right-click=program`;
   Shift+right-click is always Herdr's menu),
+  `terminal.open_folder {terminal?}` (opens the terminal's live folder in the system's
+  file manager: Explorer, Finder or the desktop's; with WSL, the distro's folder opens in
+  Explorer; only terminals on this computer, and only folders that exist here. The shipped
+  menu offers it on a terminal and, for a space, on its first terminal's folder),
   `terminal.scroll {lines | pages | to: "top" | "bottom", terminal?}` (moves Herdr's view of the
   history, not the program: negative lines or pages go up, toward history; pages may be
   fractional, one page is the terminal's rows; on the alternate screen, such as vim or less,
