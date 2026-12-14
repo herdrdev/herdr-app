@@ -1,5 +1,16 @@
 # Herdr changelog
 
+## [0.1.21-megamind.4] - 2026-12-14
+
+### New
+- **Claude accounts in Projects:** use the Claude icon to add or switch Agent logins without replacing your current sign-in. Update Megamind CLI (mm) to 0.3.6 in Settings → Updates first.
+- **New Megamind icon** in the app and sidebar (#3).
+
+### Fixed
+- **Existing projects:** Projects now looks for local checkouts even if you were already signed in. Check the folder and click **Link & open** to start a space without cloning again. Add a search folder to find repositories elsewhere.
+- **Switching Megamind accounts:** the sidebar, chat, pending replies and usage no longer show data from the previous account. One offline company no longer hides the others.
+- **Shared spaces:** invitations now stay with the selected space, including after reconnecting.
+
 ## [0.1.21-megamind.3] - 2026-12-13
 
 ### New
