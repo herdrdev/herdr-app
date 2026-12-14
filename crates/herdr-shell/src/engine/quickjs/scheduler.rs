@@ -1209,19 +1209,7 @@ where
                     &running.policy(),
                     running.application.clone(),
                     owner,
-                    move |ctx, _| match outcome {
-                        Ok(value) => match resolve {
-                            Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
-                            None => Ok(()),
-                        },
-                        Err(message) => match reject {
-                            Some(reject) => {
-                                let error = Exception::from_message(ctx.clone(), &message)?;
-                                reject.restore(ctx)?.call::<_, ()>((error,))
-                            }
-                            None => Ok(()),
-                        },
-                    },
+                    move |ctx, _| settle_awaited(ctx, resolve, reject, outcome),
                 );
             }
             finish(&running);
@@ -1361,16 +1349,26 @@ fn settle_awaited<'js, T: IntoJs<'js>>(
     reject: Option<Persistent<Function<'static>>>,
     outcome: Result<T, String>,
 ) -> JsResult<()> {
-    match outcome {
-        Ok(value) => match resolve {
-            Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
-            None => Ok(()),
-        },
-        Err(message) => match reject {
-            Some(reject) => reject.restore(ctx)?.call::<_, ()>((Exception::from_message(ctx.clone(), &message)?,)),
-            None => Ok(()),
-        },
-    }
+    // Convert before calling resolve. If conversion throws, the promise is
+    // still pending and any cx.spawn awaiting it still owns a task slot.
+    let message = match outcome {
+        Ok(value) => {
+            let Some(resolve) = resolve else { return Ok(()) };
+            match value.into_js(ctx) {
+                Ok(value) => return resolve.restore(ctx)?.call::<_, ()>((value,)),
+                Err(error) if error.is_exception() => {
+                    let Some(reject) = reject else { return Err(error) };
+                    let thrown = ctx.catch();
+                    return reject.restore(ctx)?.call::<_, ()>((thrown,));
+                }
+                Err(error) => error.to_string(),
+            }
+        }
+        Err(message) => message,
+    };
+    let Some(reject) = reject else { return Ok(()) };
+    let error = Exception::from_message(ctx.clone(), &message)?;
+    reject.restore(ctx)?.call::<_, ()>((error,))
 }
 
 /// A promise settled by work that must not run on this thread.
@@ -1421,19 +1419,7 @@ where
                     &running.policy(),
                     running.application.clone(),
                     owner,
-                    move |ctx, _| match outcome {
-                        Ok(value) => match resolve {
-                            Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
-                            None => Ok(()),
-                        },
-                        Err(message) => match reject {
-                            Some(reject) => {
-                                let error = Exception::from_message(ctx.clone(), &message)?;
-                                reject.restore(ctx)?.call::<_, ()>((error,))
-                            }
-                            None => Ok(()),
-                        },
-                    },
+                    move |ctx, _| settle_awaited(ctx, resolve, reject, outcome),
                 );
             }
             finish(&running);
@@ -1500,19 +1486,7 @@ where
                     &running.policy(),
                     running.application.clone(),
                     owner,
-                    move |ctx, _| match outcome {
-                        Ok(value) => match resolve {
-                            Some(resolve) => resolve.restore(ctx)?.call::<_, ()>((value,)),
-                            None => Ok(()),
-                        },
-                        Err(message) => match reject {
-                            Some(reject) => {
-                                let error = Exception::from_message(ctx.clone(), &message)?;
-                                reject.restore(ctx)?.call::<_, ()>((error,))
-                            }
-                            None => Ok(()),
-                        },
-                    },
+                    move |ctx, _| settle_awaited(ctx, resolve, reject, outcome),
                 );
             }
             finish(&running);
@@ -1867,6 +1841,65 @@ mod tests {
                 ctx.eval::<bool, _>("handle.is_done()").expect("is_done"),
                 "the rejection handler must settle the task"
             );
+        });
+    }
+
+    #[test]
+    fn failed_result_conversion_rejects_and_releases_the_waiting_spawn() {
+        struct BadResult;
+        impl<'js> IntoJs<'js> for BadResult {
+            fn into_js(self, ctx: &Ctx<'js>) -> JsResult<Value<'js>> {
+                Err(Exception::throw_type(ctx, "cannot convert result"))
+            }
+        }
+
+        let (runtime, context) = context();
+        let before = task_count();
+        context.with(|ctx| {
+            install_module(&ctx);
+            let (promise, resolve, reject) = ctx.promise().unwrap();
+            ctx.globals().set("answer", promise).unwrap();
+            ctx.eval::<(), _>(r#"
+                globalThis.handle = __spawn(async () => {
+                    try { await answer; }
+                    catch (e) { globalThis.reason = [e.name, e.message].join(": "); }
+                });
+            "#).unwrap();
+            settle_awaited(
+                &ctx,
+                Some(Persistent::save(&ctx, resolve)),
+                Some(Persistent::save(&ctx, reject)),
+                Ok(BadResult),
+            ).expect("reject the promise instead of reporting a host error");
+        });
+        drain_jobs(&runtime);
+        assert_eq!(task_count(), before, "the waiting spawn stayed registered");
+        context.with(|ctx| {
+            assert!(ctx.eval::<bool, _>("handle.is_done()").unwrap());
+            assert_eq!(ctx.globals().get::<_, String>("reason").unwrap(), "TypeError: cannot convert result");
+        });
+    }
+
+    #[test]
+    fn native_conversion_errors_reject_with_a_message() {
+        struct BadResult;
+        impl<'js> IntoJs<'js> for BadResult {
+            fn into_js(self, _: &Ctx<'js>) -> JsResult<Value<'js>> {
+                Err(rquickjs::Error::new_into_js_message("result", "value", "bad data"))
+            }
+        }
+
+        let (_runtime, context) = context();
+        context.with(|ctx| {
+            let (promise, resolve, reject) = ctx.promise().unwrap();
+            settle_awaited(
+                &ctx,
+                Some(Persistent::save(&ctx, resolve)),
+                Some(Persistent::save(&ctx, reject)),
+                Ok(BadResult),
+            ).unwrap();
+            let error = promise.result::<()>().expect("settled").expect_err("rejected");
+            assert!(describe(&ctx, error).contains("bad data"));
         });
     }
 
