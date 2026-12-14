@@ -84,6 +84,7 @@ enum NavAct {
     Stop,
 }
 
+#[derive(Clone, Copy)]
 enum ZoomOp {
     In,
     Out,
@@ -170,6 +171,20 @@ struct WebServerCard {
     server: crate::web_servers::DetectedServer,
     title: Option<String>,
     favicon: Option<Arc<gpui::Image>>,
+}
+
+/// A grabbed page element waiting to be added to an agent session. When the
+/// window shows more than one agent, the point picker asks which session it
+/// should land in (unsent), instead of guessing — à la Orca's "Add to chat".
+struct WebPointPick {
+    /// The tab the element was grabbed from (anchors the picker to its button).
+    id: String,
+    /// The full message to insert into the chosen agent's input (unsent).
+    msg: String,
+    /// A short `<tag> selector` line shown at the top of the picker.
+    brief: String,
+    /// Candidate agent sessions: `(address, label)`, in reading order.
+    targets: Vec<(String, String)>,
 }
 
 fn now_ms() -> u64 {
@@ -892,6 +907,12 @@ pub struct AppWindow {
     web_pane_focus: HashMap<String, gpui::FocusHandle>,
     /// Last measured window bounds of each pane's "⋯" button, to anchor its menu.
     web_more_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// Which flyout submenu of the open "⋯" menu is expanded (e.g. "viewport"),
+    /// opened by hovering its parent row. Cleared when the menu closes.
+    web_more_sub: Option<String>,
+    /// Last measured window bounds of the open menu's submenu-parent rows,
+    /// keyed by submenu id, to anchor each flyout to the right of its row.
+    web_more_sub_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Per-tab viewport emulation (fill, device width, or aspect ratio).
     web_viewport: HashMap<String, Viewport>,
     /// The tab whose find-in-page bar is open, if any.
@@ -904,8 +925,14 @@ pub struct AppWindow {
     web_body_size: Rc<RefCell<HashMap<String, (f32, f32)>>>,
     /// The pane whose "allowed sites" manager popover is open, if any.
     web_allow_open: Option<String>,
+    /// The "add a URL" text input for the open allowed-sites popover.
+    web_allow_input: Option<Entity<InputState>>,
     /// Tabs whose "point at an element" picker is currently active.
     web_point: HashSet<String>,
+    /// A grabbed element waiting for the person to choose which agent gets it.
+    web_point_pick: Option<WebPointPick>,
+    /// Last measured window bounds of each tab's Point button, to anchor its picker.
+    web_point_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Per-tab decoded favicon (shown in the tab instead of the globe).
     web_favicons: HashMap<String, Arc<gpui::Image>>,
     /// Per browser instance, a stack of closed tabs' last URLs, so ⌘⇧T reopens
@@ -983,13 +1010,18 @@ impl AppWindow {
             web_menu_dismiss_at: None,
             web_pane_focus: HashMap::new(),
             web_more_bounds: Rc::new(RefCell::new(HashMap::new())),
+            web_more_sub: None,
+            web_more_sub_bounds: Rc::new(RefCell::new(HashMap::new())),
             web_viewport: HashMap::new(),
             web_find_open: None,
             web_find_inputs: HashMap::new(),
             web_find_count: HashMap::new(),
             web_body_size: Rc::new(RefCell::new(HashMap::new())),
             web_allow_open: None,
+            web_allow_input: None,
             web_point: HashSet::new(),
+            web_point_pick: None,
+            web_point_bounds: Rc::new(RefCell::new(HashMap::new())),
             web_favicons: HashMap::new(),
             web_closed: HashMap::new(),
             web_focus_addr: None,
@@ -3955,8 +3987,11 @@ impl AppWindow {
     /// switching tabs, so a menu never lingers over a different page (Chrome-style).
     fn close_web_menus(&mut self) {
         self.web_more_menu = None;
+        self.web_more_sub = None;
         self.web_tab_menu = None;
         self.web_allow_open = None;
+        self.web_allow_input = None;
+        self.web_point_pick = None;
     }
 
     /// Move web tab `from` to where `to` sits in its pane (drag-to-reorder), so
@@ -4182,12 +4217,52 @@ impl AppWindow {
             if raw == "__cancel__" {
                 continue;
             }
-            self.deliver_point(&raw, window, cx);
+            self.deliver_point(&id, &raw, window, cx);
         }
     }
 
+    /// Agent sessions on screen now, as `(address, label)` in reading order, for
+    /// the point picker to offer as targets. Deduped; the label is the session's
+    /// title, else its folder name, else a generic.
     #[cfg(target_os = "macos")]
-    fn deliver_point(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn web_point_targets(&self) -> Vec<(String, String)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for addr in self.visible_addresses() {
+            if self.model.status(&addr).is_none() || !seen.insert(addr.clone()) {
+                continue;
+            }
+            let label = self
+                .live
+                .get(&addr)
+                .and_then(|r| r.get("title"))
+                .and_then(Value::as_str)
+                .map(|t| crate::terminal::shown_title(t).into_owned())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| self.cwds.get(&addr).and_then(|c| c.trim_end_matches('/').rsplit('/').next().map(str::to_owned)))
+                .unwrap_or_else(|| "Agent".into());
+            out.push((addr, label));
+        }
+        out
+    }
+
+    /// Insert a grabbed element into one agent's input (unsent) and confirm.
+    #[cfg(target_os = "macos")]
+    fn send_point_to(&mut self, addr: &str, msg: &str, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(view) = self.shown_terminal_view(addr, window, cx) {
+            view.update(cx, |v, _| v.send_text(msg, false));
+            let body = format!("Added to {label}. Review and send it when ready.");
+            self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Point","body":body,"level":"info"}}), window, cx);
+        } else {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(msg.to_string()));
+            self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Point","body":"That session isn't on screen — element copied to the clipboard.","level":"info"}}), window, cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn deliver_point(&mut self, id: &str, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
         let v: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
         let field = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let (url, title, tag, selector, text) = (field("url"), field("title"), field("tag"), field("selector"), field("text"));
@@ -4200,20 +4275,30 @@ impl AppWindow {
             msg.push_str(&format!("\nComputed CSS:\n{css}\n"));
         }
         msg.push('\n');
-        let toast = |this: &mut Self, body: &str, window: &mut Window, cx: &mut Context<Self>| {
-            this.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Point","body":body,"level":"info"}}), window, cx);
+        let brief = {
+            let sel = if selector.is_empty() { String::new() } else { format!(" {selector}") };
+            format!("<{tag}>{sel}")
         };
-        if let Some(addr) = self.shown_agent() {
-            if let Ok(view) = self.shown_terminal_view(&addr, window, cx) {
-                view.update(cx, |v, _| v.send_text(&msg, false));
-                toast(self, "Sent element to the active agent.", window, cx);
+        let targets = self.web_point_targets();
+        match targets.len() {
+            // No agent on screen → the clipboard is the only place to put it.
+            0 => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(msg));
+                self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Point","body":"No agent on screen — element copied to the clipboard.","level":"info"}}), window, cx);
                 cx.notify();
-                return;
+            }
+            // One agent → unambiguous; add it there (unsent), naming the session.
+            1 => {
+                let (addr, label) = targets.into_iter().next().unwrap();
+                self.send_point_to(&addr, &msg, &label, window, cx);
+            }
+            // Several agents on screen → don't guess; ask which session it lands in.
+            _ => {
+                self.web_point_pick = Some(WebPointPick { id: id.to_string(), msg, brief, targets });
+                self.focus_web_pane(id, window, cx);
+                cx.notify();
             }
         }
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(msg));
-        toast(self, "No active agent — element copied to the clipboard.", window, cx);
-        cx.notify();
     }
 
     /// Open a URL (a Cmd/Ctrl-clicked terminal link) in herdr's own browser
@@ -4608,6 +4693,7 @@ impl AppWindow {
             self.web_pane_focus.remove(&pane);
             if self.web_more_menu.as_deref() == Some(pane.as_str()) {
                 self.web_more_menu = None;
+                self.web_more_sub = None;
             }
             if self.web_tab_menu.as_ref().is_some_and(|(p, _)| p == &pane) {
                 self.web_tab_menu = None;
@@ -4840,6 +4926,52 @@ impl AppWindow {
 
     #[cfg(not(target_os = "macos"))]
     fn open_web_find(&mut self, _id: &str, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// Open (or re-focus) the allowed-sites popover, creating its "add a URL"
+    /// input on first use. Enter in the input adds the typed host to the list.
+    #[cfg(target_os = "macos")]
+    fn open_web_allow(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.web_allow_open = Some(id.to_string());
+        if self.web_allow_input.is_none() {
+            let state = cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder("example.com");
+                s.set_editor_style(web_input_style());
+                s
+            });
+            cx.subscribe_in(&state, window, move |this, input, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    let raw = input.read(cx).value().to_string();
+                    this.add_allowed_host(&raw, cx);
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+            })
+            .detach();
+            self.web_allow_input = Some(state);
+        }
+        if let Some(inp) = self.web_allow_input.clone() {
+            inp.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn open_web_allow(&mut self, id: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        self.web_allow_open = Some(id.to_string());
+        cx.notify();
+    }
+
+    /// Add a typed site to the browser's allow-list (host only; a scheme/path is
+    /// stripped). A blank or duplicate host is a no-op.
+    fn add_allowed_host(&mut self, raw: &str, cx: &mut Context<Self>) {
+        if let Some(h) = web_host(raw) {
+            let mut next = web_allowed_hosts();
+            if !next.iter().any(|x| x.eq_ignore_ascii_case(&h)) {
+                next.push(h);
+                web_set_allowed_hosts(&next);
+            }
+        }
+        cx.notify();
+    }
 
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
         let spec = json!({"kind":"toast", "notification":{"title":format!("{name} failed"),"body":error,"level":"error"}});
@@ -7057,120 +7189,207 @@ impl AppWindow {
         ind.into_any_element()
     }
 
-    /// The "⋯" more menu for tab `id`, when open: find/copy/screenshot, zoom,
-    /// viewport presets, open-external, allowed-sites, reload, clear data.
-    fn render_web_more_menu(&self, id: &str, effective: &str, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The "⋯" more menu for tab `id`, when open: find/copy/screenshot, a zoom
+    /// stepper, a Viewport Size flyout, open-external, allowed-sites, reload, and
+    /// clear data. Rows that act on the current page are disabled (grayed, no
+    /// hover) on an empty start tab, where there is no page to act on.
+    fn render_web_more_menu(&self, id: &str, effective: &str, has_page: bool, cx: &Context<Self>) -> Option<AnyElement> {
         use settings::z;
         if self.web_more_menu.as_deref() != Some(id) {
             return None;
         }
-        // An action row; every item closes the menu after running.
-        let mk = |key: &str, text: &str| {
-            div().id(SharedString::from(format!("webmore-{id}-{key}")))
-                .flex().items_center().h(z(31.0)).px(z(8.0)).min_w_0()
-                .rounded(z(7.0)).cursor_pointer().text_color(c("foreground"))
-                .hover(|s| s.bg(c("hover")))
-                .child(text.to_string())
+        // An action row. `enabled` grays it and drops its hover when the row acts
+        // on a page an empty tab lacks; call sites attach `.on_click` only when
+        // enabled. Every row clears any open flyout when hovered, so moving off
+        // the Viewport row onto another closes its submenu.
+        let row = |key: &str, text: &str, enabled: bool| {
+            let base = div().id(SharedString::from(format!("webmore-{id}-{key}")))
+                .flex().items_center().h(z(31.0)).px(z(8.0)).min_w_0().rounded(z(7.0))
+                .on_hover(cx.listener(|this, hovered, _w, cx| {
+                    if *hovered && this.web_more_sub.is_some() { this.web_more_sub = None; cx.notify(); }
+                }))
+                .child(text.to_string());
+            if enabled {
+                base.text_color(c("foreground")).cursor_pointer().hover(|s| s.bg(c("hover")))
+            } else {
+                base.text_color(c("dim")).opacity(0.5)
+            }
         };
         let sep = || div().h(px(1.0)).my(z(4.0)).mx(z(6.0)).bg(c("border"));
         let ext_u = effective.to_string();
         let copy_u = effective.to_string();
-        let (zin, zout, zreset, zreload) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
-        // Viewport presets. A check marks the active one; picking re-lays
-        // the page at that device width / aspect ratio.
+        let (zreload, hrid) = (id.to_string(), id.to_string());
+        let (fid, sid, clid, aid) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
+
+        // Zoom stepper: one row with − / percentage / + / reset, à la Orca. The
+        // steppers keep the menu open so the page can be zoomed in place.
+        let cur_zoom = self.webviews.get(id).map(|wv| wv.zoom()).unwrap_or(1.0);
+        let pct = (cur_zoom * 100.0).round() as i32;
+        let zbtn = |key: &str, icon: &str, op: ZoomOp| {
+            let zid = id.to_string();
+            let base = div().id(SharedString::from(format!("webz-{id}-{key}")))
+                .size(z(22.0)).flex_none().flex().items_center().justify_center().rounded(z(5.0));
+            let ink = if has_page { c("muted") } else { c("dim") };
+            let glyph = gpui::svg().path(format!("mods/workspace-chrome/{icon}")).size(z(13.0)).flex_none().text_color(ink);
+            if has_page {
+                base.cursor_pointer().hover(|s| s.bg(c("hover"))).child(glyph)
+                    .on_click(cx.listener(move |this, _, _w, cx| { this.web_zoom(&zid, op); cx.notify(); }))
+            } else {
+                base.opacity(0.5).child(glyph)
+            }
+        };
+        let zoom_row = div().id(SharedString::from(format!("webmore-{id}-zoomrow")))
+            .flex().items_center().justify_between().h(z(31.0)).pl(z(8.0)).pr(z(5.0)).min_w_0().rounded(z(7.0))
+            .on_hover(cx.listener(|this, hovered, _w, cx| {
+                if *hovered && this.web_more_sub.is_some() { this.web_more_sub = None; cx.notify(); }
+            }))
+            .child(div().text_color(if has_page { c("foreground") } else { c("dim") }).child("Zoom"))
+            .child(div().flex().items_center().gap(z(1.0))
+                .child(zbtn("out", "minus.svg", ZoomOp::Out))
+                .child(div().min_w(z(42.0)).flex().justify_center().text_size(z(12.0))
+                    .text_color(if has_page { c("muted") } else { c("dim") }).child(format!("{pct}%")))
+                .child(zbtn("in", "plus.svg", ZoomOp::In))
+                .child(zbtn("reset", "rotate-cw.svg", ZoomOp::Reset)));
+
+        // Viewport Size: a parent row with a chevron that opens a hover flyout of
+        // device-width presets (Responsive, Mobile, Tablet, …), à la Orca.
         let cur_vp = self.web_viewport.get(id).copied().unwrap_or(Viewport::Responsive);
-        let vp_header = div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(11.5))
-            .text_color(c("dim")).child("Viewport");
-        // Device-width presets (à la Orca's Viewport Size): render the page at a
-        // fixed width to check responsive layouts.
         let presets: [(&str, Viewport); 8] = [
             ("Responsive", Viewport::Responsive),
-            ("Mobile S · 320", Viewport::Width(320.0)),
-            ("Mobile M · 375", Viewport::Width(375.0)),
-            ("Mobile L · 425", Viewport::Width(425.0)),
-            ("Tablet · 768", Viewport::Width(768.0)),
-            ("Laptop · 1024", Viewport::Width(1024.0)),
-            ("Laptop L · 1440", Viewport::Width(1440.0)),
-            ("Desktop · 1920", Viewport::Width(1920.0)),
+            ("Mobile S — 320", Viewport::Width(320.0)),
+            ("Mobile M — 375", Viewport::Width(375.0)),
+            ("Mobile L — 425", Viewport::Width(425.0)),
+            ("Tablet — 768", Viewport::Width(768.0)),
+            ("Laptop — 1024", Viewport::Width(1024.0)),
+            ("Laptop L — 1440", Viewport::Width(1440.0)),
+            ("Desktop — 1920", Viewport::Width(1920.0)),
         ];
-        let vp_rows: Vec<_> = presets.into_iter().map(|(label, v)| {
-            let vid = id.to_string();
-            let active = cur_vp == v;
-            div().id(SharedString::from(format!("webvp-{id}-{label}")))
-                .flex().items_center().justify_between().h(z(31.0)).px(z(8.0)).min_w_0()
-                .rounded(z(7.0)).cursor_pointer().text_color(c("foreground"))
-                .hover(|s| s.bg(c("hover")))
-                .child(label.to_string())
-                .when(active, |d| d.child(gpui::svg().path("mods/workspace-chrome/check.svg").size(z(14.0)).flex_none().text_color(c("muted"))))
-                .on_click(cx.listener(move |this, _, _w, cx| {
-                    this.web_viewport.insert(vid.clone(), v);
-                    this.web_more_menu = None;
-                    this.nudge_webview_present(cx);
-                    cx.notify();
-                }))
-        }).collect();
-        let (fid, sid, clid, aid) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
-        let hrid = id.to_string();
+        let vp_open = self.web_more_sub.as_deref() == Some("viewport");
+        let vp_parent = {
+            let base = div().id(SharedString::from(format!("webmore-{id}-viewport")))
+                .relative().flex().items_center().justify_between().h(z(31.0)).px(z(8.0)).min_w_0().rounded(z(7.0))
+                .child(div().child("Viewport Size"))
+                .child(gpui::svg().path("mods/workspace-chrome/chevron-right.svg").size(z(14.0)).flex_none()
+                    .text_color(c("dim")));
+            if !has_page {
+                base.text_color(c("dim")).opacity(0.5)
+            } else {
+                // A probe so the flyout can anchor to this row's right edge.
+                let sub_store = self.web_more_sub_bounds.clone();
+                let vp_probe = gpui::canvas(
+                    move |b, _w, _cx| { sub_store.borrow_mut().insert("viewport".into(), b); },
+                    |_, _: (), _, _| {},
+                ).absolute().top_0().left_0().size_full();
+                // The flyout, rendered only while this row (or itself) is hovered.
+                let flyout = vp_open.then(|| {
+                    let rows: Vec<_> = presets.into_iter().map(|(label, v)| {
+                        let vid = id.to_string();
+                        let active = cur_vp == v;
+                        div().id(SharedString::from(format!("webvp-{id}-{label}")))
+                            .flex().items_center().justify_between().gap(z(14.0)).h(z(30.0)).px(z(8.0)).min_w_0()
+                            .rounded(z(7.0)).cursor_pointer().text_color(c("foreground"))
+                            .hover(|s| s.bg(c("hover")))
+                            .child(label.to_string())
+                            .child(if active {
+                                gpui::svg().path("mods/workspace-chrome/check.svg").size(z(14.0)).flex_none().text_color(c("muted")).into_any_element()
+                            } else {
+                                div().size(z(14.0)).flex_none().into_any_element()
+                            })
+                            // Mouse-down, not click: the flyout is a separate deferred
+                            // layer outside the menu's hitbox, so the menu's capture-phase
+                            // `on_mouse_down_out` tears it down on press — a mouse-up
+                            // `on_click` would never land. The bubble-phase handler here
+                            // still fires from the same event (listeners were collected
+                            // the prior frame), so the viewport change applies.
+                            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _w, cx| {
+                                this.web_viewport.insert(vid.clone(), v);
+                                this.web_more_menu = None;
+                                this.web_more_sub = None;
+                                this.nudge_webview_present(cx);
+                                cx.notify();
+                            }))
+                    }).collect();
+                    let panel = div().id(SharedString::from(format!("webvp-menu-{id}")))
+                        .flex().flex_col().min_w(z(188.0))
+                        .bg(c("popover")).border_1().border_color(c("border"))
+                        .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.5))
+                        .on_hover(cx.listener(|this, hovered, _w, cx| {
+                            if *hovered { this.web_more_sub = Some("viewport".into()); cx.notify(); }
+                        }))
+                        .children(rows);
+                    let sub_bounds = self.web_more_sub_bounds.borrow().get("viewport").cloned();
+                    let mut a = gpui::anchored().anchor(gpui::Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(8.0)).offset(gpui::point(z(5.0), z(-6.0)));
+                    a = match sub_bounds {
+                        Some(b) => a.attach(b, gpui::Anchor::TopRight),
+                        None => a.position_mode(gpui::AnchoredPositionMode::Local).offset(gpui::point(z(222.0), z(-6.0))),
+                    };
+                    gpui::deferred(a.child(panel)).with_priority(3).into_any_element()
+                });
+                base.text_color(c("foreground")).cursor_pointer()
+                    .when(vp_open, |d| d.bg(c("hover")))
+                    .hover(|s| s.bg(c("hover")))
+                    .on_hover(cx.listener(|this, hovered, _w, cx| {
+                        if *hovered { this.web_more_sub = Some("viewport".into()); cx.notify(); }
+                    }))
+                    .child(vp_probe)
+                    .children(flyout)
+            }
+        };
+
         let red = div().id(SharedString::from(format!("webmore-{id}-clear")))
             .flex().items_center().h(z(31.0)).px(z(8.0)).min_w_0()
             .rounded(z(7.0)).cursor_pointer().text_color(c("ansi1"))
             .hover(|s| s.bg(c("hover")))
+            .on_hover(cx.listener(|this, hovered, _w, cx| {
+                if *hovered && this.web_more_sub.is_some() { this.web_more_sub = None; cx.notify(); }
+            }))
             .child("Clear browsing data")
             .on_click(cx.listener(move |this, _, _w, cx| {
-                if let Some(wv) = this.webviews.get(&clid) { wv.clear_data(); } this.web_more_menu = None; cx.notify();
+                if let Some(wv) = this.webviews.get(&clid) { wv.clear_data(); } this.web_more_menu = None; this.web_more_sub = None; cx.notify();
             }));
         let menu = div().id(SharedString::from(format!("webmore-menu-{id}")))
             .flex().flex_col().min_w(z(224.0)).max_h(z(440.0)).overflow_y_scroll()
             .bg(c("popover")).border_1().border_color(c("border"))
             .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.5))
-            .on_mouse_down_out(cx.listener(move |this, _, _w, cx| { this.web_more_menu = None; this.web_menu_dismiss_at = Some(std::time::Instant::now()); cx.notify(); }))
-            .child(mk("find", "Find in page").on_click(cx.listener(move |this, _, w, cx| {
-                this.web_more_menu = None; this.open_web_find(&fid, w, cx);
-            })))
-            .child(mk("copy", "Copy URL").on_click(cx.listener(move |this, _, _w, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_u.clone())); this.web_more_menu = None; cx.notify();
-            })))
-            .child(mk("shot", "Save screenshot").on_click(cx.listener(move |this, _, w, cx| {
+            .on_mouse_down_out(cx.listener(move |this, _, _w, cx| { this.web_more_menu = None; this.web_more_sub = None; this.web_menu_dismiss_at = Some(std::time::Instant::now()); cx.notify(); }))
+            .child(row("find", "Find in page", has_page).when(has_page, |d| d.on_click(cx.listener(move |this, _, w, cx| {
+                this.web_more_menu = None; this.web_more_sub = None; this.open_web_find(&fid, w, cx);
+            }))))
+            .child(row("copy", "Copy URL", has_page).when(has_page, |d| d.on_click(cx.listener(move |this, _, _w, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_u.clone())); this.web_more_menu = None; this.web_more_sub = None; cx.notify();
+            }))))
+            .child(row("shot", "Save screenshot", has_page).when(has_page, |d| d.on_click(cx.listener(move |this, _, w, cx| {
                 let saved = this.webviews.get(&sid).and_then(|wv| wv.screenshot());
-                this.web_more_menu = None;
+                this.web_more_menu = None; this.web_more_sub = None;
                 if let Some(p) = saved {
                     let body = format!("Saving to {}", p.display());
                     this.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Screenshot","body":body,"level":"info"}}), w, cx);
                 }
                 cx.notify();
-            })))
+            }))))
             .child(sep())
-            .child(mk("zoomin", "Zoom In").on_click(cx.listener(move |this, _, _w, cx| {
-                this.web_zoom(&zin, ZoomOp::In); this.web_more_menu = None; cx.notify();
-            })))
-            .child(mk("zoomout", "Zoom Out").on_click(cx.listener(move |this, _, _w, cx| {
-                this.web_zoom(&zout, ZoomOp::Out); this.web_more_menu = None; cx.notify();
-            })))
-            .child(mk("zoomreset", "Actual Size").on_click(cx.listener(move |this, _, _w, cx| {
-                this.web_zoom(&zreset, ZoomOp::Reset); this.web_more_menu = None; cx.notify();
-            })))
+            .child(zoom_row)
+            .child(vp_parent)
             .child(sep())
-            .child(vp_header)
-            .children(vp_rows)
-            .child(sep())
-            .child(mk("ext", "Open in external browser").on_click(cx.listener(move |this, _, _w, cx| {
-                crate::links::open(&crate::links::Target::Url(ext_u.clone())); this.web_more_menu = None; cx.notify();
-            })))
-            .child(mk("allow", "Manage allowed sites…").on_click(cx.listener(move |this, _, _w, cx| {
+            .child(row("ext", "Open in external browser", has_page).when(has_page, |d| d.on_click(cx.listener(move |this, _, _w, cx| {
+                crate::links::open(&crate::links::Target::Url(ext_u.clone())); this.web_more_menu = None; this.web_more_sub = None; cx.notify();
+            }))))
+            .child(row("allow", "Manage allowed sites…", true).on_click(cx.listener(move |this, _, window, cx| {
                 this.web_more_menu = None;
-                this.web_allow_open = Some(aid.clone());
-                cx.notify();
+                this.web_more_sub = None;
+                this.open_web_allow(&aid, window, cx);
             })))
             .child(sep())
-            .child(mk("reload", "Reload").on_click(cx.listener(move |this, _, _w, cx| {
-                this.web_more_menu = None; this.web_nav(&zreload, NavAct::Reload, cx); cx.notify();
-            })))
-            .child(mk("hardreload", "Hard Reload").on_click(cx.listener(move |this, _, _w, cx| {
-                this.web_more_menu = None;
+            .child(row("reload", "Reload", has_page).when(has_page, |d| d.on_click(cx.listener(move |this, _, _w, cx| {
+                this.web_more_menu = None; this.web_more_sub = None; this.web_nav(&zreload, NavAct::Reload, cx); cx.notify();
+            }))))
+            .child(row("hardreload", "Hard Reload", has_page).when(has_page, |d| d.on_click(cx.listener(move |this, _, _w, cx| {
+                this.web_more_menu = None; this.web_more_sub = None;
                 #[cfg(target_os = "macos")]
                 if let Some(wv) = this.webviews.get(&hrid) { wv.hard_reload(); }
                 cx.notify();
-            })))
+            }))))
             .child(red);
         let menu_bounds = self.web_more_bounds.borrow().get(id).cloned();
         let mut anchored = gpui::anchored().anchor(gpui::Anchor::TopRight)
@@ -7182,27 +7401,107 @@ impl AppWindow {
         Some(gpui::deferred(anchored.child(menu)).with_priority(1).into_any_element())
     }
 
-    /// The "Allowed sites" manager popover (opened from the ⋯ menu), when open:
-    /// lists the allowed hosts, adds the current site, or removes an entry.
-    fn render_web_allow_popover(&self, id: &str, effective: &str, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The "which agent?" picker for a grabbed element, shown (anchored under the
+    /// Point button) only when the window has several agents and so can't tell
+    /// which one the person means. Picking a session adds the element there
+    /// unsent; "Copy to clipboard" and clicking out both leave the agents alone.
+    fn render_web_point_pick(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        use settings::z;
+        let pick = self.web_point_pick.as_ref().filter(|p| p.id == id)?;
+        let header = div().flex().flex_col().gap(z(1.0)).px(z(8.0)).pt(z(5.0)).pb(z(4.0))
+            .child(div().text_size(z(11.5)).text_color(c("dim")).child("Add page element to"))
+            .child(div().text_size(z(12.0)).text_color(c("muted")).truncate().child(pick.brief.clone()));
+        let rows: Vec<_> = pick.targets.iter().map(|(addr, label)| {
+            let (a, l) = (addr.clone(), label.clone());
+            div().id(SharedString::from(format!("webpick-{id}-{addr}")))
+                .flex().items_center().gap(z(8.0)).h(z(32.0)).px(z(8.0)).min_w_0()
+                .rounded(z(7.0)).cursor_pointer().text_color(c("foreground"))
+                .hover(|s| s.bg(c("hover")))
+                .child(gpui::svg().path("mods/workspace-chrome/terminal.svg").size(z(14.0)).flex_none().text_color(c("muted")))
+                .child(div().flex_1().min_w_0().truncate().child(l.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(pick) = this.web_point_pick.take() {
+                        this.send_point_to(&a, &pick.msg, &l, window, cx);
+                    }
+                }))
+        }).collect();
+        let copy = div().id(SharedString::from(format!("webpick-{id}-copy")))
+            .flex().items_center().gap(z(8.0)).h(z(32.0)).px(z(8.0)).min_w_0()
+            .rounded(z(7.0)).cursor_pointer().text_color(c("muted"))
+            .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+            .child(gpui::svg().path("mods/workspace-chrome/files.svg").size(z(14.0)).flex_none().text_color(c("muted")))
+            .child(div().flex_1().min_w_0().truncate().child("Copy to clipboard"))
+            .on_click(cx.listener(move |this, _, _w, cx| {
+                if let Some(pick) = this.web_point_pick.take() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(pick.msg));
+                }
+                cx.notify();
+            }));
+        let panel = div().id(SharedString::from(format!("webpick-menu-{id}")))
+            .flex().flex_col().min_w(z(230.0)).max_w(z(320.0)).max_h(z(360.0)).overflow_y_scroll()
+            .bg(c("popover")).border_1().border_color(c("border"))
+            .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.5))
+            .on_mouse_down_out(cx.listener(|this, _, _w, cx| { this.web_point_pick = None; cx.notify(); }))
+            .child(header)
+            .children(rows)
+            .child(div().h(px(1.0)).my(z(4.0)).mx(z(6.0)).bg(c("border")))
+            .child(copy);
+        let pb = self.web_point_bounds.borrow().get(id).cloned();
+        let mut anchored = gpui::anchored().anchor(gpui::Anchor::TopRight)
+            .snap_to_window_with_margin(px(8.0)).offset(gpui::point(px(0.0), z(4.0)));
+        anchored = match pb {
+            Some(b) => anchored.attach(b, gpui::Anchor::BottomRight),
+            None => anchored.position_mode(gpui::AnchoredPositionMode::Local).offset(gpui::point(px(0.0), z(28.0))),
+        };
+        Some(gpui::deferred(anchored.child(panel)).with_priority(2).into_any_element())
+    }
+
+    /// The "Allowed sites" manager popover (opened from the ⋯ menu), when open: a
+    /// title with a close button, a one-line explainer, a text field (type a URL,
+    /// Enter or + to add), the list with per-row remove, and Clear all / Done.
+    fn render_web_allow_popover(&self, id: &str, _effective: &str, cx: &Context<Self>) -> Option<AnyElement> {
         use settings::z;
         if self.web_allow_open.as_deref() != Some(id) {
             return None;
         }
         let hosts = web_allowed_hosts();
-        let cur_host = web_host(effective);
-        let can_add = cur_host.as_ref().is_some_and(|h| !hosts.iter().any(|a| a.eq_ignore_ascii_case(h)));
-        let header = div().px(z(8.0)).pt(z(4.0)).pb(z(4.0)).text_size(z(11.5))
-            .text_color(c("dim")).child("Allowed sites");
-        let empty = hosts.is_empty().then(|| {
-            div().px(z(8.0)).py(z(4.0)).text_size(z(12.0)).text_color(c("dim"))
-                .child("All sites are allowed. Add one to restrict browsing to it.")
-        });
+        // Title + close.
+        let header = div().flex().items_center().justify_between().gap(z(8.0)).px(z(8.0)).pt(z(6.0)).pb(z(2.0))
+            .child(div().text_size(z(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("Allowed sites"))
+            .child(
+                div().id(SharedString::from(format!("weballow-close-{id}")))
+                    .flex_none().size(z(22.0)).flex().items_center().justify_center()
+                    .rounded(z(5.0)).cursor_pointer().hover(|s| s.bg(c("hover")))
+                    .child(gpui::svg().path("mods/workspace-chrome/x.svg").size(z(13.0)).text_color(c("dim")))
+                    .on_click(cx.listener(|this, _, _w, cx| { this.web_allow_open = None; this.web_allow_input = None; cx.notify(); })),
+            );
+        let blurb = div().px(z(8.0)).pb(z(8.0)).text_size(z(11.5)).text_color(c("dim"))
+            .child("While this list has sites, the browser opens only them and blocks the rest. Remove a site to stop allowing it; an empty list allows every site.");
+        // Add-a-URL field: a text input with a trailing +, matching the address bar.
+        let label = div().px(z(8.0)).pb(z(3.0)).text_size(z(11.5)).text_color(c("dim")).child("Add URL");
+        let input_el = match self.web_allow_input.as_ref() {
+            Some(st) => div().flex_1().min_w_0().overflow_hidden().child(Input::new(st)).into_any_element(),
+            None => div().flex_1().min_w_0().text_color(c("dim")).child("example.com").into_any_element(),
+        };
+        let plus_btn = div().id(SharedString::from(format!("weballow-plus-{id}")))
+            .flex_none().size(z(22.0)).flex().items_center().justify_center()
+            .rounded(z(5.0)).cursor_pointer().hover(|s| s.bg(c("hover")))
+            .child(gpui::svg().path("mods/workspace-chrome/plus.svg").size(z(13.0)).flex_none().text_color(c("muted")))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(st) = this.web_allow_input.clone() {
+                    let raw = st.read(cx).value().to_string();
+                    this.add_allowed_host(&raw, cx);
+                    st.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+            }));
+        let add_field = div().mx(z(6.0)).mb(z(6.0)).flex().items_center().gap(z(6.0)).h(z(30.0)).pl(z(10.0)).pr(z(4.0))
+            .rounded(z(8.0)).bg(c("raised")).border_1().border_color(c("border")).hover(|s| s.border_color(c("accent")))
+            .text_size(z(13.0)).child(input_el).child(plus_btn);
         let rows: Vec<_> = hosts.iter().map(|h| {
             let gone = h.clone();
             div().id(SharedString::from(format!("weballow-{id}-{h}")))
                 .flex().items_center().justify_between().gap(z(8.0)).h(z(31.0)).px(z(8.0)).min_w_0()
-                .rounded(z(7.0)).text_color(c("foreground"))
+                .rounded(z(7.0)).text_color(c("foreground")).hover(|s| s.bg(c("hover")))
                 .child(div().flex_1().min_w_0().truncate().child(h.clone()))
                 .child(
                     div().id(SharedString::from(format!("weballow-rm-{id}-{h}")))
@@ -7217,31 +7516,33 @@ impl AppWindow {
                         })),
                 )
         }).collect();
-        let add_row = (can_add).then(|| {
-            let add = cur_host.clone().unwrap_or_default();
-            div().id(SharedString::from(format!("weballow-add-{id}")))
-                .flex().items_center().gap(z(7.0)).h(z(31.0)).px(z(8.0)).min_w_0()
-                .rounded(z(7.0)).cursor_pointer().text_color(c("accent"))
-                .hover(|s| s.bg(c("hover")))
-                .child(gpui::svg().path("mods/workspace-chrome/plus.svg").size(z(13.0)).flex_none().text_color(c("accent")))
-                .child(div().min_w_0().truncate().child(format!("Add {add}")))
-                .on_click(cx.listener(move |_this, _, _w, cx| {
-                    let mut next = web_allowed_hosts();
-                    if !next.iter().any(|x| x.eq_ignore_ascii_case(&add)) { next.push(add.clone()); }
-                    web_set_allowed_hosts(&next);
-                    cx.notify();
-                }))
+        // Footer: Clear all (left, only when there's something) + Done (right).
+        let clear_all = (!hosts.is_empty()).then(|| {
+            div().id(SharedString::from(format!("weballow-clear-{id}")))
+                .px(z(8.0)).py(z(5.0)).rounded(z(6.0)).cursor_pointer()
+                .text_size(z(12.0)).text_color(c("ansi1")).hover(|s| s.bg(c("hover")))
+                .child("Clear all")
+                .on_click(cx.listener(|_t, _, _w, cx| { web_set_allowed_hosts(&[]); cx.notify(); }))
         });
+        let done = div().id(SharedString::from(format!("weballow-done-{id}")))
+            .px(z(12.0)).py(z(5.0)).rounded(z(6.0)).cursor_pointer()
+            .bg(c("accent")).text_color(c("accent_foreground")).text_size(z(12.0)).font_weight(FontWeight::SEMIBOLD)
+            .hover(|s| s.opacity(0.9)).child("Done")
+            .on_click(cx.listener(|this, _, _w, cx| { this.web_allow_open = None; this.web_allow_input = None; cx.notify(); }));
+        let footer = div().flex().items_center().justify_between().gap(z(8.0)).px(z(6.0)).pt(z(8.0)).pb(z(2.0))
+            .child(div().flex().items_center().children(clear_all))
+            .child(done);
         let panel = div().id(SharedString::from(format!("weballow-menu-{id}")))
-            .flex().flex_col().min_w(z(248.0)).max_w(z(320.0)).max_h(z(420.0)).overflow_y_scroll()
+            .flex().flex_col().min_w(z(320.0)).max_w(z(360.0)).max_h(z(460.0)).overflow_y_scroll()
             .bg(c("popover")).border_1().border_color(c("border"))
             .rounded(z(10.0)).shadow_lg().p(z(5.0)).text_size(z(12.5))
-            .on_mouse_down_out(cx.listener(|this, _, _w, cx| { this.web_allow_open = None; cx.notify(); }))
+            .on_mouse_down_out(cx.listener(|this, _, _w, cx| { this.web_allow_open = None; this.web_allow_input = None; cx.notify(); }))
             .child(header)
-            .children(empty)
+            .child(blurb)
+            .child(label)
+            .child(add_field)
             .children(rows)
-            .child(div().h(px(1.0)).my(z(4.0)).mx(z(6.0)).bg(c("border")))
-            .children(add_row);
+            .child(footer);
         let ab = self.web_more_bounds.borrow().get(id).cloned();
         let mut anchored = gpui::anchored().anchor(gpui::Anchor::TopRight)
             .snap_to_window_with_margin(px(8.0)).offset(gpui::point(px(0.0), z(4.0)));
@@ -7641,31 +7942,49 @@ impl AppWindow {
                     .children(ext_icon)
                     .children(sugg_dropdown);
                 // The "Point at items" tool: toggles an in-page element picker; the
-                // clicked element's context is sent to the active agent.
+                // clicked element's context is sent to the active agent. There's
+                // nothing to point at on an empty start tab, so it's disabled there.
                 let point_on = self.web_point.contains(&id);
                 let point_pane = id.clone();
                 let point_ink = if point_on { c("accent") } else { c("muted") };
-                let mut point_btn = div()
+                let point_base = div()
                     .id(SharedString::from(format!("web-{id}-point")))
+                    .relative()
                     .size(z(24.0)).flex_none().flex().items_center().justify_center()
-                    .rounded_md().cursor_pointer().text_color(point_ink)
-                    .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
-                    .tooltip(|_w, cx| cx.new(|_| TextTooltip("Point at items to ask about or change".into())).into())
-                    .child(gpui::svg().path("mods/workspace-chrome/pointer.svg").size(z(16.0)).text_color(point_ink))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let now = !this.web_point.contains(&point_pane);
-                        if now { this.web_point.insert(point_pane.clone()); } else { this.web_point.remove(&point_pane); }
-                        #[cfg(target_os = "macos")]
-                        if let Some(wv) = this.webviews.get(&point_pane) { wv.set_point_mode(now); }
-                        #[cfg(target_os = "macos")]
-                        if now { this.poll_web_point(cx); }
-                        // Hold GPUI focus while picking, so Esc cancels Point mode.
-                        if now { this.focus_web_pane(&point_pane, window, cx); }
-                        cx.notify();
-                    }));
-                if point_on {
-                    point_btn = point_btn.bg(c("raised"));
-                }
+                    .rounded_md();
+                let point_btn = if !has_page {
+                    point_base.opacity(0.4)
+                        .child(gpui::svg().path("mods/workspace-chrome/pointer.svg").size(z(16.0)).text_color(c("dim")))
+                } else {
+                    // A probe so the "which agent?" picker can anchor to this button.
+                    let pt_store = self.web_point_bounds.clone();
+                    let pt_key = id.clone();
+                    let pt_probe = gpui::canvas(
+                        move |b, _w, _cx| { pt_store.borrow_mut().insert(pt_key.clone(), b); },
+                        |_, _: (), _, _| {},
+                    ).absolute().top_0().left_0().size_full();
+                    let mut b = point_base.cursor_pointer().text_color(point_ink)
+                        .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+                        .tooltip(|_w, cx| cx.new(|_| TextTooltip("Point at items to ask about or change".into())).into())
+                        .child(pt_probe)
+                        .child(gpui::svg().path("mods/workspace-chrome/pointer.svg").size(z(16.0)).text_color(point_ink))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let now = !this.web_point.contains(&point_pane);
+                            if now { this.web_point.insert(point_pane.clone()); } else { this.web_point.remove(&point_pane); }
+                            #[cfg(target_os = "macos")]
+                            if let Some(wv) = this.webviews.get(&point_pane) { wv.set_point_mode(now); }
+                            #[cfg(target_os = "macos")]
+                            if now { this.poll_web_point(cx); }
+                            // Hold GPUI focus while picking, so Esc cancels Point mode.
+                            if now { this.focus_web_pane(&point_pane, window, cx); }
+                            cx.notify();
+                        }));
+                    if point_on {
+                        b = b.bg(c("raised"));
+                    }
+                    b = b.children(self.render_web_point_pick(&id, cx));
+                    b
+                };
                 // The "⋯" more menu: browser options (opens a dropdown below the button).
                 let more_open = self.web_more_menu.as_deref() == Some(id.as_str());
                 let more_store = self.web_more_bounds.clone();
@@ -7691,6 +8010,7 @@ impl AppWindow {
                         // this same mouse-down, leave it closed instead of reopening.
                         let just_dismissed = this.web_menu_dismiss_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
                         this.web_menu_dismiss_at = None;
+                        this.web_more_sub = None;
                         this.web_more_menu = if this.web_more_menu.as_deref() == Some(more_toggle.as_str()) || just_dismissed {
                             None
                         } else {
@@ -7700,7 +8020,7 @@ impl AppWindow {
                         };
                         cx.notify();
                     }));
-                more_btn = more_btn.children(self.render_web_more_menu(&id, &effective, cx));
+                more_btn = more_btn.children(self.render_web_more_menu(&id, &effective, has_page, cx));
                 // The "Allowed sites" manager popover (opened from the ⋯ menu).
                 more_btn = more_btn.children(self.render_web_allow_popover(&id, &effective, cx));
                 // A sheet-tabs-style tab bar: the active tab is the content's color
@@ -7985,7 +8305,11 @@ impl AppWindow {
                     .on_action(cx.listener(move |this, _: &WebEscape, _window, cx| {
                         // Esc closes the topmost transient UI: find bar, then any open
                         // toolbar menu, then Point mode. Nothing of ours → let it propagate.
-                        if this.web_find_open.as_deref() == Some(k_esc.as_str()) {
+                        if this.web_point_pick.as_ref().is_some_and(|p| p.id == k_esc) {
+                            // The element stays grabbed nowhere — cancel, like Orca's Esc.
+                            this.web_point_pick = None;
+                            cx.notify();
+                        } else if this.web_find_open.as_deref() == Some(k_esc.as_str()) {
                             #[cfg(target_os = "macos")]
                             if let Some(wv) = this.webviews.get(&k_esc) { wv.find_clear(); }
                             this.web_find_count.remove(&k_esc);
