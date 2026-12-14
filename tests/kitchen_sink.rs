@@ -288,7 +288,6 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }),
         ),
         ("settings", json!({ "dark": true, "zoom": 1.0 })),
-        ("shells", json!({ "list": [{ "id": "cmd", "name": "Command Prompt", "default": true }], "admin": { "ok": false, "reason": null } })),
         ("keys", json!([{ "section": "spaces", "keys": "ctrl-tab", "action": "space.next" }])),
         ("props", json!({ "overlay": "ks-overlay" })),
         ("feedbackPasteImage", Value::Null),
