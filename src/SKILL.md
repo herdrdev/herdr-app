@@ -73,10 +73,6 @@ including when `--argv` supplies a program. Without `--folder`, it follows the
 focused terminal's folder. If an inherited local folder was deleted, new spaces,
 tabs and splits retry in that machine's home. An explicit invalid folder
 still fails.
-On Windows (not in WSL mode), `--shell cmd` (or `pwsh`, `powershell`, `git-bash`)
-on `space.new`, `tab.new`, `pane.split` and `terminal.open` starts that shell on this
-computer. `--admin true` starts it as administrator through Windows sudo, which asks
-the person to approve; use it only when they ask. Neither goes with `--argv`.
 `hc machine ls` lists machines. Use `hc run --on vps ...`, `hc exec --on vps ...`
 and `hc file ... --on vps ...` for remote work, not your local file tools.
 

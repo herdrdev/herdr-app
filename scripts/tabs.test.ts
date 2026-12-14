@@ -117,7 +117,6 @@ test("opening an agent from the + menu leaves the tab label free to follow the s
   const launches: { name?: string; space: string; argv: string[] }[] = [];
   const globals = {
     ...values, v_flex: element, keys: () => [], props: () => ({}), closeOverlay() {},
-    shells: () => ({ list: [], admin: { ok: false, reason: null } }),
     run(command: string, args: typeof launches[number]) {
       expect(command).toBe("tab.new");
       launches.push(args);
@@ -139,99 +138,6 @@ test("opening an agent from the + menu leaves the tab label free to follow the s
     expect(label(tab, { program: { name: "bash" } })).toBe("bash");
     expect(label(tab, { program: { key: "codex", name: "Codex", agent: true } })).toBe("Codex");
   }
-});
-
-// Windows: the + menu lists the shells, and the shell picker opens the one clicked.
-const kinds = (admin: { ok: boolean; reason: string | null }) => ({
-  list: [
-    { id: "pwsh", name: "PowerShell 7", default: true },
-    { id: "cmd", name: "Command Prompt", default: false },
-    { id: "git-bash", name: "Git Bash", default: false },
-  ],
-  admin,
-});
-const stop = { stop_propagation() {} };
-
-test("the + menu opens the shell clicked, as administrator from the shield or a Ctrl+click", async () => {
-  const menuSource = await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8");
-  const launches: unknown[][] = [];
-  const overlays: unknown[] = [];
-  const Menu = (admin: { ok: boolean; reason: string | null }) => {
-    const globals = {
-      ...values, v_flex: element, keys: () => [], props: () => ({}), closeOverlay() {},
-      openOverlay: (spec: unknown) => overlays.push(spec), shells: () => kinds(admin),
-      run: (...args: unknown[]) => launches.push(args),
-    };
-    return new Function(...Object.keys(globals), menuSource.replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "return class NewMenu"))(...Object.values(globals));
-  };
-  const menu = new (Menu({ ok: true, reason: null }))();
-  menu.agents = [];
-  let root: Element = menu.render();
-  expect(root.findById("terminal")).toBeUndefined();
-  const click = (id: string, event: unknown = { modifiers: {} }) => (root.findById(id)!.calls.on_click[0] as (e: unknown, cx: unknown) => void)(event, stop);
-  click("terminal-pwsh");
-  click("terminal-cmd");
-  click("terminal-git-bash", { modifiers: { control: true } });
-  click("terminal-pwsh-admin");
-  click("space-with");
-  expect(launches).toEqual([
-    ["tab.new", { space: "s1" }],
-    ["tab.new", { space: "s1", shell: "cmd" }],
-    ["tab.new", { space: "s1", shell: "git-bash", admin: true }],
-    ["tab.new", { space: "s1", shell: "pwsh", admin: true }],
-  ]);
-  expect(overlays).toEqual([{ mod: "shell-picker", kind: "popup", width: 260, height: 260, props: { to: "space" } }]);
-
-  // Windows sudo off: the shield says why and opens nothing; Ctrl+click opens a plain one.
-  launches.length = 0;
-  const off = new (Menu({ ok: false, reason: "Turn on Enable sudo" }))();
-  off.agents = [];
-  root = off.render();
-  expect(root.findById("terminal-cmd-admin")!.calls.tooltip).toEqual(["Turn on Enable sudo"]);
-  click("terminal-cmd-admin");
-  click("terminal-cmd", { modifiers: { control: true } });
-  expect(launches).toEqual([["tab.new", { space: "s1", shell: "cmd" }]]);
-
-  // No sudo on this Windows: no shield at all.
-  const none = new (Menu({ ok: false, reason: null }))();
-  none.agents = [];
-  expect(none.render().findById("terminal-cmd-admin")).toBeUndefined();
-});
-
-test("the shell picker opens a tab, space or split with the shell picked", async () => {
-  const pickerSource = await readFile(new URL("../defaults/mods/shell-picker/main.js", import.meta.url), "utf8");
-  const launches: unknown[][] = [];
-  let shown: Record<string, unknown> = {};
-  const globals = {
-    ...values, v_flex: element, props: () => shown, closeOverlay() {},
-    shells: () => kinds({ ok: true, reason: null }), run: (...args: unknown[]) => launches.push(args),
-  };
-  const Picker = new Function(...Object.keys(globals), pickerSource.replace(/^import .*;\n/gm, "").replace(/^export function/m, "function").replace("export default class ShellPicker", "return class ShellPicker"))(...Object.values(globals));
-  const picker = new Picker();
-  picker.init({}, { focus_handle: () => ({ focus() {} }) });
-  const notify = { notify() {} };
-  for (const [props, id, event] of [
-    [{ to: "space" }, "shell-cmd", { modifiers: {} }],
-    [{ to: "right", pane: "p2" }, "shell-git-bash", { modifiers: {} }],
-    [{ to: "down", pane: "p2" }, "shell-pwsh-admin", { modifiers: {} }],
-    [{ to: "tab", space: "s1" }, "shell-cmd", { modifiers: { control: true } }],
-  ] as const) {
-    shown = props;
-    (picker.render().findById(id)!.calls.on_click[0] as (e: unknown, cx: unknown) => void)(event, stop);
-  }
-  shown = { to: "tab" };
-  const keys = picker.render().calls.on_key_down[0] as (e: unknown, cx: unknown) => void;
-  keys({ key: "down", modifiers: {} }, notify);
-  keys({ key: "enter", modifiers: { control: true } }, notify);
-  keys({ key: "3", modifiers: {} }, notify);
-  expect(launches).toEqual([
-    ["space.new", { machine: "", shell: "cmd" }],
-    ["pane.split", { direction: "right", pane: "p2", shell: "git-bash" }],
-    ["pane.split", { direction: "down", pane: "p2", shell: "pwsh", admin: true }],
-    ["tab.new", { space: "s1", shell: "cmd", admin: true }],
-    ["tab.new", { shell: "cmd", admin: true }],
-    ["tab.new", { shell: "git-bash" }],
-  ]);
 });
 
 test("a tab Herdr named after its agent follows the agent's session title", () => {

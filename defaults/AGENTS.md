@@ -736,8 +736,6 @@ shortcuts must then be added by hand.
   String actions keep their literal first-argument shorthand, including numeric
   indexes. `agent.select:2` selects the second agent in navigation order.
   `space.new:{work}` names a space `{work}`, and `space.new:{}` names it `{}`.
-  On Windows, `"ctrl-shift-m": {"command": "tab.new", "args": {"shell": "cmd"}}`
-  opens a Command Prompt tab; add `"admin": true` for an administrator one.
   Invalid binding objects or rejected arguments show an error toast when pressed;
   the key does not go to the terminal program.
 - Plain ctrl+letters go to the program unless bound. Programs rely on
@@ -773,7 +771,7 @@ Target IDs (`id`, `pane`, `space`, `terminal`) must be strings. Other non-null
 types are rejected before a current-target default applies; null means omitted.
 The main ones:
 
-- Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, shell?, admin?, focus?}`
+- Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}`
   (machine: another machine from `hc machine ls`; omitted: the focused space's
   machine for keys and clicks, this computer for scripts; `""`: this computer.
   The space lives there, its tabs and splits stay there, and `spaces()` gives
@@ -783,16 +781,7 @@ The main ones:
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Herdr's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
-  Windows, terminals on this computer (not in WSL mode): `shell` starts one of
-  `shells().list` (`pwsh`, `powershell`, `cmd`, `git-bash`) instead, default
-  settings.json `shell`, else the core's; `admin: true` starts it as administrator
-  through Windows sudo (Inline only; `shells().admin` says whether it can).
-  Neither goes with `argv` (an agent runs in the default shell), nor with another
-  machine. Herdr labels such terminals `herdr.shell=<id>`. An administrator
-  terminal's folder isn't followed (the core sees only `sudo.exe`): its new tabs
-  and splits start in the folder it started in. If its machine restarts it, it
-  comes back as the core's shell, not as administrator.
-- Tabs: `tab.new {name?, space?, folder?, argv?, task?, shell?, admin?, focus?}` (argv: an
+- Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
@@ -810,9 +799,8 @@ The main ones:
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
-- Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?, shell?, admin?}` (a new
-  terminal, or a mod pane; shell and admin as `space.new`. Without them the new terminal
-  starts the shell picked for the one it splits, never as administrator), `pane.close {pane?}`,
+- Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
+  terminal, or a mod pane), `pane.close {pane?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
@@ -839,9 +827,8 @@ The main ones:
   children and keeps children started with `--outlive-parent` running.
   On cores older than 0.1.13, Herdr ends hidden children too, stopping at
   children with a pane or `herdr.space` label.
-- Terminals: `terminal.open {argv?, folder?, place?, name?, shell?, admin?}` (`folder` sets the
-  starting directory for tabs and right/down splits, with or without `argv`;
-  shell and admin as `space.new`),
+- Terminals: `terminal.open {argv?, folder?, place?, name?}` (`folder` sets the
+  starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
   pane or `herdr.space` label; core still applies parent-lifetime rules),
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
@@ -984,11 +971,6 @@ What's about the user, never a look:
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
   distro running after the window closes and releases it when you switch environments.
-- `shell`: Windows only, terminals on this computer outside WSL mode. The shell new
-  tabs and spaces start: `"pwsh"`, `"powershell"`, `"cmd"` or `"git-bash"` (see
-  `shells()`); unset or missing on this computer, the core's own (PowerShell 7, else
-  Windows PowerShell). Splits keep the shell of the terminal they split. Choose it in
-  Settings → Your herd. Administrator is never a default: pick it per terminal.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or
@@ -1490,12 +1472,6 @@ All of it is in `herdr.d.ts`. In short:
   `run`), most picked first, each `installed` or not there (asked of the
   shell agents start in; a remote Unix machine's login/interactive shell when supported);
   rejects if the check fails (failed checks are not cached); start one with `argv: agent.run`.
-  `shells()`: Windows terminals on this computer (empty elsewhere and in WSL mode):
-  `list` of `{ id, name, default }` in Windows Terminal's order, only those installed
-  (`default`: what a new tab starts), and `admin: { ok, reason }`: whether Windows
-  sudo can start one as administrator here, else why not (`reason` null: no sudo on
-  this Windows). Pass `id` as `shell` to `space.new`, `tab.new`, `pane.split` or
-  `terminal.open`, with `admin: true` for administrator.
   `pickFolder({ prompt })`: the system's folder picker (here only),
   resolves with the folder or null.
   `pickFiles({ prompt, multiple })`: the system's file picker (here only),
