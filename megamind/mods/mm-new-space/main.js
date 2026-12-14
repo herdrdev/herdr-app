@@ -1,7 +1,8 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, shared, setShared, exec, home, appHome, readTextFile, pickFolder } from "herdr";
-import { PERSONAL, UNAVAILABLE, norm, inside, mmApi, mmCall, personalProjects, addPersonal } from "./mm.js";
+import { run, props, closeOverlay, theme, checking, spaces, shared, setShared, exec, home, appHome, readTextFile, pickFolder } from "herdr";
+import { binding, pathKey, spaceKey } from "./binding.js";
+import { PERSONAL, UNAVAILABLE, norm, mmApi, mmCall, personalProjects, addPersonal } from "./mm.js";
 
 // "New space": a name, a catalog project, an optional new branch (a git worktree) and who sees it.
 const ICON = (name) => "mods/workspace-chrome/" + name + ".svg";
@@ -15,22 +16,22 @@ async function git(cwd, args) {
 
 // The catalog project of a space: as recorded in shared "mm.spaces" when made here, else by folder.
 function projectOf(space, cat, meta) {
-  const m = space && (meta?.[norm(space.folder)] ?? meta?.[space.folder]);
-  for (const c of space ? cat?.companies ?? [] : []) for (const p of cat.projects?.[c.slug] ?? [])
-    if (m ? m.company === c.slug && m.project === p.id : inside(space.folder, p.folder)) return { company: c, project: p };
+  const m = binding(space, cat, meta, spaces());
+  for (const c of cat?.companies ?? []) for (const p of cat.projects?.[c.slug] ?? [])
+    if (m?.company === c.slug && m.project === p.id) return { company: c, project: p };
   return null;
 }
 
 // The space's hub entry, when shared and the hub has spaces; null keeps it local.
-async function hubSpace(company, email, body) {
+async function hubSpace(company, account, body) {
   const api = await mmApi();
   const status = api && await mmCall(api, "GET", "/v1/status");
   if (!status) return null;
-  if (!status.signed_in || status.account?.email !== email) throw Error("The account changed. Wait for the catalog to refresh.");
+  if (!status.signed_in || !account || status.account?.id !== account) throw Error("The account changed. Wait for the catalog to refresh.");
   if (!status.features?.includes("spaces_v1")) return null;
   try {
     const { id } = await mmCall(api, "POST", `/v1/companies/${encodeURIComponent(company)}/spaces`, body, status.account.id);
-    return { id, account: status.account.id };
+    return id ? { id, account } : null;
   } catch (e) { if (e.message !== UNAVAILABLE) throw e; return null; }
 }
 
@@ -45,16 +46,16 @@ export default class MegamindNewSpace extends View {
   init(_props, cx) {
     const p = props() ?? {};
     const cat = shared("mm.catalog");
-    this.email = cat?.email;
+    this.account = cat?.account;
     this.options = [{ c: null, p: null }, ...(cat?.companies ?? []).flatMap((c) => (cat.projects?.[c.slug] ?? []).filter((x) => x.folder).map((x) => ({ c, p: x })))];
     const here = projectOf(spaces().find((s) => s.active), cat, shared("mm.spaces"));
     // The last project and visibility picked here are the defaults next time.
     let last = null;
-    try { last = JSON.parse(localStorage.getItem("last") ?? "null"); } catch {}
+    try { last = JSON.parse(localStorage.getItem("last:" + this.account) ?? "null"); } catch {}
     this.want = p.folder ? { folder: p.folder } : p.project ? { c: p.company, p: p.project } : here ? { c: here.company.slug, p: here.project.id } : last;
     this.choose(this.want);
     if (this.pick === 0 && this.options.length > 1 && !this.want) this.pick = 1;
-    this.shared = localStorage.getItem("shared") !== "0";
+    this.shared = (localStorage.getItem("shared:" + this.account) ?? localStorage.getItem("shared")) !== "0";
     this.picking = false;
     this.error = "";
     this.busy = false;
@@ -67,6 +68,10 @@ export default class MegamindNewSpace extends View {
       input.on("focus", (_e, cx) => { this.focus = key; cx.notify(); });
     }
     this.handle = cx.focus_handle();
+    if (checking()) return;
+    cx.timer.every(1000, () => {
+      if (this.account !== shared("mm.catalog")?.account) this.close();
+    });
     cx.timer.after(0, (cx) => {
       cx.spawn(async (cx) => {
         const mine = await personalProjects();
@@ -92,7 +97,8 @@ export default class MegamindNewSpace extends View {
     cx.spawn(async (cx) => {
       const folder = await pickFolder({ prompt: "Choose the space folder" }).catch(() => null);
       if (folder) {
-        const p = await addPersonal(folder);
+        let p;
+        try { p = await addPersonal(folder); } catch (e) { this.error = e.message; cx.notify(); return; }
         if (!this.options.some((o) => o.p?.id === p.id)) this.options.push({ c: PERSONAL, p });
         this.choose({ folder: p.folder });
         if (!this.name.value().trim()) this.name.set_value(p.title);
@@ -105,25 +111,29 @@ export default class MegamindNewSpace extends View {
     if (this.busy) return;
     cx.spawn(async (cx) => {
       this.busy = true; this.error = ""; cx.notify();
-      try { this.error = await this.create(); } catch (e) { this.error = String(e?.message ?? e); }
+      try { this.error = await this.create(cx); } catch (e) { this.error = String(e?.message ?? e); }
       this.busy = false;
       if (!this.error) this.close();
       cx.notify();
     });
   }
 
-  async create() {
+  async create(cx) {
     const name = this.name.value().trim();
     if (!name) return "Give the space a name.";
-    const o = this.options[this.pick];
-    localStorage.setItem("last", JSON.stringify(!o?.p ? null : o.p.personal ? { folder: o.p.folder } : { c: o.c.slug, p: o.p.id }));
-    localStorage.setItem("shared", this.shared ? "1" : "0");
-    if (!o?.p) { run("space.new", { name }); return ""; }
+    const o = this.options[this.pick], share = this.shared;
+    if (o?.p && !o.p.personal && (!this.account || shared("mm.catalog")?.account !== this.account)) return "Account changed. Reopen New space.";
+    const remember = () => {
+      localStorage.setItem("last:" + this.account, JSON.stringify(!o?.p ? null : o.p.personal ? { folder: o.p.folder } : { c: o.c.slug, p: o.p.id }));
+      localStorage.setItem("shared:" + this.account, share ? "1" : "0");
+      return "";
+    };
+    if (!o?.p) { run("space.new", { name }); return remember(); }
     const branch = slug(this.branch.value().trim()) || "main";
     let folder = norm(o.p.folder);
     const top = await git(folder, ["rev-parse", "--show-toplevel"]);
     // A personal folder does not need git: the space opens right there.
-    if (!top.ok && o.p.personal) { run("space.new", { name, folder, argv: ["pi"] }); return ""; }
+    if (!top.ok && o.p.personal) { run("space.new", { name, folder, argv: ["pi"] }); return remember(); }
     if (!top.ok) return "The project folder is not a git repository.";
     // A checkout already on that branch (the project folder, for main) is used as is.
     const list = await git(top.out, ["worktree", "list", "--porcelain"]);
@@ -139,13 +149,27 @@ export default class MegamindNewSpace extends View {
       if (!r.ok) return r.err || "git worktree add failed.";
       folder = path;
     }
-    if (o.p.personal) { run("space.new", { name, folder, argv: ["pi"] }); return ""; }
-    const hub = this.shared ? await hubSpace(o.c.slug, this.email, { project: o.p.id, name, branch }) : null;
-    const meta = { ...(shared("mm.spaces") ?? {}) };
-    meta[folder] = { company: o.c.slug, project: o.p.id, shared: this.shared, name, branch, hub };
-    setShared("mm.spaces", meta);
+    if (o.p.personal) { run("space.new", { name, folder, argv: ["pi"] }); return remember(); }
+    const account = this.account, company = o.c.slug, project = o.p.id;
+    const current = () => account && account === shared("mm.catalog")?.account;
+    if (!current()) return "Account changed. Reopen New space.";
+    const hub = share ? await hubSpace(company, account, { project, name, branch }) : null;
+    if (share && !hub) return "Sharing is unavailable. Choose Only me for a local space, or retry.";
+    if (!current()) return "Account changed. Reopen New space.";
+    const before = new Set(spaces().map((sp) => sp.id));
     run("space.new", { name, folder, argv: ["pi"] });
-    return "";
+    // run queues a command, not an ID. Only bind a unique new local space, never a sibling checkout.
+    for (let i = 0; i < 40; i++) {
+      await new Promise((resolve) => cx.timer.after(100, () => resolve()));
+      if (!current()) return "Account changed. Check Spaces before retrying.";
+      const added = spaces().filter((s) => !s.machine && !before.has(s.id) && s.name === name && pathKey(s.folder) === pathKey(folder));
+      if (!added.length) continue;
+      if (added.length !== 1) break;
+      const key = spaceKey(account, added[0].id);
+      setShared("mm.spaces", { ...shared("mm.spaces"), [key]: { account, folder: pathKey(folder), company, project, shared: !!hub, name, branch, hub } });
+      return remember();
+    }
+    return "Could not confirm the new space. Check Spaces before retrying.";
   }
 
   field(t, label, body) {
@@ -167,6 +191,7 @@ export default class MegamindNewSpace extends View {
   }
 
   render(cx) {
+    if (!checking() && this.account !== shared("mm.catalog")?.account) return div().size_full();
     const t = theme();
     const o = this.options[this.pick];
     const b = slug(this.branch.value().trim()) || "main";

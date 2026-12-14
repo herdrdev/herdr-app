@@ -3,6 +3,7 @@ set -euo pipefail
 
 [[ $(uname -s) == Darwin ]] || { echo 'This installer requires macOS.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
+if [[ -d megamind/mods ]]; then scripts/megamind-sync --check; fi
 cargo build --release --locked
 
 app="$HOME/Applications/Megamind.app"

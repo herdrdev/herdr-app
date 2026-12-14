@@ -1,6 +1,8 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, layout, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, exec, appHome, readTextFile, pickFolder } from "herdr";
+import { binding } from "./binding.js";
+import { Discovery } from "./discovery.js";
 import { PERSONAL, norm, mmApi, mmCall, personalProjects, addPersonal } from "./mm.js";
 
 // Megamind sidebar: company icons on top, then the selected company's projects.
@@ -28,8 +30,10 @@ export default class MegamindProjects extends View {
     this.projects = {}; // slug -> [project]
     this.personal = [];
     this.avatar = {};
-    this.company = localStorage.getItem("company");
     if (checking()) return;
+    this.reset(null);
+    this.onboard = shared("mm.onboard")?.at;
+    this.session = shared("mm.sessionChanged");
     cx.timer.after(0, (cx) => this.refresh(cx));
     cx.timer.every(15000, (cx) => this.refresh(cx));
   }
@@ -48,7 +52,7 @@ export default class MegamindProjects extends View {
 
   select(slug, cx) {
     this.company = slug;
-    localStorage.setItem("company", slug);
+    localStorage.setItem("company:" + this.account, slug);
     if (this.collapsed) this.fold(false);
     this.fetched = 0; // a click re-reads the projects
     this.refresh(cx);
@@ -59,68 +63,126 @@ export default class MegamindProjects extends View {
     cx.spawn(async (cx) => {
       const folder = linking ?? await pickFolder({ prompt: "Choose the project folder" }).catch(() => null);
       if (!folder) return;
-      const p = await addPersonal(folder);
+      let p;
+      try { p = await addPersonal(folder); } catch (e) { this.error = e.message; cx.notify(); return; }
       this.personal = await personalProjects();
       cx.notify();
       if (!linking) { this.select(PERSONAL.slug, cx); this.open(p); }
     });
   }
 
-  // Status and sessions every 15 s. Projects (slow in mm: it checks each folder) every 2 min, at once,
-  // and right away after a click, onboarding or a new company. The catalog is published only when it changes.
+  // Never reuse a catalog or roster across identity changes.
+  reset(account) {
+    Object.assign(this, { account, companies: [], projects: {}, avatar: {}, me: null, mark: null,
+      fetched: 0, hubSpaces: {}, company: account && localStorage.getItem("company:" + account), showOff: false });
+    this.discovery = this.pendingLink = null;
+    this.publish("mm.catalog", null);
+    this.publish("space.people", {});
+    this.publish("mm.usage", null);
+  }
+
   refresh(cx) {
+    if (this.loading) { this.again = true; return; }
+    this.loading = true;
+    const session = this.session;
     cx.spawn(async (cx) => {
-      this.personal = await personalProjects();
       try {
+        this.personal = await personalProjects();
         const api = await mmApi();
         const status = api && await mmCall(api, "GET", "/v1/status");
-        if (!status?.signed_in) {
+        if (session !== this.session) return;
+        const account = status?.signed_in && status.account?.id;
+        if (!account) {
+          this.reset(null);
           if (!this.asked && !shared("mm.onboard")) { this.asked = true; openOverlay(ONBOARD); }
           this.signedOut = api ? "signin" : "install";
           throw Error(api ? "You are not signed in to Megamind yet." : "Megamind (mm) is not installed.");
         }
-        const get = (path, account) => mmCall(api, "GET", path, undefined, account);
-        const [companies, sessions] = await Promise.all([get("/v1/companies"), get("/v1/local/sessions")]);
-        this.companies = companies.filter((c) => c.enrolled);
-        const mark = JSON.stringify([this.companies.map((c) => c.slug), shared("mm.onboard")]);
-        if (mark !== this.mark || Date.now() - (this.fetched ?? 0) > 120000) {
-          const lists = await Promise.all(this.companies.map((c) => get("/v1/companies/" + c.slug + "/projects")));
-          this.projects = Object.fromEntries(this.companies.map((c, i) => [c.slug, lists[i]]));
-          this.mark = mark;
-          this.fetched = Date.now();
+        if (this.account !== account) { this.reset(account); cx.notify(); }
+        this.signedOut = null;
+        const get = (path) => mmCall(api, "GET", path, undefined, account);
+        const all = await get("/v1/companies");
+        const companies = all.filter((c) => c.enrolled);
+        const mark = JSON.stringify([account, companies.map((c) => [c.slug, c.user, c.role]), shared("mm.onboard")]);
+        const fetchProjects = mark !== this.mark || Date.now() - (this.fetched ?? 0) > 120000;
+        const failures = [];
+        const rows = await Promise.all(companies.map(async (c) => {
+          const base = "/v1/companies/" + encodeURIComponent(c.slug);
+          const prior = this.mark === mark ? this.projects[c.slug] ?? [] : [];
+          const [projects, hub] = await Promise.all([
+            fetchProjects ? get(base + "/projects").catch(() => { failures.push(c.name || c.slug); return prior; }) : prior,
+            get(base + "/spaces").catch(() => null),
+          ]);
+          return { slug: c.slug, projects: Array.isArray(projects) ? projects : [], spaces: hub?.items ?? [] };
+        }));
+        // The local mm may have switched users during the slower project scan.
+        const latest = await get("/v1/status");
+        if (session !== this.session) return;
+        if (!latest.signed_in || latest.account?.id !== account) {
+          this.reset(null);
+          throw Error("Account changed. Refreshing…");
         }
-        if (this.company !== PERSONAL.slug && !this.projects[this.company]) this.company = this.companies[0]?.slug ?? null;
-        await Promise.all(this.companies.map((c) => this.fetchAvatar(c)));
-        // Who is in each shared space (members and guests), for the initials under it in the Spaces list.
-        const hub = await Promise.all(this.companies.map((c) => get("/v1/companies/" + c.slug + "/spaces", status.account?.id).then((r) => r.items ?? [], () => null)));
-        this.hubSpaces = Object.fromEntries(this.companies.map((c, i) => [c.slug, hub[i] ?? this.hubSpaces?.[c.slug] ?? []]));
-        const { email = "", name = "" } = status.account ?? {};
+        this.companies = companies;
+        this.projects = Object.fromEntries(rows.map((r) => [r.slug, r.projects]));
+        this.hubSpaces = Object.fromEntries(rows.map((r) => [r.slug, r.spaces]));
+        this.mark = mark;
+        if (fetchProjects) this.fetched = failures.length ? 0 : Date.now();
+        if (this.company !== PERSONAL.slug && !this.projects[this.company]) this.company = companies[0]?.slug ?? null;
+        const { email = "", name = "" } = status.account;
         const initials = (name || email).split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
         this.me = { initials: initials || "?", name: name || email, color: "#0f6f74", fg: "#ffffff" };
-        // mm-space and mm-new-space read the catalog from here instead of asking mm again.
-        this.publish("mm.catalog", { companies: this.companies, projects: this.projects, avatar: this.avatar, sessions: sessions.items ?? [], email, name });
-        this.error = this.signedOut = null;
+        this.publish("mm.catalog", { account, companies, projects: this.projects, avatar: this.avatar, email, name });
+        if (!failures.length) this.discover(cx, account);
+        else this.discovery = this.pendingLink = null;
+        this.error = failures.length ? "Could not refresh projects: " + failures.join(", ") : null;
+        cx.notify();
+        await Promise.all(companies.map((c) => this.fetchAvatar(c)));
       } catch (e) {
+        this.discovery = this.pendingLink = null;
         this.error = String(e?.message ?? e);
+      } finally {
+        this.loading = false;
+        cx.notify();
+        if (this.again) { this.again = false; this.fetched = 0; this.refresh(cx); }
       }
-      cx.notify();
     });
+  }
+
+  // Re-read the catalog after linking. New space only sees a verified folder,
+  // and only if the same account and team are still on screen.
+  discover(cx, account) {
+    if (!account) { this.discovery = null; return; }
+    if (account !== this.discovery?.account) {
+      this.pendingLink = null;
+      this.discovery = new Discovery(account, (cx, choice) => {
+        if (this.discovery?.account !== account) return;
+        this.pendingLink = choice;
+        this.fetched = 0;
+        this.refresh(cx);
+      });
+    }
+    this.discovery.update(cx, this.projects);
+    const pending = this.pendingLink;
+    if (!pending) return;
+    this.pendingLink = null;
+    const linked = this.projects[pending.slug]?.find((p) => p.id === pending.p.id);
+    if (this.company === pending.slug && norm(linked?.folder) === norm(pending.folder)) this.open(linked);
   }
 
   publish(key, value) {
     const json = JSON.stringify(value);
-    if (json !== this.sent?.[key]) { this.sent = { ...this.sent, [key]: json }; setShared(key, value); }
+    if (json !== this.sent?.[key] || (value == null && shared(key) != null)) { this.sent = { ...this.sent, [key]: json }; setShared(key, value); }
   }
 
   // The company's GitHub org avatar, downloaded once into data/mm-avatars.
   async fetchAvatar(c) {
-    const org = orgOf(this.projects[c.slug]);
+    const org = orgOf(this.projects[c.slug]), avatars = this.avatar;
     if (!org || this.avatar[c.slug]) return;
     const rel = "data/mm-avatars/" + org + ".png";
     const file = appHome() + "/" + rel;
     const cached = await readTextFile(file).then((t) => t !== null, () => true); // a PNG is not UTF-8: it throws, so it exists
     const ok = cached || (await exec("curl", ["-fsSL", "--create-dirs", "--max-time", "15", "-o", file, `https://github.com/${org}.png?size=96`]).catch(() => null))?.code === 0;
-    if (ok) this.avatar[c.slug] = rel;
+    if (ok) avatars[c.slug] = rel;
   }
 
   // Asks first: the dialog sets the name, branch and who sees the space.
@@ -148,18 +210,18 @@ export default class MegamindProjects extends View {
     const meta = shared("mm.spaces") ?? {};
     const company = dirs(Object.values(this.projects).flat());
     const personal = dirs(this.personal);
-    const inCompany = (sp) => (meta[sp.dir] ?? meta[sp.folder])?.company || company.some((p) => under(sp.dir, p.dir));
-    if (this.me) this.publish("space.people", Object.fromEntries(local.filter(inCompany).map((sp) => [sp.id, this.people(sp, meta[sp.dir] ?? meta[sp.folder])])));
+    const bindings = new Map(local.map((sp) => [sp.id, binding(sp, this, meta, local)]));
+    const inCompany = (sp) => bindings.get(sp.id) || company.some((p) => under(sp.dir, p.dir));
+    if (this.me) this.publish("space.people", Object.fromEntries(local.filter((sp) => bindings.get(sp.id))
+      .map((sp) => [sp.id, this.people(sp, bindings.get(sp.id))])));
     const unlinked = local.filter((sp) => !inCompany(sp) && !personal.some((p) => under(sp.dir, p.dir)));
     return { views, unlinked };
   }
 
-  // The space's members on the hub (me first, guests last), matched by the id recorded when it was
-  // made or shared, else by project and name; only me while it is not on the hub.
+  // A project and name are not a hub identity: only show a confirmed roster.
   people(sp, m) {
-    const slug = m?.company ?? Object.keys(this.projects).find((k) => this.projects[k].some((p) => p.folder && under(sp.dir, norm(p.folder))));
-    const pid = m?.project ?? this.projects[slug]?.find((p) => p.folder && under(sp.dir, norm(p.folder)))?.id;
-    const list = this.hubSpaces?.[slug] ?? [], hub = list.find((h) => h.id === m?.hub?.id) ?? list.find((h) => h.project_id === pid && h.name === sp.name);
+    const slug = m.company;
+    const hub = m.hub?.account === this.account && this.hubSpaces?.[slug]?.find((h) => h.id === m.hub.id && h.project_id === m.project);
     const me = this.companies.find((c) => c.slug === slug)?.user;
     if (!hub?.members?.length) return [this.me];
     const face = (x) => {
@@ -210,16 +272,27 @@ export default class MegamindProjects extends View {
       ? ["Install Megamind to see your companies' projects.", " Terminals keep working without it.", "Set up"]
       : this.signedOut === "signin"
         ? ["See your companies' projects here.", " Sign in to Megamind; terminals keep working without an account.", "Sign in"]
-        : [this.error, "", "Open Megamind"];
+        : [this.error, "", "Try again"];
     return v_flex().mx(8).my(4).p(10).pl(12).gap(8).rounded(8).bg(t.background).border_1().border_color(t.border)
       .child(div().text_size(12.5).line_height("18px").text_color(this.signedOut ? t.muted : t.blocked)
         .child(h_flex().flex_wrap().child(div().font_semibold().text_color(t.foreground).child(lead)).child(rest)))
       .child(div().id("mm-signin").self_start().h(28).px(12).rounded(7).flex().items_center().cursor_pointer()
         .bg(t.solid).text_color(t.solid_foreground).text_size(12.5).font_medium().hover((s) => s.opacity(0.9))
-        .on_click(() => openOverlay(ONBOARD)).child(action));
+        .on_click((_e, cx) => this.signedOut ? openOverlay(ONBOARD) : this.refresh(cx)).child(action));
   }
 
-  render() {
+  render(cx) {
+    const session = shared("mm.sessionChanged");
+    if (session !== this.session && !checking()) {
+      this.session = session;
+      this.reset(null);
+      this.refresh(cx);
+    }
+    const onboard = shared("mm.onboard")?.at;
+    if (onboard && this.onboard !== onboard && !checking()) {
+      this.onboard = onboard;
+      this.refresh(cx);
+    }
     const t = theme();
     const collapsed = this.collapsed;
     const { views, unlinked } = this.model();
@@ -227,9 +300,7 @@ export default class MegamindProjects extends View {
     const off = personal ? [] : (this.projects[this.company] ?? []).filter((p) => !p.folder);
     const list = (el) => el
       .children((views[this.company] ?? []).map((i) => this.row(t, i)))
-      .when(off.length > 0, (el) => el
-        .child(this.label(t, "mm-off", `${off.length} not on this computer`, (_e, cx) => { this.showOff = !this.showOff; cx.notify(); }, this.showOff))
-        .when(Boolean(this.showOff), (el) => el.children(off.map((p) => this.row(t, { p })))))
+      .when(Boolean(off.length && this.discovery), (el) => el.child(this.discovery.render(t, this.company, off, ONBOARD)))
       .when(personal && unlinked.length > 0, (el) => el
         .child(this.label(t, "mm-unlinked", "Open spaces without a project"))
         .children(unlinked.map((sp) => h_flex().id("u-" + sp.id).mx(8).px(8).h(30).flex_none().gap(9).items_center().rounded(7).hover((s) => s.bg(t.hover))
@@ -245,14 +316,16 @@ export default class MegamindProjects extends View {
         .child(svg(ICON("folder-plus")).size(13)).child("Add a folder…")));
     return v_flex().id("root").size_full().bg(t.chrome).text_color(t.foreground)
       .child(h_flex().px(16).pt(8).pb(4).gap(6).items_center()
-        .child(h_flex().id("mm-fold").flex_1().gap(4).items_center().cursor_pointer().text_size(11.5).font_medium().text_color(t.dim)
+        .child(h_flex().id("mm-fold").flex_1().gap(4).items_center().cursor_pointer().text_size(11.5).font_medium().text_color(t.muted)
           .hover((s) => s.text_color(t.foreground)).on_click(() => this.fold(!collapsed))
           .child("Projects").child(svg(ICON(collapsed ? "chevron-right" : "chevron-down")).size(11)))
+        .child(this.chip("agent-accounts", t, false, svg("icons/claude.svg").size(15).text_color("#D97757"), 0, t.working,
+          "Claude accounts · Add or switch for Agent", () => openOverlay({ mod: "mm-usage", kind: "dialog", width: 390, height: 390, props: { menu: "anthropic" } })))
         .children(this.companies.map((c) => {
           const avatar = this.avatar[c.slug];
           return this.chip("c-" + c.slug, t, c.slug === this.company,
             avatar ? image(avatar).size(18).rounded(4) : (c.name || c.slug).slice(0, 2).toUpperCase(),
-            views[c.slug].filter((i) => i.blocked).length, t.blocked, c.name || c.slug, (_e, cx) => this.select(c.slug, cx));
+            (views[c.slug] ?? []).filter((i) => i.blocked).length, t.blocked, c.name || c.slug, (_e, cx) => this.select(c.slug, cx));
         }))
         .child(this.chip("c-pessoal", t, personal, svg(ICON("folder")).size(13), personal ? 0 : unlinked.length, t.working,
           "Personal: folders outside your companies", (_e, cx) => this.select(PERSONAL.slug, cx))))

@@ -43,8 +43,12 @@ export async function personalProjects() {
 }
 
 export async function addPersonal(folder) {
-  const before = await readTextFile(file()).catch(() => null);
-  const list = await personalProjects();
+  const before = await readTextFile(file());
+  let list;
+  try { list = JSON.parse(before ?? "[]"); } catch {}
+  if (!Array.isArray(list) || !list.every((p) => typeof p?.folder === "string" && p.folder)) {
+    throw Error("Could not read mm-personal.json. Your file was preserved.");
+  }
   let p = list.find((x) => norm(x.folder) === norm(folder));
   if (!p) {
     p = { id: "local-" + Date.now().toString(36), title: folder.split(/[\\/]/).filter(Boolean).pop() || folder, folder, personal: true };

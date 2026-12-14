@@ -21,22 +21,31 @@ O objetivo é seguir o upstream de perto e customizar o mínimo.
 | `FORK.md`, `PRODUCT.md`, `.github/workflows/upstream-sync.yml` | este fork (`PRODUCT.md`: o que é o Megamind, para quem; lido pelo skill de design impeccable) |
 | `src/update.rs` | marca: o pacote macOS se chama `Megamind.app` (`PACKED`, `exe_in` → `Contents/MacOS/Megamind`, teste de assinatura e comentários) ; feed padrão `https://megamind.ogtecnologia.com.br/app-releases` |
 | `src/core_bin/cli_link.rs` | marca: o link `~/.local/bin/herdr-app` reconhece `Megamind.app/Contents/MacOS/Megamind` (código e testes) |
-| `assets/icons/Megamind.icns` (antes `Herdr.icns`), `herdr-app.ico`, `herdr-ui-icon-clean.png`, `herdr-ui-icon-clean.svg` | marca: Núcleo 01B, símbolo preto de 16 círculos em fundo branco. O SVG do app é a referência para PNG, ICNS e ICO. Nomes `herdr-*` mantidos porque `build.rs`, `src/setup.rs` e os scripts os referenciam |
+| `assets/icons/Megamind.icns` (antes `Herdr.icns`), `herdr-app.ico`, `herdr-ui-icon-clean.png`, `herdr-ui-icon-clean.svg` | marca: Núcleo 01B (`megamind/prototypes/megamind-seis.html`), símbolo preto de 16 círculos em fundo branco. O SVG do app é a referência para PNG, ICNS e ICO. Nomes `herdr-*` mantidos porque `build.rs`, `src/setup.rs` e os scripts os referenciam |
 | `scripts/package`, `scripts/install-macos` | marca: bundle `Megamind.app`, executável `Megamind`, `CFBundleName`/`CFBundleDisplayName` `Megamind`, `CFBundleIdentifier` `br.com.ogtecnologia.megamind`, ícone `Megamind.icns`, textos de permissão |
 | `scripts/mac-dmg`, `scripts/mac-notary-test`, `.github/workflows/release.yml` | marca: caminhos `Megamind.app` / `Megamind.dmg` e nome do volume; o destino de upload (feed) não mudou |
 | `distribution/install.sh` | marca: instala e procura `Megamind.app`; nome exibido no `.desktop` do Linux e nas mensagens |
 | `distribution/install.ps1`, `distribution/uninstall.ps1`, `scripts/install-windows.ps1` | marca: atalho `Megamind.lnk`, `DisplayName` `Megamind` em Aplicativos instalados e mensagens. O binário continua `herdr-app.exe`; a chave do registro (`Uninstall\Herdr`) e o `Publisher` não mudaram |
 | `scripts/test_distribution.py`, `scripts/test-uninstall-windows.ps1`, `scripts/fixtures/codesign/*` | testes e fixtures acompanham os nomes acima |
 | `README.md` | caminho do app no macOS |
-| `defaults/frame/settings/main.js`, `component-updates.js`, `scripts/settings.test.ts`, `src/mods/render_tests.rs` | Updates reúne Desktop, mm e Agent. O Desktop usa o updater nativo nas releases. mm usa o instalador oficial com SHA-256 fixado (revisar o script antes de trocar o hash); Agent usa o wrapper oficial e a tag de `active.json` |
+| `defaults/frame/settings/main.js`, `pages/updates.js`, `component-updates.js`, `scripts/settings.test.ts`, `src/mods/render_tests.rs` | Updates reúne Desktop, mm e Agent. O Desktop usa o updater nativo nas releases. mm usa o instalador oficial com SHA-256 fixado (revisar o script antes de trocar o hash); Agent usa o wrapper oficial e a tag de `active.json` |
 | `defaults/frame/welcome/main.js` | título "Bem-vindo ao Megamind" (o login virou o mod `mm-onboard`) |
 | `defaults/frame/welcome/herdr.png` | Núcleo 01B no welcome e nas novidades; mesma imagem de `megamind/mods/mm-projects/megamind.png` na barra lateral (nome mantido: outros mods o referenciam) |
 | `megamind/mods/*` | mods do Megamind (fonte). `scripts/megamind-sync` copia para `defaults/mods` antes do build; `scripts/megamind-dev` espelha no app aberto (a cada 1 s) para hot reload |
 | `.github/workflows/release.yml` | build no Mac do Gabriel (runner `megamind-mac`) e no Windows de `vars.WINDOWS_RUNNER`; roda `scripts/megamind-sync` antes do build (os mods do Megamind sempre saem atualizados); publica Mac e Windows no feed do megamind-cloud por scp (usuário `appreleases`, secret `APP_RELEASES_SSH_KEY`, variável `APP_RELEASES_HOST`); sem Linux; não espera o `ci.yml` |
 | `distribution/install.sh`, `install.ps1` | endereço padrão do feed do Megamind |
-| `Cargo.toml` | versão `<upstream>-megamind.<n>` |
+| `Cargo.toml`, `Cargo.lock` | versão `<upstream>-megamind.<n>` |
 | `defaults/layouts/main.json` | bloco `megamind` (mod `mm-projects`) entre Spaces e Agents; coluna `space-side` (mod `mm-space`, 300 px) à direita; `tabs-row` com o botão `mm-space-toggle` no fim das abas; `work-bottom` com 32 px e o bloco `usage` (mod `mm-usage`, uso das contas Claude e Codex); `min` em `megamind` (38) e `agents` (40) para um divisor não cobrir o título de um bloco recolhido |
 | `src/mods.rs` | em `#[cfg(test)]`, `readTextFile` roda síncrono (sem `std::thread::spawn`) para mods do `main.json` não acordarem o `TestScheduler` do GPUI de outra thread; produção inalterada |
-| `src/window.rs`, `src/window/stack_drag.rs` | um divisor de coluna arrastado além do mínimo de um bloco empurra os blocos seguintes (pilha) em vez de parar ou cobrir um bloco recolhido; em `window.rs` só `mod stack_drag;` e uma linha em `drag_to`. Pares com espaço seguem o arraste do upstream |
+| `src/window.rs`, `src/window/stack_drag.rs` | somente na coluna `sidebar-lists` com `spaces`, `megamind` e `agents` nessa ordem, um divisor arrastado além do mínimo de um bloco empurra os blocos seguintes (pilha) em vez de parar ou cobrir um bloco recolhido; em `window.rs` só `mod stack_drag;` e uma linha em `drag_to`. Pares com espaço seguem o arraste do upstream |
 | `defaults/mods/sheet-side/main.js` | o + de Spaces abre `mm-new-space` em vez de `space.new`; o ícone da busca usa a marca em `mm-projects`; clicar em "Agents" recolhe o bloco `agents` até o título (`foldAgents`) |
-| `defaults/mods/sheet-side/spaces.js` | `people()`: uma linha de bolinhas com as iniciais de quem está em cada space, embaixo dele, lidas de `shared("space.people")` (publicado por `mm-projects`); o `+` no fim abre o popup de `mm-space` que copia um link de convidado de 1 dia (`props.share`) |
+| `defaults/mods/sheet-side/spaces.js` | `people()`: uma linha de bolinhas com as iniciais de quem está em cada space, embaixo dele, lidas de `shared("space.people")` (publicado por `mm-projects`); o `+` no fim abre o popup de `mm-space` que confirma o destino antes de copiar um link de convidado de 1 dia (`props.share`) |
+| `defaults/AGENTS.md`, `src/SKILL.md` | instruções das contas, painel e atualizações do fork |
+| `scripts/windows-runner-setup.ps1` | prepara o runner Windows próprio |
+| `.github/workflows/ci.yml`, `scripts/megamind-regression.mjs`, `src/mods/render_tests.rs` | verificação das cópias e regressões de isolamento, popup, consumo e catálogo parcial |
+
+## Validação do fork
+
+- Rode `scripts/megamind-sync` depois de editar os mods e versione as cópias. `--check` compara inclusive arquivos novos; o CI, `scripts/package` e `scripts/install-macos` recusam cópias divergentes. `dev/` e arquivos de IDE não são distribuídos.
+- Rode `node --import ./megamind/mods/mm-space/dev/shims.mjs scripts/megamind-regression.mjs` e `node --test megamind/mods/mm-projects/dev/recovery.test.mjs` (Node 22.15+). Sem logins reais.
+- A versão do `mm` com `usage_v1` e `account_outbox_v1` deve sair antes do Desktop. Se essas capacidades estiverem ausentes, o app não usa credenciais de terceiros nem exibe a fila não filtrada.

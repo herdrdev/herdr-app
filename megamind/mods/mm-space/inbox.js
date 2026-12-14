@@ -2,14 +2,12 @@
 // project (the shown one first), else open a new one; start pi there with mm's env.
 import { run, spaces, shared, notify, window as appWindow } from "herdr";
 
-const norm = (p) => (p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+import { binding, pathKey as norm } from "./binding.js";
 const inside = (dir, root) => Boolean(root) && (norm(dir) + "/").startsWith(norm(root) + "/");
 
-// Spaces made by mm-new-space are recorded in shared "mm.spaces" (by folder); others match by folder.
 export function projectOf(space, slug) {
-  const m = shared("mm.spaces")?.[norm(space.folder)];
-  if (m) return m.company === slug && m.project;
-  return (shared("mm.catalog")?.projects?.[slug] ?? []).find((p) => inside(space.folder, p.folder))?.id;
+  const m = binding(space, shared("mm.catalog"), shared("mm.spaces"), spaces());
+  return m?.company === slug ? m.project : undefined;
 }
 
 function argv(env) {

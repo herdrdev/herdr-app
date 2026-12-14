@@ -8,8 +8,9 @@ cd "$(dirname "$0")/.."
 PY="$(command -v python3 || command -v python || true)"
 [ -n "$PY" ] || { echo "python3 or python is required to sync megamind mods" >&2; exit 1; }
 
-"$PY" - <<'PY'
+"$PY" - "$@" <<'PY'
 import fnmatch
+import sys
 import shutil
 from pathlib import Path
 
@@ -26,13 +27,25 @@ def ignored(dirpath, names):
                 break
     return out
 
+if sys.argv[1:] not in ([], ["--check"]):
+    sys.exit("usage: scripts/megamind-sync [--check]")
+
+def files(root):
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
 synced = []
 for mod in sorted(p for p in src_root.iterdir() if p.is_dir()):
     target = dst_root / mod.name
+    if "--check" in sys.argv:
+        expected = {path: data for path, data in files(mod).items() if not ignored(None, path.parts)}
+        if expected != files(target):
+            sys.exit(f"{mod.name} differs from defaults. Run scripts/megamind-sync before building.")
+        continue
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(mod, target, ignore=ignored)
     synced.append(mod.name)
 
-print("synced:", " ".join(synced))
+if synced:
+    print("synced:", " ".join(synced))
 PY

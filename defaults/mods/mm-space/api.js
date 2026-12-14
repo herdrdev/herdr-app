@@ -20,7 +20,8 @@ export async function endpoint() {
 }
 
 // call(path, method?, data?) as the signed-in account of `email`; 501 = the company hub is too old.
-export async function connect(email) {
+const changed = (message) => Object.assign(Error(message), { identity: true });
+export async function connect(email, accountId) {
   const ep = await endpoint();
   if (!ep) throw Error("The local mm is not available.");
   const request = async (path, method = "GET", data, account) => {
@@ -28,14 +29,23 @@ export async function connect(email) {
       ...(account && { "Megamind-Account": account }), ...(data && { "Content-Type": "application/json" }) } });
     if (!r.ok) {
       const e = r.status === 409 ? await r.json().catch(() => null) : null, code = e?.error;
-      throw Error(r.status === 501 ? old : r.status === 410 ? "Pass expired or revoked." : code === "account_changed" ? "Megamind is reconnecting. Try again in a moment."
+      if (code === "account_changed") throw changed("The account changed. Refreshing…");
+      throw Error(r.status === 501 ? old : r.status === 410 ? "Pass expired or revoked."
         : code === "hub_rejected" ? "The hub refused it" + (e.hub?.message ? ": " + e.hub.message : ".") // an outbox answer stays as a draft
         : r.status === 409 ? "Conflict on the hub. Refresh and try again." : `mm could not finish the request (${r.status}).`);
     }
-    return r.json();
+    return r.status === 204 ? null : r.json();
   };
-  const st = await request("/v1/status");
-  if (!st.signed_in) throw Error(signedOut);
-  if (!st.account?.id || st.account.email !== email) throw Error("The account changed. Wait for the catalog to refresh.");
-  return (path, method, data) => request(path, method, data, st.account.id);
+  const verify = async () => {
+    const st = await request("/v1/status");
+    if (!st.signed_in) throw changed(signedOut);
+    if (!accountId || st.account?.id !== accountId || st.account.email !== email) throw changed("The account changed. Wait for the catalog to refresh.");
+    return st;
+  };
+  const st = await verify();
+  const api = async (path, method, data) => {
+    if (method && method !== "GET") await verify();
+    return request(path, method, data, accountId);
+  };
+  return Object.assign(api, { verify, features: st.features ?? [] });
 }

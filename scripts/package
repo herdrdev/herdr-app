@@ -13,6 +13,7 @@
 # (distribution/core-version is the oldest core this app works with).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ -d megamind/mods ]]; then scripts/megamind-sync --check; fi
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
@@ -41,10 +42,6 @@ case "$arch" in
   arm64 | aarch64) arch=aarch64 ;;
   *) echo "package: unsupported CPU $arch" >&2; exit 1 ;;
 esac
-if [[ $os == macos && $arch != aarch64 ]]; then
-  echo "package: Intel Macs aren't supported; build from source instead." >&2
-  exit 1
-fi
 target="$os-$arch"
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }

@@ -1,26 +1,36 @@
-// Share a space from the Spaces list (the "+" after its people): a one-day guest link, copied.
-// The space goes to the hub first when it is only on this computer.
 import { spaces, shared, setShared } from "herdr";
 import { connect } from "./api.js";
-import { projectOf } from "./inbox.js";
+import { binding, pathKey, spaceKey } from "./binding.js";
 
-const norm = (p) => (p || "").replace(/\\/g, "/").replace(/\/+$/, "");
 const esc = encodeURIComponent;
+export function destination(id) {
+  const local = spaces(), sp = local.find((s) => s.id === id), cat = shared("mm.catalog");
+  const m = binding(sp, cat, shared("mm.spaces"), local);
+  if (!m || m.ambiguous || (m.hub && m.hub.account !== cat.account)) throw Error("Cannot verify the destination. Open a new space from the intended project.");
+  return { id, name: sp.name, folder: pathKey(sp.folder), account: cat.account, email: cat.email,
+    company: m.company, project: m.project, branch: m.branch || "main", hub: m.hub?.id };
+}
 
-export async function shareSpace(id) {
-  const sp = spaces().find((s) => s.id === id), cat = shared("mm.catalog");
-  if (!sp || !cat?.email) throw Error("This space is not in a Megamind company.");
-  const key = norm(sp.folder), meta = { ...(shared("mm.spaces") ?? {}) }, m = meta[key] ?? meta[sp.folder];
-  const slug = m?.company ?? (cat.companies ?? []).map((c) => c.slug).find((s) => projectOf(sp, s));
-  const project = m?.project ?? (slug && projectOf(sp, slug));
-  if (!slug || !project) throw Error("This space is not in a Megamind company.");
-  const api = await connect(cat.email), base = "/v1/companies/" + esc(slug) + "/spaces";
-  let hub = m?.hub?.id;
-  if (!hub) {
-    const same = (await api(base + "?project=" + esc(project))).items.find((s) => s.name === sp.name);
-    hub = same?.id ?? (await api(base, "POST", { project, name: sp.name, branch: m?.branch || "main" })).id;
-    meta[key] = { ...m, company: slug, project, shared: true, name: sp.name, hub: { id: hub } };
-    setShared("mm.spaces", meta);
+export async function shareSpace(id, target = destination(id)) {
+  const verify = () => {
+    if (JSON.stringify(destination(id)) !== JSON.stringify(target)) throw Error("Space or account changed. Open Share again.");
+  };
+  const api = await connect(target.email, target.account), base = "/v1/companies/" + esc(target.company) + "/spaces";
+  let hub = target.hub;
+  const list = (await api(base + "?project=" + esc(target.project))).items;
+  verify();
+  if (hub) {
+    if (!list.some((s) => s.id === hub && s.project_id === target.project)) throw Error("This shared space is no longer available.");
+  } else {
+    const { account, folder, company, project, name, branch } = target;
+    hub = (await api(base, "POST", { project, name, branch })).id;
+    verify();
+    if (!hub) throw Error("The hub did not confirm the space.");
+    setShared("mm.spaces", { ...shared("mm.spaces"), [spaceKey(account, id)]: {
+      account, folder, company, project, name, branch, shared: true, hub: { id: hub, account },
+    } });
   }
-  return api(base + "/" + esc(hub) + "/passes", "POST", { guest_name: "Guest", ttl_hours: 24 });
+  const pass = await api(base + "/" + esc(hub) + "/passes", "POST", { guest_name: "Guest", ttl_hours: 24 });
+  await api.verify();
+  return pass;
 }

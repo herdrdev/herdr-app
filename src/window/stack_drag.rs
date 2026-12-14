@@ -47,6 +47,12 @@ pub(super) fn stack(children: &[Child], index: usize, offset: f32) -> Option<Vec
     }).collect())
 }
 
+// This behavior belongs only to Megamind's three-section sidebar. User layouts
+// and other resizable columns keep Herdr's native pairwise drag.
+fn sidebar<'a>(container: &str, mut ids: impl Iterator<Item = &'a str>) -> bool {
+    container == "sidebar-lists" && ids.by_ref().eq(["spaces", "megamind", "agents"])
+}
+
 impl AppWindow {
     /// Applies `stack` to a column container; true when it took the drag.
     pub(super) fn stack_drag(&mut self, container: &str, index: usize, pointer: f32) -> bool {
@@ -55,6 +61,7 @@ impl AppWindow {
         let zoom = settings::zoom();
         let bounds = self.bounds.borrow();
         let visible: Vec<&Node> = node.children().iter().filter(|c| !c.hidden).collect();
+        if !sidebar(container, visible.iter().map(|c| c.id.as_str())) { return false; }
         let Some(top) = visible.first().and_then(|c| bounds.get(&c.id)).map(|b| f32::from(b.top()) / zoom) else { return false };
         let mut children = Vec::new();
         for c in &visible {
@@ -86,6 +93,14 @@ mod tests {
 
     fn kids(spec: &[(&'static str, Option<Span>, f32, f32)]) -> Vec<Child<'static>> {
         spec.iter().map(|&(id, size, floor, len)| Child { id, size, floor, len }).collect()
+    }
+
+    #[test]
+    fn custom_columns_are_not_intercepted() {
+        let ids = ["spaces", "megamind", "agents"];
+        assert!(super::sidebar("sidebar-lists", ids.into_iter()));
+        assert!(!super::sidebar("custom", ids.into_iter()));
+        assert!(!super::sidebar("sidebar-lists", ["spaces", "custom", "agents"].into_iter()));
     }
 
     #[test]

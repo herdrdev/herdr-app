@@ -453,10 +453,11 @@ export class SpaceList {
         })
         .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
           .flex_none().text_color(t.blocked).tooltip("Agents stop when you disconnect. Click for the fix.")
-          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 560 }); }).child("⚠")))
+          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: "ssh" } }); }).child("⚠")))
         .when(!collapsed, el => el.child(icon))
         .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
         .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
+          .when(Boolean(machine?.shadows_network), el => el.child(div().px(4).rounded(3).bg(t.raised).child("SSH")))
           .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
             .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
@@ -593,11 +594,11 @@ export class SpaceList {
         div().id(`person-${id}-${i}`).when(Boolean(p.name), (el) => el.tooltip(p.name)).size(16).rounded_full().flex().items_center().justify_center()
           .bg(p.color ?? t.raised).text_size(8).font_semibold().text_color(p.fg ?? t.foreground).child(p.initials ?? "?")))
         .when(list.length > 9, (el) => el.child(div().h(16).px(2).flex().items_center().text_size(10.5).text_color(t.dim).child(`+${list.length - 9}`)))
-        .child(div().id(`share-${id}`).size(16).rounded_full().flex().items_center().justify_center().cursor_pointer()
+        .child(div().id(`share-${id}`).size(22).role("button").accessibility_label("Share space").rounded_full().flex().items_center().justify_center().cursor_pointer()
           .border(1).border_dashed().border_color(t.border).text_size(11).text_color(t.muted).tooltip("Share: copy a guest link")
           .hover((s) => s.text_color(t.foreground).border_color(t.muted))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "mm-space", kind: "popup", width: 300, height: 150, props: { share: id } }); })
+          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "mm-space", kind: "popup", width: 340, height: 178, props: { share: id } }); })
           .child("+")));
   }
 

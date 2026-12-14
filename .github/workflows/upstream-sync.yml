@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 jobs:
   sync:
@@ -27,12 +28,12 @@ jobs:
           if git merge-base --is-ancestor upstream/master HEAD; then
             echo "Already up to date."; exit 0
           fi
-          branch="upstream-sync/$(date -u +%Y-%m-%d)"
+          branch="upstream-sync/$(date -u +%Y-%m-%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           git checkout -b "$branch"
           if ! git merge --no-edit upstream/master; then
             git merge --abort
-            gh issue create --title "Upstream sync $(date -u +%Y-%m-%d): conflito" --body "O merge de upstream/master conflitou. Resolver localmente seguindo FORK.md." || true
+            gh issue create --title "Upstream sync $(date -u +%Y-%m-%d): conflito" --body "O merge de upstream/master conflitou. Resolver localmente seguindo FORK.md."
             exit 1
           fi
-          git push -f origin "$branch"
-          gh pr create --title "Upstream sync $(date -u +%Y-%m-%d)" --body "Merge automático de herdrdev/herdr-app main." --base master --head "$branch" || true
+          git push origin "$branch"
+          gh pr create --title "Upstream sync $(date -u +%Y-%m-%d)" --body "Merge automático de herdrdev/herdr-app master." --base master --head "$branch"

@@ -20,6 +20,11 @@ prints the built-in command list even without an open window. Do not launch bare
 signal or restart the person's app or core. A window closing does not kill
 its terminals.
 
+Megamind's Projects and chat use the signed-in local `mm` account. A folder
+is not a unique space. To share, use the + beside its people, review the
+company and project, then confirm **Copy guest link**. Agent usage and held
+replies require updated `mm`; don't read provider credentials from a mod.
+
 `app.check_updates` checks for newer releases on demand, even when automatic
 checks are off. When Settings → Updates finds a version available, use
 `app.download_update` to stage it and `app.update` to restart into it.
@@ -88,6 +93,10 @@ Use `commands` to confirm the command's exact shape:
 ```sh
 herdr-app do pane.split '{"direction":"right","pane":"p12"}'
 ```
+
+`app.settings {section?}` opens or raises the movable Settings window. With a
+section, it selects that page. Escape backs out of the current picker, edit,
+or device page before it closes Settings.
 
 `pane.swap {pane?, direction | target}` trades the places of `pane` (default:
 the focused one) and its neighbor in a direction, or `target`, another pane of
@@ -165,6 +174,9 @@ set). It is the installed guide to settings, layouts, commands and mods.
 Read the generated `.d.ts` files beside it for full API details; do not edit
 those files or the generated guide. The app rewrites them on start.
 
+- Settings > Alerts chooses In-app or System delivery for app and agent
+  notifications (`notifications` in settings.json). Use
+  `herdr-app do app.test_notification` to send a test system notification.
 - `terminal_line_height` (default 1, 0.8..2) adjusts terminal rows;
   `terminal_cell_width` (default 1, 0.8..2) adjusts terminal columns;
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad

@@ -15,7 +15,9 @@ let requests = 0;
 const realFetch = fetch;
 globalThis.fetch = (...a) => (requests++, realFetch(...a));
 
-const hub = new Hub(), cat = { email: env.email, companies: [{ slug: env.slug, name: "Arca", user: env.user }], projects: { [env.slug]: [{ id: "hello-world" }] } };
+const local = await endpoint();
+const status = await (await realFetch(local.url + "/v1/status", { headers: { Authorization: "Bearer " + local.token } })).json();
+const hub = new Hub(), cat = { account: status.account.id, email: env.email, companies: [{ slug: env.slug, name: "Arca", user: env.user }], projects: { [env.slug]: [{ id: "hello-world" }] } };
 await hub.load(cat, true);
 const d = hub.company(env.slug), founder = d.people.find((p) => p.handle === "founder");
 assert(founder?.id && !d.people.some((p) => p.id === env.user), "people without me");
@@ -25,7 +27,7 @@ assert(group, "group conversation");
 
 // A light tick is one request per company; nothing is read while the conversation is unchanged.
 requests = 0; await hub.load(cat, false);
-assert(requests === (hub.outbox ? 2 : 1), "light tick: " + requests); // conversations, and the outbox when mm has one
+assert(requests === (hub.outbox ? 4 : 3), "light tick: " + requests); // two identity checks bracket conversations and optional outbox
 
 const cx = { spawn: (f) => f(cx), notify() {} };
 hub.cat = cat;
@@ -34,7 +36,7 @@ await hub.send(cx, "teste do painel", () => {});
 await until(async () => { await hub.load(cat, false); return hub.messages.at(-1)?.body === "teste do painel"; }, "group message read back");
 assert(hub.messages.at(-1).author_id === env.user && hub.messages.at(-1).author_kind === "human", "posted as the person");
 requests = 0; await hub.load(cat, false);
-assert(requests === (hub.outbox ? 2 : 1), "no read when unchanged: " + requests);
+assert(requests === (hub.outbox ? 4 : 3), "no read when unchanged: " + requests);
 
 // DM, then "Ask their agent": the request shows up in the DM as an ask.
 await hub.show(cx, { slug: env.slug, kind: "dm", title: "founder", with: "@founder", person: "founder" });
