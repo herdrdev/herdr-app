@@ -506,8 +506,14 @@ layout's look and a block can differ:
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. Herdr ships
-  `atom-one-dark`. The original unedited Atom One Dark and Win98 theme files
-  are upgraded to readable terminal colors; edited theme files are kept.
+  `atom-one-dark`, `mm-aurora`, `mm-iris` (dark) and `mm-dune` (light).
+  Settings → Look → Theme → Copy template starts a theme with the current
+  terminal and logo colors. Save it under a new `.json` name. Import JSON copies
+  a personal or downloaded file into `themes/` without overwriting a theme
+  or changing the selection.
+  `colors.megamind` tints the sidebar logo; it uses the foreground color
+  when omitted. Original unedited Atom One Dark and Win98 theme files are
+  upgraded to readable terminal colors; edited theme files are kept.
   A theme named like a layout (`themes/win98.json`) is
   that layout's own: Settings offers it only there.
 - `terminal_line_height`: row height multiplier (default 1, clamped to 0.8..2).

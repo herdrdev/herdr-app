@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" fill="currentColor">
+  <circle cx="50" cy="50" r="12"/>
+  <g transform="rotate(36 50 50)"><circle cx="50" cy="24" r="8"/></g>
+  <g transform="rotate(108 50 50)"><circle cx="50" cy="24" r="8"/></g>
+  <g transform="rotate(180 50 50)"><circle cx="50" cy="24" r="8"/></g>
+  <g transform="rotate(252 50 50)"><circle cx="50" cy="24" r="8"/></g>
+  <g transform="rotate(324 50 50)"><circle cx="50" cy="24" r="8"/></g>
+  <g transform="rotate(0 50 50)"><circle cx="50" cy="9" r="5.6"/></g>
+  <g transform="rotate(72 50 50)"><circle cx="50" cy="9" r="5.6"/></g>
+  <g transform="rotate(144 50 50)"><circle cx="50" cy="9" r="5.6"/></g>
+  <g transform="rotate(216 50 50)"><circle cx="50" cy="9" r="5.6"/></g>
+  <g transform="rotate(288 50 50)"><circle cx="50" cy="9" r="5.6"/></g>
+  <g transform="rotate(36 50 50)"><circle cx="50" cy="6" r="3.3"/></g>
+  <g transform="rotate(108 50 50)"><circle cx="50" cy="6" r="3.3"/></g>
+  <g transform="rotate(180 50 50)"><circle cx="50" cy="6" r="3.3"/></g>
+  <g transform="rotate(252 50 50)"><circle cx="50" cy="6" r="3.3"/></g>
+  <g transform="rotate(324 50 50)"><circle cx="50" cy="6" r="3.3"/></g>
+</svg>
