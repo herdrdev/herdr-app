@@ -344,6 +344,8 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "setAgentOrder",
         "setWindowTitle",
         "setBadge",
+        "systemNotify",
+        "withdrawSystemNotification",
         "presentUpdateNotes",
         "openOverlay",
         "closeOverlay",
@@ -372,6 +374,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("feedbackPickImages", json!([])),
         ("sendFeedback", Value::Null),
         ("nextCommand", json!("focus")),
+        ("nextSystemNotificationClick", json!({ "tag": "ks" })),
     ];
     for (name, reply) in async_replies {
         let state = state.clone();

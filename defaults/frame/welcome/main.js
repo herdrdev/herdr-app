@@ -355,9 +355,12 @@ export default class Welcome extends View {
   }
 
   pageTwo(t) {
+    const herd = Boolean(shared("herd.enabled"));
     return v_flex()
       .gap(18)
-      .child(this.title(t, "Add your other machines", "Pick a host from your ssh config. Herdr connects, installs herdr-core there if it's missing, and lists that machine in the sidebar with its own spaces."))
+      .child(this.title(t, "Add your other machines", herd
+        ? "Set up Your herd to link your computers and phone with end-to-end encryption, or pick a host from your ssh config."
+        : "Pick a host from your ssh config. Herdr connects, installs herdr-core there if it's missing, and lists that machine in the sidebar with its own spaces."))
       .child(
         v_flex()
           .rounded(12)
@@ -385,7 +388,7 @@ export default class Welcome extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => run("mod.open", { name: "machine-add" }))
               .child(svg(W("plus")).size(15))
-              .child("Add a machine"),
+              .child(herd ? "Set up your herd or add a machine" : "Add a machine"),
           ),
       )
       .child(this.para(t, "Not now? Add machine is in the machine menu at the bottom of the sidebar."));
