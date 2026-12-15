@@ -100,7 +100,10 @@ mock.module("gpui-base", () => ({
   Scrollbar: { new: makeElement, vertical: makeElement },
   ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
 }));
+let pickedTheme: { path: string; contents: string; destination?: string } | undefined;
+afterEach(() => { pickedTheme = undefined; });
 mock.module("herdr", () => ({
+  pickFiles: async () => pickedTheme ? [pickedTheme.path] : null,
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
@@ -126,12 +129,14 @@ mock.module("herdr", () => ({
   shared: (key: string) => key === "herd.enabled" ? herdEnabled : shown.name,
   home: () => updateHost?.home() ?? "/home", appHome: () => "/home", setShared: () => {},
   notify: (n: any) => { disk.toasts.push(n); },
-  readTextFile: async () => {
+  readTextFile: async (path: string) => {
+    if (pickedTheme && path === pickedTheme.path) return pickedTheme.contents;
     if (updateHost) return updateHost.readTextFile();
     if (disk.readFail) throw new Error(disk.readFail);
     return disk.raw;
   },
   writeTextFile: async (_path: string, text: string, expected: string | null) => {
+    if (pickedTheme) pickedTheme.destination = _path;
     disk.writes++;
     if (disk.beforeWrite) await disk.beforeWrite();
     if (disk.fail) throw new Error(disk.fail);
@@ -156,6 +161,30 @@ function contrastRatio(a: string, b: string) {
   const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
   return (light + 0.05) / (dark + 0.05);
 }
+
+for (const name of ["aurora", "iris", "dune"]) {
+  test(`MM ${name}: the mark and text stay legible`, async () => {
+    const { colors: c, foreground } = await Bun.file(new URL(`../defaults/themes/mm-${name}.json`, import.meta.url)).json();
+    for (const surface of [c.hover, c.selected]) expect(contrastRatio(c.megamind, surface)).toBeGreaterThanOrEqual(4.5);
+    for (const text of [foreground, c.muted, c.accent]) expect(contrastRatio(text, c.canvas)).toBeGreaterThanOrEqual(4.5);
+  });
+}
+
+test("Import JSON creates a theme without changing the layout or replacing an existing file", async () => {
+  resetDisk(null);
+  const contents = await Bun.file(new URL("../defaults/themes/mm-iris.json", import.meta.url)).text();
+  pickedTheme = { path: "/downloads/Night Sky.json", contents };
+  const view = new Settings();
+  const before = commands.length;
+  await settled(cx => view.importTheme(cx));
+  expect(pickedTheme.destination).toBe("/home/themes/night-sky.json");
+  expect(disk.raw).toBe(contents);
+  expect(view.importNote).toContain("Imported night-sky");
+  disk.raw = "another theme";
+  await settled(cx => view.importTheme(cx));
+  expect(disk.raw).toBe("another theme");
+  expect(commands.length).toBe(before);
+});
 
 const win98 = (await Bun.file(new URL("../defaults/themes/win98.json", import.meta.url)).json()).colors;
 test.each([

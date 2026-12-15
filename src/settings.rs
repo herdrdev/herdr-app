@@ -96,9 +96,12 @@ fn preset(name: &str) -> Option<&'static Palette> {
 /// The shipped theme files (defaults/themes), written to `themes/` when missing.
 const THEMES: &[(&str, &str)] = &[
     ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
+    ("mm-aurora", include_str!("../defaults/themes/mm-aurora.json")),
+    ("mm-iris", include_str!("../defaults/themes/mm-iris.json")),
+    ("mm-dune", include_str!("../defaults/themes/mm-dune.json")),
     ("win98", include_str!("../defaults/themes/win98.json")),
 ];
-pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98"];
+pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "mm-aurora", "mm-iris", "mm-dune", "win98"];
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
 #[derive(Deserialize)]

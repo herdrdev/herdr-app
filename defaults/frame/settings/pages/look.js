@@ -1,6 +1,7 @@
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
-import { run, theme, themes, fonts, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile } from "herdr";
+import { run, theme, themes, fonts, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, pickFiles, writeTextFile } from "herdr";
+import { starterTheme, themeFile } from "./theme-import.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -226,6 +227,25 @@ export const lookPage = {
     );
   },
 
+  importTheme(cx) {
+    if (this.importing) return;
+    this.importing = true;
+    cx.spawn(async (cx) => {
+      try {
+        const [path] = await pickFiles({ prompt: "Import a Megamind theme (.json)" }) ?? [];
+        if (!path) return;
+        const file = themeFile(path, await readTextFile(path), [...layouts(), ...themes().map(t => t.name)]);
+        await writeTextFile(`${appHome()}/themes/${file.name}.json`, file.text, null);
+        this.importNote = `Imported ${file.name}. Select it above to use it.`;
+      } catch (e) {
+        this.importNote = String(e?.message ?? e);
+      } finally {
+        this.importing = false;
+        cx.notify();
+      }
+    });
+  },
+
   themePicker(t, light) {
     const s = settings();
     const current = light ? s.theme_light : s.theme_dark;
@@ -239,7 +259,7 @@ export const lookPage = {
           .filter((x) => Boolean(x.light) === light && (x.name === shared("layout") || !layouts().includes(x.name)))
           .map(({ name, colors: c }) => {
           const on = name === current;
-          const label = name.replace(/[-_]+/g, " ").replace(/(^|\s)\p{L}/gu, (initial) => initial.toUpperCase());
+          const label = name.replace(/[-_]+/g, " ").replace(/(^|\s)\p{L}/gu, (initial) => initial.toUpperCase()).replace(/^Mm /, "MM ");
           const dot = (color) => div().w(6).h(6).rounded(3).bg(color);
           return this.pickerTile(t, on)
             .id(`st-t-${name}`)
@@ -428,6 +448,14 @@ export const lookPage = {
       .child(this.group(t, "Theme", [
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
+        this.row(t, "Custom theme", this.importNote ?? "Add your own or a downloaded theme file.",
+          h_flex().gap(6).flex_wrap()
+            .child(this.button(t, "st-theme-copy", "Copy template", (_e, cx) => {
+              cx.write_to_clipboard(starterTheme(theme()));
+              this.importNote = "Copied the current palette. Edit it, save as a new .json file, then import it.";
+              cx.notify();
+            }))
+            .child(this.button(t, "st-theme-import", "Import JSON…", (_e, cx) => this.importTheme(cx)))),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
       .child(this.group(t, "Size and fonts", typography));
   },
