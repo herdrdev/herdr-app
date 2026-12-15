@@ -1,0 +1,10 @@
+#!/bin/bash
+# Native, local-only companion to the mm-onboard mod. Sign it before the outer bundle.
+set -euo pipefail
+app=${1:?usage: mac-permissions path/to/Megamind.app [arch]}
+arch=${2:-$(uname -m)}
+if [[ $arch == aarch64 ]]; then arch=arm64; fi
+helper="$app/Contents/MacOS/MacPermissions"
+xcrun swiftc -O -target "$arch-apple-macos12.0" megamind/macos-permissions/*.swift -o "$helper.new"
+codesign --force --sign - --identifier br.com.ogtecnologia.megamind.permissions "$helper.new"
+mv -f "$helper.new" "$helper"

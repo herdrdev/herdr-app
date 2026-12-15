@@ -89,6 +89,7 @@ else
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
+    <key>NSScreenCaptureUsageDescription</key><string>Programs you run in Megamind can see your screen when you ask them to work with your Mac.</string>
     <key>NSMicrophoneUsageDescription</key><string>Terminal programs running in Megamind can use the microphone, for example for voice input.</string>
     <key>NSCameraUsageDescription</key><string>Terminal programs running in Megamind can use the camera.</string>
     <key>NSAppleEventsUsageDescription</key><string>Terminal programs running in Megamind can use AppleScript to control other apps.</string>
@@ -96,6 +97,7 @@ else
     <key>NSHighResolutionCapable</key><true/>
     <key>LSEnvironment</key><dict/></dict></plist>
 PLIST
+  scripts/mac-permissions "$app" "$arch"
   scripts/mac-sign "$app"
   tar -czf "$out" -C "$work" Megamind.app
 fi

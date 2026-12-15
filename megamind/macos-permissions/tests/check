@@ -1,0 +1,46 @@
+#!/bin/bash
+# On a Mac: pass an output directory to also save the offscreen previews.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+app="$work/Test Apps/Megamind.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp assets/icons/Megamind.icns "$app/Contents/Resources"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+{CFBundleName=Megamind;CFBundleExecutable=Megamind;CFBundleIdentifier=dev.test.macpermissions;CFBundleIconFile=Megamind;CFBundlePackageType=APPL;}
+PLIST
+plutil -convert xml1 "$app/Contents/Info.plist"
+# Verify the launcher in a signed fixture with spaces, not an installed Megamind.
+cat > "$work/host.c" <<'C'
+#include <stdlib.h>
+int main(int argc, char **argv) { return argc == 2 && system(argv[1]) == 0 ? 0 : 1; }
+C
+host="$app/Contents/MacOS/Megamind"
+xcrun clang "$work/host.c" -o "$host"
+scripts/mac-permissions "$app"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+launch=$(sed -n '/^const launch = /,/^esac`;/p' megamind/mods/mm-onboard/mac-access.js | sed 's/^const launch = `//;s|/MacPermissions" ;;|/MacPermissions" --status ;;|;s/^esac`;/esac/')
+[[ "$launch" == *'--status'* ]]
+result=$("$host" "$launch")
+[[ $result == Accessibility:*'Screen Recording:'* ]]
+
+# Exercise Agent status without running an installed driver.
+driver="$work/Test Apps/CuaDriver.app"
+mkdir -p "$driver/Contents/MacOS"
+cat > "$driver/Contents/Info.plist" <<'PLIST'
+{CFBundleName=CuaDriver;CFBundleExecutable=cua-driver;CFBundleIdentifier=com.trycua.driver;CFBundlePackageType=APPL;}
+PLIST
+plutil -convert xml1 "$driver/Contents/Info.plist"
+cat > "$driver/Contents/MacOS/cua-driver" <<'SCRIPT'
+#!/bin/sh
+[ "$*" = "permissions status" ] || exit 1
+echo 'Accessibility: granted'
+echo 'Screen Recording: not granted'
+SCRIPT
+chmod +x "$driver/Contents/MacOS/cua-driver"
+p=megamind/macos-permissions
+xcrun swiftc "$p"/{Access,DragGuide,PermissionsView,tests/Check}.swift -o "$work/check"
+mkdir -p "${1:-$work}"
+"$work/check" "${1:-$work}" "$app" "$driver"

@@ -1,6 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, closeOverlay, setShared, window, checking } from "herdr";
+import { macAccess } from "./mac-access.js";
 import { ProjectSetup } from "./setup.js";
 import { SITE, mmApi, mmCall } from "./mm.js";
 
@@ -83,6 +84,7 @@ export default class MegamindOnboard extends View {
       .child(div().text_size(17).font_semibold().text_color(t.foreground).child("Sign in to Megamind"))
       .child(this.para(t, "Megamind connects you with your partners and their agents: conversations, requests and the company's projects. You can sign in now or later; terminals work without an account."))
       .child(this.body(t))
+      .map((el) => macAccess(el, this, t))
       .child(h_flex().gap(8).pt(4).justify_end()
         .child(this.button(t, "mm-later", "Not now", false, () => this.close("skipped")))
         .when(this.state === "ready", (el) => el.child(this.button(t, "mm-login", pending ? "Waiting for the browser…" : "Sign in with the browser", true, (_e, cx) => this.login(cx)))));

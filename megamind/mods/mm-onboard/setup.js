@@ -1,5 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
+import { macAccess } from "./mac-access.js";
 import { mmApi, mmCall } from "./mm.js";
 
 const ICON_CHECK = "mods/workspace-chrome/check.svg";
@@ -121,6 +122,7 @@ export class ProjectSetup {
     return v_flex().id("root").size_full().bg(t.popover).px(24).pt(22).pb(18).gap(6)
       .child(div().text_size(17).font_semibold().text_color(t.foreground).child(title))
       .child(owner.para(t, hint ?? ""))
+      .when(step !== "confirm" && step !== "applying", (el) => macAccess(el, owner, t))
       .child(v_flex().id("projects").flex_1().min_h(0).mt(4).overflow_y_scrollbar()
         .when(step === "choose" && !list.length, (el) => el.child(owner.para(t, "No projects found in this account's companies.")))
         .children(list.flatMap((i, n) => [...(list[n - 1]?.company !== i.company ? [header(i.company)] : []), this.row(t, i, step === "choose")])))
