@@ -69,7 +69,16 @@ jobs:
           - { platform: linux-x86_64, runner: ubuntu-22.04 }
           - { platform: macos-aarch64, runner: macos-latest }
           - { platform: windows-x86_64, runner: windows-2022 }
-    runs-on: ${{ matrix.runner }}
+    # An operator may pin one reviewed base:head pair when hosted Apple
+    # Silicon is unavailable. Never route external PRs or moving branches
+    # to the packaging Mac. The same full test suite runs on either runner.
+    runs-on: >-
+      ${{ matrix.platform == 'macos-aarch64' && github.event_name == 'pull_request' &&
+          github.repository == 'GabrielMendonca1/megamind-app' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor == github.repository_owner && github.event.pull_request.user.login == github.repository_owner &&
+          vars.MEGAMIND_REVIEWED_MAC == format('{0}:{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) &&
+          fromJSON('["self-hosted","megamind-mac"]') || matrix.runner }}
     timeout-minutes: 45
     defaults:
       run:
@@ -88,7 +97,15 @@ jobs:
       # The whole target/, like release.yml: rust-cache drops the vendored crates.
       # Keyed by what the dependencies build from, so a source-only push
       # restores an exact hit and saves nothing (no cache per commit).
+      - name: Isolate reviewed Mac tests from installed profiles
+        if: runner.os == 'macOS' && runner.environment == 'self-hosted'
+        run: |
+          d=$(mktemp -d "$RUNNER_TEMP/megamind-ci.XXXXXXXX")
+          mkdir "$d/app" "$d/mm"
+          echo "HERDR_APP_HOME=$d/app" >> "$GITHUB_ENV"
+          echo "MEGAMIND_HOME=$d/mm" >> "$GITHUB_ENV"
       - name: Restore build cache
+        if: runner.environment != 'self-hosted'
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
