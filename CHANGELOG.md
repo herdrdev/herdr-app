@@ -1,5 +1,11 @@
 # Megamind Desktop changelog
 
+## [0.2.2] - 2026-12-15
+
+### New
+- On Mac, the bottom bar can show how many local agent jobs are running or waiting. Turn it on with `MM_RESOURCE_GOVERNOR=1`; it needs a Megamind CLI (mm) that has `mm top`.
+<!-- only macos -->
+
 ## [0.2.1] - 2026-12-15
 
 ### Fixed
