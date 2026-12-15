@@ -40,6 +40,7 @@ identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Develop
 if [[ $app == *.dmg ]]; then
   codesign --force --timestamp --keychain "$keychain" --sign "$identity" "$app"
 else
+  codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$identity" "$app/Contents/MacOS/MacPermissions"
   # QuickJS uses MAP_JIT; hardened runtime otherwise blocks hot mod code.
   codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/macos-entitlements.plist" --keychain "$keychain" --sign "$identity" "$app"
 fi

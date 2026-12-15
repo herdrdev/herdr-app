@@ -60,6 +60,12 @@ You can't: use HTML, CSS, a web view, Node APIs or `setTimeout`; draw
 outside your block except through overlays; change how a terminal itself
 draws text; read or change other mods' code at run time.
 
+In Megamind.app on macOS, open **Megamind: sign in** in the palette and
+choose **Mac permissions → Set up…** before sign-in or in project setup.
+The optional guide opens System Settings for control and Screen Recording,
+separately for Megamind and Agent’s CuaDriver. Only the person at the Mac
+can grant these. Neither is required for login, projects or terminals.
+
 ## What mods are written in
 
 Mods use **gpui-kit** (its gpui-shell): JavaScript that describes **GPUI**

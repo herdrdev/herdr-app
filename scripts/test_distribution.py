@@ -248,6 +248,9 @@ printf 'dev PATH added' >> "$3"''')
         sign = checkout / "scripts/mac-sign"
         sign.write_text("#!/bin/sh\nexit 0\n")
         sign.chmod(0o755)
+        permissions = checkout / "scripts/mac-permissions"
+        permissions.write_text('#!/bin/sh\ntouch "$1/Contents/MacOS/MacPermissions"\n')
+        permissions.chmod(0o755)
         release = checkout / "target/release"
         release.mkdir(parents=True)
         for name in ("herdr-app", "herdr-app.exe"):
@@ -267,6 +270,8 @@ printf 'dev PATH added' >> "$3"''')
                             archive.extractfile(f"{prefix}/{name}").read(),
                             (ROOT / name).read_bytes(),
                         )
+                    if target.startswith("macos-"):
+                        self.assertIn("Megamind.app/Contents/MacOS/MacPermissions", archive.getnames())
                     if target == "windows-x86_64":
                         self.assertEqual(
                             archive.extractfile(f"{prefix}/uninstall.ps1").read(),
