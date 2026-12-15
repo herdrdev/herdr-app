@@ -333,7 +333,7 @@ export default class MachineAdd extends View {
           .when(this.tab !== tab, el => el.text_color(t.muted))
           .on_click((_e, cx) => this.selectTab(tab, cx))
           .child(div().text_size(13).font_medium().child(label))
-          .when(tab === "herd" && this.herd?.status?.joined === false, el => el.child(div().px(5).rounded(4).bg(t.accent + "24")
+          .when(tab === "herd" && this.herd?.status?.joined === false, el => el.child(div().px(5).rounded(4).bg(alpha(t.accent, "24"))
             .text_color(t.accent).text_size(10).child("Recommended")))));
   }
 

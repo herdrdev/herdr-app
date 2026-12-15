@@ -657,16 +657,18 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn status_tints_keep_the_alpha_of_theme_colors(cx: &mut TestAppContext) {
+fn tints_keep_the_alpha_of_theme_colors(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     // `hc run --bg sleep 600` in t1: a helper with no pane and no status.
     let helper = json!({"address":"t3","name":null,"title":"sleep","argv":["sleep","600"],"parent":"t1","labels":{},"state":"live","status":null,"report":null,"program":{"key":"program","name":"sleep","icon":null,"tint":false,"tile":null,"color":null,"shell":false,"agent":false},"cwd":"/fixture/project"});
-    for (entry, props) in [
-        ("mods/agents", props()),
-        ("mods/sheet-side", json!({"part":"agents"})),
-        ("mods/pane", props()),
-        ("mods/sheet-pane", props()),
+    for (entry, props, setup, tint) in [
+        ("mods/agents", props(), None, "#e0525213"),
+        ("mods/sheet-side", json!({"part":"agents"}), None, "#e0525213"),
+        ("mods/pane", props(), None, "#e0525213"),
+        ("mods/sheet-pane", props(), None, "#e0525213"),
+        // The banner for a settings.json with errors.
+        ("frame/settings", props(), Some("this.broken = true;"), "#e0525209"),
     ] {
         let mut values = fixture(true, props, updates("current", "current"));
         values.insert("checking".into(), json!(true));
@@ -678,9 +680,9 @@ fn status_tints_keep_the_alpha_of_theme_colors(cx: &mut TestAppContext) {
         values.get_mut("panes").unwrap()[0]["status"] = json!("blocked");
         values.get_mut("panes").unwrap()[0]["zoomed"] = json!(true);
         values.get_mut("terminals").unwrap().as_array_mut().unwrap().push(helper.clone());
-        let tree = describe_with_values(cx, &staged, entry, values, None).unwrap_or_else(|e| panic!("{entry}: {e:#}"));
-        // 0x26 of 0x80 is 0x13.
-        assert!(tree.contains(".bg[Str(\"#e0525213\")]"), "{entry}: {tree}");
+        let tree = describe_with_values(cx, &staged, entry, values, setup).unwrap_or_else(|e| panic!("{entry}: {e:#}"));
+        // 0x26 of 0x80 is 0x13, and 0x12 of 0x80 is 0x09.
+        assert!(tree.contains(&format!(".bg[Str(\"{tint}\")]")), "{entry}: {tree}");
     }
 }
 
