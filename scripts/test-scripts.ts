@@ -13,6 +13,7 @@ const otherTests = [
   "scripts/worktree.test.ts",
   "scripts/settings.test.ts",
   "scripts/tabs.test.ts",
+  "scripts/theme-import.test.ts",
 ];
 
 const args = process.argv.slice(2);
