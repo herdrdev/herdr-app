@@ -28,6 +28,8 @@ replies require updated `mm`; don't read provider credentials from a mod.
 `app.check_updates` checks for newer releases on demand, even when automatic
 checks are off. When Settings → Updates finds a version available, use
 `app.download_update` to stage it and `app.update` to restart into it.
+On macOS, if the old desktop hasn't exited after 15 seconds, replacement stops.
+Check `update-error.log` in the app home and ask the user to quit normally and retry.
 Package-managed cores are checked but updated through their package manager.
 On macOS and native Windows, Settings → Updates also checks `mm` and Agent.
 Their update buttons are manual and separate from `app.check_updates`. Agent's

@@ -21,6 +21,18 @@ A versão do pacote `herdr-app` em `Cargo.toml` é a versão do Desktop, indepen
 - `just release-tag` mostra a tag esperada (`v0.2.0`), sem criar ou publicar nada. Use o título **Megamind Desktop v0.2.0** e a versão sem `v` no changelog e no feed.
 - Antes de publicar, confira o `Cargo.lock`, rode os checks de release e valide a tag e a primeira entrada do changelog com `scripts/release-tag v0.2.0`. O workflow de publicação só aceita tags estáveis. Para testar uma build sem publicar, use `workflow_dispatch` em uma branch.
 
+## Limite da substituição no macOS
+
+O updater nativo troca o próprio bundle. Os dois instaladores só substituem
+`~/Applications/Megamind.app`; pedem que a pessoa saia normalmente se estiver
+em uso. O teste é do executável de destino, não de apps com nome parecido.
+Não há migração do Electron neste repositório. `scripts/mac-dmg` cria uma
+imagem para arrastar no Finder, sem gancho de instalação. Quem renomeia o
+Electron para `Megamind-desktop-antigo.app` precisa **antes da renomeação**
+confirmar o bundle e a instância original, solicitar saída normal e cancelar
+se a saída não for confirmada no prazo. O desktop novo não conhece a identidade
+dessa instância e não tenta localizá-la ou encerrá-la na inicialização.
+
 ## Exceções ao upstream
 
 | Arquivo | Por quê |
@@ -30,6 +42,7 @@ A versão do pacote `herdr-app` em `Cargo.toml` é a versão do Desktop, indepen
 | `defaults/themes/mm-*.json`, `src/settings.rs` | Aurora, Iris e Dune; apenas dados nas listas existentes de temas distribuídos |
 | `defaults/frame/settings/pages/look.js`, `theme-import.js`, `scripts/settings.test.ts`, `scripts/theme-import.test.ts`, `defaults/AGENTS.md` | importação de temas JSON no seletor existente |
 | `src/update.rs` | marca: o pacote macOS se chama `Megamind.app` (`PACKED`, `exe_in` → `Contents/MacOS/Megamind`, teste de assinatura e comentários) ; feed padrão `https://megamind.ogtecnologia.com.br/app-releases` |
+| `src/main.rs`, `src/update.rs`, `src/update/macos.rs`, `distribution/install.sh`, `scripts/install-macos`, `scripts/test_distribution.py`, `src/SKILL.md`, `defaults/AGENTS.md` | substituição no Mac só após a saída do desktop nativo; veja o limite acima |
 | `src/core_bin/cli_link.rs` | marca: o link `~/.local/bin/herdr-app` reconhece `Megamind.app/Contents/MacOS/Megamind` (código e testes) |
 | `assets/icons/Megamind.icns` (antes `Herdr.icns`), `herdr-app.ico`, `herdr-ui-icon-clean.png`, `herdr-ui-icon-clean.svg` | marca: Núcleo 01B (`megamind/prototypes/megamind-seis.html`), símbolo preto de 16 círculos em fundo branco. O SVG do app é a referência para PNG, ICNS e ICO. Nomes `herdr-*` mantidos porque `build.rs`, `src/setup.rs` e os scripts os referenciam |
 | `scripts/package`, `scripts/install-macos` | marca: bundle `Megamind.app`, executável `Megamind`, `CFBundleName`/`CFBundleDisplayName` `Megamind`, `CFBundleIdentifier` `br.com.ogtecnologia.megamind`, ícone `Megamind.icns`, textos de permissão |

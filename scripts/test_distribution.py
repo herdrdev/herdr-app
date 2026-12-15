@@ -170,7 +170,7 @@ exit 22''')
         local = "http://127.0.0.1:8000/e2e"
         self.assertEqual(self.download_url(f"{local}/app/1.0.0/a.tar.gz", releases=local), f"{local}/app/1.0.0/a.tar.gz?src=install")
 
-    def mac_installer(self, signature, status, verify_status=0):
+    def mac_installer(self, signature, status, verify_status=0, guard_status=0):
         home = self.bin / "home"
         (home / ".local/bin").mkdir(parents=True)
         (home / ".local/bin/herdr-core").touch()
@@ -178,6 +178,14 @@ exit 22''')
         source.mkdir(parents=True)
         plist = b"signed release plist must stay unchanged"
         (source / "Info.plist").write_bytes(plist)
+        guard = source / "MacOS/Megamind"
+        guard.parent.mkdir()
+        guard.write_text(f'''#!/bin/sh
+[ "$1" = --mac-check-replacement ] && [ "$2" = "$HOME/Applications/Megamind.app" ] || exit 97
+[ -e "$2/Contents/Info.plist" ] || exit 98
+exit {guard_status}
+''')
+        guard.chmod(0o755)
         archive = self.bin / "release.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
             tar.add(source.parent, arcname="Megamind.app")
@@ -211,6 +219,7 @@ printf 'dev PATH added' >> "$3"''')
         self.assertNotIn("\n    codesign ", script)
         script = script.replace("/usr/bin/codesign", str(self.bin / "codesign"))
         script = script.replace("/usr/libexec/PlistBuddy", str(self.bin / "PlistBuddy"))
+        script = script.replace("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "true")
         installer = self.bin / "install.sh"
         installer.write_text(script)
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TEST_OS="Darwin",
@@ -218,6 +227,22 @@ printf 'dev PATH added' >> "$3"''')
         result = subprocess.run(["sh", str(installer)], cwd=ROOT, env=env,
                                 capture_output=True, text=True, check=False)
         return result, installed.read_bytes(), log.read_text().splitlines(), plist_log.exists(), plist
+
+    def test_mac_installer_restores_previous_bundle_on_move_failure(self):
+        self.stub("mv", '''case "$1" in */.megamind-install.*/Megamind.app) exit 1 ;; esac
+exec /bin/mv "$@"''')
+        fixture = (ROOT / "scripts/fixtures/codesign/developer-id.txt").read_text()
+        result, installed, *_ = self.mac_installer(fixture, 0)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not install", result.stderr)
+        self.assertEqual(installed, b"previous installed app")
+
+    def test_mac_installer_busy_destination_stays_in_place(self):
+        fixture = (ROOT / "scripts/fixtures/codesign/developer-id.txt").read_text()
+        result, installed, *_ = self.mac_installer(fixture, 0, guard_status=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("replacement stopped", result.stderr)
+        self.assertEqual(installed, b"previous installed app")
 
     def test_mac_installer_preserves_certificate_signed_bundle(self):
         fixture = (ROOT / "scripts/fixtures/codesign/developer-id.txt").read_text()

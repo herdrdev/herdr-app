@@ -107,7 +107,10 @@ fn prepare_wsl_check() -> Result<(), String> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "macos")]
-    macos_check::startup(&args);
+    {
+        update::macos::helper(&args);
+        macos_check::startup(&args);
+    }
     #[cfg(windows)]
     if args.len() > 1 {
         attach_console();

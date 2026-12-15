@@ -128,8 +128,22 @@ else
     /usr/libexec/PlistBuddy -c "Add :LSEnvironment:PATH string $bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" "$tmp/Megamind.app/Contents/Info.plist"
     /usr/bin/codesign --force --sign - "$tmp/Megamind.app" >/dev/null 2>&1
   fi
-  rm -rf "$app"
-  mv "$tmp/Megamind.app" "$app"
+  # Finish any cross-volume copy before checking the destination. Keep
+  # the previous bundle on the same filesystem until replacement succeeds.
+  work=$(mktemp -d "$apps/.megamind-install.XXXXXXXX")
+  trap 'rm -rf "$tmp"; if [ ! -e "$work/previous" ]; then rm -rf "$work"; fi' EXIT
+  mv "$tmp/Megamind.app" "$work/Megamind.app"
+  if [ -e "$app" ] || [ -L "$app" ]; then
+    "$work/Megamind.app/Contents/MacOS/Megamind" --mac-check-replacement "$app" || fail "replacement stopped; check $app and retry"
+    mv "$app" "$work/previous"
+  fi
+  if ! mv "$work/Megamind.app" "$app"; then
+    if [ -e "$work/previous" ]; then
+      mv "$work/previous" "$app" || fail "restore the previous installation from $work/previous"
+    fi
+    fail "could not install $app"
+  fi
+  rm -rf "$work/previous"
   ln -sfn "$app/Contents/MacOS/Megamind" "$bin/herdr-app"
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" 2>/dev/null || true
 fi

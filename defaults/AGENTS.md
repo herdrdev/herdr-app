@@ -1043,6 +1043,9 @@ What's about the user, never a look:
   Check now or `app.check_updates`. In both modes, choose Download and then Restart
   to update. Core updates are manual. A nonempty `HERDR_APP_NO_UPDATE` value
   other than `0` or `false` overrides the setting and disables in-app updates.
+  On macOS, replacement waits up to 15 seconds for the old desktop to exit.
+  If it stops, check `update-error.log` in the app home. Ask the user to quit
+  Megamind normally and retry; leave the core and terminals running.
   On macOS, Finder and Dock launches don’t inherit shell environment variables.
   Set `"updates": "off"` in `settings.json` for GUI installs, including Homebrew casks.
   Package-managed cores stay with their package manager; Settings shows available releases.

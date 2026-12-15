@@ -7,8 +7,10 @@ if [[ -d megamind/mods ]]; then scripts/megamind-sync --check; fi
 cargo build --release --locked
 
 app="$HOME/Applications/Megamind.app"
+if [[ -e "$app" || -L "$app" ]]; then
+  target/release/herdr-app --mac-check-replacement "$app"
+fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$HOME/.local/bin"
-# Replace atomically so installing does not interrupt a running Megamind.
 cp target/release/herdr-app "$app/Contents/MacOS/Megamind.new"
 mv -f "$app/Contents/MacOS/Megamind.new" "$app/Contents/MacOS/Megamind"
 chmod +x "$app/Contents/MacOS/Megamind"
@@ -40,4 +42,4 @@ scripts/mac-permissions "$app"
 codesign --force --sign - "$app"
 ln -sfn "$app/Contents/MacOS/Megamind" "$HOME/.local/bin/herdr-app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
-echo "Installed $app. Quit and reopen Megamind to use the new build."
+echo "Installed $app. Open Megamind to use the new build."

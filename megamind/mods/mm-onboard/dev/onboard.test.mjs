@@ -291,8 +291,8 @@ test("right after the browser sign-in, the teams are synced before 'no team' is 
 });
 
 
-test("site before /app: keep the invitation link and check-again path usable", async () => {
-  mm.signIn(); mm.siteCode = 404;
+for (const status of [401, 403, 404, 405, 503]) test(`site /app unavailable (${status}): keep invitation links and Check again usable`, async () => {
+  mm.signIn(); mm.siteCode = status;
   const d = await open();
   await d.click("mm-invites");
   assert.equal(d.cx.opened.length, 0);

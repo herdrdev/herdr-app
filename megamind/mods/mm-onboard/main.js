@@ -133,7 +133,7 @@ export default class MegamindOnboard extends View {
       try {
         const page = await fetch(siteUrl(this.status, "/app"), { method: "HEAD" });
         if (account !== this.account || this.diag.kind !== "signed_in") return;
-        if (page.status === 404 || page.status === 405) this.inviteNote = "Open the invitation link in your email, then choose Check again.";
+        if (!(page.status >= 200 && page.status < 400)) this.inviteNote = "Open the invitation link in your email, then choose Check again.";
         else this.browse(cx, PAGES.home);
       } catch {
         this.inviteNote = "Couldn’t reach the site. Check your connection or open the invitation link in your email.";

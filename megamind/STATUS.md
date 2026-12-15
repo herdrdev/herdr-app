@@ -33,7 +33,7 @@ A customização do Megamind fica nos mods. Fora deles, o app acompanha o upstre
 - Barra lateral (`sheet-side`, exceção no FORK.md): clicar em "Agents" recolhe a seção. Cada space de projeto de empresa mostra embaixo dele uma linha de iniciais do roster confirmado (`shared("space.people")`, publicado por `mm-projects`).
 - `mm-space-toggle`: o botão do painel da direita, no fim da barra de abas.
 
-## Validação e publicação pendentes
+## Publicação e validação
 
-- As mudanças da auditoria são de código, não de produção. Primeiro atualizar o `mm` com `usage_v1` e `account_outbox_v1`, depois o Desktop. Sem essas capacidades, consumo e fila de respostas não são consultados. O login interativo continua sendo do `mm`/Agent.
+- As versões públicas `mm 0.3.7` e Desktop `0.2.0` incluem as correções da auditoria. Atualize primeiro o `mm` (`usage_v1` e `account_outbox_v1`), depois o Desktop. Sem essas capacidades, consumo e fila de respostas não são consultados. O login interativo continua sendo do `mm`/Agent.
 - Testar a troca interativa de uma conta de teste e o fluxo de convidado em macOS e Windows antes de publicar. Não usar perfis reais para testes automáticos. Ver `FORK.md` para os comandos de regressão.

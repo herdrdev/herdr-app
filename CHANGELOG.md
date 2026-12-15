@@ -1,5 +1,12 @@
 # Megamind Desktop changelog
 
+## [0.2.1] - 2026-12-15
+
+### Fixed
+- On Mac, Megamind now waits for the desktop to quit before replacing it. If the app stays open, installation stops without replacing the running copy.
+<!-- only macos -->
+- When the invitations page is unavailable, setup points you to the link in your email instead of opening an error page.
+
 ## [0.2.0] - 2026-12-15
 
 ### New

@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 use crate::settings::UpdateMode;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+
 const EVERY: Duration = Duration::from_secs(60 * 60);
 /// After a failed check or download (offline, a damaged file).
 const RETRY: Duration = Duration::from_secs(30 * 60);
@@ -38,6 +41,8 @@ fn find_root() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         // Megamind.app/Contents/MacOS/Megamind
         let bundle = dir.parent()?.parent()?;
+        #[cfg(target_os = "macos")]
+        macos::remember(&exe);
         (bundle.extension()? == "app").then(|| bundle.to_path_buf())
     } else {
         // The release folder holds the binary and its icon; cargo's target/ doesn't.
@@ -689,15 +694,21 @@ pub fn apply_on_startup() -> bool {
     let Some(root) = checks_app() else { return false };
     let staged = staged_version(&root);
     let Some(version) = startup_target(env!("CARGO_PKG_VERSION"), staged.as_deref(), expected.as_deref()) else { return false };
-    if swap(&root).is_err() {
-        return false;
+    #[cfg(target_os = "macos")]
+    return macos::schedule(Some((version, UpdateMode::Auto)), macos::Launch::Startup)
+        .map_err(|e| tracing::warn!("update: {e}")).is_ok();
+    #[cfg(not(target_os = "macos"))]
+    {
+        if swap(&root).is_err() {
+            return false;
+        }
+        mark_updated(UpdateMode::Auto);
+        relaunch_expected(Some(version))
     }
-    mark_updated(UpdateMode::Auto);
-    relaunch_expected(Some(version))
 }
 
-/// Puts the downloaded version in place of this one. The running app keeps
-/// its files open, so it can go on until it quits. Ok(false) means nothing is ready.
+/// Puts the downloaded version in place, or on macOS hands it off to a
+/// child that waits for our exit first. Ok(false) means nothing is ready.
 /// Windows lets a running program's folder be renamed, not deleted: the old
 /// one goes on the next start (`after_update`).
 #[derive(Clone, Copy)]
@@ -713,15 +724,25 @@ fn allows_apply(mode: UpdateMode, env_disabled: bool, apply: Apply) -> bool {
 pub fn apply(apply: Apply) -> std::io::Result<bool> {
     let Some(root) = checks_app() else { return Ok(false) };
     let mut state = UPDATER.state.lock().unwrap();
-    let swapped = apply_ready(&root, &mut state, disabled_by_env(), apply)?;
-    if swapped {
-        mark_updated(state.mode);
-    }
-    Ok(swapped)
+    let mode = state.mode;
+    apply_ready(&root, &mut state, disabled_by_env(), apply, |version| {
+        #[cfg(target_os = "macos")]
+        {
+            let launch = match apply { Apply::Automatic => macos::Launch::Quit, Apply::Explicit => macos::Launch::Restart };
+            macos::schedule(Some((version, mode)), launch).inspect_err(|e| tracing::warn!("update: {e}"))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = version;
+            swap(&root)?;
+            mark_updated(mode);
+            Ok(())
+        }
+    })
 }
 
-fn apply_ready(root: &Path, state: &mut State, env_disabled: bool, apply: Apply) -> std::io::Result<bool> {
-    if !allows_apply(state.mode, env_disabled, apply) || state.ready.is_none() {
+fn apply_ready(root: &Path, state: &mut State, env_disabled: bool, apply: Apply, install: impl FnOnce(&str) -> std::io::Result<()>) -> std::io::Result<bool> {
+    if state.applied || !allows_apply(state.mode, env_disabled, apply) || state.ready.is_none() {
         return Ok(false);
     }
     let staged = verified_stage(root);
@@ -729,7 +750,7 @@ fn apply_ready(root: &Path, state: &mut State, env_disabled: bool, apply: Apply)
         state.ready = staged;
         return Ok(false);
     }
-    swap(root)?;
+    install(state.ready.as_deref().unwrap())?;
     state.ready = None;
     state.applied = true;
     Ok(true)
@@ -778,6 +799,12 @@ fn register_windows_install(root: &Path) {
 
 /// Opens the app again once this process has exited (after `apply`).
 pub fn relaunch() -> bool {
+    // Unbundled development builds have no installation to replace. Keep
+    // their original Unix restart path, including spawn error reporting.
+    #[cfg(target_os = "macos")]
+    if root().is_some() {
+        return macos::restart().map_err(|e| tracing::warn!("update: {e}")).is_ok();
+    }
     relaunch_expected(None)
 }
 
@@ -816,12 +843,8 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
 /// Opens the app again once this process has exited (after `apply`).
 #[cfg(unix)]
 fn relaunch_expected(expected: Option<&str>) -> bool {
-    let root = root();
-    let bundle = cfg!(target_os = "macos") && expected.is_none() && root.is_some();
-    let target = if bundle { root } else { relaunch_exe(root, expected) };
-    let Some(target) = target else { return false };
-    let open = if bundle { r#"open "$@""# } else { r#"exec "$1""# };
-    let script = format!("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; {open}");
+    let Some(target) = relaunch_exe(root(), expected) else { return false };
+    let script = r#"while kill -0 "$0" 2>/dev/null; do sleep 0.1; done; exec "$1""#;
     let spawned = {
         use std::os::unix::process::CommandExt;
         let mut command = Command::new("sh");
@@ -832,11 +855,6 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
             .arg("-c")
             .arg(script)
             .arg(std::process::id().to_string());
-        if bundle && let Some(value) = std::env::var_os("HERDR_APP_NO_UPDATE") {
-            let mut assignment = std::ffi::OsString::from("HERDR_APP_NO_UPDATE=");
-            assignment.push(value);
-            command.arg("--env").arg(assignment);
-        }
         command.arg(target)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1023,7 +1041,7 @@ mod tests {
                 write_version_script(&exe, version);
                 std::fs::write(beside(&root, ".new.json"), serde_json::json!({ "version": version }).to_string()).unwrap();
                 let mut state = State { mode, ready: Some(version.into()), ..State::default() };
-                assert_eq!(apply_ready(&root, &mut state, env_disabled, apply).unwrap(), swapped);
+                assert_eq!(apply_ready(&root, &mut state, env_disabled, apply, |_| swap(&root)).unwrap(), swapped);
                 assert_eq!(exe_in(&root).is_file(), swapped);
                 assert_eq!(staged.is_dir(), !swapped);
                 std::fs::remove_dir_all(&work).unwrap();
