@@ -31,8 +31,15 @@ jobs:
           branch="upstream-sync/$(date -u +%Y-%m-%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           git checkout -b "$branch"
           if ! git merge --no-edit upstream/master; then
+            files=$(git diff --name-only --diff-filter=U)
             git merge --abort
-            gh issue create --title "Upstream sync $(date -u +%Y-%m-%d): conflito" --body "O merge de upstream/master conflitou. Resolver localmente seguindo FORK.md."
+            # Issues are disabled on this repository: report in the run itself.
+            {
+              echo "## Upstream sync: conflito"
+              echo "O merge de upstream/master ($(git rev-parse --short upstream/master)) conflitou. Resolver localmente seguindo FORK.md:"
+              echo "$files" | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::upstream/master conflicts in: $(echo $files)"
             exit 1
           fi
           git push origin "$branch"
