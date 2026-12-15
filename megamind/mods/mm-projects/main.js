@@ -54,6 +54,7 @@ export default class MegamindProjects extends View {
     this.reset(null);
     this.onboard = shared("mm.onboard")?.at;
     this.session = shared("mm.sessionChanged");
+    this.teamChanged = shared("mm.teamChanged");
     cx.timer.after(0, (cx) => this.refresh(cx));
     if (!this.directory) cx.timer.every(15000, (cx) => this.refresh(cx));
     // Only while the person is in the browser for a team: back in the window, or on schedule, sync.
@@ -120,6 +121,7 @@ export default class MegamindProjects extends View {
     }
     this.publish("mm.catalog", null);
     this.publish("space.people", {});
+    this.publish("mm.teamSpaces", null);
     this.publish("mm.usage", null);
   }
 
@@ -146,6 +148,7 @@ export default class MegamindProjects extends View {
         this.error = null;
         const account = this.diag.account;
         if (!account) {
+          this.hubSpaces = {};
           if (!["stopped", "api_error", "checking"].includes(this.diag.kind)) this.reset(null);
           if (!this.directory && !this.asked && !shared("mm.onboard") && ASK.includes(this.diag.kind)) { this.asked = true; openOverlay(ONBOARD); }
           return;
@@ -167,7 +170,7 @@ export default class MegamindProjects extends View {
             fetchProjects ? get(base + "/projects").catch(() => { failures.push(c.name || c.slug); return prior; }) : prior,
             this.directory ? null : get(base + "/spaces").catch(() => null),
           ]);
-          return { slug: c.slug, projects: Array.isArray(projects) ? projects : [], spaces: hub?.items ?? [] };
+          return { slug: c.slug, projects: Array.isArray(projects) ? projects : [], spaces: Array.isArray(hub?.items) ? hub.items : [] };
         }));
         // The local mm may have switched users during the slower project scan.
         const latest = await get("/v1/status");
@@ -207,6 +210,8 @@ export default class MegamindProjects extends View {
         cx.notify();
         if (!this.directory) await Promise.all(companies.map((c) => this.fetchAvatar(c)));
       } catch (e) {
+        if (session !== this.session) return;
+        this.hubSpaces = {};
         this.discovery = this.pendingLink = null;
         this.error = String(e?.message ?? e);
       } finally {
@@ -302,18 +307,45 @@ export default class MegamindProjects extends View {
     const personal = dirs(this.personal);
     const bindings = new Map(local.map((sp) => [sp.id, binding(sp, this, meta, local)]));
     const inCompany = (sp) => bindings.get(sp.id) || company.some((p) => under(sp.dir, p.dir));
-    if (this.me && !this.directory) this.publish("space.people", Object.fromEntries(local.filter((sp) => bindings.get(sp.id))
-      .map((sp) => [sp.id, this.people(sp, bindings.get(sp.id))])));
+    if (this.me && !this.directory) this.publishSpaces(bindings);
     const unlinked = local.filter((sp) => !inCompany(sp) && !personal.some((p) => under(sp.dir, p.dir)));
     return { views, unlinked };
   }
 
-  // A project and name are not a hub identity: only show a confirmed roster.
-  people(sp, m) {
-    const slug = m.company;
-    const hub = m.hub?.account === this.account && this.hubSpaces?.[slug]?.find((h) => h.id === m.hub.id && h.project_id === m.project);
-    const me = this.companies.find((c) => c.slug === slug)?.user;
-    if (!hub?.members?.length) return [this.me];
+  // A team space exists independently of any checkout. Only a confirmed hub ID
+  // for this account, company and project can replace its row with a local one.
+  publishSpaces(bindings) {
+    const people = {}, rows = [], linked = new Map();
+    const key = (slug, project, id) => JSON.stringify([slug, project, id]);
+    for (const [id, m] of bindings) {
+      if (!m) continue;
+      people[id] = [this.me];
+      if (!m.hub?.id || m.hub.account !== this.account) continue;
+      const k = key(m.company, m.project, m.hub.id);
+      if (!linked.has(k)) linked.set(k, []);
+      linked.get(k).push(id);
+    }
+    for (const c of this.companies) {
+      if (!c.user || c.role === "guest") continue;
+      for (const h of this.hubSpaces?.[c.slug] ?? []) {
+        if (!h?.id || !h.project_id || !h.name || h.visibility !== "shared" || !Array.isArray(h.members)) continue;
+        const joined = h.members.some(x => x.id === c.user);
+        const faces = this.faces(h, c.user);
+        const local = linked.get(key(c.slug, h.project_id, h.id));
+        if (joined && local) {
+          for (const id of local) people[id] = faces;
+        } else {
+          // No agent notes, messages, local paths or pass URLs in shared state.
+          rows.push({ slug: c.slug, user: c.user, id: h.id, project: h.project_id,
+            name: h.name, branch: h.branch, joined, faces });
+        }
+      }
+    }
+    this.publish("space.people", people);
+    this.publish("mm.teamSpaces", rows.length ? { account: this.account, session: this.session, rows } : null);
+  }
+
+  faces(hub, me) {
     const face = (x) => {
       if (x.id && x.id === me) return this.me;
       const label = x.name || x.handle || "?", [bg, fg] = PALETTE[[...label].reduce((n, ch) => n + ch.charCodeAt(0), 0) % PALETTE.length].split(":");
@@ -410,6 +442,11 @@ export default class MegamindProjects extends View {
     if (session !== this.session && !checking()) {
       this.session = session;
       this.reset(null);
+      this.refresh(cx);
+    }
+    const changed = shared("mm.teamChanged");
+    if (!this.directory && changed !== this.teamChanged && !checking()) {
+      this.teamChanged = changed;
       this.refresh(cx);
     }
     const onboard = shared("mm.onboard")?.at;

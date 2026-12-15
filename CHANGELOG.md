@@ -1,5 +1,10 @@
 # Megamind Desktop changelog
 
+## [0.3.1] - 2026-12-15
+
+### Fixed
+- **Spaces → Shared ↓** now shows teammates’ shared spaces even without a local checkout. Select a space and confirm **Join space** to enter the conversation without a guest link. **Only me** stays private (#12).
+
 ## [0.3.0] - 2026-12-15
 <!-- spotlight -->
 

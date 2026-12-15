@@ -580,7 +580,7 @@ export class SpaceList {
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
-    const people = tree ? [] : shared("space.people")?.[w.id] ?? [];
+    const people = shared("space.people")?.[w.id] ?? [];
     return people.length ? v_flex().flex_none().child(row).child(this.people(people, t, w.id)) : row;
   }
 
@@ -600,6 +600,41 @@ export class SpaceList {
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "mm-space", kind: "popup", width: 340, height: 178, props: { share: id } }); })
           .child("+")));
+  }
+
+  // Team spaces are not terminal sessions. Keep them out of drag ordering,
+  // machine groups, Git probes and the active-space scroll index.
+  teamRows(t, desk) {
+    const team = shared("mm.teamSpaces");
+    if (!team?.rows?.length || team.session !== shared("mm.sessionChanged")) return [];
+    const cat = shared("mm.catalog");
+    if (!cat?.account || team.account !== cat.account) return [];
+    const rows = [];
+    let section;
+    for (const s of team.rows) {
+      const c = cat.companies.find(c => c.slug === s.slug && c.user === s.user && c.role !== "guest");
+      if (!c) continue;
+      const company = c.name || c.slug;
+      if (section !== c.slug) {
+        section = c.slug;
+        rows.push(div().flex_none().mt(8).px(8).py(4).text_size(11).text_color(t.muted).truncate().child("Shared · " + company));
+      }
+      const key = `team-${s.slug}-${s.id}`, action = s.joined ? "Chat" : "Join";
+      const hint = `${company} / ${s.project} · ${s.branch} — ${s.name}`;
+      rows.push(h_flex().id(key).role("button").accessibility_label(action + ": " + hint).tooltip(hint)
+        .flex_none().px(8).h(32).gap(6).items_center().cursor_pointer().hover(el => el.bg(t.hover))
+        .on_click(() => {
+          setShared("mm.openSpace", { account: team.account, slug: s.slug, user: s.user, id: s.id, project: s.project, at: Date.now() });
+          if (desk) run("layout.select", { stack: "panel-body", child: "space-side" });
+          run("layout.show", { id: desk ? "panel" : "space-side" });
+        })
+        .child(svg("mods/mm-space/hash.svg").size(13).flex_none().text_color(t.muted))
+        .child(div().flex_1().min_w(0).truncate().child(s.name))
+        .children(s.faces.slice(0, 2).map((p, i) => div().id(`${key}-${i}`).tooltip(p.name).size(16).flex_none()
+          .rounded_full().flex().items_center().justify_center().text_size(8).font_semibold().bg(p.color).text_color(p.fg).child(p.initials)))
+        .child(div().flex_none().text_size(11).text_color(s.joined ? t.muted : t.foreground).child(action)));
+    }
+    return rows;
   }
 
   compact({ w }, t, fill) {

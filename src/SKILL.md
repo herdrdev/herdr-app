@@ -21,7 +21,10 @@ signal or restart the person's app or core. A window closing does not kill
 its terminals.
 
 Megamind's Projects and chat use the signed-in local `mm` account. A folder
-is not a unique space. To share, use the + beside its people, review the
+is not a unique space. On `megamind` and `main`, **Spaces → Shared ↓** shows
+teammates' shared spaces, including those without a local checkout. **Join
+space** joins the conversation, not a remote terminal. **Only me** stays
+local. For an external guest, use the + beside the people, review the
 company and project, then confirm **Copy guest link**. Agent usage and held
 replies require updated `mm`; don't read provider credentials from a mod.
 

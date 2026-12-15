@@ -8,6 +8,10 @@ O `mm` faz o login no Megamind e guarda as credenciais. Os mods de onboarding, p
 
 A customização do Megamind fica nos mods. Fora deles, o app acompanha o upstream do Herdr para continuar recebendo atualizações.
 
+## Desktop 0.3.1
+
+- **Spaces → Shared ↓**: `mm-projects` lê `/spaces` a cada 15 s. Nos layouts Megamind e main, `sheet-side` lista os spaces compartilhados por empresa, mesmo sem checkout. Os já vinculados aparecem na linha local, com os membros. O painel Megamind confirma `Join space` antes de pedir `/spaces/{id}/join`; `Chat` abre a conversa de quem já entrou. Não cria terminais nem compartilha arquivos. O `+` ao lado das iniciais continua sendo para convidados.
+
 ## Desktop 0.3.0
 
 - Fila é a marca oficial. O layout `megamind` abre por padrão em perfis novos; os existentes mantêm a escolha. `main` permanece disponível.
