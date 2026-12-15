@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, checking, window, props, shared, setShared, openOverlay, closeOverlay } from "herdr";
+import { exec, home, theme, checking, window, layout, props, shared, setShared, openOverlay, closeOverlay } from "herdr";
+import { join } from "path";
 import { AccountForm } from "./account-form.js";
 import { endpoint } from "./api.js";
 
@@ -37,12 +38,49 @@ function bar(a, t, width) {
     .when(Boolean(b), (el) => el.child(div().h_full().w(Math.max(2, width * pct(b) / 100)).rounded(2).bg(fill)));
 }
 
+// Opt-in (MM_RESOURCE_GOVERNOR=1, macOS): local job counts from `mm top --json`. Only the visible
+// bottom bar polls; both the window and a layout ancestor can hide it.
+function showsBar(node) {
+  if (!node || node.hidden) return false;
+  if (node.content?.mod === "mm-usage") return true;
+  return node.children?.some((child) => (node.type !== "stack" || child.id === node.active) && showsBar(child));
+}
+const barVisible = () => window()?.visible && showsBar(layout());
+
+async function localCommand() {
+  const flag = await exec("/usr/bin/printenv", ["MM_RESOURCE_GOVERNOR"], { timeout: 1500 });
+  if (flag.code !== 0 || flag.stdout.replace(/\n$/, "") !== "1") return null;
+  const path = await exec("/usr/bin/which", ["mm"], { timeout: 1500 });
+  return path.code === 0 ? "mm" : join(home(), ".local", "bin", "mm");
+}
+
+// null means unsupported/unavailable; an empty line is a healthy idle snapshot.
+async function localStatus(mm) {
+  const r = await exec(mm, ["top", "--json"], { timeout: 2000 });
+  if (r.code !== 0) return null;
+  const { jobs, pressure } = JSON.parse(r.stdout);
+  if (!Array.isArray(jobs) || !["normal", "warning", "critical", "unknown"].includes(pressure)) return null;
+  let active = 0, waiting = 0;
+  for (const job of jobs) {
+    if (job?.state === "active") active++;
+    else if (job?.state === "queued") waiting++;
+    else return null;
+  }
+  const parts = [];
+  if (active) parts.push(`${active} active`);
+  if (waiting) parts.push(`${waiting} waiting`);
+  if (pressure === "warning" || pressure === "critical") parts.push(`pressure ${pressure}`);
+  return parts.length ? `Local: ${parts.join(" · ")}` : "";
+}
+
 export default class MegamindUsage extends View {
   init(_props, cx) {
     this.menu = props()?.menu ?? null; // a provider id in the account popup
     if (this.menu) this.form = new AccountForm();
     this.providers = [];
+    this.localLine = "";
     if (checking()) return;
+    this.canPollLocal = !this.menu && window()?.platform === "macos";
     if (shared("mm.usage")) setShared("mm.usage", null); // Remove the legacy, persisted list.
     cx.timer.after(0, (cx) => this.refresh(cx));
     cx.timer.every(5000, (cx) => {
@@ -92,21 +130,50 @@ export default class MegamindUsage extends View {
     });
   }
 
-  render() {
+  pollLocal(cx) {
+    this.canPollLocal = false;
+    cx.spawn(async (cx) => {
+      this.mm ??= await localCommand().catch(() => null);
+      if (!this.mm) return;
+      while (barVisible()) {
+        const line = await localStatus(this.mm).catch(() => null);
+        if (!barVisible()) break;
+        const text = line ?? "";
+        if (text !== this.localLine) {
+          this.localLine = text;
+          cx.notify();
+        }
+        // An older or missing CLI shouldn't cost a process every few seconds.
+        await cx.sleep(line === null ? 5 * 60_000 : line ? 5000 : 15000);
+      }
+      this.localLine = "";
+      this.canPollLocal = true; // Restart on the next visible render.
+    });
+  }
+
+  local(t) {
+    return div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(this.localLine);
+  }
+
+  render(cx) {
+    if (this.canPollLocal && barVisible()) this.pollLocal(cx);
     const t = theme();
     const all = this.account === shared("mm.catalog")?.account ? this.providers : [];
     if (this.menu) {
       if (this.account !== shared("mm.catalog")?.account) return div().size_full().bg(t.popover);
       return this.renderMenu(t, all.find((p) => p.id === this.menu));
     }
-    if (this.error) return h_flex().size_full().items_center().justify_end().pr(8)
+    if (this.error) return h_flex().size_full().items_center().justify_end().px(8).gap(8)
+      .when(!!this.localLine, (el) => el.child(this.local(t)))
       .child(div().id("usage-retry").text_size(11).text_color(t.muted).cursor_pointer().tooltip(this.error)
         .on_click((_e, cx) => this.refresh(cx)).child("Usage unavailable · Retry"));
     return this.renderBar(t, all.filter((p) => p.accounts.length), all);
   }
 
   renderBar(t, providers) {
-    if (!providers.length) return div().size_full();
+    const row = h_flex().size_full().px(8).gap(8).items_center().justify_end()
+      .when(!!this.localLine, (el) => el.child(this.local(t)));
+    if (!providers.length) return this.localLine ? row : div().size_full();
     const item = (p) => {
       const meta = PROVIDERS.find((x) => x.id === p.id);
       const a = p.accounts.find((x) => x.active) ?? { name: "Select an account", error: "Select account" };
@@ -118,8 +185,7 @@ export default class MegamindUsage extends View {
         .child(bar(a, t, 44))
         .child(div().text_size(11).text_color(t.muted).child(label(a)));
     };
-    return h_flex().size_full().px(8).gap(8).items_center().justify_end()
-      .children(providers.map(item))
+    return row.children(providers.map(item))
       .child(div().id("usage-refresh").p(3).rounded(4).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Refresh usage")
         .on_click((_e, cx) => this.refresh(cx))
         .child(this.busy
