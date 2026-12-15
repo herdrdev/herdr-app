@@ -161,6 +161,13 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Tests
         run: |
+          # Keep screenshot/drop fixtures and Unix sockets out of the
+          # login session's per-user temporary directory on the Mac.
+          if [ "$RUNNER_OS" = macOS ]; then
+            TMPDIR=$(mktemp -d /private/var/tmp/mm-ci.XXXXXXXX)
+            export TMPDIR
+            trap 'rm -rf "$TMPDIR"' EXIT
+          fi
           only=()
           if [ "$RUNNER_OS" != Linux ]; then
             for t in tests/*.rs; do
