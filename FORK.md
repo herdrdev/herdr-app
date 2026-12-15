@@ -36,6 +36,7 @@ A versão do pacote `herdr-app` em `Cargo.toml` é a versão do Desktop, indepen
 | `distribution/install.ps1`, `distribution/uninstall.ps1`, `scripts/install-windows.ps1` | marca: atalho `Megamind.lnk`, `DisplayName` `Megamind` em Aplicativos instalados e mensagens. O binário continua `herdr-app.exe`; a chave do registro (`Uninstall\Herdr`) e o `Publisher` não mudaram |
 | `scripts/test_distribution.py`, `scripts/test-uninstall-windows.ps1`, `scripts/fixtures/codesign/*` | testes e fixtures acompanham os nomes acima |
 | `README.md` | caminho do app no macOS |
+| `defaults/frame/settings/pages/providers.js`, `mm-api.js`, `providers.svg` | Providers lista contas do Agent pelo `mm` local (`agent_providers_v1`); sem credenciais, alterações ou consulta a provedores. |
 | `defaults/frame/settings/main.js`, `pages/updates.js`, `component-updates.js`, `scripts/settings.test.ts`, `src/mods/render_tests.rs` | Updates reúne Desktop, mm e Agent. O Desktop usa o updater nativo nas releases. mm usa o instalador oficial com SHA-256 fixado (revisar o script antes de trocar o hash); Agent usa o wrapper oficial e a tag de `active.json` |
 | `defaults/frame/welcome/main.js` | título "Bem-vindo ao Megamind" (o login virou o mod `mm-onboard`) |
 | `defaults/frame/welcome/herdr.png` | Núcleo 01B no welcome e nas novidades; mesma imagem de `megamind/mods/mm-projects/megamind.png` na barra lateral (nome mantido: outros mods o referenciam) |

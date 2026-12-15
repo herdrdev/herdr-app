@@ -1441,6 +1441,21 @@ fn settings_megamind_components_share_one_check(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settings_providers_are_read_only(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (setup, expected) in [
+        ("this.providerList = {session:null,groups:[]};", "No accounts linked yet."),
+        ("this.providerList = {session:null,groups:[{id:'custom',accounts:[{name:'work',default:true},{name:'other'}]}]};", "Profile default"),
+    ] {
+        let mut values = fixture(true, json!({"section":"providers"}), updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        let tree = describe_with_values(cx, &staged, "frame/settings", values, Some(setup)).unwrap();
+        assert!(tree.contains(expected) && tree.contains("st-providers-refresh"), "{tree}");
+    }
+}
+
+#[gpui::test]
 fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let start = Instant::now();

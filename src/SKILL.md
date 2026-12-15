@@ -96,7 +96,8 @@ herdr-app do pane.split '{"direction":"right","pane":"p12"}'
 
 `app.settings {section?}` opens or raises the movable Settings window. With a
 section, it selects that page. Escape backs out of the current picker, edit,
-or device page before it closes Settings.
+or device page before it closes Settings. `app.settings {section:"providers"}`
+shows Agent account labels and profile defaults on this computer, read-only.
 
 `pane.swap {pane?, direction | target}` trades the places of `pane` (default:
 the focused one) and its neighbor in a direction, or `target`, another pane of

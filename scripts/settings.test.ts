@@ -123,7 +123,7 @@ mock.module("herdr", () => ({
   },
   layoutOptions: () => ({}),
   unavailableLayoutOptions: () => unavailable,
-  shared: (key: string) => key === "herd.enabled" ? herdEnabled : shown.name,
+  shared: (key: string) => key === "herd.enabled" ? herdEnabled : updateHost?.shared?.(key) ?? shown.name,
   home: () => updateHost?.home() ?? "/home", appHome: () => "/home", setShared: () => {},
   notify: (n: any) => { disk.toasts.push(n); },
   readTextFile: async () => {
@@ -752,4 +752,60 @@ test("invalid feeds, custom agents and unchanged binaries cannot report successf
   await click("st-mm-update");
   expect(view.components.mm.version).toBe("0.3.2");
   expect(view.components.mm.status).toContain("not confirmed");
+});
+
+test("Providers lists Agent labels only via local mm and never switches or persists accounts", async () => {
+  const realFetch = globalThis.fetch;
+  const calls: any[] = [];
+  let session = 1;
+  let features = ["agent_providers_v1"];
+  let signedIn = true;
+  let invalid = false;
+  let leave = false;
+  const view = new Settings();
+  const text = () => [...renderedItems(view.providers({}))].filter(x => typeof x === "string").join(" ");
+  record = true;
+  resetDisk(null);
+  updateHost = {
+    window: () => ({ platform: "macos" }), home: () => "/test",
+    shared: (key: string) => key === "mm.catalog" ? { account: "a" } : session,
+    exec: async () => ({ code: 1, stdout: "" }),
+    readTextFile: () => JSON.stringify({ url: "http://127.0.0.1:9999", token: "test-token" }),
+  };
+  globalThis.fetch = (async (url: string, options: any) => {
+    calls.push([url, options.method ?? "GET", options.headers["Megamind-Account"]]);
+    if (url.endsWith("/status")) return Response.json({ account: { id: "a" }, signed_in: signedIn, features });
+    if (leave) view.providerList = null;
+    return Response.json({ providers: invalid ? [{}] : [
+      { id: "custom", accounts: [{ name: "Other", default: false }] },
+      { id: "anthropic", accounts: [{ name: "Work", default: true }, { name: "Personal", default: false }] },
+    ] });
+  }) as typeof fetch;
+  let task: Promise<void> | undefined;
+  const cx = { notify() {}, spawn: (run: any) => { task = run(cx); } };
+  const refresh = () => { view.refreshProviders(cx); return task; };
+  try {
+    await refresh();
+    expect(text()).toContain("custom");
+    expect(text()).toContain("Work Profile default Personal");
+    expect(text()).not.toContain("test-token");
+    expect(calls).toEqual([["http://127.0.0.1:9999/v1/status", "GET", undefined], ["http://127.0.0.1:9999/v1/agent/providers", "GET", "a"]]);
+    session++;
+    expect(text()).not.toContain("Work");
+    invalid = true;
+    await refresh();
+    expect(text()).toContain("Couldn’t read");
+    invalid = false;
+    leave = true;
+    await refresh();
+    expect(view.providerList).toBeNull();
+    features = [];
+    await refresh();
+    expect(text()).toContain("Update Megamind CLI");
+    signedIn = false;
+    await refresh();
+    expect(text()).toContain("Sign in to Megamind");
+    expect(calls.slice(-2).every(([url]) => url.endsWith("/status"))).toBeTrue();
+    expect(disk.writes).toBe(0);
+  } finally { globalThis.fetch = realFetch; }
 });
