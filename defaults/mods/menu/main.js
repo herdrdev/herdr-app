@@ -21,7 +21,13 @@ async function checkout(folder, on) {
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
 }
 
-function items(p, git) {
+function mergeTarget(target) {
+  const space = spaces().find(s => s.active && s.id === target?.space);
+  if (!space?.tabs.some(tab => tab.id === target.id && !tab.active)) return null;
+  return space.tabs.find(tab => tab.active);
+}
+
+function items(p, git, current) {
   p = p ?? {};
   const tg = p.target ?? {};
   switch (p.tab) {
@@ -55,20 +61,16 @@ function items(p, git) {
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
-    case "tab": {
-      const space = spaces().find((s) => s.id === tg.space && s.active);
-      const current = space?.tabs.find((tab) => tab.active);
-      const canMerge = current && current.id !== tg.id && space.tabs.some((tab) => tab.id === tg.id);
+    case "tab":
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
-        ...(canMerge ? [
-          ["Merge with current (side by side)", "tab.merge", { id: tg.id, target: current.id, direction: "right" }],
-          ["Merge with current (top and bottom)", "tab.merge", { id: tg.id, target: current.id, direction: "down" }],
+        ...(current ? [
+          ["Place on the right", "tab.merge", { id: tg.id, target: current.id, direction: "right" }],
+          ["Place below", "tab.merge", { id: tg.id, target: current.id, direction: "down" }],
         ] : []),
         ["Close", "tab.close", { id: tg.id }],
       ];
-    }
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
@@ -155,6 +157,8 @@ export default class Menu extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
+    // Keep Close in its original slot even if a tab disappears while the menu is open.
+    this.current = p?.tab === "tab" ? mergeTarget(p.target) : null;
     const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
     const folder = space && place(space);
     if (folder)
@@ -166,14 +170,16 @@ export default class Menu extends View {
 
   choose(it) {
     if (!it) return;
-    closeOverlay(props()?.overlay);
+    const p = props();
+    closeOverlay(p?.overlay);
+    if (it[1] === "tab.merge" && mergeTarget(p.target)?.id !== it[2].target) return;
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
 
   render(cx) {
     const t = theme();
-    const list = items(props(), this.git);
+    const list = items(props(), this.git, this.current);
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -193,6 +199,9 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
+            .when(it[1] === "tab.merge" && it[2].direction === "right", el => el.child(
+              div().px(9).pt(8).pb(4).text_size(11).text_color(t.muted).truncate()
+                .child(this.current.named ? `Merge into “${this.current.name}”` : "Merge into current tab")))
             .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
