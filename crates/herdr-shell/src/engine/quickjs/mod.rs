@@ -1767,6 +1767,14 @@ impl ShellRuntime {
         )
     }
 
+    // HERDR: description checks keep the runaway guard, not the frame budget;
+    // see `sandbox::description_interrupt_handler`.
+    #[cfg(feature = "render-test-support")]
+    pub(crate) fn use_description_budgets(&self) {
+        self.js_runtime
+            .set_interrupt_handler(Some(Box::new(sandbox::description_interrupt_handler())));
+    }
+
     pub fn new_isolated_with_components(components: FrozenComponentRegistry) -> Result<Rc<Self>> {
         Self::new_isolated_with_components_and_dependency_store(
             components,
