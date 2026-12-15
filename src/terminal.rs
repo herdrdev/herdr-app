@@ -110,7 +110,7 @@ pub enum TerminalEvent {
     /// The program ended.
     Ended,
     /// Right-click where the program doesn't take the mouse: the pane menu.
-    ContextMenu(Point<Pixels>),
+    ContextMenu { at: Point<Pixels>, file: Option<PathBuf> },
     /// Something the person asked for failed: an error toast.
     Notice { title: String, body: String },
 }
@@ -1410,46 +1410,59 @@ impl TerminalView {
     }
 
     fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let remote = self.address.contains('/');
-        if remote || crate::wsl::active().is_none() {
-            if let Some((target, _)) = self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote))) {
-                Self::open_link(target, cx);
-                return true;
-            }
-            return false;
-        }
-        let (terminal, query) = self.link_query(pos);
-        self.link_click_resolver = None;
-        if query.paths.is_empty() {
-            if let Some((target, _)) = terminal {
-                Self::open_link(target, cx);
-                return true;
-            }
-            return false;
-        }
-        if self.link_cache.query.as_ref() == Some(&query)
-            && let Some(resolved) = &self.link_cache.resolved
-        {
-            if let Some((target, _)) = self.link_at_with(pos, |path| resolved.get(path).cloned()) {
-                Self::open_link(target, cx);
-                return true;
-            }
-            return false;
-        }
-        self.link_click_resolver = Some(cx.spawn(async move |this, cx| {
-            let requested = query.clone();
-            let resolved = cx.background_executor().spawn(async move { requested.resolve(|| true) }).await;
-            let _ = this.update(cx, |this, cx| {
-                let (current_terminal, current) = this.link_query(pos);
-                this.link_click_resolver = None;
-                if current == query && current_terminal == terminal
-                    && let Some((target, _)) = this.link_at_with(pos, |path| resolved.get(path).cloned())
-                {
-                    Self::open_link(target, cx);
-                }
+        self.with_clicked_link(pos, cx, |target, cx| {
+            if let Some(target) = target { Self::open_link(target, cx); }
+        })
+    }
+
+    fn context_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if cfg!(windows) && !self.address.contains('/') {
+            self.with_clicked_link(at, cx, move |target, cx| {
+                let file = match target {
+                    Some(LinkTarget::External(links::Click { native: Some(links::Target::File(path)), .. })) => Some(path),
+                    _ => None,
+                };
+                cx.emit(TerminalEvent::ContextMenu { at, file });
             });
-        }));
-        true
+        } else {
+            cx.emit(TerminalEvent::ContextMenu { at, file: None });
+        }
+    }
+
+    fn with_clicked_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>,
+        action: impl FnOnce(Option<LinkTarget>, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let remote = self.address.contains('/');
+        self.link_click_resolver = None;
+        let target = if remote || crate::wsl::active().is_none() {
+            self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote)))
+        } else {
+            let (terminal, query) = self.link_query(pos);
+            if query.paths.is_empty() {
+                terminal
+            } else if self.link_cache.query.as_ref() == Some(&query)
+                && let Some(resolved) = &self.link_cache.resolved
+            {
+                self.link_at_with(pos, |path| resolved.get(path).cloned())
+            } else {
+                self.link_click_resolver = Some(cx.spawn(async move |this, cx| {
+                    let requested = query.clone();
+                    let resolved = cx.background_executor().spawn(async move { requested.resolve(|| true) }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        let (current_terminal, current) = this.link_query(pos);
+                        this.link_click_resolver = None;
+                        if current == query && current_terminal == terminal {
+                            let target = this.link_at_with(pos, |path| resolved.get(path).cloned());
+                            action(target.map(|(target, _)| target), cx);
+                        }
+                    });
+                }));
+                return true;
+            }
+        };
+        let found = target.is_some();
+        action(target.map(|(target, _)| target), cx);
+        found
     }
 
     fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
@@ -3380,6 +3393,7 @@ impl Render for TerminalView {
                 this.focus.focus(window, cx);
                 this.grid.borrow().request_fit();
                 cx.notify();
+                this.link_click_resolver = None;
                 if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
                 let mut g = this.grid.borrow_mut();
                 if let (Some(track), Some(thumb)) = (g.track, g.thumb)
@@ -3415,7 +3429,7 @@ impl Render for TerminalView {
                 if this.right_click_to_program && this.takes_mouse(ev.modifiers) {
                     this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers);
                 } else {
-                    cx.emit(TerminalEvent::ContextMenu(ev.position));
+                    this.context_menu(ev.position, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, _, _cx| {
@@ -3833,6 +3847,39 @@ mod tests {
             assert_eq!(file.native, Some(links::Target::File(joined)));
         });
         std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn terminal_link_context_menu_uses_the_file_behind_an_osc8_label(cx: &mut gpui::TestAppContext) {
+        use super::{TerminalEvent, TerminalView};
+        use gpui::*;
+
+        let dir = std::env::temp_dir().join(format!("herdr-link-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a report.md");
+        std::fs::write(&file, "").unwrap();
+        let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        let events = cx.new(|cx| {
+            cx.subscribe(&view, |items: &mut Vec<_>, _, event: &TerminalEvent, _| {
+                if let TerminalEvent::ContextMenu { at, file } = event {
+                    items.push((*at, file.clone()));
+                }
+            }).detach();
+            Vec::new()
+        });
+        let hit = point(px(1.), px(1.));
+        let blank = point(px(120.), px(1.));
+        view.update(cx, |view, cx| {
+            view.cwd = Some(dir.clone());
+            view.grid.borrow_mut().vt.write(b"\x1b]8;;./a report.md\x1b\\Download\x1b]8;;\x1b\\");
+            view.context_menu(hit, cx);
+            view.context_menu(blank, cx);
+            view.address = "remote/t1".into();
+            view.context_menu(hit, cx);
+        });
+        assert_eq!(events.read_with(cx, |items, _| items.clone()), [(hit, Some(file)), (blank, None), (hit, None)]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

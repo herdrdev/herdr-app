@@ -1386,7 +1386,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         copies.retain(|_, reads| reads.strong_count() > 0);
         copies.insert(copy, Rc::downgrade(&reads));
     });
-    let props = inst.props.clone();
+    let mut props = inst.props.clone();
+    let explorer_path = (cfg!(windows) && inst.name == "menu")
+        .then(|| props.as_object_mut()?.remove("_explorerPath")?.as_str().map(PathBuf::from)).flatten();
     let feedback_frame = inst.name == "frame-feedback";
     let settings_frame = inst.name == "frame-settings";
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
@@ -1685,6 +1687,17 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(HostObject::new().field("tag", tag).into())
             })
         });
+    #[cfg(windows)]
+    let module = if let Some(path) = explorer_path {
+        module.function("revealMenuFile", move |_| {
+            crate::links::reveal(&path);
+            Ok(HostValue::Null)
+        })
+    } else {
+        module
+    };
+    #[cfg(not(windows))]
+    let _ = explorer_path;
     if settings_frame {
         module
             .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
