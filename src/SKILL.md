@@ -201,6 +201,17 @@ those files or the generated guide. The app rewrites them on start.
   the sidebar to a narrow rail or hide it. Space marks use colors or letters.
   Helpers start shown or folded in the agents list, and Herdr remembers your
   own folds.
+- New profiles open on `megamind`. Use `herdr-app do layout.switch '{"name":"megamind"}'`
+  to try it or choose `main` for Herdr. Both use the same Projects and chat.
+  Open the project directory with `herdr-app do mod.open '{"name":"mm-projects"}'`
+  or the folder beside search. Filter by name or path within a company or Personal.
+  Files, Changes and Megamind share the right panel on `megamind`. Select
+  `files`, `changes` or `space-side` in `panel-body`, then show `panel`.
+  In Settings > Look > Background, Minimal follows the palette. Images
+  (`desk_background: "dusk"`) offers wallpapers and local PNG, JPEG or WebP files.
+  The image path is saved on `desk.background` without copying the file; choosing
+  another fill keeps it. Custom takes `#RRGGBB`. Themes are separate, per layout
+  and appearance. `megamind-light` and `megamind-dark` keep terminal fills solid.
 - A layout can declare switches and short choices with root `options`.
   Settings > Look shows them for the active layout. Choices live in
   `settings.json` under `layouts.<layout name>`. Mods read the resolved

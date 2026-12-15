@@ -1,6 +1,6 @@
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -298,8 +298,8 @@ export default class Changes extends View {
     else this.refreshIfDue(cx);
     const t = theme(), size = settings().font_size, add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
-    const bare = props()?.bare === true;
-    return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+    const bare = props()?.bare === true, panel = props()?.panel;
+    return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(panel ? 12 : 13)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
@@ -310,7 +310,10 @@ export default class Changes extends View {
         .when(!bare, el => el.border_b(1).border_color(t.border))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Changes"))
         .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${this.files.length} files`))
-        .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
+        .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`))
+        .when(panel, el => el.child(div().id("hide-panel").role("button").accessibility_label("Hide panel").tooltip("Hide panel")
+          .p(4).rounded(5).cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => run("layout.hide", { id: panel }))
+          .child(svg("mods/workspace-chrome/panel-right.svg").size(14).text_color(t.muted)))))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).max_h(this.files.length * 28 + 12).relative().border_b(1).border_color(t.border)
         .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(this.files.map((f) => {

@@ -49,7 +49,7 @@ Success: becoming the industry standard for multiplayer work between people and 
 ## Evidence on Hand
 
 - Real use today at ARCA, Omni and Prolitq, and João's fork. There are no testimonials, usage numbers or published cases: do not invent them.
-- Icon and brand assets in `assets/icons/` and `megamind/mods/mm-projects/megamind.png`.
+- The official mark is Fila: three aligned profiles with neutral mouths. Masters and the Spectrum illustration collection live in `megamind/brand/`; `scripts/megamind-icons.py` generates the desktop and in-app icons.
 
 ## Product Principles
 

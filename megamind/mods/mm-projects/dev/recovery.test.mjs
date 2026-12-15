@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 
 const shim = `
-export const {home,appHome,window,exec,readTextFile,shared,setShared,openOverlay,closeOverlay,props,theme,checking,run,layout,spaces,agents,panes,pickFolder,writeTextFile,View,div,svg,image,h_flex,v_flex,Input,InputState}=globalThis.mock;`;
+export const {home,appHome,window,exec,readTextFile,shared,setShared,openOverlay,closeOverlay,props,theme,checking,run,layout,spaces,agents,panes,pickFolder,writeTextFile,View,div,svg,image,h_flex,v_flex,Input,InputState,ScrollHandle}=globalThis.mock;`;
 registerHooks({ resolve(name, ctx, next) {
   if (["herdr", "gpui-base", "gpui-kit"].includes(name)) return { url: "data:text/javascript," + encodeURIComponent(shim), shortCircuit: true };
   return next(name, ctx);

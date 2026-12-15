@@ -1,5 +1,18 @@
 # Megamind Desktop changelog
 
+## [0.3.0] - 2026-12-15
+<!-- spotlight -->
+
+### New
+- **Megamind layout:** new profiles start with square tiles, Spaces and Agents on the left, and one panel for Files, Changes and chat. Existing layouts stay selected. Try it in **Settings → Look → Megamind** (#9).
+- **Projects** beside search opens a directory grouped by company and Personal. Find a project by name or folder, link it or open a new space (#9).
+- **Megamind Light and Dark** pair translucent panels with solid white or black terminals. Settings → Look also adds Carbon, Lilac and Sakura, and refreshes Dune (#9).
+- **Background → Images** offers eleven wallpapers or a PNG, JPEG or WebP on your computer. Switch back to Minimal without losing your picture. You can also adjust tile spacing (#9).
+- **Fila** is the new Megamind icon in the app, welcome screen and desktop shortcuts (#10).
+
+### Fixed
+- Chat now shows contacts even when a person has no agents listed (#9).
+
 ## [0.2.2] - 2026-12-15
 
 ### New

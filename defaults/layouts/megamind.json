@@ -1,0 +1,256 @@
+{
+  "id": "root",
+  "type": "column",
+  "title": "Megamind",
+  "preview": "mods/mm-desk/preview.svg",
+  "titlebar": "none",
+  "traffic_lights": [12, 8],
+  "theme": {"light": "mm-dune", "dark": "mm-carbon"},
+  "font_size": 13,
+  "ui_font": "Geist Mono",
+  "terminal_padding": [12, 12],
+  "resizable": false,
+  "options": {
+    "desk_background": {
+      "kind": "choice",
+      "label": "Background",
+      "description": "Choose a wallpaper or a fill, independent of the terminal theme.",
+      "default": "minimal",
+      "choices": [
+        {"value": "minimal", "label": "Minimal"},
+        {"value": "dusk", "label": "Images"},
+        {"value": "theme", "label": "Theme"},
+        {"value": "blend", "label": "Blend"},
+        {"value": "accent", "label": "Accent"},
+        {"value": "custom", "label": "Custom"}
+      ],
+      "set": {
+        "minimal": {"desk": {"background": {"gradient": ["input", "canvas"], "angle": 148}}},
+        "theme": {"desk": {"background": "canvas"}},
+        "blend": {"desk": {"background": {"gradient": ["ansi5", "ansi4"], "angle": 137}}},
+        "accent": {"desk": {"background": "accent"}},
+        "custom": {"desk": {"background": "mm_desk"}}
+      }
+    },
+    "tile_spacing": {
+      "kind": "choice",
+      "label": "Tile spacing",
+      "description": "Outer edge, panels and split panes.",
+      "default": "10",
+      "choices": [
+        {"value": "4", "label": "4 px"},
+        {"value": "7", "label": "7 px"},
+        {"value": "10", "label": "10 px"},
+        {"value": "14", "label": "14 px"}
+      ],
+      "set": {
+        "4": {
+          "desk": {"gap": 4, "padding": 4},
+          "sidebar": {"gap": 4},
+          "sidebar-lists": {"gap": 4},
+          "work": {"gap": 4},
+          "sheet": {"gap": 4},
+          "main": {"content": {"pane": {"gap": 4}}}
+        },
+        "7": {
+          "desk": {"gap": 7, "padding": 7},
+          "sidebar": {"gap": 7},
+          "sidebar-lists": {"gap": 7},
+          "work": {"gap": 7},
+          "sheet": {"gap": 7},
+          "main": {"content": {"pane": {"gap": 7}}}
+        },
+        "14": {
+          "desk": {"gap": 14, "padding": 14},
+          "sidebar": {"gap": 14},
+          "sidebar-lists": {"gap": 14},
+          "work": {"gap": 14},
+          "sheet": {"gap": 14},
+          "main": {"content": {"pane": {"gap": 14}}}
+        }
+      }
+    },
+    "space_marks": {
+      "kind": "choice",
+      "label": "Space marks",
+      "description": "How spaces are marked in the sidebar.",
+      "default": "color",
+      "choices": [{"value": "color", "label": "Color"}, {"value": "letter", "label": "Letter"}]
+    },
+    "helpers": {
+      "kind": "choice",
+      "label": "Helpers",
+      "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
+      "default": "show",
+      "choices": [{"value": "show", "label": "Show"}, {"value": "folded", "label": "Folded"}]
+    }
+  },
+  "children": [
+    {
+      "id": "topbar",
+      "type": "row",
+      "size": {"px": 30},
+      "background": "chrome",
+      "resizable": false,
+      "children": [
+        {
+          "id": "desk-context",
+          "type": "block",
+          "content": {"mod": "mm-desk"},
+          "window_drag": true,
+          "min": 218
+        },
+        {
+          "id": "megamind",
+          "type": "block",
+          "size": {"px": 0},
+          "content": {"mod": "mm-projects", "props": {"desk": true}}
+        },
+        {"id": "usage", "type": "block", "content": {"mod": "mm-usage"}, "window_drag": true},
+        {
+          "id": "desk-actions",
+          "type": "block",
+          "size": {"px": 90},
+          "content": {"mod": "mm-desk", "props": {"part": "actions"}},
+          "window_drag": true
+        }
+      ]
+    },
+    {
+      "id": "desk",
+      "type": "row",
+      "gap": 10,
+      "padding": 10,
+      "background": {"image": "mods/mm-desk/dusk.webp", "fit": "cover"},
+      "children": [
+        {
+          "id": "sidebar",
+          "type": "column",
+          "size": {"px": 260},
+          "min": 218,
+          "max": 480,
+          "resizable": false,
+          "children": [
+            {
+              "id": "sidebar-lists",
+              "type": "column",
+              "children": [
+                {
+                  "type": "block",
+                  "id": "spaces",
+                  "size": {"weight": 1},
+                  "content": {"mod": "sheet-side", "props": {"part": "spaces", "desk": true}},
+                  "background": {"gradient": ["raised", "chrome"], "angle": 154},
+                  "shadow": "sm",
+                  "border": {"width": 2, "color": "border"},
+                  "min": 74
+                },
+                {
+                  "type": "block",
+                  "id": "agents",
+                  "min": 40,
+                  "size": {"weight": 1},
+                  "content": {"mod": "sheet-side", "props": {"part": "agents", "desk": true}},
+                  "background": {"gradient": ["raised", "chrome"], "angle": 154},
+                  "shadow": "sm",
+                  "border": {"width": 2, "color": "border"}
+                }
+              ],
+              "gap": 10,
+              "resizable": true
+            },
+            {
+              "id": "sidebar-footer",
+              "type": "block",
+              "size": {"px": 76},
+              "content": {"mod": "mm-desk", "props": {"part": "footer"}},
+              "background": {"gradient": ["raised", "chrome"], "angle": 154},
+              "shadow": "sm",
+              "border": {"width": 2, "color": "border"}
+            }
+          ],
+          "gap": 10
+        },
+        {
+          "id": "work",
+          "type": "column",
+          "gap": 10,
+          "resizable": false,
+          "children": [
+            {
+              "id": "tabs",
+              "type": "block",
+              "size": {"px": 36},
+              "content": {"mod": "sheet-tabs", "props": {"desk": true}},
+              "background": {"gradient": ["raised", "chrome"], "angle": 154},
+              "shadow": "sm",
+              "border": {"width": 2, "color": "border"}
+            },
+            {
+              "id": "sheet",
+              "type": "row",
+              "gap": 10,
+              "children": [
+                {
+                  "id": "main",
+                  "type": "block",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "background": "background",
+                      "lone": true,
+                      "header": {
+                        "content": {"mod": "sheet-pane"},
+                        "program_background": true,
+                        "height": 30
+                      },
+                      "gap": 10,
+                      "border": {"width": 2, "color": "border"},
+                      "focus": {"color": "accent", "width": 2},
+                      "radius": 0
+                    }
+                  }
+                },
+                {
+                  "id": "panel",
+                  "type": "column",
+                  "hidden": false,
+                  "size": {"px": 320},
+                  "min": 260,
+                  "max": 900,
+                  "children": [
+                    {
+                      "id": "panel-body",
+                      "type": "stack",
+                      "active": "space-side",
+                      "children": [
+                        {
+                          "id": "files",
+                          "type": "block",
+                          "content": {"mod": "files", "props": {"bare": true, "panel": "panel"}}
+                        },
+                        {
+                          "id": "changes",
+                          "type": "block",
+                          "content": {"mod": "changes", "props": {"bare": true, "panel": "panel"}}
+                        },
+                        {
+                          "id": "space-side",
+                          "type": "block",
+                          "content": {"mod": "mm-space", "props": {"panel": "panel", "desk": true}}
+                        }
+                      ]
+                    }
+                  ],
+                  "border": {"width": 2, "color": "border"},
+                  "background": {"gradient": ["raised", "chrome"], "angle": 154},
+                  "shadow": "sm"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

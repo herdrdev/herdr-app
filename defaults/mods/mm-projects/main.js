@@ -1,14 +1,15 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, layout, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, exec, appHome, readTextFile, pickFolder, window } from "herdr";
+import { run, layout, props, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, closeOverlay, exec, appHome, readTextFile, pickFolder, window } from "herdr";
 import { PAGES, siteUrl, diagnose, teamState, TeamSync, FollowUp } from "./entry.js";
 import { mmInstalled } from "./local.js";
 
 import { binding } from "./binding.js";
+import { Directory } from "./directory.js";
 import { Discovery } from "./discovery.js";
 import { PERSONAL, norm, mmApi, mmCall, personalProjects, addPersonal } from "./mm.js";
 
-// Megamind sidebar: company icons on top, then the selected company's projects.
+// One catalog for the Herdr sidebar, Megamind title bar and Projects directory.
 const ONBOARD = { mod: "mm-onboard", kind: "dialog", width: 520, height: 460 };
 const BLOCK = "megamind"; // this mod's block in layouts/main.json
 const FOLDED = 48; // px at or under which the block shows only its header
@@ -31,7 +32,13 @@ function orgOf(projects) {
 }
 
 export default class MegamindProjects extends View {
-  init(_props, cx) {
+  init(initial, cx) {
+    const mode = initial ?? props();
+    this.desk = mode?.desk;
+    if (mode?.directory) {
+      this.directory = new Directory(cx);
+      this.directory.bound = shared("mm.catalog")?.account;
+    }
     this.companies = [];
     this.projects = {}; // slug -> [project]
     this.personal = [];
@@ -48,7 +55,7 @@ export default class MegamindProjects extends View {
     this.onboard = shared("mm.onboard")?.at;
     this.session = shared("mm.sessionChanged");
     cx.timer.after(0, (cx) => this.refresh(cx));
-    cx.timer.every(15000, (cx) => this.refresh(cx));
+    if (!this.directory) cx.timer.every(15000, (cx) => this.refresh(cx));
     // Only while the person is in the browser for a team: back in the window, or on schedule, sync.
     cx.timer.every(2000, (cx) => { const want = this.follow.tick(window()?.active); if (want) this.refresh(cx, want); });
   }
@@ -67,6 +74,7 @@ export default class MegamindProjects extends View {
   // Folded is the block's real height, not a flag: a divider drag that opens the block shows the list,
   // and one that squeezes it to the header folds it. The layout keeps the size across restarts.
   get collapsed() {
+    if (this.directory || this.desk) return false;
     const find = (n) => n?.id === BLOCK ? n : (n?.children ?? []).map(find).find(Boolean);
     const px = find(layout())?.size?.px;
     return px !== undefined && px <= FOLDED;
@@ -79,6 +87,7 @@ export default class MegamindProjects extends View {
   select(slug, cx) {
     this.company = slug;
     localStorage.setItem("company:" + this.account, slug);
+    if (this.directory) return; // navigation is local, not another scan
     if (this.collapsed) this.fold(false);
     this.fetched = 0; // a click re-reads the projects
     this.refresh(cx);
@@ -103,6 +112,12 @@ export default class MegamindProjects extends View {
       fetched: 0, hubSpaces: {}, company: account && localStorage.getItem("company:" + account), showOff: false });
     this.follow.stop();
     this.discovery = this.pendingLink = null;
+    // Opening a directory must not sign the chat out or interrupt active agents.
+    if (this.directory) {
+      if (this.directory.catalog) this.directory.clear();
+      this.directory.catalog = null;
+      return;
+    }
     this.publish("mm.catalog", null);
     this.publish("space.people", {});
     this.publish("mm.usage", null);
@@ -132,7 +147,7 @@ export default class MegamindProjects extends View {
         const account = this.diag.account;
         if (!account) {
           if (!["stopped", "api_error", "checking"].includes(this.diag.kind)) this.reset(null);
-          if (!this.asked && !shared("mm.onboard") && ASK.includes(this.diag.kind)) { this.asked = true; openOverlay(ONBOARD); }
+          if (!this.directory && !this.asked && !shared("mm.onboard") && ASK.includes(this.diag.kind)) { this.asked = true; openOverlay(ONBOARD); }
           return;
         }
         if (this.account !== account) { this.reset(account); cx.notify(); }
@@ -141,14 +156,16 @@ export default class MegamindProjects extends View {
         const teams = all.map(teamState);
         const companies = all.filter((_c, i) => teams[i].usable);
         const mark = JSON.stringify([account, companies.map((c) => [c.slug, c.user, c.role]), shared("mm.onboard")]);
-        const fetchProjects = mark !== this.mark || Date.now() - (this.fetched ?? 0) > 120000;
+        // A link made in the directory may be newer than this copy's cache.
+        const changed = !this.directory && shared("mm.catalog")?.relinked;
+        const fetchProjects = changed || mark !== this.mark || Date.now() - (this.fetched ?? 0) > 120000;
         const failures = [];
         const rows = await Promise.all(companies.map(async (c) => {
           const base = "/v1/companies/" + encodeURIComponent(c.slug);
           const prior = this.mark === mark ? this.projects[c.slug] ?? [] : [];
           const [projects, hub] = await Promise.all([
             fetchProjects ? get(base + "/projects").catch(() => { failures.push(c.name || c.slug); return prior; }) : prior,
-            get(base + "/spaces").catch(() => null),
+            this.directory ? null : get(base + "/spaces").catch(() => null),
           ]);
           return { slug: c.slug, projects: Array.isArray(projects) ? projects : [], spaces: hub?.items ?? [] };
         }));
@@ -176,12 +193,19 @@ export default class MegamindProjects extends View {
         const { email = "", name = "" } = status.account;
         const initials = (name || email).split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
         this.me = { initials: initials || "?", name: name || email, color: "#0f6f74", fg: "#ffffff" };
-        this.publish("mm.catalog", { account, companies, teams: teams.map(({slug, name, state}) => ({slug, name, state})), projects: this.projects, avatar: this.avatar, email, name });
-        if (!failures.length) this.discover(cx, account);
+        const catalog = { account, companies, teams: teams.map(({slug, name, state}) => ({slug, name, state})), projects: this.projects, avatar: this.avatar, email, name };
+        // Browsing must not overwrite the live catalog (or its avatars) with a
+        // partial read. Only hand off a newly verified folder to New space.
+        if (this.directory) this.directory.catalog = failures.length ? null : catalog;
+        else if (!changed || !failures.length) {
+          if (changed) delete this.sent["mm.catalog"];
+          this.publish("mm.catalog", catalog);
+        }
+        if (!failures.length && !this.desk) this.discover(cx, account);
         else this.discovery = this.pendingLink = null;
         this.error = failures.length ? "Could not refresh projects: " + failures.join(", ") : null;
         cx.notify();
-        await Promise.all(companies.map((c) => this.fetchAvatar(c)));
+        if (!this.directory) await Promise.all(companies.map((c) => this.fetchAvatar(c)));
       } catch (e) {
         this.discovery = this.pendingLink = null;
         this.error = String(e?.message ?? e);
@@ -230,10 +254,28 @@ export default class MegamindProjects extends View {
     if (ok) avatars[c.slug] = rel;
   }
 
+  directoryExpired() {
+    const bound = this.directory.bound;
+    return this.session !== shared("mm.sessionChanged") || (bound && bound !== shared("mm.catalog")?.account);
+  }
+
   // Asks first: the dialog sets the name, branch and who sees the space.
   open(project) {
-    const props = project.personal ? { folder: project.folder } : { company: this.company, project: project.id };
-    openOverlay({ mod: "mm-new-space", kind: "dialog", width: 500, height: 540, props });
+    if (this.directory) {
+      if (this.directoryExpired()) return;
+      if (!project.personal) {
+        const current = shared("mm.catalog");
+        if (!this.account || (current && current.account !== this.account) || !this.projects[this.company]?.includes(project)) return;
+        const linked = current?.projects?.[this.company]?.find(p => p.id === project.id);
+        if (norm(linked?.folder) !== norm(project.folder)) {
+          if (this.directory.catalog?.account !== this.account) return;
+          this.publish("mm.catalog", { ...this.directory.catalog, avatar: current?.avatar ?? {}, relinked: true });
+        }
+      }
+      closeOverlay(props().overlay);
+    }
+    const target = project.personal ? { folder: project.folder } : { company: this.company, project: project.id };
+    openOverlay({ mod: "mm-new-space", kind: "dialog", width: 500, height: 540, props: target });
   }
 
   // One pass over the window per render: each project's space and agents, the unlinked spaces,
@@ -250,14 +292,17 @@ export default class MegamindProjects extends View {
       const status = mine.map((a) => a.status).sort((a, b) => (RANK[a] ?? 4) - (RANK[b] ?? 4))[0] ?? (space ? "idle" : null);
       return { p, space, status, working: count("working"), blocked: count("blocked") };
     }).sort((a, b) => (RANK[a.status] ?? 5) - (RANK[b.status] ?? 5) || (a.p.title || a.p.id).localeCompare(b.p.title || b.p.id));
-    const views = Object.fromEntries(Object.entries(this.projects).map(([slug, list]) => [slug, view(list)]));
-    views[PERSONAL.slug] = view(this.personal);
+    const views = Object.create(null);
+    if (!this.desk) {
+      for (const [slug, list] of Object.entries(this.projects)) views[slug] = view(list);
+      views[PERSONAL.slug] = view(this.personal);
+    }
     const meta = shared("mm.spaces") ?? {};
     const company = dirs(Object.values(this.projects).flat());
     const personal = dirs(this.personal);
     const bindings = new Map(local.map((sp) => [sp.id, binding(sp, this, meta, local)]));
     const inCompany = (sp) => bindings.get(sp.id) || company.some((p) => under(sp.dir, p.dir));
-    if (this.me) this.publish("space.people", Object.fromEntries(local.filter((sp) => bindings.get(sp.id))
+    if (this.me && !this.directory) this.publish("space.people", Object.fromEntries(local.filter((sp) => bindings.get(sp.id))
       .map((sp) => [sp.id, this.people(sp, bindings.get(sp.id))])));
     const unlinked = local.filter((sp) => !inCompany(sp) && !personal.some((p) => under(sp.dir, p.dir)));
     return { views, unlinked };
@@ -358,6 +403,10 @@ export default class MegamindProjects extends View {
 
   render(cx) {
     const session = shared("mm.sessionChanged");
+    if (this.directory && !checking() && this.directoryExpired()) {
+      closeOverlay(props().overlay);
+      return div();
+    }
     if (session !== this.session && !checking()) {
       this.session = session;
       this.reset(null);
@@ -369,39 +418,44 @@ export default class MegamindProjects extends View {
       this.refresh(cx);
     }
     const t = theme();
-    const collapsed = this.collapsed;
     const { views, unlinked } = this.model();
-    const personal = this.company === PERSONAL.slug;
+    // A zero-width title bar slot keeps accounts and the Spaces roster live even
+    // with the sidebar hidden. Only the directory needs repository discovery.
+    if (this.desk) return div().id("mm-catalog");
+    const collapsed = this.collapsed;
+    const personal = this.company === PERSONAL.slug || Boolean(this.directory && !this.company);
     const waiting = personal ? null : this.teams.find((x) => x.slug === this.company && !x.usable);
     const off = personal ? [] : (this.projects[this.company] ?? []).filter((p) => !p.folder);
-    const list = (el) => el
+    const list = (el, rows = views[this.company] ?? [], missing = off, loose = unlinked) => el
       .when(Boolean(waiting), (el) => el.child(this.teamPanel(t, waiting)))
-      .children((views[this.company] ?? []).map((i) => this.row(t, i)))
-      .when(Boolean(off.length && this.discovery), (el) => el.child(this.discovery.render(t, this.company, off, ONBOARD)))
-      .when(personal && unlinked.length > 0, (el) => el
+      .children(rows.map((i, index) => this.directory ? this.directory.row(t, this, i, index) : this.row(t, i)))
+      .when(Boolean(missing.length && this.discovery), (el) => el.child(this.discovery.render(t, this.company, missing, ONBOARD)))
+      .when(personal && loose.length > 0, (el) => el
         .child(this.label(t, "mm-unlinked", "Open spaces without a project"))
-        .children(unlinked.map((sp) => h_flex().id("u-" + sp.id).mx(8).px(8).h(30).flex_none().gap(9).items_center().rounded(7).hover((s) => s.bg(t.hover))
+        .children(loose.map((sp) => h_flex().id("u-" + sp.id).mx(8).px(8).h(30).flex_none().gap(9).items_center().rounded(7).hover((s) => s.bg(t.hover))
           .child(div().size(7).flex_none())
-          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(sp.name))
+          .child(div().flex_1().min_w(0).truncate().text_size(this.directory ? 12 : 13).text_color(t.muted).child(sp.name))
           .child(h_flex().id("link-" + sp.id).flex_none().gap(4).px(6).py(2).rounded(5).items_center().cursor_pointer().text_size(11.5)
             .text_color(t.muted).hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip(sp.folder)
             .on_click((_e, cx) => this.addFolder(cx, sp.folder))
             .child(svg(ICON("plus")).size(11)).child("Save as project")))))
       .when(personal, (el) => el.child(h_flex().id("mm-add").mx(8).px(8).h(30).flex_none().gap(9).items_center().rounded(7)
-        .text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .text_size(this.directory ? 12 : 13).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => this.addFolder(cx))
         .child(svg(ICON("folder-plus")).size(13)).child("Add a folder…")))
       // Signed in without a team: invites and joining live in the onboarding dialog.
       .when(personal && this.diag?.kind === "signed_in" && !this.teams.length, (el) => el.child(h_flex().id("mm-join").mx(8).px(8).h(30).flex_none().gap(9)
-        .items_center().rounded(7).text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .items_center().rounded(7).text_size(this.directory ? 12 : 13).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click(() => openOverlay(ONBOARD)).child(svg(ICON("plus")).size(13)).child("Join a team…")));
+    const accounts = this.chip("agent-accounts", t, false, svg("icons/claude.svg").size(15).text_color(this.directory ? t.megamind ?? t.foreground : "#D97757"), 0, t.working,
+      "Claude accounts · Add or switch for Agent", () => openOverlay({ mod: "mm-usage", kind: "dialog", width: 390, height: 390, props: { menu: "anthropic" } }));
+    if (this.directory) return this.directory.render(t, this, { views, off, unlinked, list, accounts, waiting });
     return v_flex().id("root").size_full().bg(t.chrome).text_color(t.foreground)
       .child(h_flex().px(16).pt(8).pb(4).gap(6).items_center()
         .child(h_flex().id("mm-fold").flex_1().gap(4).items_center().cursor_pointer().text_size(11.5).font_medium().text_color(t.muted)
           .hover((s) => s.text_color(t.foreground)).on_click(() => this.fold(!collapsed))
           .child("Projects").child(svg(ICON(collapsed ? "chevron-right" : "chevron-down")).size(11)))
-        .child(this.chip("agent-accounts", t, false, svg("icons/claude.svg").size(15).text_color("#D97757"), 0, t.working,
-          "Claude accounts · Add or switch for Agent", () => openOverlay({ mod: "mm-usage", kind: "dialog", width: 390, height: 390, props: { menu: "anthropic" } })))
+        .child(accounts)
         .children(this.teams.map((c) => {
           const avatar = this.avatar[c.slug];
           // A team that isn't connected keeps its chip, marked: "…" while joining, "!" when blocked.

@@ -96,12 +96,19 @@ fn preset(name: &str) -> Option<&'static Palette> {
 /// The shipped theme files (defaults/themes), written to `themes/` when missing.
 const THEMES: &[(&str, &str)] = &[
     ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
+    ("megamind-dark", include_str!("../defaults/themes/megamind-dark.json")),
+    ("megamind-light", include_str!("../defaults/themes/megamind-light.json")),
     ("mm-aurora", include_str!("../defaults/themes/mm-aurora.json")),
-    ("mm-iris", include_str!("../defaults/themes/mm-iris.json")),
+    ("mm-carbon", include_str!("../defaults/themes/mm-carbon.json")),
     ("mm-dune", include_str!("../defaults/themes/mm-dune.json")),
+    ("mm-iris", include_str!("../defaults/themes/mm-iris.json")),
+    ("mm-lilac", include_str!("../defaults/themes/mm-lilac.json")),
+    ("mm-sakura", include_str!("../defaults/themes/mm-sakura.json")),
     ("win98", include_str!("../defaults/themes/win98.json")),
 ];
-pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "mm-aurora", "mm-iris", "mm-dune", "win98"];
+pub const SHIPPED_THEMES: &[&str] = &[
+    "atom-one-dark", "megamind-dark", "megamind-light", "mm-aurora", "mm-carbon", "mm-dune", "mm-iris", "mm-lilac", "mm-sakura", "win98",
+];
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
 #[derive(Deserialize)]
@@ -122,6 +129,7 @@ fn theme_path(name: &str) -> std::path::PathBuf {
 
 // Only these exact shipped versions may be replaced; personal themes stay intact.
 const PREVIOUS_THEMES: &[(&str, &str)] = &[
+    ("mm-dune", include_str!("settings/shipped/mm-dune-0.2.1.json")),
     ("atom-one-dark", r##"{
   "background": "#21252b",
   "foreground": "#abb2bf",
@@ -229,7 +237,7 @@ fn shipped_theme_upgrades_preserve_personal_edits() {
         std::fs::write(&path, previous).unwrap();
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-        let edited = previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef");
+        let edited = format!("{previous}\n"); // Even a formatting-only edit is personal.
         std::fs::write(&path, &edited).unwrap();
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);

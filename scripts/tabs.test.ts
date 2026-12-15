@@ -34,7 +34,7 @@ const values: Record<string, unknown> = {
   View: class {}, div: element, svg: element, image: element, h_flex: element,
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
-  panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
+  panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({ chrome: "#101010d1" }),
   window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
 };
@@ -178,7 +178,7 @@ test("a shell's title never replaces its tab's name", () => {
 
 const sheetSource = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
 
-function sheetTabs(tabIds: string[], hidden?: string[]) {
+function sheetTabs(tabIds: string[], hidden?: string[], overrides = {}) {
   let ids = tabIds;
   const viewport = { width: 0, x: 0 };
   const scrolledTo: number[] = [];
@@ -200,6 +200,7 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
     globalThis: { window: { paint_path: element } },
     SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
+    ...overrides,
   };
   const SheetTabs = new Function(...Object.keys(globals), sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
   const view = new SheetTabs();
@@ -292,4 +293,51 @@ test("a long overflow menu scrolls to the keyboard selection in both directions"
   for (const key of ["up", "down", "down", "up", "up", "enter"]) press({ key }, sheet.cx);
   expect(sheet.scrolledTo).toEqual([11, 0, 1, 0, 11]);
   expect(sheet.picked).toEqual(["tab-11"]);
+});
+
+test("the desk shares one panel across buttons and restores choices separately from Herdr", () => {
+  const panel = { hidden: false }, body = { active: "space-side" }, chat = { hidden: false };
+  const nodes: Record<string, object> = { panel, "panel-body": body, "space-side": chat };
+  let id = "a";
+  const data = new Map([["panels", '{"a":"changes"}']]);
+  const sheet = sheetTabs(["tab"], undefined, {
+    props: () => ({ desk: true }), checking: () => false, shared: () => [],
+    spaces: () => [{ id, active: true, tabs: [] }],
+    localStorage: { getItem: (key: string) => data.get(key), setItem: (key: string, value: string) => data.set(key, value) },
+    findNode: (_root: unknown, key: string) => nodes[key],
+    run: (command: string, args: { id: string; stack: string; child: string }) => {
+      if (command === "layout.select") {
+        expect(args.stack).toBe("panel-body");
+        body.active = args.child;
+      } else {
+        expect(["layout.hide", "layout.show"]).toContain(command);
+        (args.id === "space-side" ? chat : panel).hidden = command === "layout.hide";
+      }
+    },
+  });
+  const click = (name: string) => {
+    const button = sheet.render().findById(`panel-${name}`)!;
+    (button.calls.on_click[0] as (event: object, cx: unknown) => void)({}, sheet.cx);
+    sheet.render();
+    expect(body.active).toBe(name);
+  };
+  click("files"); click("changes"); click("space-side");
+  id = "b"; sheet.render();
+  expect(panel.hidden).toBe(false);
+  click("space-side");
+  expect(panel.hidden).toBe(true);
+  id = "a"; sheet.render(); sheet.render();
+  expect(panel.hidden).toBe(false);
+  click("files");
+  chat.hidden = true; // layout.toggle space-side from the command palette
+  sheet.render(); sheet.render();
+  expect(chat.hidden).toBe(false);
+  expect(body.active).toBe("space-side");
+  chat.hidden = true; sheet.render(); sheet.render();
+  expect(panel.hidden).toBe(true);
+  click("changes");
+  id = "b"; sheet.render(); sheet.render();
+  expect(panel.hidden).toBe(true);
+  expect(data.get("panels")).toBe('{"a":"changes"}');
+  expect(JSON.parse(data.get("megamind.panels")!)).toEqual({ a: "changes", b: null });
 });

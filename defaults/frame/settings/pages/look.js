@@ -5,7 +5,9 @@ import { starterTheme, themeFile } from "./theme-import.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
-const LOOKS = { main: "Herdr", terminals: "Terminals", win98: "Herdr 98" };
+const LOOKS = { megamind: "Megamind", main: "Herdr", terminals: "Terminals", win98: "Herdr 98" };
+const WALLPAPERS = ["Dusk", "Relief", "Obsidian", "Dunes", "Copper", "Silk", "Iris", "Terraces", "Boreal", "Petals", "Filament"];
+const wallpaper = id => `mods/mm-desk/${id === "dusk" ? "" : "wallpapers/"}${id}.webp`;
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],
@@ -18,6 +20,8 @@ const DEFAULT_UI_FONT = "Geist";
 
 export const lookPage = {
   initLook() {
+    this.deskColor = InputState.new({ placeholder: "#RRGGBB" });
+    this.deskColor.on("submit", (_e, cx) => this.applyDeskColor(cx));
     this.filter = "";
     this.previews = Object.create(null);
     this.previewsOf = "";
@@ -139,6 +143,71 @@ export const lookPage = {
           })))));
   },
 
+  // The Images mode (formerly Dusk) leaves the desk's saved background unmasked.
+  // Re-read after the native picker: focus, layout and pane sizes may have changed.
+  setDeskImage(path, cx) {
+    if (shared("layout") !== "megamind" || layoutOptions().desk_background !== "dusk") return;
+    const tree = layout();
+    const desk = tree?.children?.find(n => n.id === "desk");
+    if (!desk) return;
+    desk.background = { image: path, fit: "cover" };
+    run("layout.set", { layout: tree });
+    this.wallpaperError = null;
+    cx.notify();
+  },
+
+  pickDeskImage(cx) {
+    if (this.pickingWallpaper) return;
+    this.pickingWallpaper = true;
+    cx.spawn(async cx => {
+      try {
+        const [path] = await pickFiles({ prompt: "Choose wallpaper" }) ?? [];
+        if (!path) return;
+        if (!/\.(png|jpe?g|webp)$/i.test(path)) throw Error("Choose a PNG, JPEG or WebP image.");
+        this.setDeskImage(path, cx);
+      } catch (e) {
+        this.wallpaperError = String(e?.message ?? e);
+      } finally {
+        this.pickingWallpaper = false;
+        cx.notify();
+      }
+    });
+  },
+
+  wallpaperRow(t, path) {
+    const current = WALLPAPERS.find(label => wallpaper(label.toLowerCase()) === path) ?? path?.split(/[\\/]/).pop();
+    return v_flex().w_full().px(14).py(10).gap(6)
+      .child(h_flex().w_full().items_center().gap(8)
+        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(current || "Wallpaper"))
+        .child(this.button(t, "st-wallpaper-file", "Choose file…", (_e, cx) => this.pickDeskImage(cx))))
+      .child(h_flex().w_full().flex_wrap().gap(3).children(WALLPAPERS.map(label => {
+        const id = label.toLowerCase(), src = wallpaper(id), selected = src === path;
+        return this.pickerTile(t, selected).id(`st-wallpaper-${id}`).w(78).role("button")
+          .accessibility_label(label).aria_selected(selected).tooltip(label)
+          .on_click((_e, cx) => this.setDeskImage(src, cx))
+          .child(image(`mods/mm-desk/wallpapers/${id}-sm.webp`).w(68).h(42).rounded(4));
+      })))
+      .child(this.wallpaperError ? this.notice(t, this.wallpaperError)
+        : div().text_size(11.5).text_color(t.muted).child("PNG, JPEG or WebP. Keep your file in place; it isn't copied."));
+  },
+
+  applyDeskColor(cx) {
+    const color = this.deskColor.value().trim();
+    this.change(p => {
+      if (!/^#[0-9a-f]{6}$/i.test(color)) throw Error("Use #RRGGBB, for example #343850.");
+      if (p.colors !== undefined && (!p.colors || typeof p.colors !== "object" || Array.isArray(p.colors))) throw Error("colors must be an object");
+      p.colors = { ...p.colors, mm_desk: color };
+    }, cx, "desk-color");
+  },
+
+  deskColorRow(t) {
+    const color = this.person.colors?.mm_desk ?? t.accent;
+    return this.row(t, "Custom color", color, h_flex().items_center().gap(8)
+      .child(div().size(18).rounded(4).bg(color).border_1().border_color(t.border))
+      .child(Input.new(this.deskColor).w(104).h(30).px(8).rounded(6).bg(t.rail).text_color(t.foreground))
+      .child(this.button(t, "st-desk-apply", "Apply", (_e, cx) => this.applyDeskColor(cx))), "desk-color");
+  },
+
   layoutOptionRows(t) {
     const shown = layout();
     const unavailable = unavailableLayoutOptions();
@@ -158,7 +227,13 @@ export const lookPage = {
       ensureMap(layouts, "layouts");
       ensureMap(previous, `layouts.${name}`);
       const saved = previous && Object.hasOwn(previous, key) ? previous[key] : undefined;
-      p.layouts = { ...layouts, [name]: { ...previous, [key]: edit(saved) } };
+      const value = edit(saved);
+      // Supply the named color with the first Custom pick, in the same settings write.
+      if (name === "megamind" && key === "desk_background" && value === "custom" && !p.colors?.mm_desk) {
+        ensureMap(p.colors, "colors");
+        p.colors = { ...p.colors, mm_desk: t.accent.slice(0, 7) };
+      }
+      p.layouts = { ...layouts, [name]: { ...previous, [key]: value } };
     }, cx, `layout:${name}:${key}`);
 
     return v_flex()
@@ -166,7 +241,7 @@ export const lookPage = {
       .child(h_flex().px(16).pt(10).gap(8).flex_wrap().items_center()
         .child(div().text_size(12).font_medium().text_color(t.muted).child(`${title} options`))
         .child(div().text_size(12).text_color(t.muted).child("Only affects this layout.")))
-      .child(this.rows(t, entries.map(([key, option]) => {
+      .child(this.rows(t, entries.flatMap(([key, option]) => {
         const id = `st-opt-${key}`;
         const value = Object.hasOwn(active, key) ? active[key] : option.default;
         const availability = Object.hasOwn(unavailable, key) ? unavailable[key] : null;
@@ -181,7 +256,12 @@ export const lookPage = {
         }
         const choices = isSwitch ? [{ value: "off", label: "Off" }, { value: "on", label: "On" }] : option.choices;
         const control = this.layoutOptionPicker(t, id, choices, availability ? availability.active : value, choose, blocked);
-        return this.row(t, option.label, description, control, `layout:${name}:${key}`);
+        const row = this.row(t, option.label, description, control, `layout:${name}:${key}`);
+        if (name === "megamind" && key === "desk_background") {
+          if (value === "custom") return [row, this.deskColorRow(t)];
+          if (value === "dusk") return [row, this.wallpaperRow(t, shown.children?.find(n => n.id === "desk")?.background?.image)];
+        }
+        return row;
       })));
   },
 
@@ -267,7 +347,7 @@ export const lookPage = {
             .accessibility_label(label)
             .aria_selected(on)
             .tooltip(label)
-            .w(90)
+            .w(name.startsWith("mm-") || name.startsWith("megamind-") ? 114 : 90)
             .on_click((_e, cx) => {
               run("app.theme", { name });
               cx.notify();

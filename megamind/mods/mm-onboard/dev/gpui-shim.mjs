@@ -1,5 +1,11 @@
 // gpui-kit and gpui-base without GPUI: every builder records its id, text, tooltip and click handler.
 export class View {}
+export const ScrollHandle = { new: () => ({ scroll_to_item(i) { this.index = i; } }) };
+export const Input = { new: () => element("input") };
+export const InputState = { new: () => ({
+  v: "", focus() {}, value() { return this.v; }, set_value(v) { this.v = v; },
+  on(event, cb) { this[event] = cb; },
+}) };
 function element(kind) {
   const node = { kind, id: "", children: [], click: null, tooltip: "" };
   const el = new Proxy(node, { get: (_, method) => {
@@ -10,6 +16,7 @@ function element(kind) {
       else if (method === "children") node.children.push(...args[0].map((c) => c?.node ?? c));
       else if (method === "map") args[0](el);
       else if (method === "when" && args[0]) args[1](el);
+      else if (method === "on_key_down") node.key = args[0];
       else if (method === "on_click") node.click = args[0];
       else if (method === "tooltip") node.tooltip = args[0];
       return el;

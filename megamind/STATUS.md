@@ -8,6 +8,11 @@ O `mm` faz o login no Megamind e guarda as credenciais. Os mods de onboarding, p
 
 A customização do Megamind fica nos mods. Fora deles, o app acompanha o upstream do Herdr para continuar recebendo atualizações.
 
+## Desktop 0.3.0
+
+- Fila é a marca oficial. O layout `megamind` abre por padrão em perfis novos; os existentes mantêm a escolha. `main` permanece disponível.
+- No Megamind, Projects fica ao lado da busca. Files, Changes e chat compartilham um painel por space. Em Settings → Look ficam os temas Megamind Light e Dark, o espaçamento e o fundo independente (Minimal, 11 imagens ou arquivo próprio).
+
 ## Desktop 0.2.0
 
 - A entrada distingue instalação, serviço local, login e o estado de cada equipe. O link de convite por e-mail funciona mesmo se o site antigo ainda não tiver `/app`. Projetos usa somente equipes utilizáveis e preserva a recuperação de pastas por conta.
@@ -16,7 +21,7 @@ A customização do Megamind fica nos mods. Fora deles, o app acompanha o upstre
 
 ## Pronto
 
-- `mm-projects`: seção Projetos entre Spaces e Agents, com o ícone de cada empresa vindo do GitHub e o status dos agentes por projeto. Clicar num projeto abre o diálogo de novo space. Publica o catálogo em `shared("mm.catalog")`.
+- `mm-projects`: no layout `main`, seção Projetos entre Spaces e Agents, com o ícone de cada empresa vindo do GitHub e o status dos agentes por projeto. Clicar num projeto abre o diálogo de novo space. Publica o catálogo em `shared("mm.catalog")`.
 - `mm-new-space`: o diálogo "Novo space" (nome, projeto, branch, quem vê). A branch padrão é `main`, que usa a própria pasta do projeto. Outra branch cria um worktree. O + de Spaces também abre esse diálogo.
 - `mm-space`: a coluna da direita é o chat do Megamind (protótipo `megamind/prototypes/megamind-chat.html`). Filtro por empresa; por empresa, o geral, os spaces e as pessoas (presença e agentes). As mensagens saem como a pessoa; os pedidos entram na conversa com a pessoa (Aprovar/Recusar/Responder/Concluir, resposta em um passo) e "Ask their agent" cria um pedido para ela; "Seus agentes" junta os pedidos dos seus próprios agentes. "For you" no topo: pedidos esperando e respostas dos seus agentes que saem sozinhas em 30 s (`outbox_v1`, Auto-reply ligado). Space Pass: o + na lista Spaces confirma a empresa, o projeto e o space antes de copiar um link de convidado de 1 dia; as bolinhas mostram os membros reais; entrar com um link, sair, revogar; convidados aparecem com o selo "guest". Se o mm perder o login, "Sign in again". A conversa ocupa a coluna toda, com voltar. Usa as rotas `/v1/companies/{slug}` (no ar em ARCA e Omni, mm ≥ 0.3.2), não restaura conversas de disco e valida a conta a cada ciclo de 5 s. A leitura que falhou é repetida sem marcar a conversa como lida. Quando chega algo para você, o `mm` avisa o app (`inbox_open`) e o mod abre o agente num space do projeto, sozinho. Contrato em `megamind/wiki/contrato-hub.md`; teste de ponta a ponta em `megamind/mods/mm-space/dev/e2e.py`.
 - `mm-onboard` no macOS: **Mac permissions → Set up…** no login e na escolha de projetos abre um guia nativo opcional para o Megamind e o CuaDriver do Agent. O guia abre o painel de controle ou gravação de tela nos Ajustes, mostra o `.app` correspondente para arrastar e consulta a permissão sem concedê-la. Requer o `MacPermissions` no pacote do app; só copiar os mods não basta.

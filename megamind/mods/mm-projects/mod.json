@@ -1,5 +1,6 @@
 {
   "place": "none",
+  "overlay": { "kind": "dialog", "width": 750, "height": 448, "props": { "directory": true } },
   "palette": [
     {
       "title": "Megamind: projects",

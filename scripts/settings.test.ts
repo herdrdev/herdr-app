@@ -100,6 +100,8 @@ mock.module("gpui-base", () => ({
   Scrollbar: { new: makeElement, vertical: makeElement },
   ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
 }));
+let chosenLayout: any;
+let deskMode: string | undefined;
 let pickedTheme: { path: string; contents: string; destination?: string } | undefined;
 afterEach(() => { pickedTheme = undefined; });
 mock.module("herdr", () => ({
@@ -122,9 +124,10 @@ mock.module("herdr", () => ({
   run: (cmd: string, args: { name: string }) => {
     if (updateHost) return updateHost.run(cmd);
     commands.push(cmd);
+    if (cmd === "layout.set") chosenLayout = structuredClone((args as any).layout);
     if (cmd === "layout.switch") shown.name = args.name;
   },
-  layoutOptions: () => ({}),
+  layoutOptions: () => deskMode ? { desk_background: deskMode } : {},
   unavailableLayoutOptions: () => unavailable,
   shared: (key: string) => key === "herd.enabled" ? herdEnabled : updateHost?.shared?.(key) ?? shown.name,
   home: () => updateHost?.home() ?? "/home", appHome: () => "/home", setShared: () => {},
@@ -167,6 +170,37 @@ for (const name of ["aurora", "iris", "dune"]) {
     const { colors: c, foreground } = await Bun.file(new URL(`../defaults/themes/mm-${name}.json`, import.meta.url)).json();
     for (const surface of [c.hover, c.selected]) expect(contrastRatio(c.megamind, surface)).toBeGreaterThanOrEqual(4.5);
     for (const text of [foreground, c.muted, c.accent]) expect(contrastRatio(text, c.canvas)).toBeGreaterThanOrEqual(4.5);
+  });
+}
+
+// Check translucent surfaces after compositing, including over a personal photo.
+function over(color: string, base: string) {
+  if (color.length === 7) return color;
+  const alpha = parseInt(color.slice(7), 16) / 255;
+  return "#" + [1, 3, 5].map(i => {
+    const channel = (hex: string) => parseInt(hex.slice(i, i + 2), 16);
+    return Math.round(channel(color) * alpha + channel(base) * (1 - alpha)).toString(16).padStart(2, "0");
+  }).join("");
+}
+
+for (const name of ["megamind-light", "mm-dune", "mm-lilac", "mm-sakura", "megamind-dark", "mm-carbon"]) {
+  test(`${name}: readable terminal, sidebar, selection and action colors`, async () => {
+    const { colors: c, ansi, background, foreground, selection, cursor } =
+      await Bun.file(new URL(`../defaults/themes/${name}.json`, import.meta.url)).json();
+    if (name === "megamind-dark") expect(background).toBe("#000000");
+    if (name === "megamind-light") expect(background).toBe("#ffffff");
+    expect(contrastRatio(foreground, background)).toBeGreaterThanOrEqual(7);
+    expect(contrastRatio(foreground, selection)).toBeGreaterThanOrEqual(4.5);
+    // ANSI 0 is black, also used as a background on dark terminals.
+    for (const ink of [cursor, ...ansi.slice(1)]) expect(contrastRatio(ink, background)).toBeGreaterThanOrEqual(4.5);
+    const chrome = over(c.chrome, name === "megamind-dark" ? "#ffffff" : "#000000");
+    for (const surface of [chrome, c.canvas, over(c.hover, chrome), over(c.selected, chrome), c.raised, c.popover]) {
+      for (const ink of [c.foreground, c.muted, c.dim, c.megamind, c.accent, c.done, c.working, c.blocked]) {
+        expect(contrastRatio(ink, surface)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    expect(contrastRatio(c.solid, c.solid_foreground)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(c.accent, c.accent_foreground)).toBeGreaterThanOrEqual(4.5);
   });
 }
 
@@ -285,6 +319,96 @@ function layoutChoice(view: InstanceType<typeof Settings>) {
   view.toggle = () => element;
   return captureChoice(view, () => view.layoutOptionRows({}));
 }
+
+test("Megamind changes only the desk background, retaining themes, colors and other layout choices", async () => {
+  const layout = await Bun.file(new URL("../defaults/layouts/megamind.json", import.meta.url)).json();
+  const before = { theme: "paper", colors: { accent: "#334455" }, layouts: { main: { pane_gaps: "8" }, megamind: { tile_spacing: "7" } } };
+  resetDisk(JSON.stringify(before));
+  shown.name = "megamind";
+  otherLayouts = { megamind: { ...layout, options: { desk_background: layout.options.desk_background } } };
+  try {
+    const view = new Settings();
+    view.row = () => element;
+    const choose = captureChoice(view, () => view.layoutOptionRows({ accent: before.colors.accent }));
+    await choose("custom");
+    expect(JSON.parse(disk.raw!).colors.mm_desk).toBe(before.colors.accent);
+    const apply = (value: string) => {
+      view.deskColor = { value: () => value };
+      return settled(cx => view.applyDeskColor(cx));
+    };
+    await apply("red");
+    expect(disk.writes).toBe(1);
+    expect(view.settingsErrors["desk-color"]).toContain("#RRGGBB");
+    await apply(" #4072a1 ");
+    await choose("dusk");
+    await choose("custom");
+    expect(JSON.parse(disk.raw!)).toEqual({ ...before, colors: { ...before.colors, mm_desk: "#4072a1" },
+      layouts: { ...before.layouts, megamind: { tile_spacing: "7", desk_background: "custom" } } });
+  } finally {
+    shown.name = "example";
+    otherLayouts = {};
+  }
+});
+
+test("Megamind wallpapers use the live desk click, not a theme or a layout rewrite", async () => {
+  const file = await Bun.file(new URL("../defaults/layouts/megamind.json", import.meta.url)).json();
+  const original = structuredClone(file);
+  resetDisk(null);
+  record = true;
+  shown.name = "megamind";
+  deskMode = "dusk";
+  otherLayouts = { megamind: file };
+  const view = new Settings();
+  const pick = () => settled(cx => view.pickDeskImage(cx));
+  try {
+    const rows = () => view.layoutOptionRows({});
+    const tree = rows();
+    expect(control(tree, "st-wallpaper-file")).toBeDefined();
+    const choices = Array.from(renderedItems(tree)).filter((item): item is Rendered =>
+      typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-wallpaper-") && item.id !== "st-wallpaper-file");
+    expect(choices.length).toBe(11);
+    for (const tile of choices) {
+      tile.click!(null, { notify() {} });
+      const path = chosenLayout.children[1].background.image;
+      expect(chosenLayout.children[1].background.fit).toBe("cover");
+      expect(await Bun.file(new URL(`../defaults/${path}`, import.meta.url)).exists()).toBe(true);
+      const id = tile.id!.slice("st-wallpaper-".length);
+      expect(path.endsWith(`/${id}.webp`)).toBe(true);
+      expect(await Bun.file(new URL(`../defaults/mods/mm-desk/wallpapers/${id}-sm.webp`, import.meta.url)).exists()).toBe(true);
+    }
+    chosenLayout = undefined;
+    await pick(); // cancelled
+    pickedTheme = { path: "/tmp/theme.json", contents: "" };
+    await pick();
+    expect(view.wallpaperError).toContain("PNG");
+    expect(chosenLayout).toBeUndefined();
+    pickedTheme.path = "/photos/Meu pano de fundo.JPEG";
+    const pending = pick();
+    file.children[1].children[0].size.px = 355;
+    await pending;
+    original.children[1].children[0].size.px = 355;
+    original.children[1].background = { image: pickedTheme.path, fit: "cover" };
+    expect(chosenLayout).toEqual(original);
+    expect(view.wallpaperError).toBeNull();
+    expect(disk.writes).toBe(0);
+    chosenLayout = undefined;
+    const stale = pick();
+    shown.name = "example";
+    await stale;
+    shown.name = "megamind";
+    deskMode = "minimal";
+    await pick();
+    expect(chosenLayout).toBeUndefined();
+    expect(control(rows(), "st-wallpaper-file")).toBeUndefined();
+  } finally {
+    chosenLayout = undefined;
+    deskMode = undefined;
+    shown.name = "example";
+    otherLayouts = {};
+    record = false;
+    commands.length = 0;
+  }
+});
 
 test("the Layout card follows a pick and brings its options with it", () => {
   resetDisk(null);

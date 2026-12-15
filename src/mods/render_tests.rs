@@ -1399,11 +1399,54 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn megamind_desk_renders_the_shared_workspace(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let desk: Value = serde_json::from_str(include_str!("../../defaults/layouts/megamind.json")).unwrap();
+    for platform in ["macos", "windows", "linux"] {
+        let mac = platform == "macos";
+        for (name, props, expected) in [
+            ("mm-desk", json!({}), "desk-brand"),
+            ("mm-desk", json!({"part":"actions"}), "desk-actions"),
+            ("mm-desk", json!({"part":"footer"}), "desk-settings"),
+            ("sheet-tabs", json!({"desk":true}), "tab-tab1"),
+            ("sheet-side", json!({"desk":true,"part":"spaces"}), "sheet-new-space"),
+            ("mm-projects", json!({"desk":true}), "mm-catalog"),
+            ("mm-projects", json!({"directory":true,"overlay":"projects"}), "c-pessoal"),
+            ("mm-space", json!({"desk":true,"panel":"panel"}), "mm-space-x"),
+            ("files", json!({"bare":true,"panel":"panel"}), "hide-panel"),
+            ("changes", json!({"bare":true,"panel":"panel"}), "hide-panel"),
+        ] {
+            // No working directory for the panel controls: no platform-specific file scan.
+            let mut values = fixture(!matches!(name, "files" | "changes"), props, updates("current", "current"));
+            values.insert("layout".into(), desk.clone());
+            values.insert("checking".into(), json!(true));
+            values.insert("window".into(), json!({"platform":platform,"titlebar":"none","buttons":!mac,"fullscreen":false}));
+            let tree = describe_with_values(cx, &staged, &format!("mods/{name}"), values, None).unwrap();
+            assert!(tree.contains(expected), "{platform}/{name}: {tree}");
+            assert!(!tree.contains("desk-chat") && !tree.contains("desk-look"));
+            assert_eq!(tree.contains("win-close.svg"), !mac && expected == "desk-actions", "{tree}");
+            if name == "sheet-tabs" {
+                for id in ["panel-files", "panel-changes", "panel-space-side"] { assert!(tree.contains(id), "{tree}"); }
+            }
+            assert!(!tree.contains("sheet-search") && !tree.contains("foot-left.svg"), "{tree}");
+            if expected == "desk-brand" {
+                assert!(tree.contains("desk-projects") && tree.contains("desk-search"));
+            }
+            if expected == "c-pessoal" {
+                assert!(tree.contains("agent-accounts") && tree.contains("project-search") && !tree.contains("mm-fold"));
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn megamind_offline_catalog_and_share_popup(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for (entry, props, setup, label) in [
         ("mods/mm-projects", json!({}), Some("this.companies = [{slug:'team'}]; this.projects = {}; this.error = 'Offline';"), "Try again"),
+        ("mods/mm-space", json!({}), Some("this.hub.companies = [{slug:'team',name:'Team',me:'me',asks:[],convs:[],people:[{id:'u',handle:'ana',name:'Ana'}]}];"), "@ana"),
         ("mods/mm-space", json!({"share":"s1"}), None, "Could not share"),
         ("mods/mm-usage", json!({"menu":"anthropic"}), None, "Claude accounts"),
     ] {

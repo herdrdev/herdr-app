@@ -24,7 +24,7 @@ export const openOverlay = (spec) => { host.overlays.push(spec); return "o" + ho
 export const closeOverlay = (id) => { host.closed.push(id); return null; };
 export const props = () => host.props;
 export const run = (name, args) => { host.runs.push([name, args]); return null; };
-export const layout = () => ({ id: "root", children: [{ id: "megamind", size: { weight: 1 } }] });
+export const layout = () => host.layout ?? ({ id: "root", children: [{ id: "megamind", size: { weight: 1 } }] });
 export const spaces = () => [];
 export const agents = () => [];
 export const panes = () => [];

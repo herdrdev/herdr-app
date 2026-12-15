@@ -18,7 +18,7 @@ mod. Nothing in the default interface is special: the spaces sidebar, the
 agents list, the tab bar, menus, dialogs and notifications are built
 from the same parts you have.
 
-## Megamind sidebar
+## Megamind projects and sidebar
 
 - Open `mm-onboard` to check installation, sign-in and team registration. On
   older sites accept the invitation from your email, then **Check again**.
@@ -32,7 +32,7 @@ from the same parts you have.
   linked accounts on this computer, grouped by provider. **Profile default**
   is not a per-session override. Refresh after changes in Agent (`/accounts`).
   The view is read-only and requires `agent_providers_v1` in the local `mm`.
-- The Claude icon beside **Projects** opens Agent accounts even before the first
+- The Claude icon in **Projects** opens Agent accounts even before the first
   login. Name an existing unnamed login first. **Add Claude account** opens
   `mm usage login anthropic NAME` in a local terminal; finish in the browser,
   reopen the list, then select the account for Agent's next request. The
@@ -96,7 +96,7 @@ commands. They're rewritten on every start to match this version.
   in the app.
 - **Escape hatch:** `ctrl-alt-shift-escape` always works: it sets the shown
   layout and `keys.json` aside (`*.reset-<time>`) and goes back to the
-  default `main` layout. Nothing can rebind it.
+  recovery layout `main`. Nothing can rebind it.
 
 ## Seeing the window
 
@@ -113,7 +113,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 
 | File | What it decides | Applied |
 |---|---|---|
-| `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
+| `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`megamind`, `main`, `terminals`, `win98`, any you add) | live |
 | `keys.json` | what every key does | live |
 | `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
@@ -217,7 +217,38 @@ the highlighted line shows where it will land.
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. The default is `main` ("Herdr"). Its active tab joins
+shown one's name. New profiles start on `megamind` ("Megamind"); an existing
+layout choice stays put. To try it: `herdr-app do layout.switch '{"name":"megamind"}'`.
+The Núcleo button opens the palette. The compact bar shows the active space
+and usage. Prefs (bottom left) opens Settings > Look. Files, Changes and
+Megamind (chat) share one right panel; click the active button again or
+use the panel's own hide button to close it. The desk remembers this per
+space, separately from `main`. To open chat, run `layout.select` with
+`{"stack":"panel-body","child":"space-side"}` then `layout.show` with
+`{"id":"panel"}`. The left stack keeps Spaces and Agents. The folder button beside
+search opens **Projects** (`mod.open {"name":"mm-projects"}`). Select a company
+or Personal, filter the current location by name or path, then click a linked
+project or use ↑/↓ and Enter for New space. Esc closes the directory. Its
+zero-width `megamind` block in the title bar keeps the catalog and rosters
+live even while the directory is closed. Herdr (`main`) keeps the foldable
+Projects list in its sidebar. Project linking, personal folders, New space, guest
+links and chat use the same mods and accounts as `main`, not a separate catalog.
+
+Settings > Look > Megamind options changes the background behind tiles
+without recoloring terminals. Minimal (the default) follows the palette.
+Images offers eleven wallpapers or **Choose file…** for a local PNG, JPEG or
+WebP. The image stays in place: its path is a saved click on `desk.background`
+(`layout.set`, `fit: "cover"`), not a copy. Selecting another fill leaves it
+intact; returning to Images (`desk_background: "dusk"`, originally Dusk) shows
+it again. Layout reset clears the saved image. Other fills are Theme, Blend,
+Accent and Custom (enter `#RRGGBB` and Apply). A custom fill uses
+`colors.mm_desk` in settings.json, e.g. `"mm_desk":"#384660"`. Set it before
+choosing `custom` by hand. `layouts.megamind` stores `desk_background`,
+`tile_spacing` (`"4"`, `"7"`, `"10"`, `"14"`), `space_marks` and `helpers`.
+Dune (light) and Carbon (dark) are the initial themes; the theme picker
+saves a separate choice per appearance on this layout.
+
+`main` ("Herdr") remains available as the recovery layout. Its active tab joins
 the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
@@ -227,7 +258,7 @@ status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
 
-Under Settings > Look, Pane gaps sets the space between split panes
+On `main`, under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
@@ -516,7 +547,11 @@ layout's look and a block can differ:
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. Herdr ships
-  `atom-one-dark`, `mm-aurora`, `mm-iris` (dark) and `mm-dune` (light).
+  `atom-one-dark`, `megamind-dark`, `mm-aurora`, `mm-carbon`, `mm-iris` (dark)
+  and `megamind-light`, `mm-dune`, `mm-lilac`, `mm-sakura` (light).
+  Megamind Light and Dark use translucent chrome (`colors` also accepts
+  `#rrggbbaa`) and solid white or black terminals. All tiles stay square.
+  MM Dune updates only if the installed file still matches the shipped original.
   Settings → Look → Theme → Copy template starts a theme with the current
   terminal and logo colors. Save it under a new `.json` name. Import JSON copies
   a personal or downloaded file into `themes/` without overwriting a theme
