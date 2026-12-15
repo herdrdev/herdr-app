@@ -1,4 +1,4 @@
-# Herdr changelog
+# Megamind Desktop changelog
 
 ## [0.1.21-megamind.4] - 2026-12-14
 

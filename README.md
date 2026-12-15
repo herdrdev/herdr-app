@@ -1,43 +1,38 @@
-# Herdr
+# Megamind Desktop
 
-Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
+Megamind Desktop is an open-source [Herdr](https://github.com/herdrdev/herdr-app) fork for working with teammates and coding agents across projects and spaces.
+
+## Versions
+
+Starting with `0.2.0`, Desktop uses its own [Semantic Versioning](https://semver.org/) sequence. The app and update feed use `0.2.0`; the corresponding Git tag is `v0.2.0`. The Megamind CLI (`mm`), Agent and Herdr core have separate versions.
+
+See the [changelog](CHANGELOG.md) for release notes. Existing `0.1.21-megamind.N` installations can update in **Settings → Updates** without reinstalling.
 
 ## Install
 
-### Linux and macOS
+### macOS (Apple Silicon)
 
 ```sh
-curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+curl -fsSL https://megamind.ogtecnologia.com.br/app-releases/app/install.sh | sh
 ```
 
-Linux needs a desktop session and a working Vulkan driver. macOS builds are available for Apple Silicon; Intel Mac users can [build from source](#build-from-source). Linux builds are x86-64 and ARM64.
-
-The installer adds Herdr to your apps and puts the command in `~/.local/bin`.
-Add that folder to your PATH if the installer asks.
-On macOS the app lives in `~/Applications/Megamind.app`.
-For drag-and-drop installation on Apple Silicon, download [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) and drag Herdr to Applications.
-
-On macOS (Apple Silicon), you can also install with [Homebrew](https://brew.sh/):
-
-```sh
-brew install --cask herdr-app
-```
+The installer puts Megamind in `~/Applications/Megamind.app` and the `herdr-app` command in `~/.local/bin`. Linux users can [build from source](#build-from-source).
 
 ### Windows
 
 Run in PowerShell on x64 Windows with curl and tar installed (Windows 10 1803 or newer):
 
 ```powershell
-irm https://releases.herdr.dev/app/install.ps1 | iex
+irm https://megamind.ogtecnologia.com.br/app-releases/app/install.ps1 | iex
 ```
 
-Herdr appears in the Start menu. The installer adds `%LOCALAPPDATA%\Programs\herdr-app` to your user PATH. Open a new terminal to pick it up.
+Megamind appears in the Start menu. The installer adds `%LOCALAPPDATA%\Programs\herdr-app` to your user PATH. Open a new terminal to pick it up.
 
 The shell and PowerShell installers download and run code. Read the [shell installer](distribution/install.sh) or [PowerShell installer](distribution/install.ps1) first if you prefer.
 They also install [herdr-core](https://github.com/herdrdev/herdr-core) if it is missing.
 The app can help install or update a core it cannot use.
 
-On Windows, uninstall Herdr from **Settings → Apps → Installed apps**.
+On Windows, uninstall Megamind from **Settings → Apps → Installed apps**.
 Your settings, mods, and herdr-core are kept (to remove herdr-core too, close your terminals and delete `%LOCALAPPDATA%\Programs\herdr-core`).
 
 ## Find your work
@@ -129,8 +124,8 @@ Clone this repo with its submodules. Use Rust 1.95.0 and Zig 0.16.0, the version
 Linux needs the development packages listed in that workflow.
 
 ```sh
-git clone --recurse-submodules https://github.com/herdrdev/herdr-app.git
-cd herdr-app
+git clone --recurse-submodules https://github.com/GabrielMendonca1/megamind-app.git
+cd megamind-app
 just build
 just test
 just install
@@ -139,7 +134,7 @@ just install
 Install [just](https://github.com/casey/just) to use these recipes.
 The platform installer builds a release and adds the app to your desktop.
 On Linux it links to this checkout, so keep the checkout in place.
-Quit and reopen Herdr to use the new build.
+Quit and reopen Megamind to use the new build.
 
 Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks generated pages and CLI examples; `just docs-generate` refreshes the reference pages.
 

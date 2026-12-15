@@ -16,6 +16,32 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 
 
+class ReleaseTagTests(unittest.TestCase):
+    def test_desktop_tags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            script = root / "scripts/release-tag"
+            shutil.copy(ROOT / "scripts/release-tag", script)
+
+            def check(*args):
+                return subprocess.run(["bash", str(script), *args], capture_output=True, text=True)
+
+            manifest = root / "Cargo.toml"
+            manifest.write_text('[package]\nversion = "0.10.12"\n')
+            self.assertEqual(check().stdout.strip(), "v0.10.12")
+            notes = root / "CHANGELOG.md"
+            notes.write_text("## [0.1.21-megamind.4] - 2026-12-14\n")
+            self.assertNotEqual(check("v0.10.12").returncode, 0)
+            notes.write_text("## [0.10.12] - 2026-12-15\n" + notes.read_text())
+            self.assertEqual(check("v0.10.12").returncode, 0)
+            for wrong in ("0.10.12", "v0.10.13", "v0.10.12-rc.1", "latest"):
+                self.assertNotEqual(check(wrong).returncode, 0, wrong)
+            for invalid in ("0.1.21-megamind.5", "0.2", "01.2.3", "1.2.3+build"):
+                manifest.write_text(f'[package]\nversion = "{invalid}"\n')
+                self.assertNotEqual(check().returncode, 0, invalid)
+
+
 class DistributionTests(unittest.TestCase):
     def setUp(self):
         self.work = tempfile.TemporaryDirectory(prefix="herdr-distribution-")

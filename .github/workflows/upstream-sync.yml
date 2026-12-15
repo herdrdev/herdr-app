@@ -24,7 +24,7 @@ jobs:
           git config user.name "megamind-bot"
           git config user.email "megamind-bot@users.noreply.github.com"
           git remote add upstream https://github.com/herdrdev/herdr-app
-          git fetch upstream master
+          git fetch --no-tags upstream master
           if git merge-base --is-ancestor upstream/master HEAD; then
             echo "Already up to date."; exit 0
           fi

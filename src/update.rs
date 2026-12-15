@@ -1379,6 +1379,8 @@ mod tests {
     #[test]
     fn versions_compare_like_semver() {
         assert!(newer("0.2.0", "0.1.9"));
+        assert!(newer("0.2.0", "0.1.21-megamind.4"));
+        assert!(!newer("0.1.21-megamind.4", "0.2.0"));
         assert!(newer("0.10.0", "0.9.0"));
         assert!(newer("1.0.0", "1.0.0-rc.1"));
         assert!(!newer("1.0.0-rc.1", "1.0.0"));

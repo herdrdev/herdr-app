@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Print the stable Desktop tag, or check a proposed tag before packaging it.
+# Read-only: creating a tag would trigger publication.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+fail() { echo "release-tag: $*" >&2; exit 1; }
+[[ $# -le 1 ]] || fail 'usage: scripts/release-tag [vMAJOR.MINOR.PATCH]'
+version=$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)
+number='(0|[1-9][0-9]*)'
+[[ $version =~ ^$number\.$number\.$number$ ]] || fail "expected a stable Desktop version, got '$version'"
+tag="v$version"
+if [[ $# == 1 ]]; then
+  [[ $1 == "$tag" ]] || fail "expected $tag from Cargo.toml, got '$1'"
+  latest=$(awk -F'[][]' '/^## \[/{ print $2; exit }' CHANGELOG.md)
+  [[ $latest == "$version" ]] || fail "the first CHANGELOG.md entry must be [$version]"
+fi
+printf '%s\n' "$tag"

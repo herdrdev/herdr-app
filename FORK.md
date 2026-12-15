@@ -14,10 +14,18 @@ O objetivo é seguir o upstream de perto e customizar o mínimo.
 4. **Sincronizar toda semana.** O workflow `upstream-sync` abre um PR com o merge de `upstream/master`.
    Conflito fora das exceções abaixo significa que a regra 3 foi quebrada.
 
+## Versões do Megamind Desktop
+
+A versão do pacote `herdr-app` em `Cargo.toml` é a versão do Desktop, independente da versão do Herdr, do `mm` e do Agent. A partir de `0.2.0`, use SemVer: `0.2.1` para correções, `0.3.0` para novas funcionalidades. Não renumere releases publicadas nem mova tags antigas. Busque o upstream com `git fetch --no-tags upstream master`.
+
+- `just release-tag` mostra a tag esperada (`v0.2.0`), sem criar ou publicar nada. Use o título **Megamind Desktop v0.2.0** e a versão sem `v` no changelog e no feed.
+- Antes de publicar, confira o `Cargo.lock`, rode os checks de release e valide a tag e a primeira entrada do changelog com `scripts/release-tag v0.2.0`. O workflow de publicação só aceita tags estáveis. Para testar uma build sem publicar, use `workflow_dispatch` em uma branch.
+
 ## Exceções ao upstream
 
 | Arquivo | Por quê |
 |---|---|
+| `Cargo.toml`, `Cargo.lock`, `justfile`, `scripts/release-tag`, `scripts/test_distribution.py`, `README.md`, `CHANGELOG.md` | versão e tags próprias do Desktop, instruções de instalação e histórico do fork |
 | `FORK.md`, `PRODUCT.md`, `.github/workflows/upstream-sync.yml` | este fork (`PRODUCT.md`: o que é o Megamind, para quem; lido pelo skill de design impeccable) |
 | `src/update.rs` | marca: o pacote macOS se chama `Megamind.app` (`PACKED`, `exe_in` → `Contents/MacOS/Megamind`, teste de assinatura e comentários) ; feed padrão `https://megamind.ogtecnologia.com.br/app-releases` |
 | `src/core_bin/cli_link.rs` | marca: o link `~/.local/bin/herdr-app` reconhece `Megamind.app/Contents/MacOS/Megamind` (código e testes) |

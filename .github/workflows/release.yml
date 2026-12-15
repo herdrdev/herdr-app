@@ -1,4 +1,4 @@
-# A release of the app: push a tag `v<version>` matching Cargo.toml. Each
+# Megamind Desktop: stable vMAJOR.MINOR.PATCH tags only. Each
 # platform builds and packs the app (scripts/package; no core inside, people
 # get the core's own release); then everything goes to the
 # releases bucket, versioned files first and app/latest.json last, so nobody
@@ -13,15 +13,14 @@
 # files fresh to Cargo: the vendored crates (gpui-kit, taffy, ghostty) are
 # the slow part, and a fresh checkout would otherwise rebuild them all.
 #
-# Tests (the native screenshot test too) run only in ci.yml: a tag publishes
-# once ci.yml has passed for its commit.
+# Tests (including native screenshots) run in ci.yml.
 name: build and release
 # Master pushes only build (to keep the cache warm); tags publish.
-run-name: ${{ github.ref_type == 'tag' && format('release {0}', github.ref_name) || format('build {0}', github.ref_name) }}
+run-name: ${{ github.ref_type == 'tag' && format('Megamind Desktop {0}', github.ref_name) || format('build {0}', github.ref_name) }}
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
     branches: [master]
     paths:
       - Cargo.lock
@@ -29,6 +28,7 @@ on:
       - vendor/**
       - crates/**
       - scripts/package
+      - scripts/release-tag
       - scripts/notices.*
       - tests/notices.rs
       - about.toml
@@ -79,6 +79,9 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+      - name: Check Desktop tag and release notes
+        if: env.IS_TAG == 'true'
+        run: bash scripts/release-tag "$GITHUB_REF_NAME"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -110,11 +113,6 @@ jobs:
       - name: Windows build dependencies
         if: runner.os == 'Windows'
         run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
-      - name: Version matches the tag
-        if: env.IS_TAG == 'true'
-        run: |
-          want="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          [ "$want" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
       # Megamind: ship megamind/mods as built-in mods (FORK.md).
@@ -325,7 +323,7 @@ jobs:
           merge-multiple: true
       - name: Manifest
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version="${GITHUB_REF_NAME#v}"
           core=$(tr -d '[:space:]' < distribution/core-version)
           python3 - "$version" "$core" <<'PY'
           import hashlib, json, pathlib, sys, os
@@ -336,14 +334,14 @@ jobs:
               t = f.name.removeprefix("herdr-app-").removesuffix(".tar.gz")
               targets[t] = {"url": f"{base}/app/{version}/{f.name}", "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}
           # core_min: the oldest core this app works with.
-          doc = {"version": version, "core_min": core, "notes": f"Megamind {version}", "targets": targets}
+          doc = {"version": version, "core_min": core, "notes": f"Megamind Desktop v{version}", "targets": targets}
           pathlib.Path("dist/manifest.json").write_text(json.dumps(doc, indent=2) + "\n")
           print(json.dumps(doc, indent=2))
           PY
       # Versioned files first, app/latest.json last with an atomic mv (docs/app-releases.md in megamind).
       - name: Upload
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version="${GITHUB_REF_NAME#v}"
           base=/opt/megamind-site/app-releases/app
           install -m 600 /dev/null ~/.ssh_key && printf '%s\n' "$SSH_KEY" > ~/.ssh_key
           opts=(-i ~/.ssh_key -o StrictHostKeyChecking=accept-new)

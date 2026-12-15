@@ -3,6 +3,10 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 default:
     @just --list
 
+# Show the exact Megamind Desktop release tag without creating or pushing it.
+release-tag:
+    @bash scripts/release-tag
+
 notes-clip scene version="":
     bun scripts/notes-media.ts clip "{{scene}}" "{{version}}"
 
@@ -31,8 +35,9 @@ pre-release: test docs-check
       echo "error: api/ has uncommitted changes: commit the updated api/released/ floor before tagging." >&2
       exit 1
     fi
-    version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-    last=$(git describe --tags --abbrev=0 --match 'v*')
+    tag=$(bash scripts/release-tag)
+    version=${tag#v}
+    last=$(git describe --first-parent --tags --abbrev=0 --match 'v[0-9]*')
     if grep -q "^## \[$version\]" CHANGELOG.md; then
       bun scripts/notes-media.ts check "$version"
     else

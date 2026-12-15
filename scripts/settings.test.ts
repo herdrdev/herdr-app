@@ -640,7 +640,7 @@ test("Add a machine closes Settings before opening the settings hand-off", () =>
 
 // Exercise the actual Settings handlers, but never install on the test machine.
 
-function updateView(release = true) {
+function updateView(release = true, latest = "0.1.21-megamind.2") {
   const state = {
     app: { updates: release, version: "0.1.21-megamind.1" }, core: {}, checks: release,
     mode: "auto", off_because: "", checking: false,
@@ -649,7 +649,6 @@ function updateView(release = true) {
   const calls: string[][] = [];
   const repo = "GabrielMendonca1/agent";
   const target = "macos-aarch64";
-  const latest = "0.1.21-megamind.2";
   const url = `https://megamind.ogtecnologia.com.br/app-releases/app/${latest}/herdr-app-${target}.tar.gz`;
   const disk = {
     agent: { release: { repo, tag: "v1.0.9" } } as any, mm: "0.3.2", mmLatest: "0.3.3", fail: false,
@@ -703,6 +702,16 @@ test("Check now checks all components without updating, and one click only insta
   await click("st-agent-update");
   expect(calls.find(c => c[0] === "/usr/bin/env")).toEqual(["/usr/bin/env", "AGENT_VERSION=v1.0.10", "/users/test/.local/bin/agent", "update"]);
   expect(view.components.agent.version).toBe("v1.0.10");
+});
+
+test("Desktop offers the first independent version to a legacy Megamind build, never a downgrade", async () => {
+  const { state, view, scan } = updateView(false, "0.2.0");
+  state.app.version = "0.1.21-megamind.4";
+  await scan();
+  expect(view.components.desktop.latest).toBe("0.2.0");
+  state.app.version = "0.2.1";
+  await scan();
+  expect(view.components.desktop.latest).toBeUndefined();
 });
 
 test("source builds offer a browser download, not a native swap; switching local Agent is explicit", async () => {
