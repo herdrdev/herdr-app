@@ -24,6 +24,10 @@ from the same parts you have.
   Verify the folder before **Link & open**. **Set up projects…** reviews many at
   once. **Add search folder…** includes an extra directory in future searches on
   this computer. **Choose…** links a single folder without moving or cloning it.
+- **Settings → Providers** (`app.settings {section:"providers"}`) shows Agent’s
+  linked accounts on this computer, grouped by provider. **Profile default**
+  is not a per-session override. Refresh after changes in Agent (`/accounts`).
+  The view is read-only and requires `agent_providers_v1` in the local `mm`.
 - The Claude icon beside **Projects** opens Agent accounts even before the first
   login. Name an existing unnamed login first. **Add Claude account** opens
   `mm usage login anthropic NAME` in a local terminal; finish in the browser,
