@@ -18,6 +18,14 @@ Discuss bigger changes in an issue first. Keep PRs small and focused.
 
 See [build from source](README.md#build-from-source) for setup. Run `just build` and `just check` (or `cargo test --locked`). On Linux, test UI changes with `scripts/sandbox up`, `scripts/sandbox shot` and `scripts/sandbox down`; it uses its own app home, core and display. Don't test against someone else's running app or core.
 
+For the Bun suite used by `just test` and CI, run `bun install --frozen-lockfile` then `bun run test:scripts`. Gate 2 runs at most four cases per Bun process, one batch at a time. Direct `bun test scripts` bypasses batching and can use much more memory. To cover the same files, including docs and release media, run:
+
+```sh
+bun run test:scripts && bun test scripts/docs.test.ts scripts/notes-media.test.ts
+```
+
+For a single case, use the name filter directly, e.g. `bun test scripts/api-lock.test.ts -t 'fails on renamed method'`.
+
 Keep OS-specific code only where the OS really differs. Keep small quirks near their use; put larger differences behind one small module per concern. Test Windows and macOS changes on those systems.
 
 The mod API (`gpui-kit.d.ts` and `defaults/herdr.d.ts`) is locked in `api/` and `api/released/`. After adding to it, run `just api-update` so the additions appear in your PR diff; breaking changes fail CI and need Can's OK (`just api-bless`).

@@ -54,7 +54,26 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
   ["fs/promises::Dirent.isDirectory", "readdir({ withFileTypes: true }) entry; covered by herdr-shell fs tests"],
 ]);
 
+// Keep direct `bun test` discovery intact. The project runner asks for one
+// batch at a time; count registrations (including the table-driven cases),
+// not source lines or names, so new cases are picked up automatically.
+const batch = process.send && process.env.HERDR_GATE2_BATCH;
+const batchSize = 4;
+
 describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
+  let count = 0;
+  gate2Cases((name, run) => {
+    const index = Math.floor(count++ / batchSize);
+    if (batch === undefined || index === Number(batch)) test(name, run);
+  });
+  if (batch !== undefined) {
+    const batches = Math.ceil(count / batchSize);
+    if (!/^\d+$/.test(batch) || Number(batch) >= batches) throw new Error(`Invalid Gate 2 batch: ${batch}`);
+    process.send!(batches);
+  }
+});
+
+function gate2Cases(test: (name: string, run: () => void) => void) {
   test("current api/ is backwards compatible with api/released/", () => {
     const report = checkApiCompatibility(releasedKit, releasedHerdr, currentKit, currentHerdr);
     if (!report.ok) {
@@ -577,9 +596,10 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
     const report = checkApiCompatibility(releasedKit, releasedHerdr, mutatedKit, mutatedHerdr);
     expect(report.ok, JSON.stringify(report.failures)).toBe(true);
   });
-});
+}
 
 describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () => {
+  if (batch !== undefined && batch !== "0") return;
   const fixturePath = "tests/fixtures/kitchen-sink/main.js";
 
   test("kitchen-sink fixture type-checks and covers the entire API baseline", () => {

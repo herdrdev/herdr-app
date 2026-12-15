@@ -646,18 +646,17 @@ function namespaceDeclarations(
   // Deduplicate & apply edits back-to-front within each top-level statement.
   edits.sort((a, b) => b.start - a.start || b.end - a.end);
   const applyEdits = (start: number, end: number): string => {
-    let slice = combined.slice(start, end);
-    let lastStart = Infinity;
+    // Join once: rebuilding a whole module per method copies gigabytes of text.
+    const parts: string[] = [];
+    let lastStart = end;
     for (const edit of edits) {
-      if (edit.start >= start && edit.end <= end) {
-        if (edit.end > lastStart) continue; // Skip nested edit subsumed by outer edit
-        const relStart = edit.start - start;
-        const relEnd = edit.end - start;
-        slice = slice.slice(0, relStart) + edit.text + slice.slice(relEnd);
-        lastStart = edit.start;
+      if (edit.start >= start && edit.end <= lastStart) {
+        parts.push(combined.slice(edit.end, lastStart), edit.text);
+        lastStart = edit.start; // Skip nested edits subsumed by this edit.
       }
     }
-    return slice;
+    parts.push(combined.slice(start, lastStart));
+    return parts.reverse().join("");
   };
 
   const moduleBlocks: string[] = [];
@@ -1353,6 +1352,15 @@ function collectTypePolarities(
       walkType(sig.getReturnType(), effectivePolarity, depth + 1);
     };
 
+    // Asking for signatures on each `Self extends Element` instantiates all
+    // of NativeElement's thousands of members for each distinct Self. A type
+    // parameter can't gain call or construct signatures its interface lacks.
+    if (t.isTypeParameter()) {
+      const base = checker.getBaseConstraintOfType(t);
+      if (base?.isClassOrInterface() && !base.getCallSignatures().length && !base.getConstructSignatures().length) {
+        return;
+      }
+    }
     for (const sig of t.getCallSignatures()) walkSig(sig);
     for (const sig of t.getConstructSignatures()) walkSig(sig);
 
