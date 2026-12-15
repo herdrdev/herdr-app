@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="288" height="288" viewBox="0 0 144 144" role="img" aria-label="Cérebro visto de frente, com dois hemisférios e sulcos em degraus">
+  <rect width="144" height="144" fill="white"/>
+  <defs>
+    <path id="hemisferio" d="M48 12 H62 Q66 12 66 16 V46 Q66 48 64 48 H56 Q54 48 54 46 V36 H44 V50 Q44 58 52 58 H64 Q66 58 66 60 V94 H58 Q54 94 54 90 V83 Q54 76 47 76 H36 V86 H42 Q44 86 44 88 V98 Q44 104 50 104 H64 Q66 104 66 106 V126 Q66 132 60 132 H48 V126 Q48 122 44 122 H34 V113 Q34 110 31 110 H22 V98 Q22 94 18 94 H12 V74 H24 Q30 74 30 68 V62 H42 V52 H26 Q20 52 20 58 V63 Q20 65 18 65 H12 V48 H18 Q22 48 22 44 V34 H30 Q34 34 34 30 V22 H44 Q48 22 48 18 Z"/>
+  </defs>
+  <g fill="black"><use xlink:href="#hemisferio"/><use xlink:href="#hemisferio" transform="translate(144) scale(-1 1)"/></g>
+</svg>

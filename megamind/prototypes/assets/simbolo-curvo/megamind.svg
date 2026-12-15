@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="96 40 421 421" role="img" aria-label="Megamind — símbolo de oito braços curvos">
+  <g fill="none" stroke="#000" stroke-width="21.5" stroke-linecap="butt">
+    <path transform="rotate(0 306.5 250.5)" d="M265 64 C265 106 349.5 112 349.5 159 C349.5 199 289 207 272 231"/>
+    <path transform="rotate(45 306.5 250.5)" d="M265 64 C265 106 349.5 112 349.5 159 C349.5 199 289 207 272 231"/>
+    <path transform="rotate(90 306.5 250.5)" d="M265 64 C265 106 349.5 112 349.5 159 C349.5 199 289 207 272 231"/>
+    <path transform="rotate(135 306.5 250.5)" d="M265 64 C265 106 349.5 112 349.5 159 C349.5 199 289 207 272 231"/>
+    <path transform="rotate(180 306.5 250.5)" d="M265 64 C265 106 349.5 112 349.5 159 C349.5 199 289 207 272 231"/>
+    <path transform="rotate(225 306.5 250.5)" d="M265 64 C265 106 349.5 112 349.5 159 C349.5 199 289 207 272 231"/>
+    <path transform="rotate(270 306.5 250.5)" d="M265 64 C265 106 349.5 112 349.5 159 C349.5 199 289 207 272 231"/>
+    <path transform="rotate(315 306.5 250.5)" d="M265 64 C265 106 349.5 112 349.5 159 C349.5 199 289 207 272 231"/>
+  </g>
+  <path fill="#000" fill-rule="evenodd" d="M306.5 205a45.5 45.5 0 1 0 0 91a45.5 45.5 0 1 0 0-91Z M299 223Q309 223 320 226Q328 233 334 244Q334 256 330 265Q323 273 313 278Q301 278 292 274Q284 267 279 257Q279 246 282 236Q289 228 299 223Z"/>
+</svg>
