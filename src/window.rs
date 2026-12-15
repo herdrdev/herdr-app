@@ -357,6 +357,13 @@ struct PendingTerminalChange {
 /// The slot of a terminal shown in a pane in place of its own (`<pane>#swap`).
 const SWAP: &str = "#swap";
 
+/// The terminal drawn in pane `pane` among the visible `(slot, address)`
+/// pairs: a swapped-in one covers the pane's own.
+fn focused_address(terms: &[(String, String)], pane: &str) -> Option<String> {
+    let at = |slot: &str| terms.iter().find(|(s, _)| s == slot).map(|(_, a)| a.clone());
+    at(&format!("{pane}{SWAP}")).or_else(|| at(pane))
+}
+
 /// The share of the script VM's heap ceiling past which a mod edit starts a
 /// new VM instead of reloading into the old one (`files_changed`).
 const RESTART_MODS_AT: f64 = 0.75;
@@ -1707,12 +1714,15 @@ impl AppWindow {
         self.model.pane_of(addr).and_then(|p| self.terms.get(&p)).or_else(|| self.terms.get(block).filter(|t| t.address == addr))
     }
 
-    /// What's on screen now, for done-vs-seen.
+    /// What the person is looking at, for done-vs-seen: a dialog's terminals
+    /// (a peek) while one is open, else the terminal of the pane holding the
+    /// keyboard, not every split drawn beside it; and the shown agent.
     fn visible_addresses(&self) -> Vec<String> {
         let (terms, _) = self.visible();
-        // A swapped-in terminal is drawn instead of its pane's own.
-        let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
-        let mut out: Vec<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(_, a)| a.clone()).collect();
+        let mut out: Vec<String> = self.overlays.iter().filter_map(|o| o.layout.as_ref()).flat_map(|l| l.visible_blocks()).filter_map(|n| n.terminal().map(str::to_owned)).collect();
+        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
+        let pane = self.focused_pane.as_deref().filter(|_| !dialog && self.focused_block.is_none());
+        out.extend(pane.and_then(|p| focused_address(&terms, p)));
         if self.shows_agent() {
             out.extend(self.shown_agent());
         }
@@ -6626,6 +6636,15 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_focused_pane_counts_as_seen() {
+        let terms = vec![("p1".to_owned(), "t1".to_owned()), ("p2".to_owned(), "t2".to_owned())];
+        assert_eq!(super::focused_address(&terms, "p2").as_deref(), Some("t2"));
+        assert_eq!(super::focused_address(&terms, "p3"), None);
+        let swapped = [terms, vec![("p1#swap".to_owned(), "t9".to_owned())]].concat();
+        assert_eq!(super::focused_address(&swapped, "p1").as_deref(), Some("t9"));
+    }
+
     #[test]
     fn wsl_reconnect_wait_shows_status_after_three_failures_and_caps_backoff() {
         use std::time::Duration;
