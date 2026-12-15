@@ -8,6 +8,12 @@ O `mm` faz o login no Megamind e guarda as credenciais. Os mods de onboarding, p
 
 A customização do Megamind fica nos mods. Fora deles, o app acompanha o upstream do Herdr para continuar recebendo atualizações.
 
+## Desktop 0.2.0
+
+- A entrada distingue instalação, serviço local, login e o estado de cada equipe. O link de convite por e-mail funciona mesmo se o site antigo ainda não tiver `/app`. Projetos usa somente equipes utilizáveis e preserva a recuperação de pastas por conta.
+- Settings → Providers lista contas do Agent via `agent_providers_v1` do `mm` 0.3.7, sem alteração de credenciais. O guia opcional do macOS depende do helper nativo do pacote.
+- Para desenvolvimento: nunca espelhar fontes no perfil real. `scripts/megamind-dev` exige `HERDR_APP_HOME` separado.
+
 ## Pronto
 
 - `mm-projects`: seção Projetos entre Spaces e Agents, com o ícone de cada empresa vindo do GitHub e o status dos agentes por projeto. Clicar num projeto abre o diálogo de novo space. Publica o catálogo em `shared("mm.catalog")`.

@@ -43,7 +43,7 @@ A versão do pacote `herdr-app` em `Cargo.toml` é a versão do Desktop, indepen
 | `defaults/frame/settings/main.js`, `pages/updates.js`, `component-updates.js`, `scripts/settings.test.ts`, `src/mods/render_tests.rs` | Updates reúne Desktop, mm e Agent. O Desktop usa o updater nativo nas releases. mm usa o instalador oficial com SHA-256 fixado (revisar o script antes de trocar o hash); Agent usa o wrapper oficial e a tag de `active.json` |
 | `defaults/frame/welcome/main.js` | título "Bem-vindo ao Megamind" (o login virou o mod `mm-onboard`) |
 | `defaults/frame/welcome/herdr.png` | Núcleo 01B no welcome e nas novidades; mesma imagem de `megamind/mods/mm-projects/megamind.png` (nome mantido: outros mods o referenciam) |
-| `megamind/mods/*` | mods do Megamind (fonte). `scripts/megamind-sync` copia para `defaults/mods` antes do build; `scripts/megamind-dev` espelha no app aberto (a cada 1 s) para hot reload |
+| `megamind/mods/*` | mods do Megamind (fonte). `scripts/megamind-sync` copia para `defaults/mods` antes do build; `scripts/megamind-dev` exige `HERDR_APP_HOME` de teste inicializado, recusa o perfil real e para quando o manifesto instalado muda |
 | `.github/workflows/release.yml` | build no Mac do Gabriel (runner `megamind-mac`) e no Windows de `vars.WINDOWS_RUNNER`; roda `scripts/megamind-sync` antes do build (os mods do Megamind sempre saem atualizados); publica Mac e Windows no feed do megamind-cloud por scp (usuário `appreleases`, secret `APP_RELEASES_SSH_KEY`, variável `APP_RELEASES_HOST`); sem Linux; não espera o `ci.yml` |
 | `distribution/install.sh`, `install.ps1` | endereço padrão do feed do Megamind |
 | `Cargo.toml`, `Cargo.lock` | versão `<upstream>-megamind.<n>` |

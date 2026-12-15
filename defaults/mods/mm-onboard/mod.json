@@ -2,12 +2,12 @@
   "place": "none",
   "palette": [
     {
-      "title": "Megamind: sign in",
+      "title": "Megamind: sign in and teams",
       "command": "mod.open",
       "args": {
         "name": "mm-onboard"
       },
-      "words": "megamind login sign in account entrar conta mac permissions computer use"
+      "words": "megamind login sign in account entrar conta team teams invite invites equipe convite start install mac permissions computer use"
     }
   ],
   "overlay": {

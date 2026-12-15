@@ -20,6 +20,10 @@ from the same parts you have.
 
 ## Megamind sidebar
 
+- Open `mm-onboard` to check installation, sign-in and team registration. On
+  older sites accept the invitation from your email, then **Check again**.
+  Personal projects work without a team. A registered device is not proof of a
+  live connection. Update `mm` before Desktop for the full set of diagnostics.
 - **Projects** finds unlinked company checkouts through the local `mm` client.
   Verify the folder before **Link & open**. **Set up projects…** reviews many at
   once. **Add search folder…** includes an extra directory in future searches on

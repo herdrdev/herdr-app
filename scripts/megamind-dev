@@ -1,17 +1,21 @@
 #!/bin/bash
-# Mirrors megamind/mods/* into the running app's mods folder every second, so saving here
-# reloads the window. (The app's file watcher does not follow symlinks.) Ctrl-C stops it.
+# Only mirror into an isolated, initialized development home. The app watches
+# these files live; a forgotten loop must not undo an upgrade in the real app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-home="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-for dir in megamind/mods/*/; do
-  target="$home/mods/$(basename "$dir")"
-  [ -L "$target" ] && rm "$target"
-done
-echo "espelhando megamind/mods -> $home/mods (Ctrl-C para parar)"
-while true; do
+home=${HERDR_APP_HOME:-}
+if [[ "$home" != /* || ! -d "$home/mods" || "$home" -ef "$HOME/.config/herdr-app" || "$home/mods" -ef "$HOME/.config/herdr-app/mods" || -L "$home/mods" ]]; then
+  echo 'Set HERDR_APP_HOME to an initialized, isolated development home.' >&2
+  exit 1
+fi
+stamp=$(cksum < "$home/installed.json")
+echo "Mirroring megamind/mods into $home/mods (Ctrl-C to stop)"
+while [[ $(cksum < "$home/installed.json") == "$stamp" ]]; do
   for dir in megamind/mods/*/; do
-    rsync -a --checksum --exclude jsconfig.json --exclude gpui-kit.d.ts --exclude herdr.d.ts "$dir" "$home/mods/$(basename "$dir")/"
+    target="$home/mods/$(basename "$dir")"
+    if [[ -L "$target" ]]; then echo "Refusing symlink: $target" >&2; exit 1; fi
+    rsync -a --checksum --exclude jsconfig.json --exclude gpui-kit.d.ts --exclude herdr.d.ts --exclude dev/ --exclude '*.html' "$dir" "$target/"
   done
   sleep 1
 done
+echo 'The installed version changed. Restart the mirror if you still need it.'

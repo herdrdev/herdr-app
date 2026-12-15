@@ -1,5 +1,17 @@
 # Megamind Desktop changelog
 
+## [0.2.0] - 2026-12-15
+
+### New
+- **Settings → Providers** lists Agent accounts and profile defaults on this computer. Update Megamind CLI (mm) to 0.3.7 first. Manage accounts in Agent with `/accounts`.
+- **Getting started** now distinguishes installing, starting and signing in. Start with personal projects or check each team's status after accepting an invitation.
+- **Mac permissions:** open the optional guide during setup to review screen and control access for Megamind and Agent.
+- **Settings → Look** adds three Megamind themes and lets you import a JSON theme.
+
+### Fixed
+- **Projects** shows teams waiting to connect without hiding the projects you can already open. You can check again after using an invitation link.
+- The sidebar search icon has a transparent background.
+
 ## [0.1.21-megamind.4] - 2026-12-14
 
 ### New

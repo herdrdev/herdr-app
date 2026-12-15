@@ -32,7 +32,13 @@ export async function mmApi() {
 export async function mmCall(api, method, path, body, account) {
   const headers = { Authorization: "Bearer " + api.token, "Content-Type": "application/json", ...(account && { "Megamind-Account": account }) };
   const r = await fetch(api.url + path, { method, headers, body: body && JSON.stringify(body) });
-  if (!r.ok) throw Error(r.status === 501 ? UNAVAILABLE : r.status === 409 ? "The account or the plan changed. Refresh and try again." : `mm could not finish ${path} (${r.status}).`);
+  if (!r.ok) {
+    // status and mm's error code let callers tell "mm refused" from "mm is not answering" (no status).
+    const e = Error(r.status === 501 ? UNAVAILABLE : r.status === 409 ? "The account or the plan changed. Refresh and try again." : `mm could not finish ${path} (${r.status}).`);
+    e.status = r.status;
+    e.code = (await r.json().catch(() => null))?.error ?? "";
+    throw e;
+  }
   return r.status === 204 ? null : r.json();
 }
 
@@ -43,8 +49,12 @@ export async function personalProjects() {
 }
 
 export async function addPersonal(folder) {
-  const before = await readTextFile(file()).catch(() => null);
-  const list = await personalProjects();
+  const before = await readTextFile(file());
+  let list;
+  try { list = JSON.parse(before ?? "[]"); } catch {}
+  if (!Array.isArray(list) || !list.every((p) => typeof p?.folder === "string" && p.folder)) {
+    throw Error("Could not read mm-personal.json. Your file was preserved.");
+  }
   let p = list.find((x) => norm(x.folder) === norm(folder));
   if (!p) {
     p = { id: "local-" + Date.now().toString(36), title: folder.split(/[\\/]/).filter(Boolean).pop() || folder, folder, personal: true };

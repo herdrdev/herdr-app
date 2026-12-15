@@ -1,6 +1,9 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, layout, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, exec, appHome, readTextFile, pickFolder } from "herdr";
+import { run, layout, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, exec, appHome, readTextFile, pickFolder, window } from "herdr";
+import { PAGES, siteUrl, diagnose, teamState, TeamSync, FollowUp } from "./entry.js";
+import { mmInstalled } from "./local.js";
+
 import { binding } from "./binding.js";
 import { Discovery } from "./discovery.js";
 import { PERSONAL, norm, mmApi, mmCall, personalProjects, addPersonal } from "./mm.js";
@@ -13,6 +16,9 @@ const RANK = { blocked: 0, working: 1, done: 2, idle: 3 };
 const PALETTE = ["#3b2f63:#c9b8ff", "#1f3b37:#8ee0cf", "#4a2a22:#ffb59c", "#2a3550:#a8c3ff", "#45391c:#f2d27a"];
 const under = (dir, folder) => Boolean(dir && folder) && (dir === folder || dir.startsWith(folder + "/")); // both norm()ed
 const ICON = (name) => "mods/workspace-chrome/" + name + ".svg";
+
+const ASK = ["missing", "stopped", "signed_out", "login_failed"]; // opens the onboarding once by itself
+const PROBE = 60000; // how long a look for the mm program counts
 
 // The GitHub org of a company: the owner most of its project repos live under.
 function orgOf(projects) {
@@ -30,12 +36,32 @@ export default class MegamindProjects extends View {
     this.projects = {}; // slug -> [project]
     this.personal = [];
     this.avatar = {};
+    this.teams = [];
+    this.follow = new FollowUp();
+    this.sync = new TeamSync({
+      call: (method, path, body) => mmCall(this.api, method, path, body, this.account),
+      last: () => shared("mm.sync")?.at ?? 0,
+      mark: (at) => setShared("mm.sync", { at }),
+    });
     if (checking()) return;
     this.reset(null);
     this.onboard = shared("mm.onboard")?.at;
     this.session = shared("mm.sessionChanged");
     cx.timer.after(0, (cx) => this.refresh(cx));
     cx.timer.every(15000, (cx) => this.refresh(cx));
+    // Only while the person is in the browser for a team: back in the window, or on schedule, sync.
+    cx.timer.every(2000, (cx) => { const want = this.follow.tick(window()?.active); if (want) this.refresh(cx, want); });
+  }
+
+  async installed() {
+    if (!this.probe || Date.now() - this.probe.at > PROBE) this.probe = { at: Date.now(), value: await mmInstalled() };
+    return this.probe.value;
+  }
+
+  // A team page (or the invites) in the browser, then a check when the person comes back.
+  browse(cx, path) {
+    cx.open_url(siteUrl(this.status, path));
+    this.follow.start();
   }
 
   // Folded is the block's real height, not a flag: a divider drag that opens the block shows the list,
@@ -73,36 +99,47 @@ export default class MegamindProjects extends View {
 
   // Never reuse a catalog or roster across identity changes.
   reset(account) {
-    Object.assign(this, { account, companies: [], projects: {}, avatar: {}, me: null, mark: null,
+    Object.assign(this, { account, teams: [], companies: [], projects: {}, avatar: {}, me: null, mark: null,
       fetched: 0, hubSpaces: {}, company: account && localStorage.getItem("company:" + account), showOff: false });
+    this.follow.stop();
     this.discovery = this.pendingLink = null;
     this.publish("mm.catalog", null);
     this.publish("space.people", {});
     this.publish("mm.usage", null);
   }
 
-  refresh(cx) {
-    if (this.loading) { this.again = true; return; }
+  refresh(cx, want) {
+    if (this.loading) {
+      this.again = true;
+      if (want && this.queued !== "manual") this.queued = want;
+      return;
+    }
+    this.checkingNow = want === "manual";
     this.loading = true;
     const session = this.session;
     cx.spawn(async (cx) => {
       try {
         this.personal = await personalProjects();
-        const api = await mmApi();
-        const status = api && await mmCall(api, "GET", "/v1/status");
+        let api = null, apiError = null, status = null, statusError = null;
+        try { api = await mmApi(); } catch (e) { apiError = e; }
+        if (api) status = await mmCall(api, "GET", "/v1/status").catch((e) => { statusError = e; return null; });
+        const unreachable = (!api && !apiError) || (statusError && !statusError.status);
+        this.diag = diagnose({ api, apiError, status, statusError, installed: unreachable ? await this.installed() : undefined });
         if (session !== this.session) return;
-        const account = status?.signed_in && status.account?.id;
+        this.api = api;
+        this.status = status;
+        this.error = null;
+        const account = this.diag.account;
         if (!account) {
-          this.reset(null);
-          if (!this.asked && !shared("mm.onboard")) { this.asked = true; openOverlay(ONBOARD); }
-          this.signedOut = api ? "signin" : "install";
-          throw Error(api ? "You are not signed in to Megamind yet." : "Megamind (mm) is not installed.");
+          if (!["stopped", "api_error", "checking"].includes(this.diag.kind)) this.reset(null);
+          if (!this.asked && !shared("mm.onboard") && ASK.includes(this.diag.kind)) { this.asked = true; openOverlay(ONBOARD); }
+          return;
         }
         if (this.account !== account) { this.reset(account); cx.notify(); }
-        this.signedOut = null;
         const get = (path) => mmCall(api, "GET", path, undefined, account);
-        const all = await get("/v1/companies");
-        const companies = all.filter((c) => c.enrolled);
+        const all = want ? (await this.sync.refresh({ manual: want === "manual" })).companies : await get("/v1/companies");
+        const teams = all.map(teamState);
+        const companies = all.filter((_c, i) => teams[i].usable);
         const mark = JSON.stringify([account, companies.map((c) => [c.slug, c.user, c.role]), shared("mm.onboard")]);
         const fetchProjects = mark !== this.mark || Date.now() - (this.fetched ?? 0) > 120000;
         const failures = [];
@@ -122,16 +159,24 @@ export default class MegamindProjects extends View {
           this.reset(null);
           throw Error("Account changed. Refreshing…");
         }
+        this.teams = teams;
         this.companies = companies;
+        const ob = shared("mm.onboard");
+        this.onboard = ob?.at;
+        if (ob?.outcome === "personal" && ob.at !== this.seenOnboard && (!ob.account || ob.account === account)) {
+          this.seenOnboard = ob.at;
+          this.company = PERSONAL.slug;
+          localStorage.setItem("company:" + account, PERSONAL.slug);
+        }
         this.projects = Object.fromEntries(rows.map((r) => [r.slug, r.projects]));
         this.hubSpaces = Object.fromEntries(rows.map((r) => [r.slug, r.spaces]));
         this.mark = mark;
         if (fetchProjects) this.fetched = failures.length ? 0 : Date.now();
-        if (this.company !== PERSONAL.slug && !this.projects[this.company]) this.company = companies[0]?.slug ?? null;
+        if (this.company !== PERSONAL.slug && !teams.some(t => t.slug === this.company)) this.company = companies[0]?.slug ?? teams[0]?.slug ?? PERSONAL.slug;
         const { email = "", name = "" } = status.account;
         const initials = (name || email).split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
         this.me = { initials: initials || "?", name: name || email, color: "#0f6f74", fg: "#ffffff" };
-        this.publish("mm.catalog", { account, companies, projects: this.projects, avatar: this.avatar, email, name });
+        this.publish("mm.catalog", { account, companies, teams: teams.map(({slug, name, state}) => ({slug, name, state})), projects: this.projects, avatar: this.avatar, email, name });
         if (!failures.length) this.discover(cx, account);
         else this.discovery = this.pendingLink = null;
         this.error = failures.length ? "Could not refresh projects: " + failures.join(", ") : null;
@@ -141,9 +186,9 @@ export default class MegamindProjects extends View {
         this.discovery = this.pendingLink = null;
         this.error = String(e?.message ?? e);
       } finally {
-        this.loading = false;
+        this.checkingNow = this.loading = false;
         cx.notify();
-        if (this.again) { this.again = false; this.fetched = 0; this.refresh(cx); }
+        if (this.again) { const next = this.queued; this.queued = null; this.again = false; this.fetched = 0; this.refresh(cx, next); }
       }
     });
   }
@@ -241,7 +286,7 @@ export default class MegamindProjects extends View {
       .when(on, (el) => el.bg(t.background).border_1().border_color(t.input))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(onClick).child(body)
-      .when(badge > 0, (el) => el.child(div().absolute().top(-5).right(-6).min_w(12).h(12).px(2).rounded(6).flex().items_center().justify_center()
+      .when(Boolean(badge), (el) => el.child(div().absolute().top(-5).right(-6).min_w(12).h(12).px(2).rounded(6).flex().items_center().justify_center()
         .bg(badgeColor).border_2().border_color(t.chrome).text_size(8.5).font_bold().text_color("#ffffff").child(String(badge))));
   }
 
@@ -266,19 +311,49 @@ export default class MegamindProjects extends View {
       .child(text);
   }
 
-  // Signed out or mm missing: a short note with the action, not an error line.
+  // mm missing, stopped, failing, or signed out: a short note with the action, not an error line.
+  // The onboarding dialog does the fixing (download, start, sign in), so every action opens it.
+  get problem() {
+    const kind = this.diag?.kind;
+    return Boolean(this.error) || (Boolean(kind) && !["signed_in", "checking"].includes(kind));
+  }
+
   callout(t) {
-    const [lead, rest, action] = this.signedOut === "install"
-      ? ["Install Megamind to see your companies' projects.", " Terminals keep working without it.", "Set up"]
-      : this.signedOut === "signin"
-        ? ["See your companies' projects here.", " Sign in to Megamind; terminals keep working without an account.", "Sign in"]
-        : [this.error, "", "Try again"];
+    const d = this.diag ?? {};
+    const signIn = ["See your teams' projects here.", " Sign in to Megamind; terminals keep working without an account.", "Sign in"];
+    const [lead, rest, action] = this.error ? [this.error, "", "Try again"] : {
+      missing: ["Install Megamind to see your teams' projects.", " Terminals keep working without it.", "Set up"],
+      stopped: ["Megamind isn't running.", " Start it to see your teams' projects; terminals keep working.", "Start"],
+      api_error: ["Megamind had a problem.", " " + (d.detail || "Try again in a moment."), "Open Megamind"],
+      login_pending: ["Finish signing in in your browser.", "", "Open"],
+      login_failed: ["Sign-in didn't finish.", " " + (d.detail || "Try again."), "Sign in"],
+      signed_out: d.email ? ["Megamind signed you out.", ` Sign in again as ${d.email} to reconnect your teams.`, "Sign in"] : signIn,
+    }[d.kind] ?? signIn;
+    const bad = Boolean(this.error) || d.kind === "api_error";
     return v_flex().mx(8).my(4).p(10).pl(12).gap(8).rounded(8).bg(t.background).border_1().border_color(t.border)
-      .child(div().text_size(12.5).line_height("18px").text_color(this.signedOut ? t.muted : t.blocked)
+      .child(div().text_size(12.5).line_height("18px").text_color(bad ? t.blocked : t.muted)
         .child(h_flex().flex_wrap().child(div().font_semibold().text_color(t.foreground).child(lead)).child(rest)))
       .child(div().id("mm-signin").self_start().h(28).px(12).rounded(7).flex().items_center().cursor_pointer()
         .bg(t.solid).text_color(t.solid_foreground).text_size(12.5).font_medium().hover((s) => s.opacity(0.9))
-        .on_click((_e, cx) => this.signedOut ? openOverlay(ONBOARD) : this.refresh(cx)).child(action));
+        .on_click((_e, cx) => this.error ? this.refresh(cx) : openOverlay(ONBOARD)).child(action));
+  }
+
+  // A team that isn't connected yet: its state in words, and what can be done from here.
+  teamPanel(t, team) {
+    const color = { done: t.done, working: t.working, blocked: t.blocked }[team.tone] ?? t.muted;
+    const btn = (id, label, primary, onClick) => div().id(id).h(28).px(12).rounded(7).flex().items_center().cursor_pointer()
+      .text_size(12.5).font_medium().hover((s) => s.opacity(0.9)).on_click(onClick).child(label)
+      .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground);
+    return v_flex().id("team-" + team.slug).mx(8).my(4).p(10).pl(12).gap(6).rounded(8).bg(t.background).border_1().border_color(t.border)
+      .child(h_flex().gap(6).items_center()
+        .child(div().size(7).rounded_full().flex_none().bg(color))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(team.name))
+        .child(div().flex_none().text_size(12).text_color(color).child(team.label)))
+      .child(div().text_size(12.5).line_height("18px").text_color(t.muted).child(team.detail))
+      .when(Boolean(team.error), (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(team.error)))
+      .child(h_flex().gap(8).pt(2)
+        .child(btn("team-check", this.checkingNow ? "Checking…" : "Check again", team.tone !== "blocked", (_e, cx) => this.refresh(cx, "manual")))
+        .when(team.tone === "blocked", (el) => el.child(btn("team-site", "Open on the site", true, (_e, cx) => this.browse(cx, PAGES.team(team.slug))))));
   }
 
   render(cx) {
@@ -297,8 +372,10 @@ export default class MegamindProjects extends View {
     const collapsed = this.collapsed;
     const { views, unlinked } = this.model();
     const personal = this.company === PERSONAL.slug;
+    const waiting = personal ? null : this.teams.find((x) => x.slug === this.company && !x.usable);
     const off = personal ? [] : (this.projects[this.company] ?? []).filter((p) => !p.folder);
     const list = (el) => el
+      .when(Boolean(waiting), (el) => el.child(this.teamPanel(t, waiting)))
       .children((views[this.company] ?? []).map((i) => this.row(t, i)))
       .when(Boolean(off.length && this.discovery), (el) => el.child(this.discovery.render(t, this.company, off, ONBOARD)))
       .when(personal && unlinked.length > 0, (el) => el
@@ -313,7 +390,11 @@ export default class MegamindProjects extends View {
       .when(personal, (el) => el.child(h_flex().id("mm-add").mx(8).px(8).h(30).flex_none().gap(9).items_center().rounded(7)
         .text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => this.addFolder(cx))
-        .child(svg(ICON("folder-plus")).size(13)).child("Add a folder…")));
+        .child(svg(ICON("folder-plus")).size(13)).child("Add a folder…")))
+      // Signed in without a team: invites and joining live in the onboarding dialog.
+      .when(personal && this.diag?.kind === "signed_in" && !this.teams.length, (el) => el.child(h_flex().id("mm-join").mx(8).px(8).h(30).flex_none().gap(9)
+        .items_center().rounded(7).text_size(13).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click(() => openOverlay(ONBOARD)).child(svg(ICON("plus")).size(13)).child("Join a team…")));
     return v_flex().id("root").size_full().bg(t.chrome).text_color(t.foreground)
       .child(h_flex().px(16).pt(8).pb(4).gap(6).items_center()
         .child(h_flex().id("mm-fold").flex_1().gap(4).items_center().cursor_pointer().text_size(11.5).font_medium().text_color(t.muted)
@@ -321,15 +402,17 @@ export default class MegamindProjects extends View {
           .child("Projects").child(svg(ICON(collapsed ? "chevron-right" : "chevron-down")).size(11)))
         .child(this.chip("agent-accounts", t, false, svg("icons/claude.svg").size(15).text_color("#D97757"), 0, t.working,
           "Claude accounts · Add or switch for Agent", () => openOverlay({ mod: "mm-usage", kind: "dialog", width: 390, height: 390, props: { menu: "anthropic" } })))
-        .children(this.companies.map((c) => {
+        .children(this.teams.map((c) => {
           const avatar = this.avatar[c.slug];
+          // A team that isn't connected keeps its chip, marked: "…" while joining, "!" when blocked.
+          const badge = c.usable ? (views[c.slug] ?? []).filter((i) => i.blocked).length : c.tone === "blocked" ? "!" : "…";
           return this.chip("c-" + c.slug, t, c.slug === this.company,
             avatar ? image(avatar).size(18).rounded(4) : (c.name || c.slug).slice(0, 2).toUpperCase(),
-            (views[c.slug] ?? []).filter((i) => i.blocked).length, t.blocked, c.name || c.slug, (_e, cx) => this.select(c.slug, cx));
+            badge, c.tone === "working" ? t.working : t.blocked, c.usable ? c.name : `${c.name}: ${c.label.toLowerCase()}`, (_e, cx) => this.select(c.slug, cx));
         }))
         .child(this.chip("c-pessoal", t, personal, svg(ICON("folder")).size(13), personal ? 0 : unlinked.length, t.working,
           "Personal: folders outside your companies", (_e, cx) => this.select(PERSONAL.slug, cx))))
-      .when(Boolean(this.error), (el) => el.child(this.callout(t)))
+      .when(this.problem, (el) => el.child(this.callout(t)))
       .when(!collapsed, (el) => el.child(list(v_flex().id("list").flex_1().min_h(0).overflow_y_scrollbar().pb(8))));
   }
 }

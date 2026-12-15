@@ -99,6 +99,9 @@ section, it selects that page. Escape backs out of the current picker, edit,
 or device page before it closes Settings. `app.settings {section:"providers"}`
 shows Agent account labels and profile defaults on this computer, read-only.
 
+Open `mm-onboard` to check team access or review optional Mac permissions.
+On older sites, use the emailed invitation link and then **Check again**.
+
 `pane.swap {pane?, direction | target}` trades the places of `pane` (default:
 the focused one) and its neighbor in a direction, or `target`, another pane of
 the same tab. Give `direction` or `target`, not both. Focus stays with the same pane:

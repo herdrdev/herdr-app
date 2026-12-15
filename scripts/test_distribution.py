@@ -16,6 +16,23 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@unittest.skipIf(os.name == "nt", "local bash development mirror")
+class DevMirrorTests(unittest.TestCase):
+    def test_real_home_and_alias_are_not_writable_by_the_mirror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / ".config/herdr-app"
+            (real / "mods").mkdir(parents=True)
+            (real / "installed.json").write_text("{}")
+            alias = Path(tmp) / "alias"
+            alias.symlink_to(real, target_is_directory=True)
+            for home in ["", str(real), str(alias)]:
+                run = subprocess.run(["bash", "scripts/megamind-dev"], cwd=ROOT, timeout=4,
+                                     env={**os.environ, "HOME": tmp, "HERDR_APP_HOME": home}, capture_output=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(b"isolated development home", run.stderr)
+                self.assertFalse(list((real / "mods").iterdir()))
+
+
 class ReleaseTagTests(unittest.TestCase):
     def test_desktop_tags(self):
         with tempfile.TemporaryDirectory() as tmp:
