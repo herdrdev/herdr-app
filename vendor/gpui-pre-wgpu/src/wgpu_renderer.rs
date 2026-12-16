@@ -131,6 +131,8 @@ struct WgpuPipelines {
     poly_sprites: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
+    // HERDR: pipeline for cross-platform BGRA8 external frame surfaces.
+    rgba_surfaces: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
 }
 
@@ -174,6 +176,8 @@ struct WgpuBindGroupLayouts {
     path_tiles: wgpu::BindGroupLayout,
     texture: wgpu::BindGroupLayout,
     surfaces: wgpu::BindGroupLayout,
+    // HERDR: uniform SurfaceParams layout for external BGRA8 surfaces.
+    rgba_surface_params: wgpu::BindGroupLayout,
 }
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
@@ -209,6 +213,16 @@ struct CachedTextureBindGroup {
     bind_group: wgpu::BindGroup,
 }
 
+// HERDR: persistent per-surface GPU texture updated in place without touching the atlas.
+struct CachedExternalSurface {
+    texture: wgpu::Texture,
+    texture_bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+    generation: u64,
+    last_used_frame: u64,
+}
+
 struct WgpuRendererCore {
     resources: WgpuResources,
     atlas: Arc<WgpuAtlas>,
@@ -223,6 +237,8 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
+    external_surfaces: FxHashMap<u64, CachedExternalSurface>,
+    external_surface_frame: u64,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(
         not(target_family = "wasm"),
@@ -682,12 +698,29 @@ impl WgpuRendererCore {
             ],
         });
 
+        let rgba_surface_params = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rgba_surface_params_layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(
+                        std::mem::size_of::<SurfaceParams>() as u64
+                    ),
+                },
+                count: None,
+            }],
+        });
+
         WgpuBindGroupLayouts {
             globals,
             instances,
             path_tiles,
             texture,
             surfaces,
+            rgba_surface_params,
         }
     }
 
@@ -984,6 +1017,19 @@ impl WgpuRendererCore {
             &layouts.surfaces,
             None,
             wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(color_target.clone())],
+            false,
+            &shader_module,
+        );
+
+        let rgba_surfaces = create_pipeline(
+            "rgba_surfaces",
+            "vs_surface",
+            "fs_surface_rgba",
+            &layouts.globals,
+            &layouts.rgba_surface_params,
+            Some(&layouts.texture),
+            wgpu::PrimitiveTopology::TriangleStrip,
             &[Some(color_target)],
             false,
             &shader_module,
@@ -999,6 +1045,7 @@ impl WgpuRendererCore {
             subpixel_sprites,
             poly_sprites,
             surfaces,
+            rgba_surfaces,
             premultiplied_alpha,
         }
     }
@@ -1469,6 +1516,8 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
+            external_surfaces: FxHashMap::default(),
+            external_surface_frame: 0,
             #[cfg(all(
                 not(target_family = "wasm"),
                 any(test, feature = "bench-support", feature = "test-support", feature = "render-to-image")
@@ -1579,6 +1628,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
+        let prepared_surfaces = self.prepare_external_surfaces(scene);
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1717,9 +1767,18 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    // Surfaces are macOS-only for video playback and are not
-                    // implemented by the WGPU renderer.
-                    PrimitiveBatch::Surfaces(_surfaces) => {}
+                    // HERDR: render cross-platform external BGRA8 frame surfaces.
+                    PrimitiveBatch::Surfaces(range) => {
+                        let resources = self.resources();
+                        for idx in range {
+                            if let Some(Some((params_bg, tex_bg))) = prepared_surfaces.get(idx) {
+                                pass.set_pipeline(&resources.pipelines.rgba_surfaces);
+                                pass.set_bind_group(1, params_bg, &[]);
+                                pass.set_bind_group(2, tex_bg, &[]);
+                                pass.draw(0..4, 0..1);
+                            }
+                        }
+                    }
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                 }
@@ -1830,6 +1889,140 @@ impl WgpuRendererCore {
                     },
                 ],
             })
+    }
+
+    // HERDR: upload changed external surface frames into persistent per-surface textures.
+    fn prepare_external_surfaces(
+        &mut self,
+        scene: &Scene,
+    ) -> Vec<Option<(wgpu::BindGroup, wgpu::BindGroup)>> {
+        self.external_surface_frame = self.external_surface_frame.wrapping_add(1);
+        let now = self.external_surface_frame;
+
+        if scene.surfaces.is_empty() {
+            self.external_surfaces
+                .retain(|_, cached| now.saturating_sub(cached.last_used_frame) <= 120);
+            return Vec::new();
+        }
+
+        let mut prepared = Vec::with_capacity(scene.surfaces.len());
+        for surface in &scene.surfaces {
+            let Some(frame) = &surface.frame else {
+                prepared.push(None);
+                continue;
+            };
+            if frame.width == 0
+                || frame.height == 0
+                || frame.width > self.max_texture_size
+                || frame.height > self.max_texture_size
+            {
+                prepared.push(None);
+                continue;
+            }
+            let min_stride = frame.width.saturating_mul(4);
+            let Some(expected_len) = (frame.stride as usize).checked_mul(frame.height as usize) else {
+                prepared.push(None);
+                continue;
+            };
+            if frame.stride < min_stride || frame.data.len() < expected_len {
+                prepared.push(None);
+                continue;
+            }
+
+            let needs_recreate = self
+                .external_surfaces
+                .get(&frame.surface_id)
+                .is_none_or(|c| c.width != frame.width || c.height != frame.height);
+
+            if needs_recreate {
+                let texture = self.resources.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("external_surface_texture"),
+                    size: wgpu::Extent3d {
+                        width: frame.width,
+                        height: frame.height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let texture_bind_group =
+                    self.create_texture_bind_group("external_surface_tex_bg", &view);
+                self.external_surfaces.insert(
+                    frame.surface_id,
+                    CachedExternalSurface {
+                        texture,
+                        texture_bind_group,
+                        width: frame.width,
+                        height: frame.height,
+                        generation: u64::MAX,
+                        last_used_frame: now,
+                    },
+                );
+            }
+
+            let cached = self
+                .external_surfaces
+                .get_mut(&frame.surface_id)
+                .expect("external surface inserted above");
+            if cached.generation != frame.generation {
+                self.resources.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &cached.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &frame.data[..expected_len],
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(frame.stride),
+                        rows_per_image: Some(frame.height),
+                    },
+                    wgpu::Extent3d {
+                        width: frame.width,
+                        height: frame.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                cached.generation = frame.generation;
+            }
+            cached.last_used_frame = now;
+
+            let params = SurfaceParams {
+                bounds: surface.bounds.into(),
+                content_mask: surface.content_mask.bounds.into(),
+            };
+            let params_buffer = self.resources.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("external_surface_params"),
+                size: std::mem::size_of::<SurfaceParams>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.resources
+                .queue
+                .write_buffer(&params_buffer, 0, bytemuck::bytes_of(&params));
+            let params_bg =
+                self.resources
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("external_surface_params_bg"),
+                        layout: &self.resources.bind_group_layouts.rgba_surface_params,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: params_buffer.as_entire_binding(),
+                        }],
+                    });
+            prepared.push(Some((params_bg, cached.texture_bind_group.clone())));
+        }
+
+        self.external_surfaces
+            .retain(|_, cached| now.saturating_sub(cached.last_used_frame) <= 120);
+        prepared
     }
 
     fn prepare_texture_bind_groups(&mut self, scene: &Scene) {

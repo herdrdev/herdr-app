@@ -43,6 +43,11 @@ name = "shot_pixels"
 path = "tests/shot_pixels.rs"
 harness = false
 
+[[test]]
+name = "native_surface_pixels"
+path = "tests/native_surface_pixels.rs"
+harness = false
+
 [dev-dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
