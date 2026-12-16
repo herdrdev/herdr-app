@@ -1,5 +1,10 @@
 # Megamind Desktop changelog
 
+## [0.3.4] - 2026-12-16
+
+### New
+- The Duet (your Megamind connector) can now list, create, rename and delete the spaces on your computer, including Only me spaces, and switch a space between Only me and shared with a company. Requires mm 0.4.4 or later and the app open (#21).
+
 ## [0.3.3] - 2026-12-16
 
 ### New
