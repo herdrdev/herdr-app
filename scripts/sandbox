@@ -42,6 +42,9 @@ export HERDR_APP_NO_SOUND=1
 if [[ -f $root/display ]]; then export DISPLAY=$(cat "$root/display"); fi
 
 ours() { { tr '\0' '\n' <"/proc/$1/environ"; } 2>/dev/null | grep -qx "HERDR_APP_HOME=$HERDR_APP_HOME"; }
+# Still running (not a zombie). Unlike ours, true before the child has exec'd,
+# when its environ doesn't have HERDR_APP_HOME yet.
+alive() { local state; read -r _ _ state _ 2>/dev/null <"/proc/$1/stat" && [[ $state != Z ]]; }
 
 start_display() {
   mkdir -p "$root"
@@ -89,7 +92,7 @@ start_window() {
   echo $! >"$root/pid"
   for _ in $(seq 100); do
     "$bin" status >/dev/null 2>&1 && { echo "sandbox $name is up on $DISPLAY (log: $root/app.log)"; return 0; }
-    ours "$(cat "$root/pid")" || { cat "$root/app.log"; echo "sandbox $name died" >&2; return 1; }
+    alive "$(cat "$root/pid")" || { cat "$root/app.log"; echo "sandbox $name died" >&2; return 1; }
     sleep 0.2
   done
   echo "sandbox $name did not answer; see $root/app.log" >&2
