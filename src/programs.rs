@@ -43,6 +43,10 @@ struct Entry {
     /// How to start it, for an agent people can start from a menu (`knownAgents()`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     run: Vec<String>,
+    /// Keep out of `knownAgents()` and the + menu; a started tab keeps its
+    /// name and icon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
 }
 
 impl Entry {
@@ -58,28 +62,32 @@ impl Entry {
         if !mine.run.is_empty() {
             self.run = mine.run;
         }
+        if mine.hidden {
+            self.hidden = true;
+        }
     }
 }
 
 /// The agents people pick most, first in menus; the rest follow by name.
 const AGENTS_FIRST: &[&str] = &["claude", "codex", "pi", "opencode", "cursor", "copilot", "amp", "gemini", "grok"];
 
-/// Every agent the table can start (entries with `run`), most picked first:
-/// `{ key, name, icon, tint, tile, color, run }`.
+/// Every agent the table can start (entries with `run` that are not hidden),
+/// most picked first: `{ key, name, icon, tint, tile, color, run }`.
 pub fn startable() -> Vec<Value> {
-    TABLE.with(|t| {
-        let t = t.borrow();
-        let mut keys: Vec<&String> = t.programs.iter().filter(|(_, e)| !e.run.is_empty()).map(|(k, _)| k).collect();
-        keys.sort_by_key(|k| (AGENTS_FIRST.iter().position(|f| f == k).unwrap_or(AGENTS_FIRST.len()), k.to_string()));
-        keys.into_iter()
-            .map(|k| {
-                let e = &t.programs[k];
-                let mut v = shown(k, e, None, false, true);
-                v["run"] = json!(e.run);
-                v
-            })
-            .collect()
-    })
+    TABLE.with(|t| startable_from(&t.borrow()))
+}
+
+fn startable_from(t: &Table) -> Vec<Value> {
+    let mut keys: Vec<&String> = t.programs.iter().filter(|(_, e)| !e.run.is_empty() && !e.hidden).map(|(k, _)| k).collect();
+    keys.sort_by_key(|k| (AGENTS_FIRST.iter().position(|f| f == k).unwrap_or(AGENTS_FIRST.len()), k.to_string()));
+    keys.into_iter()
+        .map(|k| {
+            let e = &t.programs[k];
+            let mut v = shown(k, e, None, false, true);
+            v["run"] = json!(e.run);
+            v
+        })
+        .collect()
 }
 
 /// Which of `commands` this machine can start, asked of the shell agents start
@@ -456,6 +464,22 @@ mod tests {
         assert_eq!(key(None, &[r"C:\Program Files\PowerShell\7\pwsh.exe", "-NoExit", "-Command", &line]), "codex");
         assert_eq!(key(None, &[r"C:\Program Files\PowerShell\7\pwsh.exe"]), "shell");
         assert_eq!(key(None, &[r"C:\Windows\powershell.exe"]), "shell");
+    }
+
+    #[test]
+    fn a_hidden_agent_leaves_the_menus_but_keeps_its_tab() {
+        let mut table = t();
+        let mine: Table = serde_json::from_str(r#"{"programs": {"claude": {"hidden": true}}}"#).unwrap();
+        for (key, entry) in mine.programs {
+            table.programs.entry(key).or_default().over(entry);
+        }
+        assert!(table.programs["claude"].hidden);
+        assert!(!table.programs["claude"].run.is_empty(), "hiding keeps `run` so only menus change");
+        let agents = startable_from(&table);
+        assert!(!agents.iter().any(|a| a["key"] == "claude"));
+        assert!(agents.iter().any(|a| a["key"] == "codex"));
+        // A started tab keeps its name and icon: `resolve` does not consult `hidden`.
+        assert_eq!(resolve(&table, Some("claude-code"), &["/bin/zsh".into()])["key"], "claude");
     }
 
     #[cfg(unix)]
