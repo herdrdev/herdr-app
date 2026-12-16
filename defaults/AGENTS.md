@@ -980,6 +980,11 @@ What's about the user, never a look:
   (default 1, 0.8..2) and `terminal_scroll_speed` (default 1, 0.1..5):
   terminal row height, column width and wheel/trackpad speed, used where the
   layout leaves them unset.
+- `smooth_scrolling` (default `false`): set to `true` in settings.json to scroll
+  terminal history by pixels. Trackpad motion follows your fingers. Wheel steps
+  ease over 160 ms unless reduced motion is on. Both use `terminal_scroll_speed`.
+  Mouse-reporting apps, alternate screens and terminals with Kitty image
+  placements keep their usual scrolling. Changes apply immediately.
 - `font`, `font_size`, `font_weight`, `font_weight_bold`, `ui_font`: used where
   the layout doesn't set its own. Herdr (main) leaves these unset. Bigger panels: `zoom`.
 - `font_ligatures`: programming ligatures are off by default; set `true` to
@@ -1045,12 +1050,6 @@ What's about the user, never a look:
   Option input on every layout. `"left"` / `"right"` makes only that Option
   key act as Alt; the other types characters. Changes apply immediately, including layout
   switches. Linux and Windows are unchanged.
-- `smooth_scrolling`: `true` enables pixel-continuous terminal-owned scrollback
-  and bounded wheel animation (off by default). Pixel events follow directly;
-  line events, including fractional X11 input, ease over 120 ms. Reduced-motion
-  preferences disable wheel easing.
-  Mouse-reporting programs, alternate screens and terminals containing Kitty
-  image placements keep their existing row-based scrolling. Changes apply live.
 - `minimum_contrast`: terminal text contrast ratio, `1` (default) leaves
   program colors unchanged. Set it to `1.6` to enable the previous readability
   adjustment, or another number from `1` to `21`. Text below that ratio is

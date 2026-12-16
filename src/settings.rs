@@ -1206,6 +1206,15 @@ mod tests {
     }
 
     #[test]
+    fn smooth_scrolling_is_an_opt_in_live_preference() {
+        let look = crate::layout::Look::default();
+        assert!(!Settings::compose(&Person::default(), &look, true).smooth_scrolling);
+        let person: Person = serde_json::from_str(r#"{"smooth_scrolling":true}"#).unwrap();
+        let restored: Person = serde_json::from_value(serde_json::to_value(person).unwrap()).unwrap();
+        assert!(Settings::compose(&restored, &look, true).smooth_scrolling);
+    }
+
+    #[test]
     fn terminal_multipliers_default_inherit_override_and_clamp() {
         let default: Person = serde_json::from_str("{}").unwrap();
         let look = crate::layout::Look::default();
@@ -1409,12 +1418,4 @@ mod tests {
         assert_eq!(choices.wsl.as_deref(), Some("Ubuntu"));
         assert_eq!(choices.core.as_deref(), Some("/opt/herdr/hc"));
     }
-}
-
-#[test]
-fn smooth_scrolling_is_an_opt_in_live_preference() {
-    assert!(!Person::default().smooth_scrolling);
-    let person: Person = serde_json::from_str(r#"{"smooth_scrolling":true}"#).unwrap();
-    assert!(person.smooth_scrolling);
-    assert!(serde_json::to_value(person).unwrap()["smooth_scrolling"].as_bool().unwrap());
 }
