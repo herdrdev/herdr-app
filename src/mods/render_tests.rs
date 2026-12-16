@@ -1190,6 +1190,15 @@ fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn machine_add_background_follows_the_frame_corners(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let tree = describe(cx, &staged, "mods/machine-add", false, props(), updates("current", "current"), Some("this.hosts = [];")).unwrap();
+    let root = tree.lines().find(|l| l.contains(":id[Str(\"machine-add\")]")).unwrap();
+    assert!(root.contains(".rounded[Number(8.0)]"), "the dialog background must follow the frame's corners: {root}");
+}
+
+#[gpui::test]
 fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();

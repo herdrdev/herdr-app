@@ -458,7 +458,7 @@ export default class MachineAdd extends View {
       .on_key_down((e, cx) => this.key(e, cx))
       .on_action("overlay.close", (_e, cx) => { this.dismiss(cx); cx.stop_propagation(); }).w_full().min_h(0)
       .max_h(620)
-      .overflow_y_scroll().p(16).gap(10).bg(t.canvas).text_color(t.foreground)
+      .overflow_y_scroll().p(16).gap(10).rounded(8).bg(t.canvas).text_color(t.foreground)
       .child(h_flex().gap(10).items_center()
         .when(this.fromSettings, el => el.child(div().id("ma-settings-back").px(8).py(4).rounded(6)
           .text_size(12.5).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.controlHover).text_color(t.foreground))
