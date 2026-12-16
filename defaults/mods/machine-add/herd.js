@@ -2,6 +2,13 @@ import { div, PathBuilder, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { exec, run, setShared, window } from "herdr";
 
+// A theme color (#rrggbb or #rrggbbaa) with its alpha scaled by `aa` (two hex digits).
+// The same in every shipped mod and frame that tints a theme color.
+function alpha(color, aa) {
+  const own = parseInt(color.slice(7) || "ff", 16);
+  return color.slice(0, 7) + Math.round(own * parseInt(aa, 16) / 255).toString(16).padStart(2, "0");
+}
+
 async function core(args, timeout = 15000) {
   const result = await exec("hc", ["--json", ...args], { timeout });
   let value;
@@ -291,14 +298,14 @@ export class HerdAdd {
   }
 
   setup(t) {
-    const start = card(t).border_color(t.accent + "55")
+    const start = card(t).border_color(alpha(t.accent, "55"))
       .child(text(t, "First computer"))
       .child(div().font_semibold().child("Start a new herd"))
       .child(text(t, "Sign in with GitHub or Google in your browser. Free hosted relays included."))
       .child(h_flex().gap(8).items_end().child(field(t, "Device name", this.startName))
         .child(button(t, "herd-login", "Sign in with Herdr Cloud ↗", (_e, cx) => this.login(cx),
           { primary: true, disabled: this.loginPending || this.busy })))
-      .when(this.loginPending, el => el.child(h_flex().gap(8).items_center().p(8).rounded(6).bg(t.blocked + "14")
+      .when(this.loginPending, el => el.child(h_flex().gap(8).items_center().p(8).rounded(6).bg(alpha(t.blocked, "14"))
         .child(text(t, this.approval ? "Waiting for browser approval…" : "Opening Herdr Cloud…").flex_1())
         .when(Boolean(this.approval), row => row.child(div().font_semibold().child(this.approval.user_code)))
         .child(button(t, "herd-login-cancel", "Cancel", (_e, cx) => this.cancelApproval(cx), { disabled: this.cancellingLogin }))));
@@ -330,7 +337,7 @@ export class HerdAdd {
     if (this.joined) {
       const group = this.joined.inbound === "nobody" ? "Other devices" : "Machines";
       const access = this.joined.outbound === "everyone" && !this.joined.expires_at ? "Full access" : "Limited access";
-      return card(t).border_color(t.ansi2 + "55")
+      return card(t).border_color(alpha(t.ansi2, "55"))
         .child(div().font_semibold().child(this.joined.name + " joined your herd"))
         .child(text(t, group + " · " + access))
         .child(h_flex().gap(8).justify_end()
