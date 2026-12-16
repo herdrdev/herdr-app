@@ -328,6 +328,44 @@ impl Model {
         true
     }
 
+    /// Joins two tabs in the same space. The target keeps its identity and
+    /// focus, and each layout takes one side of the new split.
+    pub fn merge_tabs(&mut self, source: &str, target: &str, axis: Axis) -> Result<(), String> {
+        if source == target {
+            return Err("Cannot merge a tab with itself.".into());
+        }
+        let Some(space_index) = self.spaces.iter().position(|space| space.tab(target).is_some()) else {
+            return Err(format!("no target tab {target:?}"));
+        };
+        let space = &self.spaces[space_index];
+        let Some(source_index) = space.tabs.iter().position(|tab| tab.id == source) else {
+            return Err("Both tabs must be in the same space.".into());
+        };
+        let machine = space.machine.clone();
+        let target_group = self.fresh_id_on("s", machine.as_deref());
+        let source_group = self.fresh_id_on("s", machine.as_deref());
+        let space = &mut self.spaces[space_index];
+        let mut incoming = space.tabs.remove(source_index).root;
+        let tab = space.tabs.iter_mut().find(|tab| tab.id == target).unwrap();
+        // Keep a leaf's ID even if a loaded tab uses the leaf as its root.
+        let root_id = if tab.root.id == target && tab.root.is_pane() { target_group.clone() } else { target.to_owned() };
+        let mut current = std::mem::replace(&mut tab.root, Node::container(root_id, axis, vec![]));
+        // Tab roots normally share the tab's ID. Keep pane IDs and give the
+        // nested roots their own IDs so a retired tab ID cannot address a group.
+        if current.id == target && !current.is_pane() {
+            current.id = target_group;
+        }
+        if incoming.id == source && !incoming.is_pane() {
+            incoming.id = source_group;
+        }
+        current.size = None;
+        incoming.size = None;
+        *tab.root.children_mut().unwrap() = vec![current, incoming];
+        tab.zoomed = None;
+        self.select_tab(target);
+        Ok(())
+    }
+
     /// Splits `target` (a pane) with a new terminal pane and focuses it.
     pub fn split(&mut self, target: &str, axis: Axis, new_pane: &str, address: &str) -> bool {
         self.split_with(target, axis, pane(new_pane, address))
@@ -903,6 +941,56 @@ mod tests {
         assert_eq!(m.address_of("x2"), None);
         assert_eq!(m.remove_pane("x1"), (false, false));
         assert_eq!(m.tab("c1").unwrap().root.panes().len(), 1);
+    }
+
+    #[test]
+    fn merging_tabs_preserves_the_panes_layout_and_focus_after_reload() {
+        use crate::mirror::Document;
+
+        for axis in [Axis::Row, Axis::Column] {
+            let mut m = model_with_one();
+            m.split("x1", Axis::Column, "x2", "t2");
+            m.add_tab("p1", Tab::new("c2", "docs", "x3", "t3"));
+            let viewer = Node::block("x4", Content::Mod { name: "markdown".into(), props: json!({ "file": "README.md" }) });
+            m.split_with("x3", Axis::Row, viewer.clone());
+            m.select_tab("c1");
+            m.toggle_zoom("x1");
+            let name = m.tab("c1").unwrap().name.clone();
+
+            m.merge_tabs("c2", "c1", axis).unwrap();
+            let tab = m.active_tab().unwrap();
+            assert_eq!(tab.id, "c1");
+            assert_eq!(tab.name, name);
+            assert_eq!(tab.zoomed, None);
+            assert_eq!(tab.focused.as_deref(), Some("x1"));
+            assert!(m.tab("c2").is_none() && tab.root.find("c2").is_none());
+
+            let doc = Document::capture(&m, None);
+            let doc: Document = serde_json::from_value(serde_json::to_value(doc).unwrap()).unwrap();
+            doc.replace(&mut m, None);
+            let root = &m.tab("c1").unwrap().root;
+            assert_eq!(root.axis(), Some(axis));
+            let [left, right] = root.children() else { panic!("expected two groups") };
+            assert_eq!(left.parent_of("x1").unwrap().axis(), Some(Axis::Column));
+            assert_eq!(right.axis(), Some(Axis::Row));
+            assert_eq!(addresses(left), ["t1", "t2"]);
+            assert_eq!(addresses(right), ["t3"]);
+            assert_eq!(right.find("x4").unwrap().kind, viewer.kind);
+        }
+    }
+
+    #[test]
+    fn invalid_tab_merges_leave_the_document_and_focus_alone() {
+        use crate::mirror::Document;
+
+        let mut m = model_with_one();
+        m.add_space("p2", "web", "/src/web", Tab::new("c2", "", "x2", "t2"));
+        let before = Document::capture(&m, None);
+        for (source, target) in [("c1", "c1"), ("c2", "c1"), ("x1", "c1"), ("c1", "x2"), ("missing", "c1")] {
+            assert!(m.merge_tabs(source, target, Axis::Row).is_err());
+            assert_eq!(Document::capture(&m, None), before);
+            assert_eq!(m.focused_pane().as_deref(), Some("x2"));
+        }
     }
 
     #[test]
