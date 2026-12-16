@@ -197,6 +197,9 @@ those files or the generated guide. The app rewrites them on start.
   returns the layout as written with saved clicks. Option sets affect
   the window only.
 - Home defaults to `~/.config/herdr-app`; `HERDR_APP_HOME` selects another.
+  On macOS, `HERDR_APP_HOME="$HOME/.config/herdr-work" HC_SESSION=work open -n /Applications/Herdr.app`
+  opens a separate instance with its own terminals. Use that home for window
+  commands and that session for `hc`. Restart keeps both.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:
   `~/.herdr/worktrees`; checkouts use `<directory>/<repo>/<branch>` (slashes in
