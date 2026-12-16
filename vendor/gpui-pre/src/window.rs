@@ -3976,6 +3976,13 @@ impl Window {
                     TextInputStateChange::FocusLost
                 });
         }
+        // HERDR: Switching directly between two focused text inputs (e.g. across
+        // tabs where the hidden view never paints unfocused to clear its own
+        // caret cache) keeps `focused_text_input.is_some()` true so `FocusGained`
+        // does not fire; push the new handler's IME cursor position.
+        if previous.is_some() && focused_text_input.is_some() && previous != focused_text_input {
+            self.invalidate_character_coordinates();
+        }
 
         self.layout_engine.as_mut().unwrap().clear();
         self.text_system().finish_frame();
