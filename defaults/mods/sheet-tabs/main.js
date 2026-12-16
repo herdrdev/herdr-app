@@ -9,6 +9,9 @@ const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").repla
 const TAB_HEIGHT = 35;
 // The panels this tab row can open, in the order their buttons appear.
 const PANEL_IDS = ["files", "changes", "pulls"];
+// Before anyone has chosen: only the two that were there first. A third button takes room the tabs
+// need in a narrow window, so Pulls arrives through the welcome's cards or the offer in init.
+const PANEL_DEFAULT = ["files", "changes"];
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
@@ -251,7 +254,7 @@ export default class Tabs extends View {
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
-    const enabled = shared("workspace.panels") ?? PANEL_IDS;
+    const enabled = shared("workspace.panels") ?? PANEL_DEFAULT;
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
