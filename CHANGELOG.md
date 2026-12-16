@@ -1,5 +1,14 @@
 # Megamind Desktop changelog
 
+## [0.3.2] - 2026-12-16
+
+### New
+- **Shared → Work** shows members which agents are active in the space, their shared goals and which tasks are in progress or blocked. Requires mm 0.3.9 or later, a compatible hub and an updated Agent. Open a new tab in a linked checkout to start sharing work without disturbing existing sessions (#13).
+
+### Fixed
+- **Spaces** and **Shared** now switch between local and company workspaces instead of listing them twice. Open a shared space to return to its tabs or confirm a local workspace. Chat stays in the Megamind panel (#13).
+- Two spaces on the same project and branch no longer show the same agent just because they share a checkout (#13).
+
 ## [0.3.1] - 2026-12-15
 
 ### Fixed

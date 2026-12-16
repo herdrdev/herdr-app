@@ -10,6 +10,10 @@ export function binding(sp, cat, records, local) {
   if (!sp?.id || sp.machine || !cat?.account || !sp.folder) return null;
   const folder = pathKey(sp.folder);
   const saved = records?.[spaceKey(cat.account, sp.id)];
+  // A confirmed hub membership can outlive its checkout. Its shell at home
+  // is never a project path or a destination for a project agent.
+  if (saved?.noCheckout) return saved.account === cat.account && saved.folder === folder && saved.hub?.account === cat.account &&
+    cat.companies?.some(c => c.slug === saved.company && c.role !== "guest") ? saved : null;
   const legacy = records?.[folder] ?? records?.[sp.folder];
   // Only migrate authenticated, unambiguous old entries. Never guess by hub name.
   const unique = local.filter((s) => !s.machine && pathKey(s.folder) === folder).length === 1;

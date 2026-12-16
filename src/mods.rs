@@ -545,6 +545,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
 
 /// What mods ask of the window.
 pub enum Request {
+    Workspace(crate::window::workspace::Workspace),
     Run { name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
     CloseOverlay { id: String },
@@ -1699,7 +1700,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(HostObject::new().field("tag", tag).into())
             })
         });
-    if settings_frame {
+    if inst.name == "mm-new-space" && !checking() {
+        crate::window::workspace::install(module).declarations(format!("{DECLARATIONS}\nexport function launchWorkspace(args: object, record: object): Promise<string>;"))
+    } else if settings_frame {
         module
             .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
             .declarations(settings_frame_declarations())

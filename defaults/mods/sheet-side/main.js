@@ -139,7 +139,18 @@ export default class SheetSide extends View {
     const searchRow = !props()?.desk && mac && !narrow && !window()?.fullscreen;
     const allSpaces = spaces();
     const spaceRows = this.spaces.rows(t, narrow, allSpaces);
-    const teamRows = narrow ? [] : this.spaces.teamRows(t, props()?.desk);
+    const team = !narrow && this.spaces.team();
+    const showingTeam = !!team && this.teamAccount === team.account;
+    const rows = showingTeam ? this.spaces.teamRows(t, team, allSpaces) : spaceRows;
+    const tab = (label, on, account) => div().id("sheet-" + label.toLowerCase() + "-spaces").role("button")
+      .accessibility_label("Show " + label).py(3).text_color(on ? t.foreground : t.muted).cursor_pointer()
+      .when(on, el => el.font_semibold().border_b(1).border_color(t.foreground))
+      .hover(s => s.text_color(t.foreground)).on_click((_e, cx) => {
+        this.teamAccount = account;
+        this.revealedAt = undefined;
+        this.scroll.scroll_to_item(0);
+        cx.notify();
+      }).child(label);
     const active = allSpaces.find(s => s.active)?.id;
     if (active !== this.revealed || this.spaces.activeAt !== this.revealedAt || this.narrow !== narrow) {
       this.revealed = active;
@@ -152,12 +163,11 @@ export default class SheetSide extends View {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
-      .child(this.heading(t, narrow ? "" : "Spaces").mt(1).mx(narrow ? 0 : 8)
+      .child(this.heading(t, narrow ? "" : team ? h_flex().gap(12).items_center()
+        .child(tab("Spaces", !showingTeam, null))
+        .child(tab("Shared", showingTeam, team.account)) : "Spaces").mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
-        .when(teamRows.length > 0, el => el.child(div().id("sheet-shared-spaces").role("button").accessibility_label("Show shared spaces")
-          .text_size(11).text_color(t.muted).cursor_pointer().hover(s => s.text_color(t.foreground))
-          .on_click((_e, cx) => { this.scroll.scroll_to_item(spaceRows.length + 1); cx.notify(); }).child("Shared ↓")))
-        .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("mod.open", { name: "mm-new-space" }))))
+        .child(this.button(t, "sheet-new-space", "plus", "New space", () => { this.teamAccount = null; run("mod.open", { name: "mm-new-space" }); })))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {
@@ -166,8 +176,7 @@ export default class SheetSide extends View {
           cx.notify();
         })
         .on_mouse_up("left", (_e, cx) => this.cancelSpaceDrag(cx))
-        .children(spaceRows)
-        .children(teamRows));
+        .children(rows));
   }
 
   herdDiscovery(t) {

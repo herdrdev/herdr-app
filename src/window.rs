@@ -10,6 +10,7 @@ mod floats;
 mod movable;
 mod pane_drag;
 mod pane_size;
+pub(crate) mod workspace; // Megamind (FORK.md)
 mod stack_drag; // Megamind (FORK.md)
 mod titlebar;
 
@@ -2953,7 +2954,8 @@ impl AppWindow {
             .is_some_and(|id| self.pending_launches.contains(id))
     }
 
-    fn start_launch(&mut self, launch: TerminalLaunch, name: &str, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_launch(&mut self, launch: TerminalLaunch, name: &str, reply: Option<std::sync::mpsc::Sender<Value>>, workspace: Option<workspace::Workspace>, window: &mut Window, cx: &mut Context<Self>) {
+        let destination = workspace::destination(&launch, workspace.as_ref());
         self.track_launch_view();
         if launch.focus {
             self.navigation_revision += 1;
@@ -2974,7 +2976,7 @@ impl AppWindow {
                 "herdr.launch": launch.pane,
             });
             let result = run_following_folder(launch.cwd.clone(), launch.follow, on, |cwd| {
-                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone());
+                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone(), destination.as_deref());
                 match run(argv.to_vec(), cwd.clone()) {
                     // A machine without sh may have PowerShell instead.
                     Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh")
@@ -3021,6 +3023,9 @@ impl AppWindow {
                 }
                 result
             }).unwrap_or_else(|_| Err("the window closed during launch".into()));
+            if let Some(workspace) = workspace && let Ok(value) = &result && let Some(id) = value["space"].as_str() {
+                workspace.committed(id.to_owned());
+            }
             if let Some(reply) = reply {
                 let _ = reply.send(result.unwrap_or_else(|error| json!({ "error": error })));
             }
@@ -3554,7 +3559,7 @@ impl AppWindow {
                 if let Err(error) = self.require_document(launch.machine.as_deref()) {
                     return json!({"error": error});
                 }
-                self.start_launch(launch, name, reply.take(), window, cx);
+                self.start_launch(launch, name, reply.take(), None, window, cx);
                 return json!({"ok": true});
             }
             Ok(None) => {}
@@ -4719,6 +4724,7 @@ impl AppWindow {
 
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
         match req {
+            Request::Workspace(w) => self.open_workspace(w, window, cx),
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
@@ -6631,6 +6637,8 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 
 #[cfg(test)]
 mod tests {
+    include!("window/workspace_test.rs"); // Megamind (FORK.md)
+
     #[test]
     fn wsl_reconnect_wait_shows_status_after_three_failures_and_caps_backoff() {
         use std::time::Duration;

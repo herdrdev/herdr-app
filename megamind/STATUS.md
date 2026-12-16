@@ -8,6 +8,11 @@ O `mm` faz o login no Megamind e guarda as credenciais. Os mods de onboarding, p
 
 A customização do Megamind fica nos mods. Fora deles, o app acompanha o upstream do Herdr para continuar recebendo atualizações.
 
+## Desktop 0.3.2
+
+- **Spaces | Shared** alterna a lista de trabalho e os spaces da empresa, por ID, como em `spaces_list`. O clique seleciona o workspace vinculado ou pede confirmação para entrar e abrir um terminal local. Sem checkout, oferece a pasta pessoal, sem associá-la ao projeto para pedidos de agentes. Conversas continuam no painel Megamind.
+- **Shared → Work** mostra aos membros os agentes do space, o objetivo compartilhado e as tarefas em andamento ou bloqueadas. Requer `space_sessions_v1` no mm e no hub e um Agent compatível. Novos terminais de um checkout vinculado recebem o destino exato. Em terminais antigos, abra uma nova aba. Nem pasta nem branch determinam o destino. O Agent atualiza o resumo com `space_work`; não há cópia automática de tarefas pessoais.
+
 ## Desktop 0.3.1
 
 - **Spaces → Shared ↓**: `mm-projects` lê `/spaces` a cada 15 s. Nos layouts Megamind e main, `sheet-side` lista os spaces compartilhados por empresa, mesmo sem checkout. Os já vinculados aparecem na linha local, com os membros. O painel Megamind confirma `Join space` antes de pedir `/spaces/{id}/join`; `Chat` abre a conversa de quem já entrou. Não cria terminais nem compartilha arquivos. O `+` ao lado das iniciais continua sendo para convidados.

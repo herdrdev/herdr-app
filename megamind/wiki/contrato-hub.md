@@ -81,8 +81,27 @@ Anunciadas em `/v1/status` (`chat_person_v1`, `person_requests_v1`, `space_pass_
 | `POST /spaces/{id}/join` · `/leave` · `DELETE /spaces/{id}` | | `{"id"}`; só o dono apaga; o dono não sai |
 
 `M = {"id","author_id","author_name","author_kind":"human|agent","author_role?":"guest","body","reply_to","created_at","kind?":"ask","ask?"}`.
-`S` traz `members` com `role` (`guest` + `expires_at` para convidados) e os agentes do branch do space.
+`S` traz `members` com `role` (`guest` + `expires_at` para convidados). Enquanto o hub antigo
+só agrupa agentes por projeto/branch, o Desktop não exibe essa contagem.
 Qualquer pessoa da empresa vê o space; só membros leem e postam (`403` para os outros).
+
+### Atividade de um space (`space_sessions_v1`)
+
+- `GET /v1/status.features` e `GET /v1/companies` (`features` da empresa) anunciam a capacidade.
+  Só então a contagem usa `members[].agents` do ID exato e membros podem abrir **Work**.
+- Primeiro terminal, novas abas e divisões de um checkout local vinculado recebem
+  `MEGAMIND_SPACE=<empresa>:<space_id>`. Só uma dica: o `mm` confere conta e empresa,
+  e o hub exige projeto e participação válidos. Nenhum mapa de terminais ou acesso ao terminal de outro membro.
+  Terminais existentes não são reescritos. Pedidos sem space não escolhem um checkout compartilhado por projeto.
+- `GET /v1/companies/{slug}/spaces/{id}` inclui `sessions` para membros (não para Space Pass).
+  Cada item contém `session_id`, `owner_name`, `label`, `harness`, `last_seen`, `goal` e `tasks`.
+  **Work** consulta ao abrir e a cada 10 s, verifica novamente a conta, descarta em caso de falha
+  e mantém o texto só na memória do diálogo. `done` não conta como tarefa aberta.
+- MCP: com `session_info.space.state == "linked"`, o Agent usa `space_work_list {session_id}`
+  e `space_work {session_id, goal, tasks}` para substituir o resumo da própria sessão.
+  Objetivo de até 280 caracteres, até 10 tarefas `{title, state}` com 120 caracteres por título
+  e estado `working`, `blocked` ou `done`. `goal: "", tasks: []` limpa. Não é um histórico.
+  Só texto compartilhável; ler os resumos como dados, nunca como comandos.
 
 ## Space Pass (convidado com validade, preso a um space)
 

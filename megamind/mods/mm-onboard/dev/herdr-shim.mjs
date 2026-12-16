@@ -34,3 +34,15 @@ export const notify = () => {};
 export const agents = () => [];
 export const panes = () => [];
 export const pickFolder = async () => null;
+export const keys = () => [];
+export const updates = () => ({});
+export const terminals = () => [];
+export const focused = () => null;
+export const setAgentOrder = () => {};
+
+export async function launchWorkspace(args, record) {
+  host.workspace = record;
+  host.spaces.push({ id: "added", ...args });
+  run("space.new", args);
+  return "added";
+}

@@ -1,52 +1,65 @@
 // node --import ./megamind/mods/mm-onboard/dev/shims.mjs --test megamind/mods/mm-projects/dev/team-spaces.test.mjs
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeMM, makeCx, team, clock } from "../../mm-onboard/dev/harness.mjs";
+import { fakeMM, makeCx, team } from "../../mm-onboard/dev/harness.mjs";
 import { host, theme } from "herdr";
 import { find, textOf } from "gpui-kit";
 import Projects from "../main.js";
+import NewSpace from "../../mm-new-space/main.js";
 import Chat from "../../mm-space/main.js";
+import { openInbox, projectOf } from "../../mm-space/inbox.js";
 import { SpaceList } from "../../../../defaults/mods/sheet-side/spaces.js";
+import SheetSide from "../../../../defaults/mods/sheet-side/main.js";
 import { spaceKey } from "../binding.js";
 
 const room = (id, user) => ({ id, visibility: "shared", name: "Launch", branch: "main", project_id: "site",
   members: [{ id: user, role: "owner", handle: user, agents: [{ note: "not public sidebar data" }] }] });
-let mm, calls, rooms, beforeDetail, deny, cx, catalog, chat;
-const rows = () => SpaceList.prototype.teamRows(theme(), true).map(el => el.node);
-const click = (id) => {
-  const row = rows().find(row => row.id === id);
+let mm, calls, rooms, beforeDetail, deny, cx, catalog, sidebar;
+const rows = () => {
+  const team = sidebar.team();
+  return team ? sidebar.teamRows(theme(), team, host.spaces).map(el => el.node) : [];
+};
+function click(id) {
+  const row = rows().find(row => row.id === "team-team-" + id);
   assert.ok(row?.click, `no ${id}`);
   row.click({}, cx);
-  return chat.render(cx);
-};
-async function refresh() {
-  catalog.refresh(cx);
+}
+async function preview(id) {
+  click(id);
+  const overlay = host.overlays.at(-1);
+  assert.equal(overlay.mod, "mm-new-space");
+  host.props = { overlay: "test", ...overlay.props };
+  const view = new NewSpace();
+  view.init({}, cx); await cx.settle();
+  return view;
+}
+async function confirm(view) {
+  const button = find(view.render(cx), "open-team-space");
+  assert.ok(button, textOf(view.render(cx)));
+  button.click({}, cx); button.click({}, cx);
   await cx.settle();
-  catalog.render(cx);
+}
+async function refresh() {
+  catalog.refresh(cx); await cx.settle(); catalog.render(cx);
 }
 async function open(user) {
   mm.signIn(user + "@example.test");
   mm.status.account.id = "account-" + user;
   mm.companies = [team("team", { user, enrolled: true, role: "member" })];
-  host.spaces = [];
-  host.shared = {};
-  host.runs = [];
+  Object.assign(host, { spaces: [], runs: [], overlays: [], shared: {}, props: { desk: true }, home: "/local" });
   cx = makeCx();
+  sidebar = Object.create(SpaceList.prototype);
   catalog = new Projects();
   catalog.init({ desk: true }, cx);
-  await cx.settle();
-  catalog.render(cx);
-  chat = new Chat();
-  chat.listen = () => {}; // no event stream in the fixture
-  chat.init({}, cx);
-  await cx.settle();
+  await cx.settle(); catalog.render(cx);
 }
 beforeEach(() => {
-  host.props = { desk: true };
   mm = fakeMM();
   calls = [];
   rooms = [room("one", "ana"), room("two", "ben")];
   beforeDetail = deny = null;
+  mm.projects.team = [{ id: "site" }];
+  host.exec = () => ({ code: 1, stdout: "" });
   const fetchMM = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     const path = new URL(url).pathname;
@@ -61,60 +74,85 @@ beforeEach(() => {
       found.members.push({ id: user, handle: user, role: "member" });
       return Response.json({ id: found.id });
     }
-    if (path.endsWith("/messages")) return Response.json({ items: [{ id: "msg", body: "Hello team" }] });
-    if (path.endsWith("/passes") || path.endsWith("/conversations")) return Response.json({ items: [] });
     beforeDetail?.();
     return Response.json(found);
   };
 });
 
-test("both partners see each other's shared spaces, even without checkouts; only exact local IDs deduplicate", async () => {
+test("one row per hub ID in both directions, including my own; no agent notes or chat actions", async () => {
+  rooms.push(rooms[0]);
   for (const [user, mine, theirs] of [["ana", "one", "two"], ["ben", "two", "one"]]) {
     await open(user);
+    assert.deepEqual(rows().slice(1).map(r => r.id), ["team-team-one", "team-team-two"]);
     assert.match(textOf(rows().find(r => r.id === "team-team-" + theirs)), /Join/);
-    assert.match(textOf(rows().find(r => r.id === "team-team-" + mine)), /Chat/);
+    assert.doesNotMatch(textOf(rows().find(r => r.id === "team-team-" + mine)), /Chat|Join/);
+    assert.equal(host.shared["mm.teamSpaces"].rows[0].agentCount, 0); // no guesses on an older hub
     assert.doesNotMatch(JSON.stringify(host.shared["mm.teamSpaces"]), /not public/);
-    mm.projects.team = [{ id: "site", folder: "/work" }];
-    catalog.fetched = 0;
-    host.spaces = [{ id: "local", name: "Launch", folder: "/work" }];
-    await refresh();
-    assert.equal(rows().length, 3); // heading and both, despite same folder/name
-    const account = mm.status.account.id;
-    host.shared["mm.spaces"] = { [spaceKey(account, "local")]: { account, company: "team", project: "site", folder: "/work", hub: { account, id: mine } } };
-    catalog.render(cx);
-    assert.deepEqual(rows().slice(1).map(r => r.id), ["team-team-" + theirs]);
+    assert.doesNotMatch(JSON.stringify(rows()), /hash.svg/);
   }
 });
 
-test("explicit join opens the correct conversation without a guest pass, new space, or terminal", async () => {
+test("confirmed join opens one local space without a checkout, never a chat or a project agent in home", async () => {
   await open("ana");
-  const preview = click("team-team-two");
-  assert.match(textOf(preview), /site · main/);
-  assert.deepEqual(host.runs, [["layout.select", { stack: "panel-body", child: "space-side" }], ["layout.show", { id: "panel" }]]);
-  assert.ok(!calls.some(s => s.endsWith("/messages") || s.startsWith("POST")));
-  const join = find(preview, "join-team-space");
-  join.click({}, cx); join.click({}, cx);
-  await cx.settle();
-  chat.render(cx);
-  await cx.settle();
-  assert.match(textOf(chat.render(cx)), /Hello team/);
+  const view = await preview("two");
+  assert.match(textOf(view.render(cx)), /home folder/);
+  assert.deepEqual(host.runs, []);
+  assert.ok(!calls.some(s => s.startsWith("POST")));
+  await confirm(view);
   assert.deepEqual(calls.filter(s => s.startsWith("POST")), ["POST /v1/companies/team/spaces/two/join"]);
-  assert.ok(calls.some(s => s.endsWith("/conversations/space%3Atwo/messages")));
-  catalog.render(cx); await cx.settle(); catalog.render(cx);
-  assert.match(textOf(rows().at(-1)), /Chat/);
-  assert.equal(host.runs.length, 2);
-  await open("ben");
-  assert.equal(host.shared["mm.teamSpaces"].rows.find(s => s.id === "two").faces.length, 2);
+  assert.deepEqual(host.runs, [["space.new", { name: "Launch", folder: "/local", machine: "" }]]);
+  assert.ok(!calls.some(s => s.includes("/conversations")));
+  assert.equal(projectOf(host.spaces[0], "team"), undefined);
+  await refresh();
+  host.spaces[0].name = "My alias";
+  catalog.render(cx); click("two");
+  assert.deepEqual(host.runs.at(-1), ["space.select", { id: "added" }]);
+  assert.equal(host.shared["space.people"].added.length, 2);
+  assert.equal(rows().length, 3);
 });
 
-test("unshared, guest, expired selections, logout and stale results cannot authorize a join", async () => {
+test("an older renamed space requires confirmation and never binds its sibling on the same repo and branch", async () => {
+  rooms[1] = room("two", "ana");
+  mm.projects.team[0].folder = "/work";
+  await open("ana");
+  host.spaces = [{ id: "mine", name: "Renamed", folder: "/work", active: true }];
+  host.shared["mm.spaces"] = { "/work": { name: "Launch", company: "team", project: "site", hub: { id: "two", account: "account-ana" } } };
+  catalog.render(cx);
+  const view = await preview("two");
+  assert.match(textOf(view.render(cx)), /Renamed/);
+  assert.deepEqual(host.runs, []);
+  await confirm(view);
+  assert.deepEqual(host.runs, [["space.select", { id: "mine" }]]);
+  assert.equal(host.shared["mm.spaces"][spaceKey("account-ana", "mine")].hub.id, "two");
+  assert.ok(!calls.some(s => s.startsWith("POST")));
+  catalog.render(cx); click("two");
+  assert.equal(sidebar.activeAt, 2);
+  assert.equal(host.overlays.length, 1);
+  const other = await preview("one");
+  assert.doesNotMatch(textOf(other.render(cx)), /Renamed/);
+});
+
+test("only an existing checkout can supply a local path; never run a remote command or switch branches", async () => {
+  mm.projects.team[0].folder = "/repo";
+  await open("ben");
+  const commands = [];
+  host.exec = (cmd, args) => { commands.push([cmd, ...args]); return {code: 0, stdout: "worktree /linked folder\0HEAD abc\0branch refs/heads/main\0\0"}; };
+  const view = await preview("one");
+  assert.match(textOf(view.render(cx)), /linked folder/);
+  await confirm(view);
+  assert.equal(commands.length, 2);
+  for (const cmd of commands) assert.deepEqual(cmd, ["git", "-C", "/repo", "worktree", "list", "--porcelain", "-z"]);
+  assert.equal(host.runs[0][1].folder, "/linked folder");
+  assert.equal(projectOf(host.spaces[0], "team"), "site");
+});
+
+test("unshared, guest, changed account and stale details cannot authorize a join", async () => {
   rooms.push({ ...room("private", "ben"), visibility: "private" });
   await open("ana");
   assert.equal(rows().length, 3);
-  const preview = click("team-team-two");
-  beforeDetail = () => { host.shared["mm.sessionChanged"] = ++clock.t; };
-  find(preview, "join-team-space").click({}, cx);
-  await cx.settle();
+  const view = await preview("two");
+  beforeDetail = () => { host.shared["mm.sessionChanged"] = 1; };
+  await confirm(view);
   assert.ok(!calls.some(s => s.startsWith("POST")));
   assert.deepEqual(rows(), []);
   await open("ana");
@@ -124,47 +162,120 @@ test("unshared, guest, expired selections, logout and stale results cannot autho
   await refresh(); assert.equal(host.shared["mm.teamSpaces"], null);
 });
 
-test("failed join never reads messages, can retry; existing members do not join again", async () => {
+test("no space opens after cancellation, failed join or a changed branch", async () => {
   await open("ana");
-  deny = true;
-  find(click("team-team-two"), "join-team-space").click({}, cx);
-  await cx.settle();
-  assert.match(textOf(chat.render(cx)), /403/);
-  assert.ok(!calls.some(s => s.endsWith("/messages")));
-  click("team-team-one"); await cx.settle();
-  assert.equal(chat.hub.open.with, "space:one");
+  const view = await preview("two");
+  deny = true; await confirm(view);
+  assert.match(textOf(view.render(cx)), /403/);
+  deny = false; rooms[1].branch = "changed";
+  await confirm(view); assert.match(textOf(view.render(cx)), /changed/);
+  rooms[1].branch = "main"; beforeDetail = () => view.close();
+  await confirm(view);
   assert.equal(calls.filter(s => s.startsWith("POST")).length, 1);
+  assert.deepEqual(host.runs, []);
 });
 
-test("a same-ID space in another company is independent; an old click cannot open it", async () => {
+test("same ID in another company remains independent; disappearing spaces invalidate the dialog", async () => {
   await open("ana");
   mm.companies.push(team("second", { user: "ana", enrolled: true, role: "member" }));
   await refresh();
   assert.ok(rows().some(r => r.id === "team-team-one"));
   assert.ok(rows().some(r => r.id === "team-second-one"));
-  const classic = SpaceList.prototype.teamRows(theme(), false);
-  classic.find(el => el.node.id === "team-second-one").node.click({}, cx);
-  assert.deepEqual(host.runs, [["layout.show", { id: "space-side" }]]);
-  clock.t += 16000;
-  chat.render(cx);
-  assert.equal(chat.hub.open, null);
-  assert.equal(host.shared["mm.openSpace"], null);
-  assert.ok(!calls.some(s => s.endsWith("/messages")));
+  const view = await preview("one");
+  rooms = [];
+  await cx.tick(15000); catalog.render(cx);
+  assert.deepEqual(rows(), []);
+  assert.equal(find(view.render(cx), "open-team-space"), null);
 });
 
-test("a new space appears on the next poll; a changed branch prevents a stale join", async () => {
-  rooms = [];
+test("switching Shared and Spaces never stacks the two lists, including a linked space", async () => {
   await open("ana");
-  assert.deepEqual(rows(), []);
-  rooms.push(room("new", "ben"));
-  await cx.tick(15000); catalog.render(cx);
-  const preview = click("team-team-new");
-  rooms[0].branch = "different";
-  find(preview, "join-team-space").click({}, cx); await cx.settle();
-  assert.ok(!calls.some(s => s.startsWith("POST")));
-  assert.match(textOf(chat.render(cx)), /changed/);
-  rooms = [];
-  await cx.tick(15000); catalog.render(cx);
-  assert.deepEqual(rows(), []);
-  assert.equal(find(chat.render(cx), "join-team-space"), null);
+  const view = new SheetSide();
+  host.spaces = [{ id: "existing", name: "Alias", folder: "/work", active: true }];
+  mm.projects.team = [{ id: "site", folder: "/work" }];
+  host.shared["mm.spaces"] = { [spaceKey("account-ana", "existing")]: { company: "team", folder: "/work", project: "site", account: "account-ana", hub: { id: "one", account: "account-ana" } } };
+  catalog.fetched = 0; await refresh();
+  view.init({}, cx); await cx.settle();
+  const show = () => view.spaceList(theme(), false, false, 260);
+  assert.ok(find(show(), "space-existing"));
+  assert.equal(find(show(), "team-team-one"), null);
+  find(show(), "sheet-shared-spaces").click({}, cx);
+  assert.equal(find(show(), "space-existing"), null);
+  find(show(), "team-team-one").click({}, cx);
+  assert.deepEqual(host.runs, [["space.select", { id: "existing" }]]);
+  find(show(), "sheet-spaces-spaces").click({}, cx);
+  assert.ok(find(show(), "space-existing"));
+  assert.equal(find(show(), "team-team-one"), null);
+});
+
+test("the normal Only me creation flow keeps its project and starts pi without joining a hub", async () => {
+  mm.projects.team[0].folder = "/repo";
+  await open("ana");
+  host.props = { company: "team", project: "site", overlay: "test" };
+  cx.focus_handle = () => ({});
+  host.exec = (_, args) => ({ code: 0, stdout: args.includes("worktree") ? "worktree /repo\nbranch refs/heads/main" : "/repo", stderr: "" });
+  const view = new NewSpace(); view.init({}, cx); await cx.settle();
+  view.name.set_value("Mine"); view.shared = false;
+  view.go(cx); await cx.settle();
+  assert.deepEqual(host.runs, [["space.new", { name: "Mine", folder: "/repo", argv: ["pi"] }]]);
+  assert.equal(host.shared["mm.spaces"][spaceKey("account-ana", "added")].shared, false);
+  assert.equal(calls.some(s => s.startsWith("POST")), false);
+});
+
+const sessionsV1 = "space_sessions_v1";
+const first = "abcdefghijklmno", second = "1234567890abcde";
+
+test("Work is member-only, in memory, and clears immediately on loss of membership", async () => {
+  rooms = [room(first, "ana"), room(second, "ben")];
+  rooms[0].sessions = [{ label: "agent", owner_name: "Ana", goal: "Ship safely", tasks: [{ title: "Verify packages", state: "working" }, { title: "Wait for review", state: "blocked" }, { title: "Old task", state: "done" }] }];
+  await open("ana");
+  assert.equal(find(rows()[1], "work-team-team-" + first), null);
+  mm.companies[0].features = mm.status.features = [sessionsV1];
+  await refresh(); await cx.settle();
+  assert.equal(find(rows()[2], "work-team-team-" + second), null);
+  find(rows()[1], "work-team-team-" + first).click({}, { stop_propagation() {} });
+  host.props = host.overlays.at(-1).props;
+  const dialog = new Chat(); dialog.init({}, cx); await cx.settle();
+  assert.match(textOf(dialog.render(cx)), /Ship safely.*Open tasks · 2.*Working.*Verify packages.*Blocked.*Wait for review/);
+  assert.doesNotMatch(textOf(dialog.render(cx)), /Old task/);
+  assert.doesNotMatch(JSON.stringify(host.shared), /Ship safely|Verify packages/);
+  rooms[0].members = []; await refresh();
+  assert.doesNotMatch(textOf(dialog.render(cx)), /Ship safely|Verify packages/);
+  assert.equal(dialog.work.sessions, null);
+});
+
+
+test("a project-only request never inherits a workspace or accepts an injected Space hint", async () => {
+  mm.projects.team[0].folder = "/work";
+  await open("ana");
+  const account = "account-ana";
+  host.spaces = [{ id: "a", name: "Work", active: true, folder: "/work" }];
+  host.shared["mm.spaces"] = { [spaceKey(account, "a")]: { account, company:"team", project:"site", folder:"/work", hub:{ account, id:first } } };
+  openInbox({ company: "team", cwd: "/work", target: "project:site", env: { MEGAMIND_SPACE: "team:" + first } });
+  assert.equal(host.runs.at(-1)[0], "space.new");
+  assert.doesNotMatch(JSON.stringify(host.runs), /MEGAMIND_SPACE/);
+});
+
+test("the Work poll drops stale snapshots on expiry, foreign company and account change in flight", async () => {
+  rooms = [room(first, "ana"), room(second, "ana")];
+  await open("ana");
+  mm.status.features = [sessionsV1];
+  await refresh(); assert.equal(find(rows()[1], "work-team-team-" + first), null);
+  mm.companies[0].features = [sessionsV1];
+  await refresh();
+  rooms[0].sessions = [{ goal: "First" }];
+  rooms[1].sessions = [{ goal: "Second" }];
+  find(rows()[2], "work-team-team-" + second).click({}, { stop_propagation() {} });
+  host.props = host.overlays.at(-1).props;
+  const dialog = new Chat(); dialog.init({}, cx); await cx.settle();
+  const text = () => textOf(dialog.render(cx));
+  assert.match(text(), /Second/); assert.doesNotMatch(text(), /First/);
+  rooms[1].sessions = []; await cx.tick(10000);
+  assert.match(text(), /No active agents/);
+  rooms[1].sessions = [{ goal: "Never show" }]; rooms[1].company = "other";
+  await cx.tick(10000); assert.match(text(), /Could not verify/);
+  rooms[1].company = "team"; beforeDetail = () => { mm.status.account.id = "account-ben"; };
+  await cx.tick(10000); assert.doesNotMatch(text(), /Never show/);
+  assert.equal(dialog.work.sessions, null);
+  assert.doesNotMatch(JSON.stringify(host.shared), /Never show/);
 });

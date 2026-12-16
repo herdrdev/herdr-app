@@ -2,6 +2,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import { run, theme, shared, setShared, checking, spaces, closeOverlay, props } from "herdr";
 import { destination, shareSpace } from "./share.js";
+import { SpaceWork } from "./work.js";
 import { Hub, ACTIVE } from "./chat.js";
 import { endpoint, signedOut } from "./api.js";
 import { openEvents } from "./events.js";
@@ -29,11 +30,12 @@ function when(iso) {
 
 export default class MegamindChat extends View {
   init(initial, cx) {
-    const popup = props()?.share ? props() : initial;
+    const popup = props()?.share || props()?.work ? props() : initial;
+    if (popup?.work) { this.work = new SpaceWork(popup.work, cx); return; }
     if (popup?.share) return this.initShare(popup);
     this.hub = new Hub((account) => {
       this.filter = account && localStorage.getItem("filter:" + account) || "all";
-      this.expanded = new Set(); this.joining = false; this.team = null;
+      this.expanded = new Set(); this.joining = false;
       this.compose?.set_value(""); this.joinUrl?.set_value(""); this.search?.set_value("");
     });
     this.search = InputState.new({ placeholder: "Search people or conversations" });
@@ -50,7 +52,7 @@ export default class MegamindChat extends View {
     cx.timer.every(1000, (cx) => this.hub.outbox?.items?.some((o) => o.send_at) && cx.notify()); // countdowns
   }
 
-  async close() { this.closed = true; this.stream?.close?.(); }
+  async close() { this.work?.close(); this.closed = true; this.stream?.close?.(); }
 
   // A separate view, without a Hub. Opening it must never create a guest pass.
   initShare(props) {
@@ -325,71 +327,11 @@ export default class MegamindChat extends View {
           : this.field(t, this.compose, null, svg(ICON(h.busy ? "spinner" : "enter")).size(13).text_color(t.dim).when(h.busy, (el) => el.spin(900)))));
   }
 
-  // The sidebar only asks to view a space. A persisted click can never join
-  // a team or grant access to a conversation. Resolve it against the live roster.
-  teamSpace(target) {
-    const team = shared("mm.teamSpaces"), cat = shared("mm.catalog");
-    if (!team || team.session !== shared("mm.sessionChanged") || team.account !== target.account ||
-        cat?.account !== target.account || !cat.companies.some(c => c.slug === target.slug && c.user === target.user && c.role !== "guest")) return null;
-    return team.rows.find(s => s.slug === target.slug && s.user === target.user && s.id === target.id && s.project === target.project);
-  }
-
-  joinTeam(cx, target, space) {
-    const h = this.hub;
-    h.act(cx, async () => {
-      const path = "/spaces/" + encodeURIComponent(space.id);
-      const current = () => {
-        const selected = this.teamSpace(target);
-        return this.team === target && !this.closed && h.account === target.account && h.company(space.slug)?.me === space.user &&
-          selected?.name === space.name && selected.branch === space.branch;
-      };
-      if (!current()) throw Error("Space or account changed. Reopen the space.");
-      const live = await h.call(space.slug, path);
-      if (!current() || live?.id !== space.id || live.project_id !== space.project || live.name !== space.name ||
-          live.branch !== space.branch || live.visibility !== "shared") throw Error("This space changed. Reopen it from Spaces.");
-      const result = await h.call(space.slug, path + "/join", "POST");
-      if (result?.id !== space.id) throw Error("Could not confirm membership. Try again.");
-      await h.api.verify();
-      if (h.account !== target.account) return;
-      setShared("mm.teamChanged", Date.now());
-      if (current()) target.joined = true;
-    });
-  }
-
-  teamView(t, cx) {
-    const h = this.hub, target = this.team, s = this.teamSpace(target), d = h.company(target.slug);
-    const ready = s && h.api && d?.me === s.user && d.guest == null && !h.busy;
-    if (ready && (s.joined || target.joined)) {
-      this.team = null;
-      this.compose.set_value("");
-      h.show(cx, { slug: s.slug, kind: "space", title: s.name, with: "space:" + s.id });
-      return this.conversation(t);
-    }
-    return v_flex().size_full()
-      .child(this.header(t, s?.name || "Shared space", d?.name || target.slug, (_e, cx) => { this.team = null; h.error = ""; cx.notify(); }))
-      .child(v_flex().p(14).gap(10).overflow_y_scrollbar().id("team-preview")
-        .when(!s, el => el.child(text(13, t.muted, "Space unavailable. Check Spaces again.")))
-        .when(!!s, el => el.child(text(12, t.muted, `${s.project} · ${s.branch}`))
-          .child(text(13, t.foreground, s.faces.map(p => p.name).join(", ")))
-          .when(!s.joined && !target.joined, el => el.child(text(12, t.muted, "Join the conversation as a member. Your terminals and files stay local."))
-            .when(ready, el => el.child(this.button(t, "join-team-space", "Join space", cx => this.joinTeam(cx, target, s), true)))))
-        .when(!!s && !ready, el => el.child(text(12, t.muted, h.hint || (h.busy ? "Please wait…" : "Connecting…"))))
-        .when(!!h.error, el => el.child(text(12, t.blocked, h.error))));
-  }
-
-  render(cx) {
+  render() {
     const t = theme();
+    if (this.work) return this.work.render(t);
     if (this.share) return this.shareView(t);
     if (!checking() && this.hub.account && shared("mm.catalog")?.account !== this.hub.account) this.hub.reset(null);
-    const request = shared("mm.openSpace");
-    if (request && !checking() && this.hub.account) {
-      setShared("mm.openSpace", null);
-      if (request.account === this.hub.account && Math.abs(Date.now() - request.at) < 15000 && this.teamSpace(request)) {
-        this.team = { ...request, joined: false };
-        this.hub.error = "";
-      }
-    }
-    const body = this.team ? this.teamView(t, cx) : this.hub.open ? this.conversation(t) : this.list(t);
-    return v_flex().id("mm-space").size_full().when(!props()?.desk, el => el.bg(t.chrome)).text_color(t.foreground).text_size(props()?.desk ? 12 : 13).child(body);
+    return v_flex().id("mm-space").size_full().when(!props()?.desk, el => el.bg(t.chrome)).text_color(t.foreground).text_size(props()?.desk ? 12 : 13).child(this.hub.open ? this.conversation(t) : this.list(t));
   }
 }

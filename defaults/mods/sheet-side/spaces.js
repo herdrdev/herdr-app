@@ -524,10 +524,16 @@ export class SpaceList {
       .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
   }
 
+  spaceMark(name, fill) {
+    if (lettersOn()) return letterMark(name, fill, 18, 10.5);
+    const emoji = EMOJI.exec(name)?.[0];
+    return h_flex().w(15).flex_none().items_center().justify_center()
+      .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill));
+  }
+
   row({ w, i, g, tree }, t, fill, fromIndex, sp) {
     const on = w.active;
     const emoji = EMOJI.exec(w.name)?.[0];
-    const letters = lettersOn();
     const row = v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -574,9 +580,7 @@ export class SpaceList {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree && letters, el => el.child(letterMark(w.name, fill, 18, 10.5)))
-          .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
-            .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
+          .when(!tree, el => el.child(this.spaceMark(w.name, fill)))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
@@ -602,37 +606,63 @@ export class SpaceList {
           .child("+")));
   }
 
-  // Team spaces are not terminal sessions. Keep them out of drag ordering,
-  // machine groups, Git probes and the active-space scroll index.
-  teamRows(t, desk) {
+  team() {
     const team = shared("mm.teamSpaces");
-    if (!team?.rows?.length || team.session !== shared("mm.sessionChanged")) return [];
+    if (!team?.rows?.length || team.session !== shared("mm.sessionChanged")) return null;
     const cat = shared("mm.catalog");
-    if (!cat?.account || team.account !== cat.account) return [];
-    const rows = [];
+    if (!cat?.account || team.account !== cat.account) return null;
+    return { ...team, companies: cat.companies };
+  }
+
+  // This is an alternative to local rows, never appended to them. Selecting a
+  // confirmed binding reuses its tabs regardless of the space's local name.
+  teamRows(t, team, local) {
+    const rows = [], colors = shared("space.colors") ?? {};
+    this.activeAt = -1;
     let section;
     for (const s of team.rows) {
-      const c = cat.companies.find(c => c.slug === s.slug && c.user === s.user && c.role !== "guest");
+      const c = team.companies.find(c => c.slug === s.slug && c.user === s.user && c.role !== "guest");
       if (!c) continue;
       const company = c.name || c.slug;
       if (section !== c.slug) {
         section = c.slug;
-        rows.push(div().flex_none().mt(8).px(8).py(4).text_size(11).text_color(t.muted).truncate().child("Shared · " + company));
+        rows.push(div().flex_none().px(8).py(4).text_size(11).text_color(t.muted).truncate().child(company));
       }
-      const key = `team-${s.slug}-${s.id}`, action = s.joined ? "Chat" : "Join";
-      const hint = `${company} / ${s.project} · ${s.branch} — ${s.name}`;
-      rows.push(h_flex().id(key).role("button").accessibility_label(action + ": " + hint).tooltip(hint)
-        .flex_none().px(8).h(32).gap(6).items_center().cursor_pointer().hover(el => el.bg(t.hover))
+      const target = { account: team.account, session: team.session, slug: s.slug, user: s.user, id: s.id, project: s.project };
+      const key = `team-${s.slug}-${s.id}`, action = s.joined ? "Open" : "Join";
+      const sp = local.find(w => !w.machine && w.id === s.localId);
+      if (sp?.active) this.activeAt = rows.length;
+      const alias = sp && sp.name !== s.name ? ` · Local: ${sp.name}` : "";
+      const activity = s.agentCount ? ` · ${s.agentCount} agent${s.agentCount === 1 ? "" : "s"} in this space` : "";
+      const hint = `${company} / ${s.project} · ${s.branch} — ${s.name}${alias}${activity}`;
+      const color = (sp && colors[sp.id]) || PALETTE[[...key].reduce((n, ch) => n + ch.charCodeAt(0), 0) % PALETTE.length][0];
+      const emoji = EMOJI.exec(s.name)?.[0];
+      rows.push(v_flex().id(key).role("button").accessibility_label(action + ": " + hint).tooltip(hint)
+        .flex_none().px(8).py(5).gap(3).rounded(7).cursor_pointer()
+        .when(sp?.active, el => el.bg(t.selected)).when(!sp?.active, el => el.hover(s => s.bg(t.hover)))
         .on_click(() => {
-          setShared("mm.openSpace", { account: team.account, slug: s.slug, user: s.user, id: s.id, project: s.project, at: Date.now() });
-          if (desk) run("layout.select", { stack: "panel-body", child: "space-side" });
-          run("layout.show", { id: desk ? "panel" : "space-side" });
+          const live = this.team();
+          if (live?.account !== team.account || live.session !== team.session) return;
+          if (sp && live.rows.some(r => r.slug === s.slug && r.id === s.id && r.user === s.user && r.localId === sp.id)) {
+            run("space.select", { id: sp.id });
+          } else openOverlay({ mod: "mm-new-space", kind: "dialog", width: 430, height: 300,
+            props: { team: target } });
         })
-        .child(svg("mods/mm-space/hash.svg").size(13).flex_none().text_color(t.muted))
-        .child(div().flex_1().min_w(0).truncate().child(s.name))
-        .children(s.faces.slice(0, 2).map((p, i) => div().id(`${key}-${i}`).tooltip(p.name).size(16).flex_none()
-          .rounded_full().flex().items_center().justify_center().text_size(8).font_semibold().bg(p.color).text_color(p.fg).child(p.initials)))
-        .child(div().flex_none().text_size(11).text_color(s.joined ? t.muted : t.foreground).child(action)));
+        .child(h_flex().gap(9).items_center().child(this.spaceMark(s.name, markFill(t, color)))
+          .child(div().flex_1().min_w(0).truncate().text_color(sp?.active ? t.foreground : t.muted).child(emoji ? s.name.slice(emoji.length).trimStart() : s.name))
+          .when(!s.joined, el => el.child(div().text_size(11).text_color(t.foreground).child("Join"))))
+        .child(h_flex().pl(24).gap(4).items_center().text_size(11).text_color(t.muted)
+          .children(s.faces.slice(0, 3).map((p, i) => div().id(`${key}-${i}`).tooltip(p.name).size(16).flex_none()
+            .rounded_full().flex().items_center().justify_center().text_size(8).font_semibold().bg(p.color).text_color(p.fg).child(p.initials)))
+          .when(s.faces.length > 3, el => el.child(`+${s.faces.length - 3}`))
+          .child(div().flex_1().min_w(0).truncate().child(`${s.project} · ${s.branch}`))
+          .when(s.work, el => el.child(h_flex().id(`work-${key}`).role("button").accessibility_label("Space activity")
+            .tooltip("Agents, shared goals and open tasks").px(5).h(20).gap(4).items_center().cursor_pointer().hover(h => h.bg(t.raised))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => {
+              cx.stop_propagation();
+              openOverlay({ mod: "mm-space", kind: "dialog", width: 480, height: 430, props: { work: target } });
+            }).child("Work · " + s.agentCount)))
+          .when(!s.work && s.agentCount > 0, el => el.child(svg("icons/pi.svg").size(11).text_color(t.muted)).child(String(s.agentCount)))));
     }
     return rows;
   }
