@@ -123,12 +123,12 @@ pub use layout::GutterColumn;
 pub use line_decorations::{LineDecoration, LineDecorationCollection, LineDecorationProvider};
 pub use lsp::{
     CodeActionItem, CodeActionMenuState, CodeActionProvider, CompletionHighlighter,
-    CompletionMenuOptions, CompletionMenuState, CompletionProvider, DefinitionProvider,
-    DocumentColorProvider, DocumentRangeSemanticTokensProvider, HoverPopoverState, HoverProvider,
-    InputOverlayKind, Lsp, ShowDocumentHandler, highlight_characters, highlight_contains,
-    highlight_prefix,
+    CompletionInsert, CompletionMenuOptions, CompletionMenuState, CompletionProvider,
+    DefinitionProvider, DocumentColorProvider, DocumentRangeSemanticTokensProvider,
+    HoverPopoverState, HoverProvider, InputOverlayKind, Lsp, OverlappingEdits, ShowDocumentHandler,
+    highlight_characters, highlight_contains, highlight_prefix,
 };
-pub use lsp_types::Position;
+pub use lsp_types::{self, Position};
 pub use mask_pattern::MaskPattern;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]

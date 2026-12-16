@@ -28,6 +28,10 @@ pub struct Diagnostic {
     /// The diagnostic's code. Can be omitted.
     pub code: Option<SharedString>,
 
+    /// HERDR: preserves whether LSP's `code` was numeric so `codeAction` requests
+    /// round-trip the original JSON type.
+    code_is_number: bool,
+
     pub code_description: Option<CodeDescription>,
 
     /// A human-readable string describing the source of this
@@ -53,16 +57,21 @@ pub struct Diagnostic {
 
 impl From<lsp_types::Diagnostic> for Diagnostic {
     fn from(value: lsp_types::Diagnostic) -> Self {
+        let (code, code_is_number) = match value.code {
+            Some(lsp_types::NumberOrString::Number(n)) => {
+                (Some(SharedString::from(n.to_string())), true)
+            }
+            Some(lsp_types::NumberOrString::String(s)) => (Some(SharedString::from(s)), false),
+            None => (None, false),
+        };
         Self {
             range: value.range.start..value.range.end,
             severity: value
                 .severity
                 .map(Into::into)
                 .unwrap_or(DiagnosticSeverity::Info),
-            code: value.code.map(|c| match c {
-                lsp_types::NumberOrString::Number(n) => SharedString::from(n.to_string()),
-                lsp_types::NumberOrString::String(s) => SharedString::from(s),
-            }),
+            code,
+            code_is_number,
             code_description: value.code_description,
             source: value.source.map(|s| s.into()),
             message: value.message.into(),
@@ -110,7 +119,20 @@ impl Diagnostic {
 
     pub fn with_code(mut self, code: impl Into<SharedString>) -> Self {
         self.code = Some(code.into());
+        self.code_is_number = false;
         self
+    }
+
+    /// HERDR: rebuild LSP's `code` with its original number-vs-string JSON type.
+    pub fn lsp_code(&self) -> Option<lsp_types::NumberOrString> {
+        self.code.as_ref().map(|code| {
+            if self.code_is_number {
+                if let Ok(number) = code.parse::<i32>() {
+                    return lsp_types::NumberOrString::Number(number);
+                }
+            }
+            lsp_types::NumberOrString::String(code.to_string())
+        })
     }
 
     pub fn with_source(mut self, source: impl Into<SharedString>) -> Self {
@@ -225,6 +247,44 @@ impl DiagnosticSet {
         }
     }
 
+    // HERDR: the server answers a while after the edit, so until it does the
+    // squiggles follow the text they were reported on instead of vanishing.
+    // A diagnostic the edit deleted entirely is dropped; the server's own
+    // `range` is kept as reported, since that is what it matches a code action
+    // request against.
+    pub fn adjust_for_edit(&mut self, edited: &Range<usize>, inserted_len: usize, text: &Rope) {
+        self.text = text.clone();
+        let mut adjusted = SumTree::new(&());
+        for entry in self.diagnostics.iter() {
+            let deleted = if entry.range.is_empty() {
+                edited.start < entry.range.start && entry.range.start < edited.end
+            } else {
+                edited.start <= entry.range.start && entry.range.end <= edited.end
+            };
+            if deleted {
+                continue;
+            }
+            let range = if entry.range.is_empty() {
+                let point = super::decorations::adjust_point_for_edit(
+                    entry.range.start,
+                    edited,
+                    inserted_len,
+                );
+                point..point
+            } else {
+                super::decorations::adjust_range_for_edit(&entry.range, edited, inserted_len)
+            };
+            adjusted.push(
+                DiagnosticEntry {
+                    range,
+                    diagnostic: entry.diagnostic.clone(),
+                },
+                &(),
+            );
+        }
+        self.diagnostics = adjusted;
+    }
+
     pub fn len(&self) -> usize {
         self.diagnostics.summary().count
     }
@@ -315,5 +375,52 @@ mod tests {
 
         diagnostics.clear();
         assert_eq!(diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn adjust_for_edit_keeps_empty_diagnostic_valid_on_insert_at_same_offset() {
+        use ropey::Rope;
+
+        use super::{Diagnostic, DiagnosticSet};
+        use crate::input::RopeExt as _;
+
+        let mut text = Rope::from("hello world");
+        let mut diagnostics = DiagnosticSet::new(&text);
+        diagnostics.push(Diagnostic::new(
+            Position::new(0, 5)..Position::new(0, 5),
+            "point",
+        ));
+
+        text.replace(5..5, "ab");
+        diagnostics.adjust_for_edit(&(5..5), 2, &text);
+        let entry = diagnostics.iter().next().expect("point stays");
+        assert!(entry.range.start <= entry.range.end, "{:?}", entry.range);
+        assert_eq!(entry.range, 5..5);
+    }
+
+    #[test]
+    fn lsp_code_preserves_numeric_and_string_codes() {
+        use super::Diagnostic;
+
+        let numeric: Diagnostic = lsp_types::Diagnostic {
+            code: Some(lsp_types::NumberOrString::Number(2304)),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(numeric.code.as_deref(), Some("2304"));
+        assert_eq!(
+            numeric.lsp_code(),
+            Some(lsp_types::NumberOrString::Number(2304))
+        );
+
+        let stringy: Diagnostic = lsp_types::Diagnostic {
+            code: Some(lsp_types::NumberOrString::String("2304".into())),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(
+            stringy.lsp_code(),
+            Some(lsp_types::NumberOrString::String("2304".into()))
+        );
     }
 }
