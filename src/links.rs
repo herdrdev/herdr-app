@@ -471,6 +471,42 @@ pub fn open(target: &Target) {
 }
 
 #[cfg(windows)]
+pub fn reveal(path: &Path) {
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName},
+    };
+
+    if !path.is_absolute() { return; }
+    let path = path.to_path_buf();
+    // Shell calls can pump messages or wait on a WSL share.
+    std::thread::spawn(move || {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) { return; }
+        wide.push(0);
+        let init = unsafe { CoInitializeEx(ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
+        let result = if init < 0 {
+            init
+        } else {
+            let mut item = ptr::null_mut();
+            let parsed = unsafe { SHParseDisplayName(wide.as_ptr(), ptr::null_mut(), &mut item, 0, ptr::null_mut()) };
+            let result = if parsed < 0 { parsed } else {
+                // Zero child IDs selects the item itself in its parent folder.
+                unsafe { SHOpenFolderAndSelectItems(item, 0, ptr::null(), 0) }
+            };
+            unsafe { CoTaskMemFree(item.cast()); CoUninitialize(); }
+            result
+        };
+        if result < 0 {
+            tracing::warn!("cannot select link in Explorer: {result:#x}");
+            if let Some(parent) = path.parent() { open_system(parent.as_os_str()); }
+        }
+    });
+}
+
+#[cfg(windows)]
 fn open_system(arg: &std::ffi::OsStr) {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{

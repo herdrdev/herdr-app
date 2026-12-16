@@ -25,7 +25,7 @@ use herdr_shell::{ShellRoot, ShellRuntime, Watcher};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -1871,8 +1871,8 @@ impl AppWindow {
                 }
                 TerminalEvent::SelectionChanged => this.publish_selection(&addr, window, cx),
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
-                TerminalEvent::ContextMenu(at) => {
-                    this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
+                TerminalEvent::ContextMenu { at, file } => {
+                    this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), file.as_deref(), window, cx)
                 }
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
             });
@@ -4465,7 +4465,7 @@ impl AppWindow {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open_menu(&mut self, tab: &str, target: Value, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_menu(&mut self, tab: &str, target: Value, at: Option<Point<Pixels>>, file: Option<&Path>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = at {
             self.pointer = p;
         }
@@ -4477,7 +4477,11 @@ impl AppWindow {
             "menu"
         };
         let defaults = self.view_mod(name).map(|f| mod_overlay(&f.dir)).unwrap_or_else(|| json!({}));
-        let spec = terminal_menu_spec(name, &defaults, tab, target);
+        let mut spec = terminal_menu_spec(name, &defaults, tab, target);
+        // Only the bundled menu gets the private Explorer action.
+        if name == "menu" && let Some(file) = file.and_then(Path::to_str) {
+            spec["props"]["_explorerPath"] = json!(file);
+        }
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -10292,7 +10296,7 @@ export default class Probe extends View { render() { return div().child("probe")
                 }), window, cx);
                 assert_eq!(this.copies[&format!("overlay:{id}")].inst.name, "chosen");
                 this.close_overlay(&id, window, cx);
-                this.open_menu("tab", json!({}), None, window, cx);
+                this.open_menu("tab", json!({}), None, None, window, cx);
                 let id = this.overlays.last().unwrap().id.clone();
                 assert_eq!(this.copies[&format!("overlay:{id}")].inst.name, "chosen");
                 this.close_overlay(&id, window, cx);
