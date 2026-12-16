@@ -2,7 +2,9 @@
 //! exactly, as Ghostty does. Font glyphs for these rarely span the whole
 //! cell, so tables get gaps between rows and block art gets seams.
 
-use gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, fill, point, px, size};
+use std::cmp::Ordering;
+
+use gpui::{BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Window, fill, linear_color_stop, linear_gradient, point, px, quad, size};
 
 /// Per direction (up, right, down, left): 0 none, 1 light, 2 heavy, 3 double.
 fn lines(c: char) -> Option<[u8; 4]> {
@@ -158,6 +160,54 @@ fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
     Some(rects)
 }
 
+#[derive(Debug, Default, PartialEq)]
+struct Branch {
+    across: bool,
+    upright: bool,
+    arcs: Vec<(f32, f32)>,
+    fade_toward: Option<(f32, f32)>,
+    node: Option<([bool; 4], bool)>,
+}
+
+fn branch(c: char) -> Option<Branch> {
+    const PARTS: &str = "\
+        h v fr fl fd fu br bl tr tl v+tr v+br tr+br v+tl v+bl tl+bl \
+        bl+h br+h br+bl tl+h tr+h tr+tl v+tl+tr v+bl+br h+bl+tl h+tr+br v+tl+br v+tr+bl h+tl+br h+tr+bl";
+    const NODES: &str = "0000 0100 0001 0101 0010 1000 1010 0110 0011 1100 1001 1110 1011 0111 1101 1111";
+    let code = c as u32;
+    let mut b = Branch::default();
+    match code {
+        0xF5D0..=0xF5ED => {
+            for part in PARTS.split_whitespace().nth((code - 0xF5D0) as usize)?.split('+') {
+                match part {
+                    "h" => b.across = true,
+                    "v" => b.upright = true,
+                    "fu" => b.fade_toward = Some((0.0, -1.0)),
+                    "fr" => b.fade_toward = Some((1.0, 0.0)),
+                    "fd" => b.fade_toward = Some((0.0, 1.0)),
+                    "fl" => b.fade_toward = Some((-1.0, 0.0)),
+                    "br" => b.arcs.push(arc('╭')?),
+                    "bl" => b.arcs.push(arc('╮')?),
+                    "tl" => b.arcs.push(arc('╯')?),
+                    "tr" => b.arcs.push(arc('╰')?),
+                    _ => return None,
+                }
+            }
+        }
+        0xF5EE..=0xF60D => {
+            let i = code - 0xF5EE;
+            let word = NODES.split_whitespace().nth((i / 2) as usize)?;
+            let mut arms = [false; 4];
+            for (arm, bit) in arms.iter_mut().zip(word.bytes()) {
+                *arm = bit == b'1';
+            }
+            b.node = Some((arms, i % 2 == 0));
+        }
+        _ => return None,
+    }
+    Some(b)
+}
+
 /// ⏺ (Claude Code marks every step with it): few terminal fonts have it, and
 /// the fallback may draw nothing.
 const RECORD: char = '\u{23FA}';
@@ -165,7 +215,7 @@ const RECORD: char = '\u{23FA}';
 pub fn is_sprite(text: &str) -> bool {
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || c == RECORD,
+        (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || branch(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || c == RECORD,
         _ => false,
     }
 }
@@ -213,24 +263,12 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
     }
     let light = (w / 8.0).round().max(1.0 / scale);
     let (cx, cy) = (snap(x + w / 2.0), snap(y + h / 2.0));
-    if let Some((sx, sy)) = arc(c) {
-        // Like Ghostty, center the stroke between its pixel-aligned edges.
-        // The solid arms snap both edges, not the path center.
-        let (x0, x1) = (snap(cx - light / 2.0), snap(cx + light / 2.0));
-        let (y0, y1) = (snap(cy - light / 2.0), snap(cy + light / 2.0));
-        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        let ex = snap(if sx > 0.0 { x + w } else { x });
-        let ey = snap(if sy > 0.0 { y + h } else { y });
-        // Keep the turn inside the snapped cell, without doubling back.
-        let (r, k) = ((ex - cx).abs().min((ey - cy).abs()), 0.25);
-        let mut path = PathBuilder::stroke(px(x1 - x0));
-        path.move_to(point(px(cx), px(ey)));
-        path.line_to(point(px(cx), px(cy + sy * r)));
-        path.cubic_bezier_to(point(px(cx + sx * r), px(cy)), point(px(cx), px(cy + sy * k * r)), point(px(cx + sx * k * r), px(cy)));
-        path.line_to(point(px(ex), px(cy)));
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
+    if let Some(b) = branch(c) {
+        paint_branch(&b, (x, y, w, h), light, color, window);
+        return;
+    }
+    if let Some(corner) = arc(c) {
+        paint_arc(corner, (x, y, w, h), light, color, window);
         return;
     }
     if let Some((n, heavy, horizontal)) = dashes(c) {
@@ -290,6 +328,88 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
                 rect(cx + off - t / 2.0, a0, cx + off + t / 2.0, a1, color);
             }
         }
+    }
+}
+
+fn paint_arc((sx, sy): (f32, f32), (x, y, w, h): (f32, f32, f32, f32), light: f32, color: Hsla, window: &mut Window) {
+    let scale = window.scale_factor();
+    let snap = |v: f32| (v * scale).round() / scale;
+    let (cx, cy) = (snap(x + w / 2.0), snap(y + h / 2.0));
+    // Like Ghostty, center the stroke between its pixel-aligned edges.
+    // The solid arms snap both edges, not the path center.
+    let (x0, x1) = (snap(cx - light / 2.0), snap(cx + light / 2.0));
+    let (y0, y1) = (snap(cy - light / 2.0), snap(cy + light / 2.0));
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let ex = snap(if sx > 0.0 { x + w } else { x });
+    let ey = snap(if sy > 0.0 { y + h } else { y });
+    // Keep the turn inside the snapped cell, without doubling back.
+    let (r, k) = ((ex - cx).abs().min((ey - cy).abs()), 0.25);
+    let mut path = PathBuilder::stroke(px(x1 - x0));
+    path.move_to(point(px(cx), px(ey)));
+    path.line_to(point(px(cx), px(cy + sy * r)));
+    path.cubic_bezier_to(point(px(cx + sx * r), px(cy)), point(px(cx), px(cy + sy * k * r)), point(px(cx + sx * k * r), px(cy)));
+    path.line_to(point(px(ex), px(cy)));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_branch(b: &Branch, (x, y, w, h): (f32, f32, f32, f32), light: f32, color: Hsla, window: &mut Window) {
+    let scale = window.scale_factor();
+    let snap = |v: f32| (v * scale).round() / scale;
+    let between = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let (x0, y0, x1, y1) = (snap(x0), snap(y0), snap(x1), snap(y1));
+        (x1 > x0 && y1 > y0).then(|| Bounds::new(point(px(x0), px(y0)), size(px(x1 - x0), px(y1 - y0))))
+    };
+    let (cx, cy) = (snap(x + w / 2.0), snap(y + h / 2.0));
+    let (v0, v1) = (snap(cx - light / 2.0), snap(cx + light / 2.0));
+    let (h0, h1) = (snap(cy - light / 2.0), snap(cy + light / 2.0));
+    let mut rects = Vec::new();
+    if b.across {
+        rects.push(between(x, h0, x + w, h1));
+    }
+    if b.upright {
+        rects.push(between(v0, y, v1, y + h));
+    }
+    if let Some((arms, filled)) = b.node {
+        let (ncx, ncy, t) = ((v0 + v1) / 2.0, (h0 + h1) / 2.0, v1 - v0);
+        let r = (ncx - snap(x)).min(ncy - snap(y)).min(snap(x + w) - ncx).min(snap(y + h) - ncy);
+        if arms[0] {
+            rects.push(between(v0, y, v1, ncy - r + t / 2.0));
+        }
+        if arms[1] {
+            rects.push(between(ncx + r - t / 2.0, h0, x + w, h1));
+        }
+        if arms[2] {
+            rects.push(between(v0, ncy + r - t / 2.0, v1, y + h));
+        }
+        if arms[3] {
+            rects.push(between(x, h0, ncx - r + t / 2.0, h1));
+        }
+        let circle = Bounds::new(point(px(ncx - r), px(ncy - r)), size(px(2.0 * r), px(2.0 * r)));
+        window.paint_quad(if filled {
+            fill(circle, color).corner_radii(px(r))
+        } else {
+            quad(circle, px(r), Hsla { a: 0.0, ..color }, px(t), color, BorderStyle::Solid)
+        });
+    }
+    for bounds in rects.into_iter().flatten() {
+        window.paint_quad(fill(bounds, color));
+    }
+    if let Some((fx, fy)) = b.fade_toward {
+        let (angle, bounds) = match (fx.total_cmp(&0.0), fy.total_cmp(&0.0)) {
+            (Ordering::Greater, _) => (90.0, between(x, h0, x + w, h1)),
+            (Ordering::Less, _) => (270.0, between(x, h0, x + w, h1)),
+            (_, Ordering::Greater) => (180.0, between(v0, y, v1, y + h)),
+            _ => (0.0, between(v0, y, v1, y + h)),
+        };
+        if let Some(bounds) = bounds {
+            let fade = linear_gradient(angle, linear_color_stop(color, 0.0), linear_color_stop(Hsla { a: 0.0, ..color }, 1.0));
+            window.paint_quad(fill(bounds, fade));
+        }
+    }
+    for &corner in &b.arcs {
+        paint_arc(corner, (x, y, w, h), light, color, window);
     }
 }
 
@@ -512,5 +632,26 @@ mod tests {
         }
         assert_eq!(arc('┌'), None);
         assert_eq!(dashes('─'), None);
+    }
+
+    #[test]
+    fn branch_drawing_covers_its_range_with_ghosttys_shapes() {
+        for c in '\u{F5D0}'..='\u{F60D}' {
+            assert!(branch(c).is_some() && is_sprite(&c.to_string()), "U+{:04X}", c as u32);
+        }
+        assert!(!is_sprite("\u{F5CF}") && !is_sprite("\u{F60E}"));
+        let b = |c: char| branch(c).unwrap();
+        assert_eq!(b('\u{F5D0}'), Branch { across: true, ..Default::default() });
+        assert_eq!(b('\u{F5D1}'), Branch { upright: true, ..Default::default() });
+        assert_eq!(b('\u{F5D2}'), Branch { fade_toward: Some((1.0, 0.0)), ..Default::default() });
+        assert_eq!(b('\u{F5D5}'), Branch { fade_toward: Some((0.0, -1.0)), ..Default::default() });
+        assert_eq!(b('\u{F5D6}'), Branch { arcs: vec![arc('╭').unwrap()], ..Default::default() });
+        assert_eq!(b('\u{F5DA}'), Branch { upright: true, arcs: vec![arc('╰').unwrap()], ..Default::default() });
+        assert_eq!(b('\u{F5ED}'), Branch { across: true, arcs: vec![arc('╰').unwrap(), arc('╮').unwrap()], ..Default::default() });
+        assert_eq!(b('\u{F5EE}').node, Some(([false; 4], true)));
+        assert_eq!(b('\u{F5EF}').node, Some(([false; 4], false)));
+        assert_eq!(b('\u{F5FC}').node, Some(([false, true, true, false], true)));
+        assert_eq!(b('\u{F608}').node, Some(([false, true, true, true], true)));
+        assert_eq!(b('\u{F60D}').node, Some(([true; 4], false)));
     }
 }
