@@ -161,9 +161,11 @@ export const ui = {
   stepper(t, id, value, onMinus, onPlus) {
     const button = (key, label, action) =>
       div().id(`${id}-${key}`).w(28).h(28).flex().items_center().justify_center()
-        .cursor_pointer().text_size(15).text_color(t.dim)
-        .hover(s => s.bg(t.controlHover).text_color(t.foreground))
-        .on_click(action).child(label);
+        .text_size(15).text_color(t.dim)
+        .when(Boolean(action), el => el.cursor_pointer()
+          .hover(s => s.bg(t.controlHover).text_color(t.foreground))
+          .on_click(action))
+        .child(label);
     return h_flex().items_center().rounded(7).border_1().border_color(t.border).bg(t.control).overflow_hidden()
       .child(button("minus", "−", onMinus))
       .child(div().w(54).text_size(12).font_family(MONO).text_color(t.foreground)

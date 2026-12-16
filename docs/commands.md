@@ -252,7 +252,7 @@ Name a pane (default: the focused one; asks the person when no name; an empty na
 
 ## `pane.focus`
 
-Focus a pane (or the pane showing a terminal).
+Focus a pane (or the pane showing a terminal; a scratch space terminal brings the scratch space down).
 
 | Argument | Required |
 |---|---|
@@ -548,7 +548,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard and quick (macOS only).
 
 | Argument | Required |
 |---|---|
@@ -616,6 +616,18 @@ Restart into the update Herdr downloaded (your terminals keep running).
 
 No arguments.
 
+## `app.toggle`
+
+Show or hide Herdr; in a drop-down layout (macOS, `"dropdown": true`) it drops down or goes up.
+
+No arguments.
+
+## `scratch.keep`
+
+Move the scratch space's terminals (macOS, `quick_terminal.scratch`) into a new tab in the shown space.
+
+No arguments.
+
 ## `app.restart`
 
 Restart Herdr without requiring a downloaded update (your terminals keep running).
@@ -661,6 +673,12 @@ No arguments.
 ## `window.maximize`
 
 Maximize the window, or back.
+
+No arguments.
+
+## `window.see_through`
+
+The quick terminal: switch between see-through (settings.json `quick_terminal.opacity`) and solid; see-through again at the next start.
 
 No arguments.
 
