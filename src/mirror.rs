@@ -216,7 +216,14 @@ impl View {
                 }
             }
         }
-        model.active = self.active.clone().filter(|id| model.space(id).is_some()).or_else(|| model.spaces.first().map(|s| s.id.clone()));
+        // A focused space closed elsewhere: stay on its machine (the id's prefix) when it has spaces left.
+        let gone_machine = self.active.as_deref().map(|id| id.split_once('/').map(|(m, _)| m));
+        model.active = self
+            .active
+            .clone()
+            .filter(|id| model.space(id).is_some())
+            .or_else(|| gone_machine.and_then(|m| model.spaces.iter().find(|s| s.machine.as_deref() == m)).map(|s| s.id.clone()))
+            .or_else(|| model.spaces.first().map(|s| s.id.clone()));
         model.recent = self.recent.clone();
         for (a, s) in &self.attention {
             model.agents.entry(a.clone()).or_insert_with(|| Agent { word: s.word.clone(), seen: s.seen, ..Default::default() });
@@ -248,6 +255,20 @@ mod tests {
         view.apply(&mut other);
         assert_eq!(other.tab("t").unwrap().zoomed.as_deref(), Some("p"));
         assert_eq!(other.tab("t").unwrap().settled, Some(12));
+    }
+    #[test]
+    fn a_space_closed_elsewhere_hands_focus_to_its_own_machine() {
+        let mut m = model();
+        m.add_space("vps/a", "", "/", Tab::new("vps/ta", "", "vps/pa", "vps/t1"));
+        m.add_space("vps/b", "", "/", Tab::new("vps/tb", "", "vps/pb", "vps/t2"));
+        for id in ["vps/a", "vps/b"] {
+            m.space_mut(id).unwrap().machine = Some("vps".into());
+        }
+        m.active = Some("vps/b".into());
+        let view = View::capture(&m);
+        m.spaces.retain(|s| s.id != "vps/b");
+        view.apply(&mut m);
+        assert_eq!(m.active.as_deref(), Some("vps/a"));
     }
     #[test]
     fn a_single_pane_does_not_restore_zoom() {
