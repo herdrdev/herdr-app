@@ -336,6 +336,15 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
     let Some(first) = argv.first().map(|a| base(a)) else {
         return shown("shell", t.programs.get("shell").unwrap_or(&Entry::default()), None, true, false);
     };
+    // `sudo -i bash`, or an administrator terminal on Windows (`sudo --inline -E
+    // --chdir=C:\x cmd.exe`, shells.rs): that shell, as administrator.
+    if first == "sudo"
+        && let Some(shell) = argv[1..].iter().find(|a| !a.starts_with('-')).map(|a| base(a))
+        && t.shells.iter().any(|s| s.eq_ignore_ascii_case(shell))
+    {
+        let name = format!("{} (admin)", shell.to_ascii_lowercase());
+        return shown("shell", t.programs.get("shell").unwrap_or(&Entry::default()), Some(&name), true, false);
+    }
     // `node .../vite.js dev`, `npx vite`, `uv run pytest`: the program they run, when it's known.
     if t.interpreters.iter().any(|i| i == first) {
         for arg in argv[1..].iter().filter(|a| !a.starts_with('-')) {
@@ -456,6 +465,13 @@ mod tests {
         assert_eq!(key(None, &[r"C:\Program Files\PowerShell\7\pwsh.exe", "-NoExit", "-Command", &line]), "codex");
         assert_eq!(key(None, &[r"C:\Program Files\PowerShell\7\pwsh.exe"]), "shell");
         assert_eq!(key(None, &[r"C:\Windows\powershell.exe"]), "shell");
+        // Windows' administrator terminals (shells.rs), and `sudo bash`: the shell, as administrator.
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let admin = resolve(&t(), None, &words(&[r"C:\Windows\System32\sudo.exe", "--inline", "-E", r"--chdir=C:\my work", r"C:\Windows\System32\cmd.exe"]));
+        assert_eq!((admin["key"].as_str(), admin["name"].as_str(), admin["shell"].as_bool()), (Some("shell"), Some("cmd (admin)"), Some(true)));
+        assert_eq!(resolve(&t(), None, &words(&["sudo", "bash"]))["name"], "bash (admin)");
+        assert_eq!(key(None, &["sudo", "vim", "x"]), "vim");
+        assert_eq!(key(None, &["sudo", "mytool"]), "program");
     }
 
     #[cfg(unix)]

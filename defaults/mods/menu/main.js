@@ -1,17 +1,24 @@
 // Context menus (Herdr's items). Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
-// a command "worktree" opens the worktree dialog instead.
+// a command "worktree" opens the worktree dialog instead, and "shells" the
+// shell picker (Windows: which shell a new space or split starts).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, shells } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
+
+// Only a terminal on this computer: another machine's (`vps/t7`) terminal starts that machine's shell.
+const local = (address) => Boolean(address) && !address.includes("/");
+
+// Windows with more than one shell to pick from (shells() is empty elsewhere).
+const picking = () => shells().list.length > 1;
 
 // A space's checkout: "main" (a repo's own), "linked" (a worktree), or null.
 async function checkout(folder, on) {
@@ -41,6 +48,12 @@ function items(p, git) {
               ["Rename", "pane.rename", { pane: tg.pane }],
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
+              ...(local(term?.address) && picking()
+                ? [
+                    ["Split right with\u2026", "shells", { to: "right", pane: tg.pane }],
+                    ["Split down with\u2026", "shells", { to: "down", pane: tg.pane }],
+                  ]
+                : []),
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),
@@ -71,6 +84,7 @@ function items(p, git) {
     default:
       return [
         ["New space", "space.new", {}],
+        ...(picking() ? [["New space with\u2026", "shells", { to: "space" }]] : []),
         ["Keybinds", "app.help", {}],
         ["Theme: graphite", "app.theme", { name: "graphite" }],
         ["Theme: ink", "app.theme", { name: "ink" }],
@@ -81,7 +95,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "shells" ? (args?.to === "down" ? "panel-bottom" : args?.to === "right" ? "panel-right" : "plus") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -161,6 +175,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    else if (it[1] === "shells") openOverlay({ mod: "shell-picker", kind: "popup", width: 260, height: 260, props: it[2] });
     else run(it[1], it[2]);
   }
 
