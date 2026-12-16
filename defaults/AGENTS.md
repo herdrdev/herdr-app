@@ -1396,9 +1396,11 @@ language, value, readonly, font_family: settings().font_family, syntax: {
 keyword: theme().ansi5, ... } })` + `Editor.new(state)` is a code view (readonly)
 or editor with syntax highlighting, line numbers and folding. For Markdown
 source, set `language: "markdown"` or `"md"`. The `syntax` keys are `heading`,
-`strong`, `emphasis`, `code`, `quote`, `list`, and `link` (the URL). Use
-`theme()` colors for light and dark layouts. Built-in syntax colors use a
-dark-editor palette. Call
+`strong`, `emphasis`, `code`, `quote`, `list`, and `link` (the URL). Code
+languages also take `tag` (HTML, XML and JSX tag and component names) and
+`attribute` (attribute names); an unset `tag` uses `keyword`'s color, and an
+unset `attribute` stays plain. Use `theme()` colors for light and dark
+layouts. Built-in syntax colors use a dark-editor palette. Call
 `state.set_soft_wrap(wrap)` from a view callback to switch between wrapping
 long lines and scrolling sideways while keeping the editor's text and selection.
 Tab indents by 2 spaces. Set `tab_size` (1 to 16) for the number of spaces per

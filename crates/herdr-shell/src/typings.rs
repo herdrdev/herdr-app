@@ -3332,10 +3332,12 @@ const BASE: &str = r#"  /** A row. */
       /** Tab inserts a `\t` instead of spaces. Defaults to false. */
       hard_tabs?: boolean;
       /** Semantic colors: keyword, string, comment, function, type, number,
-       * constant, variable, operator, punctuation, boolean, string.escape.
+       * constant, variable, operator, punctuation, boolean, string.escape, tag
+       * (HTML, XML and JSX tag and component names), attribute (attribute names).
        * Markdown ("markdown" or "md") adds heading, strong, emphasis, code,
        * quote, list and link. Unset heading, strong and list use keyword's color,
-       * code uses string, quote uses comment, and link URLs use function.
+       * code uses string, quote uses comment, link URLs use function, and tag
+       * uses keyword's color. An unset attribute stays plain.
        * Headings and strong text are bold. Emphasis is italic and inherits
        * the editor foreground unless given its own color.
        * Values are concrete hex colors. Built-in syntax colors use a dark palette.
