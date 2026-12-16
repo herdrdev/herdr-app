@@ -1179,7 +1179,14 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   space's first terminal is), or with `{branch, tab?, argv?}` to make one at once with
   that first tab; checkouts go to
   `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
-  `~/.herdr/worktrees`; see settings.json above); the
+  `~/.herdr/worktrees`; see settings.json above). The typed name is, in order:
+  a local branch, checked out as it is; `<remote>/<branch>`, fetched into a
+  local `<branch>` that tracks it (an existing local `<branch>` is used
+  untouched); a short name a remote has, the same way (`origin` first, else
+  type the remote when several have it); else a new branch from HEAD. When a
+  remote can't be asked, an earlier fetch of the branch is used with a notice;
+  without one, a remote name shows the error and a short name needs Enter again
+  to become a new branch (`{branch}` too, in the open dialog). The
   default sidebar nests worktree spaces under their repo's and shows each
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
   are Herdr's; duplicate with `mod.clone` before editing.
