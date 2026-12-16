@@ -169,6 +169,8 @@ those files or the generated guide. The app rewrites them on start.
 - Settings > Alerts chooses In-app or System delivery for app and agent
   notifications (`notifications` in settings.json). Use
   `herdr-app do app.test_notification` to send a test system notification.
+- `badge: true` in settings.json (Settings > Alerts on macOS) puts the number
+  of agents that need the person on the Dock icon.
 - `terminal_line_height` (default 1, 0.8..2) adjusts terminal rows;
   `terminal_cell_width` (default 1, 0.8..2) adjusts terminal columns;
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad

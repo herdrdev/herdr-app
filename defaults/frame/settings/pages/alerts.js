@@ -41,6 +41,16 @@ export const alertsPage = {
             : "See how a notification shows outside Herdr.",
           this.button(t, "st-test-notification", "Send", () => run("app.test_notification")),
         ),
+        ...(window()?.platform === "macos" ? [this.row(
+          t,
+          "Badge the Dock icon",
+          "Show how many agents need you on Herdr's icon.",
+          this.toggle(t, "st-badge", this.person.badge === true, (_e, cx) => this.change((p) => {
+            if (p.badge) delete p.badge;
+            else p.badge = true;
+          }, cx, "badge")),
+          "badge",
+        )] : []),
       ]));
   },
 };

@@ -960,6 +960,10 @@ What's about the user, never a look:
   including the Play buttons in Settings > Alerts.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.
+- `badge`: `true` shows how many agents need the person on the app's icon
+  (the Dock on macOS; other platforms ignore it). Off by default; while on,
+  the count owns the badge, so a mod's `setBadge` is replaced at the next
+  change. Change this live in Settings > Alerts.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
@@ -1496,7 +1500,7 @@ All of it is in `herdr.d.ts`. In short:
   title changes, not on every render.
 - App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
-  clears it.
+  clears it. With the person's `badge` setting on, Herdr shows the needs-you count there itself.
 - System notifications: `systemNotify({ tag, title, body })` posts a native notification
   (Notification Center on macOS) as Herdr. A newer one from this mod with the same `tag`
   replaces the older one; other mods' tags never clash with yours. `withdrawSystemNotification(tag)`

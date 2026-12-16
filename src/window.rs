@@ -1215,6 +1215,7 @@ impl AppWindow {
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (settings_changed, programs_changed) = self.read_config(cx);
         if settings_changed {
+            self.sync_badge();
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
             if changed {
@@ -2293,7 +2294,17 @@ impl AppWindow {
         if changed {
             self.refresh_snapshot_mods(cx);
         }
+        self.sync_badge();
         self.write_where(cx);
+    }
+
+    /// The app icon's badge, with the `badge` setting on: how many agents in
+    /// the spaces need the person (what the status bar counts as "need you").
+    fn sync_badge(&self) {
+        let count = self.person.badge.then(|| {
+            self.model.all_addresses().iter().filter(|a| self.model.status(a) == Some("blocked")).count()
+        });
+        crate::badge::needs_you(count);
     }
 
     /// Tells the core where each terminal lives, in words: the `where` label,
