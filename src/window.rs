@@ -3389,6 +3389,21 @@ impl AppWindow {
         self.kill(doomed, cx);
     }
 
+    fn close_space(&mut self, id: &str, confirmed: bool, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(space) = self.model.space(id) else { return self.fail(format!("no space {id:?}")) };
+        if !confirmed {
+            if !person {
+                return self.fail("space.close ends its terminals: pass confirmed: true");
+            }
+            let panes: usize = space.tabs.iter().map(|tab| tab.root.panes().len()).sum();
+            let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(space, &home()), space.tabs.len(), panes);
+            self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+            return;
+        }
+        let addrs = self.model.remove_space(id);
+        self.close_terminals(addrs, cx);
+    }
+
     fn kill(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
         self.closing_terminals.extend(addresses.iter().cloned().map(|a| (a, false)));
         // Off the UI thread: a kill waits for the program to go, and for slow machines.
@@ -3670,18 +3685,9 @@ impl AppWindow {
             // ---- spaces
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
-                let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
-                if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
-                    if !person {
-                        return self.fail("space.close ends its terminals: pass confirmed: true");
-                    }
-                    let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
-                    self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
-                    return;
-                }
-                let addrs = self.model.remove_space(&id);
-                self.close_terminals(addrs, cx);
+                let confirmed = a.get("confirmed").and_then(Value::as_bool) == Some(true)
+                    || (person && !self.person.confirm_close_space);
+                self.close_space(&id, confirmed, person, window, cx);
             }
             "space.rename" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to rename") };
@@ -3720,12 +3726,13 @@ impl AppWindow {
             }
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
-                let Some(p) = self.model.space_of(&id) else { return self.fail(format!("no tab {id:?}")) };
-                // The last tab takes its space with it: ask like closing the space.
+                let Some(p) = self.model.spaces.iter().find(|p| p.tab(&id).is_some()) else { return self.fail(format!("no tab {id:?}")) };
+                // The last tab takes its space with it.
                 if p.tabs.len() == 1 {
-                    let mut args = json!({ "id": p.id });
-                    args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
-                    return self.dispatch("space.close", &args, person, window, cx);
+                    let space_id = p.id.clone();
+                    let confirmed = a.get("confirmed").and_then(Value::as_bool) == Some(true)
+                        || (person && !self.person.confirm_close_last_tab);
+                    return self.close_space(&space_id, confirmed, person, window, cx);
                 }
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
@@ -8554,6 +8561,55 @@ export default class extends View {
                 }
             }
         }));
+    }
+
+    #[test]
+    fn closing_a_space_respects_the_confirmation_settings() {
+        in_own_process("close_confirmation");
+    }
+
+    #[gpui::test]
+    fn close_confirmation(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_confirmation") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            let tab_off = r#"{"confirm_close_last_tab":false}"#;
+            let space_off = r#"{"confirm_close_space":false}"#;
+            // 关闭最后一个标签页和直接关闭空间读取不同的开关。脚本显式确认后才关闭。
+            let cases = [
+                ("last tab prompts by default", "{}", "tab.close", json!({}), true, true, false),
+                ("disabled closes the last tab", tab_off, "tab.close", json!({"id": "tb1"}), true, false, false),
+                ("last tab still prompts when space confirmation is off", space_off, "tab.close", json!({}), true, true, false),
+                ("disabled closes the last pane", tab_off, "pane.close", json!({"pane": "p1"}), true, false, false),
+                ("space still prompts when tab confirmation is off", tab_off, "space.close", json!({"id": "sp1"}), true, true, false),
+                ("disabled closes the space directly", space_off, "space.close", json!({"id": "sp1"}), true, false, false),
+                ("pane id cannot close a tab", tab_off, "tab.close", json!({"id": "p1"}), true, false, true),
+                ("script must confirm closing the last tab", tab_off, "tab.close", json!({}), false, false, true),
+                ("script must confirm closing a space", space_off, "space.close", json!({}), false, false, true),
+                ("confirmed script closes the space", space_off, "space.close", json!({"confirmed": true}), false, false, false),
+            ];
+            for (case, config, command, args, person, prompt, error) in cases {
+                std::fs::write(crate::settings::path(), config).unwrap();
+                this.watched.settings = None;
+                this.read_config(cx);
+                this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+                let reply = this.run_as(command, args, person, window, cx);
+                assert_eq!(reply.get("error").is_some(), error, "{case}: {reply}");
+                assert_eq!(this.overlays.len(), usize::from(prompt), "{case}");
+                assert_eq!(this.model.space("sp1").is_some(), prompt || error, "{case}");
+                if let Some(overlay) = this.overlays.last() {
+                    let id = overlay.id.clone();
+                    this.close_overlay(&id, window, cx);
+                }
+                this.model.remove_space("sp1");
+            }
+        });
     }
 
     #[test]
