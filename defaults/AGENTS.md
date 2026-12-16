@@ -1056,7 +1056,7 @@ What's about the user, never a look:
   key act as Alt; the other types characters. Changes apply immediately, including layout
   switches. Linux and Windows are unchanged.
 - `quick_terminal`: macOS only, a key that finds Herdr from any app, like iTerm2's hotkey
-  window: `{ "key": "ctrl-alt-space", "height": 0.5, "fullscreen": false, "slide": true, "slide_duration": 0.15, "auto_hide": false, "opacity": 1, "blur": 50 }`.
+  window: `{ "key": "ctrl-alt-space", "height": 0.5, "fullscreen": false, "slide": true, "slide_duration": 0.15, "auto_hide": true, "opacity": 1, "blur": 50 }`.
   `key` (keys.json's form) runs `app.toggle` from any app, in every layout, and
   is taken from all of them: Herdr comes to the front, or hides when it's there.
   It needs Command, Control or Option, unless it's Shift+Esc, § or an F key, so it can't take a typed character (or Esc from every app). A character is the key that types it on the keyboard layout in use.
@@ -1071,7 +1071,7 @@ What's about the user, never a look:
   over the menu bar and the Dock (below the notch on a MacBook with one); `window.maximize` switches it on and off
   (bind it in keys.json). `slide: false` makes it appear and go at once;
   `slide_duration` is how long the slide takes, in seconds (0 to 1, default 0.15).
-  `auto_hide` puts it away when another window takes the keys. `opacity`
+  `auto_hide` puts it away when another window takes the keys, as Ghostty does; set it to false to keep it down. `opacity`
   (0 to 1) below 1 makes it see-through: it replaces the layout's
   `terminal_opacity`, the layout's `background` and `canvas` are clear,
   and the desktop behind is blurred. `active_opacity` (0 to 1, default

@@ -484,7 +484,7 @@ impl OptionAsAlt {
 
 /// The quick terminal: `key` shows and hides it from any app, `height` is
 /// its share of the screen, `fullscreen` covers all of it (menu bar and Dock
-/// too), `slide` animates it over `slide_duration` seconds, `auto_hide` puts it away when it loses the keys,
+/// too), `slide` animates it over `slide_duration` seconds, `auto_hide` (on unless false) puts it away when it loses the keys, as Ghostty does,
 /// `opacity` below 1 lets the blurred desktop show through its terminals,
 /// `active_opacity` (default `opacity`) through the one with the cursor,
 /// `blur` is how far the desktop behind is blurred, in px (0: not at all).
@@ -511,7 +511,7 @@ pub struct QuickTerminal {
 
 impl Default for QuickTerminal {
     fn default() -> Self {
-        QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, slide_duration: 0.15, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0, scratch: false }
+        QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, slide_duration: 0.15, auto_hide: true, opacity: 1.0, active_opacity: None, blur: 50.0, scratch: false }
     }
 }
 
@@ -1429,7 +1429,7 @@ mod tests {
         assert_eq!(default.quick_terminal, None);
         assert!(!serde_json::to_value(&default).unwrap().as_object().unwrap().contains_key("quick_terminal"));
         let bare: Person = serde_json::from_str(r#"{"quick_terminal":{}}"#).unwrap();
-        assert_eq!(bare.quick_terminal, Some(QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, slide_duration: 0.15, auto_hide: false, opacity: 1.0, active_opacity: None, blur: 50.0, scratch: false }));
+        assert_eq!(bare.quick_terminal, Some(QuickTerminal { key: None, height: 0.5, fullscreen: false, slide: true, slide_duration: 0.15, auto_hide: true, opacity: 1.0, active_opacity: None, blur: 50.0, scratch: false }));
         let person: Person = serde_json::from_str(r#"{"quick_terminal":{"key":"cmd-.","height":0.4,"fullscreen":true,"slide":false,"auto_hide":true,"opacity":0.8}}"#).unwrap();
         let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
         assert_eq!(settings.quick_terminal, Some(QuickTerminal { key: Some("cmd-.".into()), height: 0.4, fullscreen: true, slide: false, slide_duration: 0.15, auto_hide: true, opacity: 0.8, active_opacity: None, blur: 50.0, scratch: false }));

@@ -147,7 +147,7 @@ export const quickPage = {
         this.row(t, "Height", q?.fullscreen ? "Full screen covers it all." : "Share of the screen. Dragging its bottom edge sets it too.", this.stepper(t, "st-qt-height", `${height}%`, resize(-5), resize(5)), "quick:height"),
         this.row(t, "Full screen", "Cover the whole screen, menu bar and Dock too.", this.toggle(t, "st-qt-full", q?.fullscreen === true, flip("fullscreen", q?.fullscreen === true)), "quick:fullscreen"),
         this.row(t, "Slide", "Slide down and up, instead of appearing at once.", this.toggle(t, "st-qt-slide", q?.slide !== false, flip("slide", q?.slide !== false)), "quick:slide"),
-        this.row(t, "Hide when you click away", "Goes away when you click another app or it takes the keys.", this.toggle(t, "st-qt-autohide", q?.auto_hide === true, flip("auto_hide", q?.auto_hide === true)), "quick:auto_hide"),
+        this.row(t, "Hide when you click away", "Goes away when you click another app or it takes the keys.", this.toggle(t, "st-qt-autohide", q?.auto_hide !== false, flip("auto_hide", q?.auto_hide !== false)), "quick:auto_hide"),
         this.row(t, "See-through", "Below 100%, the desktop shows behind the terminals. Text, mods and panels stay solid.", this.stepper(t, "st-qt-opacity", `${opacity}%`, step("opacity", 1, 100, 10, 100, -10), step("opacity", 1, 100, 10, 100, 10)), "quick:opacity"),
         this.row(t, "Blur", opacity < 100 || (q?.active_opacity ?? 1) < 1 ? "How far the desktop behind is blurred." : "Blurs the desktop when it's see-through.", this.stepper(t, "st-qt-blur", `${blur} px`, step("blur", 50, 1, 0, 100, -10), step("blur", 50, 1, 0, 100, 10)), "quick:blur"),
       ]).when(!inUse, (el) => el.opacity(0.4)));
