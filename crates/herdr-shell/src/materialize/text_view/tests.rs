@@ -393,3 +393,41 @@ fn document_svg_images_cannot_read_local_files(cx: &mut TestAppContext) {
     let decoded = cx.update(|cx| decode_image(svg.as_bytes().to_vec(), cx.svg_renderer()));
     assert!(decoded.is_ok());
 }
+
+#[gpui::test]
+fn text_view_state_cache_retains_interns_and_evicts_lru(cx: &mut TestAppContext) {
+    let window = cx.add_window(|_, _| gpui::Empty);
+    let window_id = window.window_id();
+    let format = crate::spec::TextViewFormat::Markdown;
+
+    cx.update(|cx| {
+        let id = SharedString::from("msg-0");
+        // Use a >32-byte string so SharedString allocates on the heap rather than inline SSO.
+        let sample = "# Hello world — long enough to heap-allocate in SharedString for pointer equality";
+        let first_text = SharedString::from(String::from(sample));
+        let second_alloc = SharedString::from(String::from(sample));
+        assert_ne!(first_text.as_ptr(), second_alloc.as_ptr());
+
+        let (state1, interned1) = acquire_cached_state(window_id, 1, 1, format, &id, &first_text, cx);
+        let (state2, interned2) = acquire_cached_state(window_id, 1, 1, format, &id, &second_alloc, cx);
+        assert_eq!(state1.entity_id(), state2.entity_id());
+        assert_eq!(interned1.as_ptr(), interned2.as_ptr());
+
+        // Different policy must not share cached TextViewState.
+        let (other_policy_state, _) =
+            acquire_cached_state(window_id, 1, 2, format, &id, &first_text, cx);
+        assert_ne!(state1.entity_id(), other_policy_state.entity_id());
+
+        // Fill beyond capacity (128) and verify LRU eviction bounds cache size.
+        for i in 1..=(TEXT_VIEW_CACHE_CAPACITY + 4) {
+            let row_id = SharedString::from(format!("row-{i}"));
+            let row_text = SharedString::from(format!("content {i}"));
+            let _ = acquire_cached_state(window_id, 1, 1, format, &row_id, &row_text, cx);
+        }
+        assert_eq!(cx.global::<TextViewStateCache>().entries.len(), TEXT_VIEW_CACHE_CAPACITY);
+
+        // Original msg-0 was evicted as LRU, so re-acquiring creates a fresh entity.
+        let (state3, _) = acquire_cached_state(window_id, 1, 1, format, &id, &first_text, cx);
+        assert_ne!(state1.entity_id(), state3.entity_id());
+    });
+}
