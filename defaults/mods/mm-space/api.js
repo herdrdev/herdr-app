@@ -3,7 +3,7 @@ import { exec, home, readTextFile, window as appWindow } from "herdr";
 import { join } from "path";
 
 let root;
-export const signedOut = "Megamind signed you out.";
+export const signedOut = "Conta Megamind desconectada.";
 export const old = "This company's hub has no chat yet. Update the hub.";
 export async function endpoint() {
   if (!root) {

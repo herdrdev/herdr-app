@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, layout, props, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, closeOverlay, exec, appHome, readTextFile, pickFolder, window } from "herdr";
+import { run, layout, props, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, closeOverlay, exec, appHome, readTextFile, pickFolder, window, notify } from "herdr";
 import { PAGES, siteUrl, diagnose, teamState, TeamSync, FollowUp } from "./entry.js";
 import { mmInstalled } from "./local.js";
 
@@ -20,6 +20,7 @@ const under = (dir, folder) => Boolean(dir && folder) && (dir === folder || dir.
 const ICON = (name) => "mods/workspace-chrome/" + name + ".svg";
 
 const ASK = ["missing", "stopped", "signed_out", "login_failed"]; // opens the onboarding once by itself
+const SEEN = "mm.accountSeen"; // the account state last seen: "connected" or "signed_out"
 const PROBE = 60000; // how long a look for the mm program counts
 const IDLE_DAYS = 3; // a shared space of mine with nobody in it this long suggests archiving
 
@@ -145,6 +146,7 @@ export default class MegamindProjects extends View {
         const unreachable = (!api && !apiError) || (statusError && !statusError.status);
         this.diag = diagnose({ api, apiError, status, statusError, installed: unreachable ? await this.installed() : undefined });
         if (session !== this.session) return;
+        this.noticeAccount(this.diag);
         this.api = api;
         this.status = status;
         this.error = null;
@@ -420,6 +422,22 @@ export default class MegamindProjects extends View {
   }
 
   // mm missing, stopped, failing, or signed out: a short note with the action, not an error line.
+  // mm lost the Megamind account: say so once, when it goes from connected to signed out (also
+  // across restarts), with Entrar one click away. The onboarding opens by itself only on a first run.
+  noticeAccount(d) {
+    if (this.directory || checking()) return;
+    const now = d.kind === "signed_in" ? "connected" : d.kind === "signed_out" ? "signed_out" : null;
+    const seen = shared(SEEN);
+    if (!now || seen === now) return;
+    setShared(SEEN, now);
+    if (seen === "connected" && now === "signed_out") notify({
+      title: "Conta Megamind desconectada",
+      body: (d.email ? d.email + " · " : "") + "Entre de novo para reconectar as empresas.",
+      level: "warning",
+      action: { name: "mod.open", args: { name: "mm-integrations" } },
+    });
+  }
+
   // The onboarding dialog does the fixing (download, start, sign in), so every action opens it.
   get problem() {
     const kind = this.diag?.kind;
@@ -428,14 +446,14 @@ export default class MegamindProjects extends View {
 
   callout(t) {
     const d = this.diag ?? {};
-    const signIn = ["See your teams' projects here.", " Sign in to Megamind; terminals keep working without an account.", "Sign in"];
+    const signIn = ["See your teams' projects here.", " Entre na conta Megamind; os terminais funcionam sem conta.", "Entrar"];
     const [lead, rest, action] = this.error ? [this.error, "", "Try again"] : {
       missing: ["Install Megamind to see your teams' projects.", " Terminals keep working without it.", "Set up"],
       stopped: ["Megamind isn't running.", " Start it to see your teams' projects; terminals keep working.", "Start"],
       api_error: ["Megamind had a problem.", " " + (d.detail || "Try again in a moment."), "Open Megamind"],
-      login_pending: ["Finish signing in in your browser.", "", "Open"],
-      login_failed: ["Sign-in didn't finish.", " " + (d.detail || "Try again."), "Sign in"],
-      signed_out: d.email ? ["Megamind signed you out.", ` Sign in again as ${d.email} to reconnect your teams.`, "Sign in"] : signIn,
+      login_pending: ["Termine a entrada no navegador.", "", "Abrir"],
+      login_failed: ["A entrada não terminou.", " " + (d.detail || "Tente de novo."), "Entrar"],
+      signed_out: d.email ? ["Conta Megamind desconectada.", ` Entre de novo como ${d.email} para reconectar as empresas.`, "Entrar"] : signIn,
     }[d.kind] ?? signIn;
     const bad = Boolean(this.error) || d.kind === "api_error";
     return v_flex().mx(8).my(4).p(10).pl(12).gap(8).rounded(8).bg(t.background).border_1().border_color(t.border)

@@ -38,7 +38,7 @@ test("mm not installed: download page first, terminal command only on request", 
   // Installed and started meanwhile: the screen continues on its own.
   mm.file(true);
   await d.tick();
-  assert.match(d.text(), /Sign in to Megamind/);
+  assert.match(d.text(), /Entrar no Megamind/);
 });
 
 test("could not tell whether mm is installed: no false 'not installed'", async () => {
@@ -67,7 +67,7 @@ test("installed but stopped (stale api.json): start it, without a reinstall", as
   assert.match(d.text(), /Starting Megamind/);
   mm.up = true;
   await d.tick();
-  assert.match(d.text(), /Sign in to Megamind/);
+  assert.match(d.text(), /Entrar no Megamind/);
 });
 
 test("start fails or no service registered: says so and offers the download", async () => {
@@ -105,24 +105,24 @@ test("mm answers with an error: an API problem, not a missing install or a sign-
   mm.statusCode = 500;
   const d = await open();
   assert.match(d.text(), /Megamind had a problem/);
-  assert.doesNotMatch(d.text(), /Install|Sign in/);
+  assert.doesNotMatch(d.text(), /Install|Entrar/);
   mm.statusCode = 200;
   await d.click("mm-retry");
-  assert.match(d.text(), /Sign in to Megamind/);
+  assert.match(d.text(), /Entrar no Megamind/);
 });
 
 test("sign-in: browser, waiting, failure; a site sign-out names the account", async () => {
   const d = await open();
   await d.click("mm-login");
   assert.equal(mm.count("POST /v1/account/login"), 1);
-  assert.match(d.text(), /Finish signing in in your browser/);
+  assert.match(d.text(), /Termine a entrada no navegador/);
   mm.status.login = { state: "failed", error: "access denied (token=abc123)" };
   await d.tick();
   assert.match(d.text(), /access denied/);
   assert.doesNotMatch(d.text(), /abc123/);
   mm.status = { ...mm.status, login: { state: "idle" }, account: { id: "acct-1", email: "ana@example.test" } };
   await d.tick();
-  assert.match(d.text(), /signed you out of ana@example\.test/);
+  assert.match(d.text(), /Conta Megamind desconectada \(ana@example\.test\)/);
 });
 
 test("signed in without a team: personal use, invites in the browser, team shows up after the invite", async () => {

@@ -131,9 +131,35 @@ test("callouts tell missing, stopped, API error and signed out apart", async () 
   mm.statusCode = 200;
   mm.status = { ...mm.status, signed_in: false, account: { id: "a", email: "ana@example.test" } };
   d = await open();
-  assert.match(d.text(), /Sign in again as ana@example\.test/);
+  assert.match(d.text(), /Entre de novo como ana@example\.test/);
   await d.click("mm-signin");
   assert.equal(host.overlays.at(-1).mod, "mm-onboard");
+});
+
+test("losing the account is said once, with Entrar one click away, also after a restart", async () => {
+  host.notes = [];
+  mm.signIn();
+  mm.companies = [team("aurora", { enrolled: true })];
+  const d = await open();
+  assert.equal(host.notes.length, 0);
+  mm.status = { ...mm.status, signed_in: false };
+  await d.tick(15000);
+  await d.tick(15000);
+  assert.equal(host.notes.length, 1, "once per loss, not on every refresh");
+  assert.match(host.notes[0].title, /Conta Megamind desconectada/);
+  assert.deepEqual(host.notes[0].action, { name: "mod.open", args: { name: "mm-integrations" } });
+  // A restart while still signed out says nothing new; signing in and losing it again does.
+  await open();
+  assert.equal(host.notes.length, 1);
+  mm.status = { ...mm.status, signed_in: true };
+  await d.tick(15000);
+  mm.status = { ...mm.status, signed_in: false };
+  await d.tick(15000);
+  assert.equal(host.notes.length, 2);
+  // Lost while the app was closed: the next start says it.
+  host.shared["mm.accountSeen"] = "connected";
+  await open();
+  assert.equal(host.notes.length, 3);
 });
 
 test("signed out after being signed in: the teams go, the note asks to sign in again", async () => {
@@ -144,7 +170,7 @@ test("signed out after being signed in: the teams go, the note asks to sign in a
   mm.status = { ...mm.status, signed_in: false };
   await d.tick(15000);
   assert.ok(!d.node("c-aurora"));
-  assert.match(d.text(), /Sign in again as ana@example\.test/);
+  assert.match(d.text(), /Entre de novo como ana@example\.test/);
   // mm stopping keeps the last known teams under its note.
   mm.status = { ...mm.status, signed_in: true };
   await d.tick(15000);

@@ -5,9 +5,11 @@ import { join } from "path";
 
 // Integrations: a mirror of `mm integrations`. The list, states and texts come
 // from `mm integrations --json`; the buttons run `mm integrations connect|disconnect <name>`.
-// No integration logic lives here: what the CLI says is what the app shows.
+// No integration logic lives here: what the CLI says is what the app shows. Above the list,
+// the Megamind account (its `account` block) with Entrar, which runs `mm login`.
 const ICON = (name) => "mods/workspace-chrome/" + name + ".svg";
 const LABEL = { connect: "Conectar", disconnect: "Desconectar" };
+const LOGIN_MS = 600000; // `mm login` waits for the browser; the list is re-read meanwhile
 const POLL_MS = 3000;
 const POLL_FOR_MS = 180000;
 const UPDATE = "Atualize o mm (Configurações › Atualizações) para ver as integrações.";
@@ -35,6 +37,7 @@ async function mm(args) {
 export default class MegamindIntegrations extends View {
   init(_props, cx) {
     this.items = null;
+    this.account = null;
     this.error = null;
     this.message = null;
     this.busy = null;
@@ -55,17 +58,19 @@ export default class MegamindIntegrations extends View {
         // An mm from before `mm integrations connect` answers without the list.
         if (!Array.isArray(report?.integrations)) throw Error(UPDATE);
         this.items = report.integrations;
+        this.account = report.account ?? null; // mm before "one account" has no block
         if (!quiet) this.error = null; // a quiet re-read after an action keeps that action's error
       } catch (e) {
         this.error = e.message;
       }
       if (this.busy === "refresh") this.busy = null;
       cx.notify();
-      // A connect that answered "pending" (the Duet sign-in happens in the browser):
+      // A connect that answered "pending" (the Duet sign-in happens in the browser) or Entrar:
       // re-read the list until the CLI reports it connected, for a few minutes.
-      const waited = this.items?.find((i) => i.name === this.waiting);
-      if (waited?.state === "connected") this.message = null;
-      if (!this.waiting || waited?.state === "connected" || Date.now() >= this.pollUntil) this.waiting = null;
+      const done = this.waiting === "account" ? this.account?.state === "connected"
+        : this.items?.find((i) => i.name === this.waiting)?.state === "connected";
+      if (done) this.message = null;
+      if (!this.waiting || done || Date.now() >= this.pollUntil) this.waiting = null;
       else if (!this.polling) {
         this.polling = true;
         cx.timer.after(POLL_MS, (cx) => { this.polling = false; if (this.waiting) this.refresh(cx, true); });
@@ -91,6 +96,36 @@ export default class MegamindIntegrations extends View {
       this.busy = null;
       this.refresh(cx, true);
     });
+  }
+
+  // Entrar: `mm login` opens the browser and waits there, so it runs beside the dialog, not as its busy state.
+  login(cx) {
+    if (this.waiting === "account") return;
+    this.waiting = "account";
+    this.pollUntil = Date.now() + LOGIN_MS;
+    this.error = null;
+    this.message = "Termine a entrada no navegador.";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec(await mmPath(), ["login"], { timeout: LOGIN_MS });
+        if (r.code !== 0) this.error = (r.stderr || r.stdout).trim().split("\n").pop() || "O mm login falhou.";
+      } catch (e) { this.error = e.message; }
+      if (this.error) { this.waiting = null; this.message = null; }
+      this.refresh(cx, true);
+    });
+    this.refresh(cx, true);
+  }
+
+  accountRow(t, a) {
+    const connected = a.state === "connected";
+    return h_flex().gap(8).items_center().p(10).rounded(6).border_1().border_color(t.border)
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).child(a.name || a.email || "Conta Megamind"))
+        .child(this.line(t, a.summary || a.state, !connected))
+        .when(connected && (a.companies ?? []).length > 0, (el) => el.child(this.line(t, a.companies.map((c) => c.name || c.slug).join(" · "), true))))
+      .when((a.actions ?? []).includes("login"), (el) => el.child(
+        this.button(t, "login", this.waiting === "account" ? "Aguardando…" : "Entrar", (cx) => this.login(cx))));
   }
 
   button(t, id, label, onClick) {
@@ -144,6 +179,7 @@ export default class MegamindIntegrations extends View {
       .when(!!this.error, (el) => el.child(this.line(t, this.error)))
       .when(!!this.message, (el) => el.child(this.line(t, this.message)))
       .child(v_flex().flex_1().min_h(0).gap(10).overflow_y_scrollbar()
+        .when(!!this.account, (el) => el.child(this.accountRow(t, this.account)))
         .when(this.items?.length === 0 && !this.error, (el) => el.child(this.line(t, "O mm não listou integrações.", true)))
         .children((this.items ?? []).map((item) => this.row(t, item))));
   }

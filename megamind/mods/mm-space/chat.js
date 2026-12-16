@@ -186,7 +186,7 @@ export class Hub {
   // mm's site session ended: sign in again in the browser.
   signIn(cx) { return cx.spawn(async (cx) => { const ep = await endpoint(); ep && await fetch(ep.url + "/v1/account/login", { method: "POST",
     headers: { Authorization: "Bearer " + ep.token, "Content-Type": "application/json" }, body: JSON.stringify({ open_browser: true }) }).catch(() => null);
-    this.hint = "Finish signing in in the browser."; cx.notify(); }); }
+    this.hint = "Termine a entrada no navegador."; cx.notify(); }); }
   outboxDo(cx, id, verb, data) {
     return this.act(cx, async () => { await this.api("/v1/outbox/" + esc(id) + (verb ? "/" + verb : ""), verb ? "POST" : "DELETE", data); this.outbox = await this.api("/v1/outbox"); });
   }

@@ -199,12 +199,12 @@ export default class MegamindOnboard extends View {
         this.para(t, d.detail, t.blocked)], [later, ["mm-retry", "Try again", true, (_e, cx) => this.load(cx)]]];
       default: {
         const pending = d.kind === "login_pending";
-        const note = pending ? this.para(t, "Finish signing in in your browser. This screen updates on its own.")
+        const note = pending ? this.para(t, "Termine a entrada no navegador. Esta tela se atualiza sozinha.")
           : this.error ? this.para(t, this.error, t.blocked)
             : d.kind === "login_failed" ? this.para(t, d.detail, t.blocked)
-              : d.email ? this.para(t, `Megamind signed you out of ${d.email}. Sign in again to reconnect your teams.`) : div();
-        return ["Sign in to Megamind", [this.para(t, intro), note],
-          [later, ["mm-login", pending ? "Waiting for the browser…" : "Sign in with the browser", true, (_e, cx) => this.login(cx)]]];
+              : d.email ? this.para(t, `Conta Megamind desconectada (${d.email}). Entre de novo para reconectar as empresas.`) : div();
+        return ["Entrar no Megamind", [this.para(t, intro), note],
+          [later, ["mm-login", pending ? "Aguardando…" : "Entrar", true, (_e, cx) => this.login(cx)]]];
       }
     }
   }

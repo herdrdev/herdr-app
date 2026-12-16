@@ -295,7 +295,7 @@ export default class MegamindChat extends View {
         .on_click((_e, cx) => { this.joining = true; h.error = ""; this.joinUrl.focus(); cx.notify(); })
         .child(svg(ICON("plus")).size(12)).child(h.joined ? "Joined. The space shows up in a moment." : "Join with a Space Pass"));
     if (h.hint === signedOut) body.child(h_flex().px(16).pt(14).gap(8).items_center().child(text(12.5, t.blocked, signedOut).flex_1())
-      .child(this.button(t, "mm-signin", "Sign in again", (cx) => h.signIn(cx), true)));
+      .child(this.button(t, "mm-signin", "Entrar", (cx) => h.signIn(cx), true)));
     else if (!this.rows) body.child(text(12.5, t.dim, h.companies.length ? q ? "No one found for “" + q + "”." : "" : h.hint || "No companies in Megamind.").px(16).py(10));
 
     return v_flex().size_full().child(this.header(t, "Megamind"))
