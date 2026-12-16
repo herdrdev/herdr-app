@@ -132,6 +132,17 @@ Start a terminal: as a new tab (place "tab", default), or "right"/"down" of the 
 | `place` | no |
 | `name` | no |
 
+## `web.open`
+
+Open a web page in a new browser tab, named `title` (macOS). Asks for the URL when none is given; the prompt returns it as `name`.
+
+| Argument | Required |
+|---|---|
+| `url` | no |
+| `title` | no |
+| `space` | no |
+| `name` | no |
+
 ## `terminal.keep`
 
 Give a running terminal without a pane (a sub-agent) a pane: a new tab, or "right"/"down".
