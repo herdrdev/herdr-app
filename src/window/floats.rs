@@ -132,7 +132,7 @@ impl AppWindow {
         let slot = slot(&f.id);
         let content = match (&f.content, self.copies.get(&slot), self.terms.get(&slot)) {
             (Content::Terminal { .. }, _, Some(t)) => {
-                div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(10.0)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
+                div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(10.0)).overflow_hidden().child(super::shown_terminal(&t.view, self.a11y_active, cx)).into_any_element()
             }
             (_, Some(Copy { root: Some(root), inst, .. }), _) => {
                 div().key_context(super::key_context("Mod", "mod", &inst.name)).child(root.clone()).into_any_element()
