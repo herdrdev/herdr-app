@@ -45,6 +45,7 @@ jobs:
         run: |
           scripts/megamind-sync --check
           node --test megamind/mods/mm-projects/dev/recovery.test.mjs
+          node --import ./megamind/mods/mm-onboard/dev/shims.mjs --test megamind/mods/mm-projects/dev/team-spaces.test.mjs
           node --import ./megamind/mods/mm-space/dev/shims.mjs scripts/megamind-regression.mjs
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:

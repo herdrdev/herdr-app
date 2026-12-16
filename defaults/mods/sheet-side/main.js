@@ -141,7 +141,7 @@ export default class SheetSide extends View {
     const spaceRows = this.spaces.rows(t, narrow, allSpaces);
     const team = !narrow && this.spaces.team();
     const showingTeam = !!team && this.teamAccount === team.account;
-    const rows = showingTeam ? this.spaces.teamRows(t, team, allSpaces) : spaceRows;
+    const rows = showingTeam ? this.spaces.teamRows(t, team, allSpaces) : [...spaceRows, ...(team ? this.spaces.looseRows(t, team) : [])];
     const tab = (label, on, account) => div().id("sheet-" + label.toLowerCase() + "-spaces").role("button")
       .accessibility_label("Show " + label).py(3).text_color(on ? t.foreground : t.muted).cursor_pointer()
       .when(on, el => el.font_semibold().border_b(1).border_color(t.foreground))

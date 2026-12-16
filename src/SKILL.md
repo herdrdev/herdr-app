@@ -22,8 +22,11 @@ its terminals.
 
 Megamind's Projects and chat use the signed-in local `mm` account. A folder
 is not a unique space. On `megamind` and `main`, **Spaces** lists local and
-connected workspaces; **Shared** lists company spaces by the same company
-and space ID as `spaces_list`. A shared row selects its linked workspace or
+connected workspaces, plus the person's own shared spaces not open here
+(**Not open here**: Open or Delete); **Shared** lists teammates' company
+spaces by the same company and space ID as `spaces_list`. Deleting a shared
+space from the hub (closing it with **Delete on server**, **Delete**, or
+**Archive**) is the person's choice: never do it for them. A shared row selects its linked workspace or
 asks before linking or opening a local terminal (home if no checkout).
 With `space_sessions_v1`, **Shared → Work** shows members the live agents,
 shared goals and open tasks for that exact space. New local terminals in a

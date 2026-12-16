@@ -1,5 +1,15 @@
 # Megamind Desktop changelog
 
+## [Unreleased]
+
+### New
+- Closing a space you shared asks whether to keep it for your teammates or delete it from the server too.
+- Your shared spaces that aren’t open on this computer now show in **Spaces** under **Not open here**, with **Open** and **Delete**. **Shared** lists only what teammates share.
+- A shared space nobody has used for a few days suggests **Archive**: it stops sharing and stays on your computer as Only me. Needs an updated company hub.
+
+### Fixed
+- Renaming a space no longer loses its link to the shared space on the server. Open a lost one from **Not open here** to link it back to the same workspace.
+
 ## [0.3.2] - 2026-12-16
 
 ### New

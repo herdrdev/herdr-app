@@ -39,9 +39,15 @@ from the same parts you have.
   selection is for the Agent profile, not a particular space or company.
 
 - In `megamind` and `main`, **Spaces** shows terminal workspaces. **Shared**
-  switches to the company spaces agents see with `spaces_list`, including
-  your own. Each company/space ID appears once. Never guess a space by
+  switches to the company spaces teammates shared (`spaces_list` minus your
+  own). Each company/space ID appears once. Never guess a space by
   project, checkout or branch. **Only me** stays local.
+  Your shared spaces without a workspace linked on this computer stay in
+  **Spaces** under **Not open here**: **Open** links or opens one again,
+  **Delete** removes it from the hub for everyone (it asks first). Closing a
+  shared space you own asks **Keep for team** or **Delete on server**. One
+  nobody used for days (no agents, guests or messages) offers **Archive**:
+  it stops sharing and the workspace stays here as Only me.
   Select a linked row to return to its tabs. Otherwise check the destination:
   **Use existing space** confirms a renamed legacy link; **Join & open** or
   **Open space** opens a local shell in the matching checkout (home if absent).

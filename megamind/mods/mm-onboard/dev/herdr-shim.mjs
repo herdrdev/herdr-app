@@ -30,7 +30,7 @@ export const machines = () => [];
 export const layoutOptions = () => ({});
 export const hc = async () => ({ code: 1 });
 export const watchFolder = () => {};
-export const notify = () => {};
+export const notify = (n) => { (host.notes ??= []).push(n); return "n" + host.notes.length; };
 export const agents = () => [];
 export const panes = () => [];
 export const pickFolder = async () => null;

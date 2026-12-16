@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 
 const shim = `
-export const {home,appHome,window,exec,readTextFile,shared,setShared,openOverlay,closeOverlay,props,theme,checking,run,layout,spaces,agents,panes,pickFolder,writeTextFile,View,div,svg,image,h_flex,v_flex,Input,InputState,ScrollHandle}=globalThis.mock;`;
+export const {home,appHome,window,exec,readTextFile,shared,setShared,openOverlay,closeOverlay,props,theme,checking,run,layout,spaces,agents,panes,pickFolder,writeTextFile,notify,View,div,svg,image,h_flex,v_flex,Input,InputState,ScrollHandle}=globalThis.mock;`;
 registerHooks({ resolve(name, ctx, next) {
   if (["herdr", "gpui-base", "gpui-kit"].includes(name)) return { url: "data:text/javascript," + encodeURIComponent(shim), shortCircuit: true };
   return next(name, ctx);
@@ -33,7 +33,7 @@ globalThis.mock = {
   div: el, svg: el, image: el, v_flex: el, h_flex: el, props: () => ({ menu: "anthropic", overlay: "test" }),
   shared: (k) => state[k], setShared: (k, v) => {state[k] = v;}, openOverlay: (o) => overlays.push(o), closeOverlay() {},
   run: (k, v) => runs.push([k,v]), layout: () => ({}), checking: () => false, theme: () => ({}), agents: () => [], panes: () => [],
-  spaces: () => [{ id: "space", active: true, machine: remote }], pickFolder: async () => folder,
+  spaces: () => [{ id: "space", active: true, machine: remote }], pickFolder: async () => folder, notify() {},
   home: () => "/home/test", appHome: () => "/app", window: () => ({ platform }),
   exec: async (cmd, args) => ({ code: 0, stdout: args[0] === "help" ? "mm usage login" : cmd === "powershell.exe" ? "C:/Local" : "", stderr: "" }),
   readTextFile: async (p) => p.endsWith("api.json") ? JSON.stringify({ url: "http://127.0.0.1:1", token: "fake" }) : null,

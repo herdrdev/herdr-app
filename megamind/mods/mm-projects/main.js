@@ -4,7 +4,8 @@ import { run, layout, props, spaces, agents, panes, theme, checking, shared, set
 import { PAGES, siteUrl, diagnose, teamState, TeamSync, FollowUp } from "./entry.js";
 import { mmInstalled } from "./local.js";
 
-import { binding } from "./binding.js";
+import { binding, pathKey, spaceKey } from "./binding.js";
+import { QUEUE, removeQueued } from "./removal.js";
 import { Directory } from "./directory.js";
 import { Discovery } from "./discovery.js";
 import { PERSONAL, norm, mmApi, mmCall, personalProjects, addPersonal } from "./mm.js";
@@ -20,6 +21,7 @@ const ICON = (name) => "mods/workspace-chrome/" + name + ".svg";
 
 const ASK = ["missing", "stopped", "signed_out", "login_failed"]; // opens the onboarding once by itself
 const PROBE = 60000; // how long a look for the mm program counts
+const IDLE_DAYS = 3; // a shared space of mine with nobody in it this long suggests archiving
 
 // The GitHub org of a company: the owner most of its project repos live under.
 function orgOf(projects) {
@@ -162,6 +164,8 @@ export default class MegamindProjects extends View {
         // A link made in the directory may be newer than this copy's cache.
         const changed = !this.directory && shared("mm.catalog")?.relinked;
         const fetchProjects = changed || mark !== this.mark || Date.now() - (this.fetched ?? 0) > 120000;
+        // Deletions asked for in the close dialog or the Spaces list, before the list is read again.
+        if (!this.directory) await removeQueued(api, account);
         const failures = [];
         const rows = await Promise.all(companies.map(async (c) => {
           const base = "/v1/companies/" + encodeURIComponent(c.slug);
@@ -306,10 +310,26 @@ export default class MegamindProjects extends View {
     const company = dirs(Object.values(this.projects).flat());
     const personal = dirs(this.personal);
     const bindings = new Map(local.map((sp) => [sp.id, binding(sp, this, meta, local)]));
+    if (this.me && !this.directory && !checking()) this.migrate(bindings, meta, local);
     const inCompany = (sp) => bindings.get(sp.id) || company.some((p) => under(sp.dir, p.dir));
     if (this.me && !this.directory) this.publishSpaces(bindings);
     const unlinked = local.filter((sp) => !inCompany(sp) && !personal.some((p) => under(sp.dir, p.dir)));
     return { views, unlinked };
+  }
+
+  // An old link by folder holds only while the space keeps its name. Once it is confirmed,
+  // keep it by the space's ID instead, so a rename or a second space in the folder can't lose it.
+  migrate(bindings, meta, local) {
+    let next = null;
+    for (const sp of local) {
+      const m = bindings.get(sp.id), folder = pathKey(sp.folder), key = spaceKey(this.account, sp.id);
+      const legacy = meta[folder] ?? meta[sp.folder];
+      if (!m || m !== legacy || meta[key] || m.hub?.account !== this.account) continue;
+      next ??= { ...meta };
+      next[key] = { ...m, account: this.account, folder };
+      delete next[folder]; delete next[sp.folder];
+    }
+    if (next) setShared("mm.spaces", next);
   }
 
   // Shared is the same company list as the agents' spaces_list, independent
@@ -341,8 +361,15 @@ export default class MegamindProjects extends View {
         // Only a count, never agent notes, messages or local paths.
         const exact = capable && c.features?.includes(feature);
         const agentCount = exact ? h.members.reduce((n, m) => n + (m.agents?.length ?? 0), 0) : 0;
+        // Mine, and nobody in it (no agent, no guest) since last_active_at: suggest archiving.
+        // An older hub has no last_active_at and never suggests it.
+        const mine = h.owner ? h.owner === c.user : h.members.some(x => x.id === c.user && x.role === "owner");
+        const busy = h.members.some(x => x.role === "guest" || x.agents?.length);
+        const last = Date.parse(h.last_active_at ?? "");
+        const days = mine && !busy && Number.isFinite(last) ? Math.floor((Date.now() - last) / 864e5) : 0;
         rows.push({ slug: c.slug, user: c.user, id: h.id, project: h.project_id, name: h.name, branch: h.branch,
-          work: !!(joined && exact), joined, faces, agentCount, localId: ids?.length === 1 ? ids[0] : null });
+          work: !!(joined && exact), joined, faces, agentCount, localId: ids?.length === 1 ? ids[0] : null,
+          localIds: ids || [], mine, idleDays: days >= IDLE_DAYS ? days : 0 });
       }
     }
     this.publish("space.people", people);
@@ -447,6 +474,11 @@ export default class MegamindProjects extends View {
       this.session = session;
       this.reset(null);
       this.refresh(cx);
+    }
+    const removals = shared(QUEUE), asked = JSON.stringify(removals ?? []);
+    if (!this.directory && !checking() && asked !== this.removals) {
+      this.removals = asked;
+      if (removals?.some((r) => r.account === this.account)) this.refresh(cx);
     }
     const changed = shared("mm.teamChanged");
     if (!this.directory && changed !== this.teamChanged && !checking()) {

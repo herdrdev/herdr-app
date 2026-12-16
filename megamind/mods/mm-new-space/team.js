@@ -33,6 +33,17 @@ function existing(t) {
   return prior.length ? { sp: prior[0], confirmed: false } : null;
 }
 
+// Recovery of my own space whose link was lost (a closed or reset profile, an old link by
+// folder): one unlinked local space with the same name in the branch's checkout. Only a
+// suggestion: the dialog names it and the person confirms before it is linked.
+function suggestion(t, s, folder) {
+  if (!s.mine || !folder) return null;
+  const local = spaces().filter(sp => !sp.machine && sp.folder), cat = shared("mm.catalog"), records = shared("mm.spaces") ?? {};
+  const same = local.filter(sp => pathKey(sp.folder) === pathKey(folder) && sp.name.trim() === s.name.trim() &&
+    !binding(sp, cat, records, local)?.hub && !records[spaceKey(t.account, sp.id)]?.hub);
+  return same.length === 1 ? { sp: same[0], confirmed: false } : null;
+}
+
 // Read only. Creating or switching a branch based on another person's input
 // is not part of joining. Missing checkout: offer an ordinary local shell.
 async function checkout(s) {
@@ -61,6 +72,7 @@ export class TeamSpace {
     if (!this.current()) throw Error(changed);
     this.local = existing(this.target);
     this.folder = this.local?.sp.folder || await checkout(this.space);
+    this.local ??= suggestion(this.target, this.space, this.folder);
     this.ready = true;
   }
 
@@ -68,7 +80,7 @@ export class TeamSpace {
     const t = this.target, s = this.space;
     const verify = () => {
       if (!this.ready || !this.current()) throw Error(changed);
-      const now = existing(t);
+      const now = existing(t) ?? suggestion(t, s, this.folder);
       if (now?.sp.id !== this.local?.sp.id || now?.sp.name !== this.local?.sp.name || now?.sp.folder !== this.local?.sp.folder) throw Error(changed);
     };
     verify();

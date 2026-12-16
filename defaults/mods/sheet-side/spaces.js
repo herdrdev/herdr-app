@@ -585,13 +585,80 @@ export class SpaceList {
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
     const people = shared("space.people")?.[w.id] ?? [];
-    return people.length ? v_flex().flex_none().child(row).child(this.people(people, t, w.id)) : row;
+    const idle = this.idle(w.id);
+    if (!people.length && !idle) return row;
+    return v_flex().flex_none().child(row).when(people.length > 0, el => el.child(this.people(people, t, w.id, idle)))
+      .when(!!idle && this.removing === "archive-" + w.id, el => el.child(this.ask(t, "archive-" + w.id,
+        "Stop sharing? Teammates lose it and its conversation. It stays here as Only me.", "Stop sharing", idle)));
+  }
+
+  // Megamind (FORK.md): my shared space, linked here, with nobody in it for days.
+  idle(id) {
+    const team = this.team();
+    const s = team?.rows.find(s => s.mine && s.idleDays && s.localIds?.includes(id));
+    return s && { team, s };
+  }
+
+  // Deleting from the hub goes through mm-projects (shared "mm.spaceRemovals"): only it talks to mm.
+  remove(team, s) {
+    const live = this.team();
+    if (live?.account !== team.account || live.session !== team.session || !live.rows.some(r => r.slug === s.slug && r.id === s.id && r.mine)) return;
+    const same = r => r.account === team.account && r.slug === s.slug && r.id === s.id;
+    const queue = (shared("mm.spaceRemovals") ?? []).filter(r => !same(r));
+    setShared("mm.spaceRemovals", [...queue, { account: team.account, slug: s.slug, id: s.id, project: s.project, name: s.name, at: Date.now() }]);
+  }
+
+  removingNow(team, s) {
+    return (shared("mm.spaceRemovals") ?? []).some(r => r.account === team.account && r.slug === s.slug && r.id === s.id);
+  }
+
+  ask(t, key, question, yes, { team, s }) {
+    const button = (id, label, primary, click) => div().id(id).role("button").px(7).h(20).flex().items_center().rounded(5).cursor_pointer()
+      .bg(primary ? t.blocked : t.raised).text_color(primary ? "#ffffff" : t.foreground).hover(el => el.opacity(0.85))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); click(); this.removing = null; cx.notify(); }).child(label);
+    return v_flex().id(key + "-ask").flex_none().pl(24).pr(4).pb(5).gap(4).text_size(11)
+      .child(div().text_color(t.muted).child(question))
+      .child(h_flex().gap(5).child(button(key + "-yes", yes, true, () => this.remove(team, s))).child(button(key + "-no", "Cancel", false, () => {})));
+  }
+
+  // My shared spaces with no local space linked on this computer. Teammates still see them,
+  // so they are listed here, never hidden: open one again, or delete it from the server.
+  looseRows(t, team) {
+    const loose = team.rows.filter(s => s.mine && !s.localIds?.length &&
+      team.companies.some(c => c.slug === s.slug && c.user === s.user && c.role !== "guest"));
+    if (!loose.length) return [];
+    return [div().id("loose-head").flex_none().px(8).pt(10).pb(3).text_size(11).text_color(t.muted)
+      .tooltip("Shared from this account and still on the server for teammates, without a space linked here.").child("Not open here"),
+      ...loose.map(s => this.looseRow(t, team, s))];
+  }
+
+  looseRow(t, team, s) {
+    const c = team.companies.find(c => c.slug === s.slug), company = c?.name || s.slug, key = `loose-${s.slug}-${s.id}`;
+    const target = { account: team.account, session: team.session, slug: s.slug, user: s.user, id: s.id, project: s.project };
+    const color = PALETTE[[...key].reduce((n, ch) => n + ch.charCodeAt(0), 0) % PALETTE.length][0];
+    const emoji = EMOJI.exec(s.name)?.[0], deleting = this.removingNow(team, s);
+    const note = deleting ? "Deleting…" : s.idleDays ? `Not open here · unused for ${s.idleDays} days` : "Not open here";
+    const action = (id, label, click) => div().id(id).role("button").accessibility_label(label + ": " + s.name).flex_none().px(5).h(20)
+      .flex().items_center().rounded(5).text_size(11).text_color(t.muted).cursor_pointer().hover(el => el.bg(t.raised).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); click(); cx.notify(); }).child(label);
+    return v_flex().id(key).flex_none().px(8).py(4).gap(2).rounded(7).hover(el => el.bg(t.hover))
+      .tooltip(`${company} / ${s.project} · ${s.branch} — ${s.name}. Teammates still see it.`)
+      .child(h_flex().gap(9).items_center().child(div().opacity(0.6).child(this.spaceMark(s.name, markFill(t, color))))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(emoji ? s.name.slice(emoji.length).trimStart() : s.name))
+        .when(!deleting, el => el.child(action(key + "-open", "Open", () => {
+          const live = this.team();
+          if (live?.account === team.account && live.session === team.session)
+            openOverlay({ mod: "mm-new-space", kind: "dialog", width: 430, height: 300, props: { team: target } });
+        })).child(action(key + "-delete", "Delete", () => { this.removing = this.removing === key ? null : key; }))))
+      .child(div().pl(24).text_size(11).text_color(t.dim).truncate().child(`${s.project} · ${s.branch} · ${note}`))
+      .when(!deleting && this.removing === key, el => el.child(this.ask(t, key, "Delete it from the server for everyone? Its conversation goes too.", "Delete", { team, s })));
   }
 
   // Megamind: who is in the space, one line of initials under it (wraps when full),
   // from shared "space.people" (FORK.md).
   // The "+" at the end shares the space: mm-space makes a one-day guest link and copies it.
-  people(list, t, id) {
+  people(list, t, id, idle) {
     return h_flex().flex_none().pl(15).pb(2).items_start()
       .child(div().w(9).h(9).flex_none().border_l(1).border_b(1).rounded_bl(5).border_color(t.border))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(3).pl(4).children(list.slice(0, 9).map((p, i) =>
@@ -603,7 +670,13 @@ export class SpaceList {
           .hover((s) => s.text_color(t.foreground).border_color(t.muted))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "mm-space", kind: "popup", width: 340, height: 178, props: { share: id } }); })
-          .child("+")));
+          .child("+"))
+        .when(!!idle, el => el.child(div().id(`archive-${id}`).role("button").accessibility_label("Archive space").h(22).px(4).flex().items_center()
+          .rounded(5).text_size(10.5).text_color(t.dim).cursor_pointer().tooltip("Nobody has used this shared space for days. Stop sharing it?")
+          .hover(s => s.bg(t.raised).text_color(t.foreground))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.removing = this.removing === "archive-" + id ? null : "archive-" + id; cx.notify(); })
+          .child(this.removingNow(idle.team, idle.s) ? "Archiving…" : `Unused ${idle.s.idleDays}d · Archive`))));
   }
 
   team() {
@@ -620,7 +693,8 @@ export class SpaceList {
     const rows = [], colors = shared("space.colors") ?? {};
     this.activeAt = -1;
     let section;
-    for (const s of team.rows) {
+    // Mine are in Spaces (open, or "Not open here"); Shared is what teammates share.
+    for (const s of team.rows.filter(s => !s.mine)) {
       const c = team.companies.find(c => c.slug === s.slug && c.user === s.user && c.role !== "guest");
       if (!c) continue;
       const company = c.name || c.slug;
@@ -664,6 +738,7 @@ export class SpaceList {
             }).child("Work · " + s.agentCount)))
           .when(!s.work && s.agentCount > 0, el => el.child(svg("icons/pi.svg").size(11).text_color(t.muted)).child(String(s.agentCount)))));
     }
+    if (!rows.length) rows.push(div().id("team-empty").flex_none().px(8).py(6).text_size(12).text_color(t.dim).child("Nothing shared by teammates yet."));
     return rows;
   }
 

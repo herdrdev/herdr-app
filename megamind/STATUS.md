@@ -8,6 +8,13 @@ O `mm` faz o login no Megamind e guarda as credenciais. Os mods de onboarding, p
 
 A customização do Megamind fica nos mods. Fora deles, o app acompanha o upstream do Herdr para continuar recebendo atualizações.
 
+## Spaces compartilhados soltos (próxima versão)
+
+- O vínculo space local → hub fica em `shared("mm.spaces")` por ID local. Vínculos antigos por pasta migram para o ID assim que são confirmados (antes, renomear o space perdia o vínculo: foi o caso de go-live e go-live-tests em 14/12).
+- **Not open here** em Spaces: seus spaces do hub sem space local ligado. Open religa (inclusive a um space local de mesmo nome no checkout, com confirmação) ou abre um novo; Delete apaga do hub para todos. Shared lista só os dos outros.
+- Fechar um space compartilhado seu pergunta Keep for team / Delete on server. O apagar passa pela fila `mm.spaceRemovals`, executada pelo `mm-projects` com a conta que pediu (pedido de outra conta ou com mais de 10 min é descartado). Só o dono apaga; recusa vira aviso e o space continua listado.
+- **Archive**: hub com `last_active_at` (criação, última mensagem do canal do space, último agente ligado) e nenhum agente ou convidado há 3 dias. Hub antigo: sem sugestão.
+
 ## Desktop 0.3.2
 
 - **Spaces | Shared** alterna a lista de trabalho e os spaces da empresa, por ID, como em `spaces_list`. O clique seleciona o workspace vinculado ou pede confirmação para entrar e abrir um terminal local. Sem checkout, oferece a pasta pessoal, sem associá-la ao projeto para pedidos de agentes. Conversas continuam no painel Megamind.
