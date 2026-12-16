@@ -7,6 +7,16 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 
+// A tab dragged off the tab bar (sheet-tabs sets "tabdrag") can be dropped on a space on this
+// computer: the row under the pointer says so, with where it is, in "tabdrop".
+const tabDrag = () => { const d = shared("tabdrag"); return d && Date.now() - d.at < 120000 ? d : null; };
+const overRow = (w, e) => {
+  const d = tabDrag();
+  if (!d || w.machine || w.id === d.space || shared("tabdrop")?.id === w.id) return;
+  setShared("tabdrop", { id: w.id, x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height });
+};
+const dropTarget = w => Boolean(tabDrag()) && shared("tabdrop")?.id === w.id;
+
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
 export function place(s, ps) {
@@ -548,7 +558,9 @@ export class SpaceList {
         this.pressed = w.id;
         this.over = w.id;
       })
-      .on_mouse_move((_e, cx) => {
+      .when(dropTarget(w), el => el.bg(t.selected).child(div().absolute().left(0).top(5).bottom(5).w(3).rounded(2).bg(t.accent)))
+      .on_mouse_move((e, cx) => {
+        overRow(w, e);
         if (this.pressed === null) return;
         const source = sp.find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
@@ -595,6 +607,8 @@ export class SpaceList {
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
+      .when(dropTarget(w), el => el.bg(t.accent))
+      .on_mouse_move(e => overRow(w, e))
       .on_mouse_down("right", () => this.menu(w))
       .tooltip(w.name)
       // The same mark as the open list (the color dot a size up), so a folded space is still recognised.

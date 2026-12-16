@@ -1,12 +1,18 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, checking, run, hc, notify, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
+// Dragging a tab: how far the pointer travels before a press becomes a drag, how far
+// below the bar counts as pulled out, and how the other tabs slide aside.
+const DRAG_START = 4;
+const PULL_OUT = 14;
+const SLIDE = { duration: 160, easing: "ease-out" };
+const hex32 = () => Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
@@ -57,7 +63,8 @@ export default class Tabs extends View {
       this.menu.focus.focus();
       return;
     }
-    this.pressed = null;
+    this.acx = cx;
+    this.drag = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.shown = [];
@@ -90,6 +97,136 @@ export default class Tabs extends View {
       x += w;
     }
     return { left, right };
+  }
+
+  // Where the dragged tab would land among the others (0 = first), from its center.
+  landing(d) {
+    const center = d.left + d.dx + d.w / 2;
+    let x = 0, to = 0;
+    for (const { id } of this.shown) {
+      if (id === d.id) continue;
+      const w = this.widths.get(id) ?? 0;
+      if (x + w / 2 < center) to++;
+      x += w;
+    }
+    return to;
+  }
+
+  // The sidebar (sheet-side) reads "tabdrag" to know a tab is in the air, and answers with
+  // "tabdrop": the space row under the pointer and where that row is.
+  endDrag() {
+    if (shared("tabdrag")) setShared("tabdrag", null);
+    if (shared("tabdrop")) setShared("tabdrop", null);
+  }
+
+  dragMove(e, cx) {
+    const d = this.drag;
+    if (!d || d.settling) return;
+    if (e.pressed_button !== "left") { this.drag = null; this.endDrag(); if (d.active) cx.notify(); return; }
+    const zoom = settings().zoom;
+    const from = this.shown.findIndex(tab => tab.id === d.id);
+    if (from < 0) { this.drag = null; this.endDrag(); cx.notify(); return; }
+    const dx = (e.position.x - d.startX) / zoom + this.scroll.offset().x - d.startScroll;
+    if (!d.active) {
+      if (Math.abs(dx) < DRAG_START && Math.abs(e.position.y - d.startY) / zoom < DRAG_START) return;
+      d.active = true;
+      if (d.canMove) setShared("tabdrag", { tab: d.id, space: d.space, at: Date.now() });
+    }
+    const drop = d.canMove ? shared("tabdrop") : null;
+    const p = e.position;
+    const onRow = Boolean(drop) && p.x >= drop.x && p.x <= drop.x + drop.width && p.y >= drop.y && p.y <= drop.y + drop.height;
+    if (drop && !onRow) setShared("tabdrop", null);
+    d.drop = onRow && drop.id !== d.space && spaces().some(s => s.id === drop.id && !s.machine) ? drop.id : null;
+    d.dx = dx;
+    d.from = from;
+    d.w = this.widths.get(d.id) ?? 0;
+    d.left = this.shown.slice(0, from).reduce((sum, tab) => sum + (this.widths.get(tab.id) ?? 0), 0);
+    d.out = Boolean(d.drop) || (d.canNew && e.local_position.y > e.bounds.height + PULL_OUT * zoom);
+    const to = this.landing(d);
+    if (to !== d.to && !d.out) {
+      // Keep the gap in view when the strip is scrolled.
+      const reveal = to > from ? Math.min(this.shown.length - 1, to + 1) : Math.max(0, to - 1);
+      this.scroll.scroll_to_item(reveal);
+    }
+    d.to = to;
+    cx.notify();
+  }
+
+  dragEnd(cx) {
+    const d = this.drag;
+    if (!d || d.settling) return;
+    this.endDrag();
+    if (!d.active) { this.drag = null; return; }
+    if (d.out) {
+      this.drag = null;
+      cx.notify();
+      this.moveToSpace(d.id, d.drop);
+      return;
+    }
+    if (d.to === d.from) { this.drag = null; cx.notify(); return; }
+    // Hold everything where it is until Herdr reports the new order, so nothing jumps back first.
+    d.settling = true;
+    d.order = this.shown.map(tab => tab.id).join();
+    run("tab.move", { id: d.id, index: d.to + 1 });
+    this.acx.timer.after(1500, cx => { if (this.drag === d) { this.drag = null; this.snap = true; cx.notify(); } });
+    cx.notify();
+  }
+
+  sleep(ms) { return new Promise(resolve => this.acx.timer.after(ms, () => resolve())); }
+
+  async labels(terminal) {
+    try { return JSON.parse((await hc(["get", terminal, "--json"])).stdout).labels ?? {}; }
+    catch { return null; }
+  }
+
+  // Herdr has no command for this. A parked terminal keeps running without a pane, and one
+  // labelled with a space and tab Herdr doesn't know gets a new space and tab made for it.
+  // `target`: an existing space to join; without one the tab gets a space of its own.
+  async moveToSpace(id, target = null) {
+    if (checking() || this.moving) return;
+    const space = spaces().find(s => s.tabs.some(tab => tab.id === id));
+    const tab = space?.tabs.find(tab => tab.id === id);
+    const inTab = panes().filter(p => p.tab === id);
+    const terminals = inTab.map(p => p.terminal).filter(Boolean);
+    if (!tab || space.machine || space.id === target || (!target && space.tabs.length < 2) || !terminals.length || terminals.length !== inTab.length) return;
+    this.moving = true;
+    const landed = async terminal => { const l = await this.labels(terminal); return Boolean(l) && Object.entries(want).every(([k, v]) => l[k] === v); };
+    // Whatever went wrong, never leave a running terminal without a pane.
+    const rescue = async why => {
+      const lost = [];
+      for (const terminal of terminals) if (!(await landed(terminal))) { lost.push(terminal); run("terminal.keep", { terminal }); }
+      notify({ title: "Couldn't move the tab", body: lost.length ? `${why} ${lost.join(", ")} got a tab of its own again.` : why, level: "error" });
+    };
+    const want = { "herdr.space": target ?? `sp${hex32()}`, "herdr.tab": `tb${hex32()}` };
+    const arrived = () => spaces().some(s => s.id === want["herdr.space"] && s.tabs.some(tab => tab.id === want["herdr.tab"]));
+    const pairs = Object.entries(want).map(([k, v]) => `${k}=${v}`);
+    try {
+      for (const terminal of terminals) run("terminal.park", { terminal });
+      for (const terminal of terminals) {
+        // Parking clears the old labels once the core replies: labelling before that would be undone.
+        for (let i = 0; i < 40; i++) {
+          const l = await this.labels(terminal);
+          if (l && !l["herdr.space"] && !l["herdr.tab"]) break;
+          await this.sleep(75);
+        }
+        for (let i = 0; i < 3; i++) {
+          await hc(["label", terminal, ...pairs]);
+          await this.sleep(200);
+          if (await landed(terminal)) break;
+        }
+      }
+      for (let i = 0; i < 40 && !arrived(); i++) await this.sleep(75);
+      let all = true;
+      for (const terminal of terminals) all = (await landed(terminal)) && all;
+      if (!all || !arrived()) { await rescue("Herdr didn't pick up the moved tab."); return; }
+      if (tab.named) run("tab.rename", { id: want["herdr.tab"], name: tab.name });
+      run("space.select", { id: want["herdr.space"] });
+      run("tab.select", { id: want["herdr.tab"] });
+    } catch (error) {
+      try { await rescue(String(error?.message ?? error)); } catch {}
+    } finally {
+      this.moving = false;
+    }
   }
 
   savePanel(space, value) {
@@ -224,6 +361,30 @@ export default class Tabs extends View {
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
+    // The move has landed (or its tab is gone): drop the offsets in one step, without sliding.
+    if (this.drag && (!shown.some(tab => tab.id === this.drag.id) || (this.drag.settling && shown.map(tab => tab.id).join() !== this.drag.order))) {
+      this.drag = null;
+      this.snap = true;
+    }
+    const snap = this.snap;
+    if (snap) { this.snap = false; this.acx.timer.after(60, cx => cx.notify()); }
+    const drag = this.drag?.active ? this.drag : null;
+    // Tabs can come and go mid-drag: place the others by where the dragged one is now.
+    if (drag && !drag.settling) drag.from = shown.findIndex(tab => tab.id === drag.id);
+    // How far each tab sits from its place while one is dragged: the dragged one follows the
+    // pointer (or rests in the gap once released), the ones it passed step aside by its width.
+    const shift = (id, i) => {
+      if (!drag) return 0;
+      if (id === drag.id) {
+        if (!drag.settling) return drag.dx;
+        let x = 0, n = 0;
+        for (const tab of shown) { if (tab.id === id) continue; if (n++ >= drag.to) break; x += this.widths.get(tab.id) ?? 0; }
+        return x - drag.left;
+      }
+      const compact = i < drag.from ? i : i - 1;
+      if (drag.out) return i > drag.from ? -drag.w : 0;
+      return i < drag.from ? (compact >= drag.to ? drag.w : 0) : (compact < drag.to ? -drag.w : 0);
+    };
     const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
     rememberWidth(root, sidebar);
     this.syncSidebar(sidebar);
@@ -281,11 +442,14 @@ export default class Tabs extends View {
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
         .text_color(ink)
-        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
-        .on_mouse_up("left", () => {
-          const from = this.pressed; this.pressed = null;
-          if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
-          else run("tab.select", { id: c.id });
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          if (e.click_count === 2) { this.drag = null; run("tab.rename", { id: c.id }); return; }
+          if (this.drag?.settling) { if (!c.active) run("tab.select", { id: c.id }); return; }
+          const inTab = allPanes.filter(p => p.tab === c.id);
+          const canMove = !space.machine && inTab.length > 0 && inTab.every(p => p.terminal) && !this.moving;
+          this.drag = { id: c.id, space: space.id, canMove, canNew: canMove && shown.length > 1, drop: null, startX: e.position.x, startY: e.position.y, startScroll: this.scroll.offset().x, active: false, dx: 0, from: i, to: i, w: 0, left: 0, out: false };
+          if (!c.active) run("tab.select", { id: c.id });
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
@@ -297,12 +461,17 @@ export default class Tabs extends View {
         .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
           .accessibility_label("Close tab").tooltip("Close tab")
           .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
+      const dragged = drag?.id === c.id;
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
+        .left(shift(c.id, i))
+        // The dragged tab tracks the pointer exactly; it only glides when it is let go.
+        .when(!snap && (!dragged || drag.settling), el => el.transition("left", SLIDE))
+        .when(dragged && drag.out, el => el.opacity(0.4))
         .when(c.active && !compact, el => el.px(9))
         // A rename or status dot on this or an earlier tab can push the active one out.
         .on_size_change((size, cx) => {
           this.widths.set(c.id, size.width / settings().zoom);
-          if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
+          if (i <= active && !this.drag?.active) { this.scroll.scroll_to_item(active); cx.notify(); }
           this.measure(cx);
         })
         .child(tab)
@@ -349,8 +518,8 @@ export default class Tabs extends View {
         this.rowWidth = width;
         cx.notify();
       })
-      .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })
-      .on_mouse_up("left", () => { this.pressed = null; })
+      .on_window_mouse_move((e, cx) => this.dragMove(e, cx))
+      .on_window_mouse_up("left", (_e, cx) => this.dragEnd(cx))
       .on_scroll_wheel((e, cx) => { this.wheel(e); this.measure(cx); })
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
@@ -360,11 +529,14 @@ export default class Tabs extends View {
       .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft)))
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
-          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.measure(cx); })
+          .on_size_change((_size, cx) => { if (active >= 0 && !this.drag?.active) { this.scroll.scroll_to_item(active); cx.notify(); } this.measure(cx); })
           .children(shown.map(item)))
         .when(hiddenLeft.length > 0, el => el.child(fade("left")))
         .when(hiddenRight.length > 0, el => el.child(fade("right"))))
       .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight)))
+      .when(Boolean(drag?.out), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center().ml(4).mr(4)
+        .child(h_flex().h(24).px(9).gap(6).items_center().rounded(12).text_size(12).font_medium().bg(t.selected).text_color(t.foreground)
+          .child(svg("mods/workspace-chrome/layers.svg").size(13).text_color(t.accent)).child(drag.drop ? `Move to ${spaces().find(s => s.id === drag.drop)?.name ?? "space"}` : "Release for a new space"))))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())

@@ -128,6 +128,9 @@ the highlighted line shows where it will land.
   `recent`).
   The + menu opens agents in unnamed tabs. The tab bar follows the
   agent and shows the shell again after exit. Double-click a tab to set its name.
+  In the main layout, drag a tab along the bar to reorder it, down off the bar to
+  give it a space of its own, or onto a space in the sidebar to move it there
+  (terminal-only tabs on this computer; a split tab arrives unsplit).
 - A tab can be **settled** (`tab.settle`): put away on this screen, still running;
   `settled` on each tab. The shipped layouts don't use it (they list every
   tab); a mod that does can hide or fold settled tabs. Showing one, or an
