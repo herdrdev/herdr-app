@@ -10544,4 +10544,162 @@ export default class Probe extends View { render() { return div().child("probe")
             bounds.left(),
         );
     }
+
+    /// Switching focus directly from one text input to another across hidden
+    /// tabs (where the previous view unmounts instead of painting unfocused)
+    /// must invalidate IME character coordinates for the newly focused handler.
+    #[gpui::test]
+    fn switching_focused_text_input_invalidates_ime_coordinates(cx: &mut TestAppContext) {
+        use gpui::{Bounds, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Pixels, Point, UTF16Selection, canvas};
+        use std::cell::Cell;
+        use std::ops::Range;
+        use std::rc::Rc;
+
+        struct StubTextInput {
+            focus: FocusHandle,
+            bounds_queries: Rc<Cell<usize>>,
+        }
+
+        impl EntityInputHandler for StubTextInput {
+            fn text_for_range(
+                &mut self,
+                _range_utf16: Range<usize>,
+                _adjusted_range: &mut Option<Range<usize>>,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> Option<String> {
+                Some(String::new())
+            }
+
+            fn selected_text_range(
+                &mut self,
+                _ignore_disabled_input: bool,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> Option<UTF16Selection> {
+                Some(UTF16Selection { range: 0..0, reversed: false })
+            }
+
+            fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+                None
+            }
+
+            fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+            fn replace_text_in_range(
+                &mut self,
+                _range_utf16: Option<Range<usize>>,
+                _new_text: &str,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) {
+            }
+
+            fn replace_and_mark_text_in_range(
+                &mut self,
+                _range_utf16: Option<Range<usize>>,
+                _new_text: &str,
+                _new_selected_range: Option<Range<usize>>,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) {
+            }
+
+            fn bounds_for_range(
+                &mut self,
+                _range_utf16: Range<usize>,
+                element_bounds: Bounds<Pixels>,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> Option<Bounds<Pixels>> {
+                self.bounds_queries.set(self.bounds_queries.get() + 1);
+                Some(element_bounds)
+            }
+
+            fn character_index_for_point(
+                &mut self,
+                _point: Point<Pixels>,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> Option<usize> {
+                None
+            }
+        }
+
+        impl Render for StubTextInput {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let focus = self.focus.clone();
+                let view = cx.entity();
+                div().track_focus(&self.focus).size_full().child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                        },
+                    )
+                    .size_full(),
+                )
+            }
+        }
+
+        struct TabRoot {
+            tabs: [Entity<StubTextInput>; 2],
+            active: usize,
+        }
+
+        impl Render for TabRoot {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.tabs[self.active].clone())
+            }
+        }
+
+        let queries = [Rc::new(Cell::new(0)), Rc::new(Cell::new(0))];
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let tab0 = cx.new(|cx| StubTextInput {
+                focus: cx.focus_handle(),
+                bounds_queries: queries[0].clone(),
+            });
+            let tab1 = cx.new(|cx| StubTextInput {
+                focus: cx.focus_handle(),
+                bounds_queries: queries[1].clone(),
+            });
+            TabRoot { tabs: [tab0, tab1], active: 0 }
+        });
+
+        cx.update(|window, app| {
+            let tab0_focus = root.read(app).tabs[0].read(app).focus.clone();
+            let tab1_focus = root.read(app).tabs[1].read(app).focus.clone();
+            let non_text_focus = app.focus_handle();
+
+            // Focus tab 0 (None -> Some): handled by FocusGained / element itself.
+            tab0_focus.focus(window, app);
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 0);
+
+            // Switch directly to tab 1 (unmounting tab 0): Some(tab0) -> Some(tab1)
+            // must invalidate IME coordinates for tab 1.
+            root.update(app, |root, _| root.active = 1);
+            tab1_focus.focus(window, app);
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 1);
+            assert_eq!(queries[1].get(), 1);
+
+            // Staying on tab 1 must not re-invalidate.
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 0);
+            assert_eq!(queries[1].get(), 1);
+
+            // Switch directly back to tab 0 (which never painted unfocused while hidden).
+            root.update(app, |root, _| root.active = 0);
+            tab0_focus.focus(window, app);
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 1);
+            assert_eq!(queries[0].get(), 1);
+
+            // Blurring to a non-text handle (Some -> None) must not invalidate.
+            non_text_focus.focus(window, app);
+            window.draw(app).clear(app);
+            assert_eq!(window.simulate_next_frame(app), 0);
+        });
+    }
 }
