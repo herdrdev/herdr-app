@@ -339,7 +339,10 @@ Properties any node can have:
   layout before changing this field. Other menus are unchanged.
 - Root only: `"link_handlers": ["my-browser", "my-viewer"]` chooses which mods
   handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
-  shipped layout before adding link handlers.
+  shipped layout before adding link handlers. The shipped `main` lists
+  `files`: a clicked text file, local or remote, opens in a tab at its
+  `:line`; binary and unreadable files go on to the system's app. Remove
+  `files` from a personal layout's list to open every file outside Herdr.
 - Root only: `"toast": "my-toast"` chooses the mod that shows notifications
   in In-app mode, including Herdr's own alerts and every `notify()` call.
   An unknown mod logs a warning and falls back to the shipped `toast`.
