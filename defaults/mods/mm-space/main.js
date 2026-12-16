@@ -7,6 +7,7 @@ import { Hub, ACTIVE } from "./chat.js";
 import { endpoint, signedOut } from "./api.js";
 import { openEvents } from "./events.js";
 import { openInbox, projectOf, spaceForSession } from "./inbox.js";
+import { personalSpaces } from "./personal.js";
 
 // Right column: the Megamind chat (prototype: megamind/prototypes/megamind-chat.html).
 const ICON = (n) => n === "agent" ? "icons/pi.svg" : (/^(chat|hash|enter)$/.test(n) ? "mods/mm-space/" : "mods/workspace-chrome/") + n + ".svg";
@@ -96,7 +97,7 @@ export default class MegamindChat extends View {
     cx.spawn(async (cx) => {
       try {
         const api = await endpoint();
-        this.stream = api && await openEvents(api, "inbox_open,session_open", (kind, ev) => {
+        this.stream = api && await openEvents(api, "inbox_open,session_open,personal_spaces", (kind, ev) => {
           if (kind === "account" || kind === "status") {
             const account = ev.signed_in ? ev.account?.id : null;
             if (this.hub.account !== account) { this.hub.reset(null); cx.notify(); }
@@ -106,6 +107,7 @@ export default class MegamindChat extends View {
           }
           if (kind === "inbox_open") this.inbox(cx, api, ev);
           if (kind === "session_open") this.sessionOpen(cx, api, ev);
+          if (kind === "personal_spaces") this.personalSpaces(cx, api, ev);
           if (["chat", "hub_inbox", "inbox_open", "outbox"].includes(kind)) this.hub.refresh(cx, this.hub.cat, kind !== "chat");
         });
         if (this.closed) this.stream?.close();
@@ -123,6 +125,20 @@ export default class MegamindChat extends View {
     try { result = { ok: true, terminal_handle: openInbox(ev) }; } catch (e) { console.warn("inbox_open", e); result = { ok: false, error_code: "app_failed" }; }
     cx.spawn(() => fetch(api.url + "/v1/inbox-open/" + encodeURIComponent(ev.id) + "/result", { method: "POST",
       headers: { Authorization: "Bearer " + api.token, "Content-Type": "application/json" }, body: JSON.stringify(result) }).catch(() => null));
+  }
+
+  // The owner's connectors (the Duet) list and change this computer's spaces (personal.js).
+  personalSpaces(cx, api, ev) {
+    const done = shared("mm.personalSpaces") ?? [];
+    if (typeof ev?.id !== "string" || done.includes(ev.id)) return;
+    setShared("mm.personalSpaces", [ev.id, ...done].slice(0, 30));
+    cx.spawn(async (cx) => {
+      let result;
+      try { result = { ok: true, data: await personalSpaces(cx, api, ev) }; }
+      catch (e) { if (!e.code) console.warn("personal_spaces", e); result = { ok: false, error_code: e.code || "app_failed" }; }
+      await fetch(api.url + "/v1/device-commands/" + encodeURIComponent(ev.id) + "/result", { method: "POST",
+        headers: { Authorization: "Bearer " + api.token, "Content-Type": "application/json" }, body: JSON.stringify(result) }).catch(() => null);
+    });
   }
 
   // mm asks where a session it starts without a parent goes: a linked space, else Background.
