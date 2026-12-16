@@ -148,6 +148,12 @@ export default class Tabs extends View {
       return;
     }
     const s = this.swipe, now = Date.now();
+    // A scroll that came onto the bar from elsewhere (a terminal's momentum)
+    // isn't for the tabs: it's ignored until it pauses or a new one starts.
+    if (s.carried) {
+      if (e.touch_phase !== "started" && now - s.at <= 250) { s.at = now; return; }
+      s.carried = false;
+    }
     // Phases often arrive only as moves (a macOS touchpad included): a pause
     // or a turn starts a new gesture.
     if (e.touch_phase === "started" || now - s.at > 250 || e.delta.y * s.acc < 0) Object.assign(s, { acc: 0, steps: 0 });
@@ -350,6 +356,7 @@ export default class Tabs extends View {
         cx.notify();
       })
       .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })
+      .on_hover(over => { if (over) Object.assign(this.swipe, { carried: true, at: Date.now() }); })
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel((e, cx) => { this.wheel(e); this.measure(cx); })
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
