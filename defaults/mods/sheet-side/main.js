@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, hc, keys, layout, openOverlay, props, run, setShared, shared, spaces, theme, updates, window } from "herdr";
-import { AgentList, groupedBySpace } from "./agents.js";
+import { AgentList, countAgents, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
@@ -83,8 +83,9 @@ export default class SheetSide extends View {
   agentsTitle(t) {
     const list = agents();
     const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
+    const count = countAgents(); // helpers and background agents count too
     return h_flex().gap(6).items_center().child("Agents")
-      .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
+      .when(count > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(count))))
       .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
   }
 

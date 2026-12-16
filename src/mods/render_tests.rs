@@ -656,6 +656,22 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn agents_list_shows_background_sessions(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(true, json!({"part":"agents"}), updates("current", "current"));
+    values.insert("checking".into(), json!(true));
+    let mut terminals = values["terminals"].as_array().cloned().unwrap_or_default();
+    // Started by mm with no pane and no parent; a plain shell with no status stays out.
+    terminals.push(json!({"address":"t9","name":"Weekly report","title":"","argv":["pi"],"parent":null,"labels":{"megamind.background":"1","megamind.command":"local-x"},"state":"live","status":"done","cwd":"/fixture/project"}));
+    terminals.push(json!({"address":"t8","name":"Dev server","title":"","argv":["sh"],"parent":null,"labels":{},"state":"live","cwd":"/fixture/project"}));
+    values.insert("terminals".into(), Value::Array(terminals));
+    let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+    assert!(tree.contains("Background") && tree.contains("Weekly report"), "{tree}");
+    assert!(!tree.contains("Dev server"), "{tree}");
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]

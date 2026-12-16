@@ -1,11 +1,19 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { MmSessions } from "./sessions.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
 const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
 export const groupedBySpace = () => shared("agents.sort") === "grouped";
+
+// Every agent the list shows: those in panes plus live agents without one (helpers under a
+// parent, the Background group).
+export function countAgents() {
+  const listed = new Set(agents().map(a => a.address));
+  return listed.size + terminals().filter(k => k.state === "live" && k.status && !listed.has(k.address)).length;
+}
 
 // Keep the same title rules as the shipped Agents list.
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
@@ -90,6 +98,49 @@ export class AgentList {
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
 
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
+    // Sessions mm runs in the background (no terminal): nested under the session that opened
+    // them, else in the Background group, with close and bring-to-tab.
+    this.mm = persist ? new MmSessions(cx) : null;
+  }
+
+  // A close button shown on hover.
+  closer(t, id, tooltip, action) {
+    return div().id(id).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
+      .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(tooltip)
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
+      .child(svg("mods/workspace-chrome/x.svg").size(12));
+  }
+
+  // A session mm runs in the background: click brings it to a tab (mm stops it and the tab
+  // resumes the same conversation); x closes it. Its history stays either way.
+  mmRow(t, s, nested) {
+    const busy = this.mm.busy.has(s.session_id);
+    const key = `mm-${s.session_id}`;
+    return h_flex().id(key).h(26).pl(nested ? 28 : 8).pr(8).gap(6).rounded(7).flex_none().items_center()
+      .hover(st => st.bg(t.hover)).cursor_pointer().when(busy, el => el.opacity(0.5))
+      .tooltip(["Background session (no terminal) · click to open it in a tab", s.cwd].filter(Boolean).join(" · "))
+      .on_hover((over, cx) => { if (over) this.hovered = key; else if (this.hovered === key) this.hovered = null; cx.notify(); })
+      .on_click((_e, cx) => this.mm.surface(s, cx))
+      .when(nested, el => el.child(div().self_start().mt(-4).w(9).h(17).mr(4).flex_none().border_l(1.5).border_b(1.5).rounded_bl(6).border_color(t.input)))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(s.label || s.session_id.slice(0, 8)))
+      .when(this.hovered === key, el => el.child(this.closer(t, `mm-close-${s.session_id}`, "Close (history stays)", cx => this.mm.close(s, cx))))
+      .child(mark(t, this.mm.status(s), true));
+  }
+
+  // A terminal with no pane and no listed parent (started by mm or an agent in the background):
+  // click shows it over the tab (keep as tab, close); x ends it.
+  backgroundRow(t, k, status) {
+    const key = `bg-${k.address}`;
+    const pic = appIcon(k.program, 14, t);
+    return h_flex().id(key).h(26).px(8).gap(6).rounded(7).flex_none().items_center()
+      .hover(st => st.bg(t.hover)).cursor_pointer()
+      .tooltip([k.cwd, k.address].filter(Boolean).join(" · "))
+      .on_hover((over, cx) => { if (over) this.hovered = key; else if (this.hovered === key) this.hovered = null; cx.notify(); })
+      .on_click(() => run("terminal.peek", { terminal: k.address }))
+      .when(Boolean(pic), el => el.child(div().mr(2).child(pic)))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.mm?.labelOf(k.address) || k.name || clean(k.title) || k.template || k.program?.name || k.address))
+      .when(this.hovered === key, el => el.child(this.closer(t, `bg-close-${k.address}`, "Close", () => run("terminal.kill", { terminal: k.address }))))
+      .child(mark(t, status, true));
   }
 
   restorePins(all) {
@@ -196,6 +247,9 @@ export class AgentList {
     const full = byPriority || a.pinned;
     const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
+    const working = members.filter(kid => kid.status === "working").length;
+    // An idle parent whose helpers work is not idle: it shows their spinner.
+    const own = a.status === "idle" && working > 0 ? "working" : a.status;
     return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
@@ -218,7 +272,7 @@ export class AgentList {
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
-        .when(folded, btn => btn.child(String(members.length)))))
+        .when(folded, btn => btn.child(working > 0 ? `${working} working` : String(members.length)))))
       .when(this.hovered === a.address, el => el.child(
         div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -229,7 +283,7 @@ export class AgentList {
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
       .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(mark(t, a.status, byPriority && !a.pinned));
+      .child(mark(t, own, byPriority && !a.pinned));
   }
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
@@ -274,6 +328,21 @@ export class AgentList {
     };
     const helpers = new Map(list.map(a => [a.address, tree(a.address)]));
     const nested = new Set([...helpers.values()].flatMap(ks => ks.map(k => k.terminal.address)));
+    // Background: live terminals with no pane whose parent is not listed (mm's Background group
+    // and orphans), and mm's headless sessions whose opener has no row here.
+    const live = new Set(all.filter(k => k.state === "live").map(k => k.address));
+    const shownInPanes = new Set(panes().map(p => p.terminal).filter(Boolean));
+    const loose = rail ? [] : all.filter(k => k.state === "live" && !listed.has(k.address) && !nested.has(k.address)
+      && !shownInPanes.has(k.address) && !k.address.includes("/")
+      && !(k.parent && live.has(k.parent)) && !k.labels?.["herdr.space"]
+      && (k.status || k.labels?.["megamind.background"] || k.labels?.["megamind.command"]));
+    const mmKids = new Map();
+    const mmLoose = [];
+    for (const s of rail ? [] : this.mm?.background() ?? []) {
+      const parent = s.origin_session_id && this.mm.terminalOf(s.origin_session_id);
+      if (parent && listed.has(parent)) mmKids.set(parent, [...(mmKids.get(parent) ?? []), s]);
+      else mmLoose.push(s);
+    }
     const status = a => [a.status, ...helpers.get(a.address).map(k => k.status === "done" ? "idle" : k.status)]
       .reduce((top, next) => urgency(next) > urgency(top) ? next : top, null);
     const now = Date.now();
@@ -330,9 +399,27 @@ export class AgentList {
         const forced = kids.some(k => k.status === "blocked");
         // Until the person chooses, the layout's option decides; a helper that needs you always shows.
         const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
+        const quiet = mmKids.get(a.address) ?? [];
         return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
-          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];
+          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority))),
+          ...(folded ? [] : quiet.map(s => this.mmRow(t, s, true)))];
       }) : [])];
-    });
+    }).concat(this.backgroundGroup(t, loose, mmLoose));
+  }
+
+  backgroundGroup(t, loose, mmLoose) {
+    const count = loose.length + mmLoose.length;
+    if (!count) return [];
+    const open = !this.folded.has("background");
+    const header = h_flex().id("agent-section-background").mt(4).h(26).px(8).gap(7).flex_none().items_center().text_size(11.5)
+      .text_color(t.dim).child(div().font_medium().child("Background")).child(div().child(String(count)))
+      .tooltip("Sessions with no tab: open one to see it, keep it as a tab or close it")
+      .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
+      .on_click((_e, cx) => { if (open) this.folded.add("background"); else this.folded.delete("background"); cx.notify(); })
+      .child(div().flex_1())
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim));
+    if (!open) return [header];
+    const status = k => k.status === "error" ? "blocked" : k.status === "done" ? "done" : k.status ?? "idle";
+    return [header, ...loose.map(k => this.backgroundRow(t, k, status(k))), ...mmLoose.map(s => this.mmRow(t, s, false))];
   }
 }

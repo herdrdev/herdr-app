@@ -6,9 +6,12 @@
 - Closing a space you shared asks whether to keep it for your teammates or delete it from the server too.
 - Your shared spaces that aren’t open on this computer now show in **Spaces** under **Not open here**, with **Open** and **Delete**. **Shared** lists only what teammates share.
 - A shared space nobody has used for a few days suggests **Archive**: it stops sharing and stays on your computer as Only me. Needs an updated company hub.
+- **Agents** shows every session another session opened: right under the one that opened it, with its state (working, idle, done). Sessions with no tab go to a new **Background** group: click one to watch it and keep it as a tab, or close it with **x**. Sessions mm runs without a terminal open in a normal tab when clicked. Requires mm 0.4.0 or later.
+- A session Megamind opens with no parent (a hub request, a message that needs an agent) opens as a tab of the space linked to its folder or project, with a short notice; without such a space it goes to **Background**.
 
 ### Fixed
 - Renaming a space no longer loses its link to the shared space on the server. Open a lost one from **Not open here** to link it back to the same workspace.
+- The **Agents** count includes helpers and background agents, and an idle agent whose helpers work shows their spinner (folded: "N working").
 
 ## [0.3.2] - 2026-12-16
 

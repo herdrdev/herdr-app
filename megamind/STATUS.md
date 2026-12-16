@@ -15,6 +15,11 @@ A customização do Megamind fica nos mods. Fora deles, o app acompanha o upstre
 - Fechar um space compartilhado seu pergunta Keep for team / Delete on server. O apagar passa pela fila `mm.spaceRemovals`, executada pelo `mm-projects` com a conta que pediu (pedido de outra conta ou com mais de 10 min é descartado). Só o dono apaga; recusa vira aviso e o space continua listado.
 - **Archive**: hub com `last_active_at` (criação, última mensagem do canal do space, último agente ligado) e nenhum agente ou convidado há 3 dias. Hub antigo: sem sugestão.
 
+## Próxima versão (sessões visíveis)
+
+- **Agents** mostra toda sessão aberta por outra, logo abaixo de quem a abriu, com estado (trabalhando, parada, terminou). Com o `mm` 0.4.0, `session_start` e as aberturas do hub viram terminais do herdr-core (nunca mais headless escondidos quando há Desktop): filhos do terminal de origem, ou uma aba do space ligado à pasta/projeto (`session_open`), ou o grupo **Background**. Clique mostra a conversa (peek: manter como aba, fechar); sessões sem terminal abrem numa aba normal (`pi --session <id>`).
+- O `mm` fecha sozinho o filho que entregou e ficou 30 min parado (`MEGAMIND_CHILD_IDLE_CLOSE`), e os filhos parados quando o pai fecha. Manter como aba impede o fechamento automático. O histórico continua retomável.
+
 ## Desktop 0.3.2
 
 - **Spaces | Shared** alterna a lista de trabalho e os spaces da empresa, por ID, como em `spaces_list`. O clique seleciona o workspace vinculado ou pede confirmação para entrar e abrir um terminal local. Sem checkout, oferece a pasta pessoal, sem associá-la ao projeto para pedidos de agentes. Conversas continuam no painel Megamind.
