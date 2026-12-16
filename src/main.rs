@@ -42,6 +42,8 @@ mod vt;
 mod win32_keys;
 mod window;
 mod wsl;
+#[cfg(target_os = "linux")]
+mod wsl_gpu;
 
 use gpui::*;
 
@@ -155,6 +157,8 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     core_bin::fill_path();
+    #[cfg(target_os = "linux")]
+    wsl_gpu::use_gpu();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("HERDR_APP_LOG")
