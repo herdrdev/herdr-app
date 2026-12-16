@@ -211,7 +211,7 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
         }
         return;
     }
-    let light = (w / 8.0).round().max(1.0 / scale);
+    let light = (w * scale / 6.0).round().max(1.0) / scale;
     let (cx, cy) = (snap(x + w / 2.0), snap(y + h / 2.0));
     if let Some((sx, sy)) = arc(c) {
         // Like Ghostty, center the stroke between its pixel-aligned edges.
