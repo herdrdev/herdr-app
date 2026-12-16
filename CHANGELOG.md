@@ -6,9 +6,10 @@
 - Closing a space you shared asks whether to keep it for your teammates or delete it from the server too (#14).
 - Your shared spaces that aren’t open on this computer now show in **Spaces** under **Not open here**, with **Open** and **Delete**. **Shared** lists only what teammates share (#14).
 - A shared space nobody has used for a few days suggests **Archive**: it stops sharing and stays on your computer as Only me. Needs an updated company hub (#14).
-- **Agents** shows every session another session opened: right under the one that opened it, with its state (working, idle, done). Sessions with no tab go to a new **Background** group: click one to watch it and keep it as a tab, or close it with **x**. Sessions mm runs without a terminal open in a normal tab when clicked. Requires mm 0.4.0 or later (#16).
+- **Agents** shows every session another session opened: right under the one that opened it, with its state (working, idle, done). Sessions with no tab go to a new **Background** group: click one to watch it and keep it as a tab, or close it with **x**. Sessions mm runs without a terminal open in a normal tab when clicked. Requires mm 0.4.1 or later (#16).
 - A session Megamind opens with no parent (a hub request, a message that needs an agent) opens as a tab of the space linked to its folder or project, with a short notice; without such a space it goes to **Background** (#16).
-- Integrations (command palette, "Megamind: integrations") now mirrors `mm integrations`: connect or disconnect Duet, Claude Code, Codex, Gemini, Antigravity, Muse and Pi in one place, with no permission to renew. Requires mm 0.4.0 or later (#17).
+- Integrations (command palette, "Megamind: integrations") now mirrors `mm integrations`: connect or disconnect Duet, Claude Code, Codex, Gemini, Antigravity, Muse and Pi in one place, with no permission to renew. Requires mm 0.4.1 or later (#17).
+- One Megamind account: Integrations shows it with Entrar (runs mm login), every sign-in button is now Entrar, and the app tells you once when the account is signed out instead of failing silently (#19).
 
 ### Fixed
 - Renaming a space no longer loses its link to the shared space on the server. Open a lost one from **Not open here** to link it back to the same workspace (#14).
