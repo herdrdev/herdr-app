@@ -2,7 +2,7 @@
 //! exactly, as Ghostty does. Font glyphs for these rarely span the whole
 //! cell, so tables get gaps between rows and block art gets seams.
 
-use gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, fill, point, px, size};
+use gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, fill, linear_color_stop, linear_gradient, point, px, size};
 
 /// Per direction (up, right, down, left): 0 none, 1 light, 2 heavy, 3 double.
 fn lines(c: char) -> Option<[u8; 4]> {
@@ -158,6 +158,42 @@ fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
     Some(rects)
 }
 
+/// Branch drawing (U+F5D0..F60D): kitty's private-use symbols for git graphs,
+/// drawn by the terminal itself (as in Ghostty's `font/sprite/draw/branch.zig`,
+/// MIT). No font has them, and lazygit uses them when the terminal reports
+/// itself as Ghostty, as Herdr's core does.
+enum Branch {
+    /// Box drawing characters drawn over each other.
+    Parts(&'static str),
+    /// A light line fading out toward one edge (CSS gradient angle).
+    Fade { horizontal: bool, angle: f32 },
+    /// A commit circle, filled for merges, with arms (up, right, down, left).
+    Node { arms: [bool; 4], filled: bool },
+}
+
+fn branch(c: char) -> Option<Branch> {
+    const PARTS: [&str; 30] = [
+        "─", "│", "", "", "", "", "╭", "╮", "╰", "╯", "│╰", "│╭", "╰╭", "│╯", "│╮", "╯╮",
+        "╮─", "╭─", "╭╮", "╯─", "╰─", "╰╯", "│╯╰", "│╮╭", "─╮╯", "─╰╭", "│╯╭", "│╰╮", "─╯╭", "─╰╮",
+    ];
+    // Arms per node pair as bits: up 1, right 2, down 4, left 8.
+    const NODES: [u8; 16] = [0, 2, 8, 10, 4, 1, 5, 6, 12, 3, 9, 7, 13, 14, 11, 15];
+    let code = c as u32;
+    Some(match code {
+        0xF5D2 => Branch::Fade { horizontal: true, angle: 90.0 },
+        0xF5D3 => Branch::Fade { horizontal: true, angle: 270.0 },
+        0xF5D4 => Branch::Fade { horizontal: false, angle: 180.0 },
+        0xF5D5 => Branch::Fade { horizontal: false, angle: 0.0 },
+        0xF5D0..=0xF5ED => Branch::Parts(PARTS[(code - 0xF5D0) as usize]),
+        0xF5EE..=0xF60D => {
+            let i = code - 0xF5EE;
+            let bits = NODES[(i / 2) as usize];
+            Branch::Node { arms: [0, 1, 2, 3].map(|b| bits & (1 << b) != 0), filled: i % 2 == 0 }
+        }
+        _ => return None,
+    })
+}
+
 /// ⏺ (Claude Code marks every step with it): few terminal fonts have it, and
 /// the fallback may draw nothing.
 const RECORD: char = '\u{23FA}';
@@ -165,7 +201,7 @@ const RECORD: char = '\u{23FA}';
 pub fn is_sprite(text: &str) -> bool {
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || c == RECORD,
+        (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || branch(c).is_some() || c == RECORD,
         _ => false,
     }
 }
@@ -213,6 +249,48 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
     }
     let light = (w / 8.0).round().max(1.0 / scale);
     let (cx, cy) = (snap(x + w / 2.0), snap(y + h / 2.0));
+    match branch(c) {
+        Some(Branch::Parts(parts)) => {
+            for part in parts.chars() {
+                paint(&part.to_string(), cell, color, window);
+            }
+            return;
+        }
+        Some(Branch::Fade { horizontal, angle }) => {
+            let (x0, y0, x1, y1) = if horizontal {
+                (x, cy - light / 2.0, x + w, cy + light / 2.0)
+            } else {
+                (cx - light / 2.0, y, cx + light / 2.0, y + h)
+            };
+            let (x0, y0, x1, y1) = (snap(x0), snap(y0), snap(x1), snap(y1));
+            let bounds = Bounds::new(point(px(x0), px(y0)), size(px(x1 - x0), px(y1 - y0)));
+            let fade = linear_gradient(angle, linear_color_stop(color, 0.0), linear_color_stop(color.opacity(0.0), 1.0));
+            window.paint_quad(fill(bounds, fade));
+            return;
+        }
+        Some(Branch::Node { arms, filled }) => {
+            // Centered on the strokes of neighboring lines, as large as the cell allows.
+            let (x0, x1) = (snap(cx - light / 2.0), snap(cx + light / 2.0));
+            let (y0, y1) = (snap(cy - light / 2.0), snap(cy + light / 2.0));
+            let (ccx, ccy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let r = (ccx - x).min(ccy - y).min(x + w - ccx).min(y + h - ccy);
+            let reach = r - light / 2.0;
+            let [up, right, down, left] = arms;
+            if up { rect(x0, y, x1, ccy - reach, color) }
+            if right { rect(ccx + reach, y0, x + w, y1, color) }
+            if down { rect(x0, ccy + reach, x1, y + h, color) }
+            if left { rect(x, y0, ccx - reach, y1, color) }
+            let circle = Bounds::new(point(px(ccx - r), px(ccy - r)), size(px(2.0 * r), px(2.0 * r)));
+            let quad = if filled {
+                fill(circle, color)
+            } else {
+                fill(circle, color.opacity(0.0)).border_widths(px(light)).border_color(color)
+            };
+            window.paint_quad(quad.corner_radii(px(r)));
+            return;
+        }
+        None => {}
+    }
     if let Some((sx, sy)) = arc(c) {
         // Like Ghostty, center the stroke between its pixel-aligned edges.
         // The solid arms snap both edges, not the path center.
@@ -500,6 +578,27 @@ mod tests {
                 }
             }).unwrap();
         }
+    }
+
+    #[test]
+    fn branch_drawing_symbols_are_all_drawn() {
+        assert!(!is_sprite("\u{F5CF}") && !is_sprite("\u{F60E}"));
+        let mut nodes = std::collections::HashSet::new();
+        for c in '\u{F5D0}'..='\u{F60D}' {
+            assert!(is_sprite(&c.to_string()), "U+{:X}", c as u32);
+            match branch(c) {
+                Some(Branch::Parts(parts)) => assert!(!parts.is_empty() && parts.chars().all(|p| is_sprite(&p.to_string())), "U+{:X}", c as u32),
+                Some(Branch::Fade { .. }) => assert!(('\u{F5D2}'..='\u{F5D5}').contains(&c)),
+                Some(Branch::Node { arms, filled }) => assert!(nodes.insert((arms, filled)), "U+{:X} repeats a node", c as u32),
+                None => panic!("U+{:X} has no shape", c as u32),
+            }
+        }
+        // Every arm combination, hollow and filled.
+        assert_eq!(nodes.len(), 32);
+        // lazygit's commit in a straight branch, and a merge with a branch leaving right.
+        assert!(matches!(branch('\u{F5FB}'), Some(Branch::Node { arms: [true, false, true, false], filled: false })));
+        assert!(matches!(branch('\u{F604}'), Some(Branch::Node { arms: [true, true, true, false], filled: true })));
+        assert!(matches!(branch('\u{F5E0}'), Some(Branch::Parts("╮─"))));
     }
 
     #[test]
