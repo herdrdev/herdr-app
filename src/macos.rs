@@ -3,6 +3,14 @@ use herdr_shell::action::ShellAction;
 
 actions!(herdr, [Quit, Hide, HideOthers, ShowAll, Settings]);
 
+pub(crate) fn is_fullscreen_shortcut(key: &Keystroke) -> bool {
+    key.key == "f" && key.modifiers == (Modifiers {
+        control: true,
+        platform: true,
+        ..Modifiers::default()
+    })
+}
+
 pub fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
