@@ -788,7 +788,8 @@ The main ones:
   toast with its exit code and last output lines. Or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
   in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
-  closes its space and asks first unless confirmed),
+  closes its space. See `confirm_close_last_tab` for the UI prompt. Scripts
+  must pass `confirmed: true` to close the last tab),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
@@ -960,6 +961,13 @@ What's about the user, never a look:
   including the Play buttons in Settings > Alerts.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.
+- `confirm_close_last_tab`: `true` (default) asks before a UI action closes a
+  space's last tab, including by closing its only pane. Set it to `false` in
+  Settings > Alerts to close immediately. Scripts need `confirmed: true`
+  to close the last tab.
+- `confirm_close_space`: `true` (default) asks when you choose Close space
+  directly. Change it under Settings > Alerts. The last tab uses its own
+  setting, and scripts need `confirmed: true` for `space.close`.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.

@@ -372,6 +372,12 @@ pub struct Person {
     pub sounds: Sounds,
     #[serde(skip_serializing_if = "NotificationDelivery::is_in_app")]
     pub notifications: NotificationDelivery,
+    /// Ask before a UI action closes the last tab in a space.
+    #[serde(skip_serializing_if = "is_true")]
+    pub confirm_close_last_tab: bool,
+    /// Ask before the person directly closes a space.
+    #[serde(skip_serializing_if = "is_true")]
+    pub confirm_close_space: bool,
     /// The herdr-core to use, when it isn't where Herdr looks (core_bin.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
@@ -489,6 +495,8 @@ impl Default for Person {
             zoom: 1.0,
             sounds: Sounds::default(),
             notifications: NotificationDelivery::default(),
+            confirm_close_last_tab: true,
+            confirm_close_space: true,
             core: None,
             wsl: None,
             font: None,
@@ -1178,7 +1186,7 @@ mod tests {
 
     #[test]
     fn zoom_writes_preserve_mod_preferences_and_clear_unset_app_fields() {
-        let raw = r#"{"zoom":1,"font":"custom","telemetry":false,"worktrees":{"directory":"~/Developer/worktrees","future":true},"another_mod":{"enabled":true}}"#;
+        let raw = r#"{"zoom":1,"font":"custom","telemetry":false,"confirm_close_last_tab":false,"confirm_close_space":false,"worktrees":{"directory":"~/Developer/worktrees","future":true},"another_mod":{"enabled":true}}"#;
         let mut person: Person = serde_json::from_str(raw).unwrap();
         person.zoom = 1.5;
         person.font = None;
@@ -1192,7 +1200,11 @@ mod tests {
         assert_eq!(saved["another_mod"], serde_json::json!({"enabled":true}));
         assert!(saved.get("font").is_none());
         assert!(saved.get("telemetry").is_none());
-        assert_eq!(serde_json::from_value::<Person>(saved).unwrap().zoom, 1.5);
+        let reloaded: Person = serde_json::from_value(saved).unwrap();
+        assert_eq!(reloaded.zoom, 1.5);
+        for (name, enabled) in [("last tab", reloaded.confirm_close_last_tab), ("space", reloaded.confirm_close_space)] {
+            assert!(!enabled, "{name} confirmation stays off after a settings write and reload");
+        }
         for broken in ["{", "null", "[]", r#"{"zoom":"big"}"#] {
             assert!(person_text(&person, broken).is_err());
         }
@@ -1359,7 +1371,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, confirm_close_last_tab: false, confirm_close_space: false, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
