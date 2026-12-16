@@ -483,6 +483,12 @@ struct TerminalLaunch {
     size: Option<(u16, u16)>,
 }
 
+struct FreshLaunch<'a> {
+    pane: String,
+    address: &'a str,
+    size: Option<(u16, u16)>,
+}
+
 #[derive(Default, PartialEq)]
 struct LaunchView {
     space: Option<String>,
@@ -1790,6 +1796,10 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_with_launch(None, window, cx);
+    }
+
+    fn sync_with_launch(&mut self, launch: Option<FreshLaunch<'_>>, window: &mut Window, cx: &mut Context<Self>) {
         self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
@@ -1839,9 +1849,10 @@ impl AppWindow {
             }
             let rec = self.live.get(&address);
             let dim = |k: &str, d: u64| rec.and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(d) as u16;
-            let size_hint = (dim("cols", 120), dim("rows", 40));
+            let fresh = launch.as_ref().filter(|l| l.pane == id && l.address == address);
+            let size_hint = fresh.and_then(|l| l.size).unwrap_or_else(|| (dim("cols", 120), dim("rows", 40)));
             let view = cx.new(|cx| {
-                let mut view = TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx);
+                let mut view = TerminalView::attach_with_mode(self.core.clone(), address.clone(), size_hint, fresh.is_none(), cx);
                 if !displayed.contains(&id) {
                     view.blur();
                 }
@@ -2989,6 +3000,7 @@ impl AppWindow {
             let result = this.update_in(cx, |this, window, cx| {
                 this.pending_launches.remove(&launch.pane);
                 let result = result.and_then(|(address, cwd)| {
+                    let fresh = FreshLaunch { pane: launch.pane.clone(), address: &address, size: launch.size };
                     let committed = if generation != this.core_generation || this.draining {
                         Err("the core connection changed during launch".into())
                     } else {
@@ -2997,7 +3009,7 @@ impl AppWindow {
                     };
                     match committed {
                         Ok(value) => {
-                            this.sync(window, cx);
+                            this.sync_with_launch(Some(fresh), window, cx);
                             this.flush_documents(false, window, cx);
                             Ok(value)
                         }
@@ -8798,6 +8810,77 @@ export default class extends View {
             assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
             assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
         }));
+    }
+
+    #[test]
+    fn only_the_launching_view_claims_terminal_size_once() {
+        in_own_process("launch_attach_size");
+    }
+
+    #[gpui::test]
+    fn launch_attach_size(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("launch_attach_size") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"test","type":"row","children":[]}));
+        let (send, requests) = std::sync::mpsc::channel();
+        let mut channel = 0;
+        let mut addresses = ["t1", "t2"].into_iter();
+        let mut core = crate::hc::with_test_rpc(move |request| {
+            Some(Ok(match request["method"].as_str() {
+                Some("terminal.run") => json!({"address":addresses.next().unwrap()}),
+                Some("terminal.attach") => {
+                    send.send(request["params"].clone()).unwrap();
+                    channel += 1;
+                    json!({"channel":channel,"size_control":true})
+                }
+                _ => json!({}),
+            }))
+        });
+        std::sync::Arc::get_mut(&mut core).unwrap().hello = json!({"features":["size_control"]});
+        let pane = view.update_in(cx, |this, window, cx| {
+            this.core = core;
+            this.documents.entry(String::new()).or_default().available = true;
+            let mut launch = this.prepare_space("one", None, None, None, None, None, true, window);
+            launch.size = Some((93, 27));
+            let pane = launch.pane.clone();
+            this.start_launch(launch, "space.new", None, window, cx);
+            pane
+        });
+        cx.run_until_parked();
+        assert!(requests.try_recv().is_err());
+        view.update_in(cx, |this, _, cx| {
+            this.terms[&pane].view.read(cx).fit(107, 32, gpui::size(gpui::px(8.), gpui::px(18.)), 1.);
+        });
+        cx.run_until_parked();
+        let first = requests.try_recv().unwrap();
+        assert_eq!(first["resumed"], false);
+        assert_eq!(first["cols"], 107);
+        assert_eq!(first["rows"], 32);
+        view.update_in(cx, |this, _, cx| {
+            this.terms[&pane].view.update(cx, |v, cx| v.reattach(this.core.clone(), cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(requests.try_recv().unwrap()["resumed"], true);
+
+        // The same sync restores an old pane and creates an unpainted tab.
+        view.update_in(cx, |this, window, cx| {
+            this.terms.remove(&pane);
+            this.live.insert("t1".into(), json!({"labels":{"herdr.launch":pane},"cols":85,"rows":25}));
+            let mut launch = this.prepare_tab(None, "two", None, None, None, false, window).unwrap();
+            launch.size = Some((93, 27));
+            this.start_launch(launch, "tab.new", None, window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        let attached: Vec<_> = requests.try_iter().collect();
+        assert_eq!(attached.len(), 2);
+        for (address, resumed, cols, rows) in [("t1", true, 85, 25), ("t2", false, 93, 27)] {
+            let request = attached.iter().find(|r| r["terminal"] == address).unwrap();
+            assert_eq!(request["resumed"], resumed);
+            assert_eq!(request["cols"], cols);
+            assert_eq!(request["rows"], rows);
+        }
     }
 
     #[test]
