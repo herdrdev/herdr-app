@@ -4371,6 +4371,19 @@ impl AppWindow {
         }
     }
 
+    /// The focusable mod block whose own element holds the keyboard, however it
+    /// got it (`pane.go`, its own `focus()` on a click or a command).
+    fn block_with_keyboard(&self, window: &Window, cx: &App) -> Option<String> {
+        // `context_stack` describes the last drawn frame, so it can't place a
+        // focus that frame didn't draw (on the first render, nothing is drawn yet).
+        if !window.focused(cx)?.is_rendered(window) {
+            return None;
+        }
+        let stack = window.context_stack();
+        let block = stack.iter().rev().find_map(|c| c.get("block"))?.to_string();
+        (self.focusable(&block) && self.mod_block_shown(&block)).then_some(block)
+    }
+
     /// Its copy gets `focus` from `nextCommand()`.
     fn hand_keyboard(&self) {
         if let Some(copy) = self.focused_block.as_ref().and_then(|b| self.copies.get(b)) {
@@ -5470,7 +5483,12 @@ impl AppWindow {
         match self.copies.get(slot) {
             Some(Copy { root: Some(root), inst, .. }) => div()
                 .size_full()
-                .key_context(key_context("Mod", "mod", &inst.name))
+                .key_context({
+                    // The block lets `render` see which mod holds the keyboard.
+                    let mut context = key_context("Mod", "mod", &inst.name);
+                    context.set("block", slot.to_owned());
+                    context
+                })
                 .when(in_pane, |d| {
                     let id = slot.to_owned();
                     d.on_any_mouse_down(cx.listener(move |this, _, _, cx| {
@@ -6458,6 +6476,14 @@ impl Render for AppWindow {
             .find(|(_, t)| t.focus.is_focused(window))
             .map(|(id, _)| id.clone());
         if clicked.is_some() && self.focused_block.take().is_some() {
+            self.publish(cx);
+        }
+        // A focusable mod that took the keyboard by itself is where `pane.go` starts.
+        if clicked.is_none()
+            && let Some(block) = self.block_with_keyboard(window, cx)
+            && self.focused_block.as_ref() != Some(&block)
+        {
+            self.focused_block = Some(block);
             self.publish(cx);
         }
         // A window's terminal with the keyboard is what focused() reports; the pane under it stays.
@@ -9897,6 +9923,57 @@ export default class Probe extends View {
             assert_eq!(tab.zoomed, None);
             assert_eq!(tab.focused.as_deref(), Some("c"));
             assert!(this.terms["c"].focus.is_focused(window));
+        });
+    }
+
+    #[test]
+    fn directional_navigation_starts_from_a_mod_that_focused_itself() {
+        in_own_process("self_focused_mod_navigation");
+    }
+
+    #[gpui::test]
+    fn self_focused_mod_navigation(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("self_focused_mod_navigation") { return; }
+        let grab = r#"
+            import { View, div } from "gpui-kit";
+            import { nextCommand } from "herdr";
+            export default class Grab extends View {
+              init(_props, cx) {
+                this.handle = cx.focus_handle();
+                cx.spawn(async () => { for (;;) if (await nextCommand() === "grab") this.handle.focus(); });
+              }
+              render() { return div().size_full().track_focus(this.handle); }
+            }
+        "#;
+        let (view, cx) = open_window(cx, "grab", grab, json!({
+            "id": "root", "type": "row", "children": [
+                { "id": "context", "type": "block", "content": { "tab": "active" } },
+                { "id": "side", "type": "block", "size": { "px": 200 }, "content": { "mod": "grab" } }
+            ]
+        }));
+        std::fs::write(crate::mods::app_dir().join("mods/grab/mod.json"), r#"{ "place": "none", "focusable": true }"#).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "a", "term-a"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The mod takes the keyboard by itself, not through pane.go.
+        let copy = view.update(cx, |this, _| this.copies["side"].id);
+        assert!(crate::mods::send_command_to(copy, "grab"));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, _| {
+            assert!(!this.terms["a"].focus.is_focused(window), "the mod holds the keyboard");
+            assert_eq!(this.focused_block.as_deref(), Some("side"));
+        });
+        view.update_in(cx, |this, window, cx| this.run("pane.go", json!({"direction": "left"}), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, _| {
+            assert_eq!(this.focused_block, None);
+            assert!(this.terms["a"].focus.is_focused(window), "pane.go left went from the mod to the terminal");
         });
     }
 
