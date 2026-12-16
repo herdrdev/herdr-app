@@ -1902,7 +1902,7 @@ impl Vt {
                         let mut row = Vec::with_capacity(self.cols as usize);
                         let mut x: u16 = 0;
                         while ghostty_render_state_row_cells_next(self.cells) {
-                            row.push(self.read_cell(fg_default, &colors.palette, selected && x >= sel.start_x && x <= sel.end_x));
+                            row.push(self.read_cell(fg_default, &colors.palette, selection, x));
                             x += 1;
                         }
                         // libghostty marks every row dirty when the screen
@@ -1947,13 +1947,19 @@ impl Vt {
         }
     }
 
-    unsafe fn read_cell(&mut self, fg_default: Rgb, palette: &[GhosttyColorRgb; 256], selected: bool) -> Cell {
+    unsafe fn read_cell(&mut self, fg_default: Rgb, palette: &[GhosttyColorRgb; 256], selection: Option<(u16, u16)>, x: u16) -> Cell {
         unsafe {
             let c = self.cells;
             let mut raw: GhosttyCell = Default::default();
             ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &mut raw as *mut _ as *mut c_void);
             let mut wide: GhosttyCellWide = GHOSTTY_CELL_WIDE_NARROW;
             ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &mut wide as *mut _ as *mut c_void);
+            // A selection ending on either half of a wide character copies all of it; highlight all of it too.
+            let selected = selection.is_some_and(|(start, end)| {
+                (start..=end).contains(&x)
+                    || wide == GHOSTTY_CELL_WIDE_WIDE && x.checked_add(1) == Some(start)
+                    || wide == GHOSTTY_CELL_WIDE_SPACER_TAIL && x.checked_sub(1) == Some(end)
+            });
 
             let mut style = GhosttyStyle { size: std::mem::size_of::<GhosttyStyle>(), ..Default::default() };
             ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &mut style as *mut _ as *mut c_void);
@@ -2339,6 +2345,23 @@ mod tests {
         // Past the grid, the end clamps to the last cell.
         assert!(vt.extend_selection(99, 99));
         assert_eq!(vt.selection_positions().unwrap().end, CellPosition { row: 2, col: 19 });
+    }
+
+    #[test]
+    fn selection_highlights_both_cells_of_a_wide_character_it_touches() {
+        let highlighted = |at: u16, to: u16| {
+            let mut vt = Vt::new(20, 3);
+            vt.write("AB中文CD".as_bytes());
+            vt.select_at(Some(CellPosition { row: 0, col: at }), Some(CellPosition { row: 0, col: to }), "cell").unwrap();
+            let frame = vt.frame();
+            let cols = (0..frame.rows[0].len()).filter(|&x| frame.rows[0][x].painted_bg() == Some(theme().selection_bg));
+            (vt.selection_text(), cols.collect::<Vec<_>>())
+        };
+        // Cells: A B 中 中 文 文 C D
+        assert_eq!(highlighted(2, 4), (Some("中文".into()), vec![2, 3, 4, 5]), "ends on the left half of 文");
+        assert_eq!(highlighted(3, 6), (Some("中文C".into()), vec![2, 3, 4, 5, 6]), "starts on the right half of 中");
+        assert_eq!(highlighted(4, 2), (Some("中文".into()), vec![2, 3, 4, 5]), "dragged right to left");
+        assert_eq!(highlighted(0, 1), (Some("AB".into()), vec![0, 1]), "narrow cells keep their own");
     }
 
     #[test]
