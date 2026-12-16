@@ -460,6 +460,22 @@ pub fn interrupt_handler() -> impl FnMut() -> bool + 'static {
     deadline(Budgets::default())
 }
 
+/// The interrupt handler for description checks (`render-test-support`).
+///
+/// Those checks run in test builds, which CI compiles unoptimized and runs in
+/// parallel with the rest of the suite, so the 50 ms frame budget times the
+/// machine rather than the mod. Every call gets the module-evaluation budget
+/// instead: a runaway script is still cut off, a slow runner is not.
+#[cfg(feature = "render-test-support")]
+pub(crate) fn description_interrupt_handler() -> impl FnMut() -> bool + 'static {
+    let detached = Budgets::default().detached;
+    deadline(Budgets {
+        render: detached,
+        event: detached,
+        detached,
+    })
+}
+
 thread_local! {
     /// Monotonic identity for host-initiated evaluations that have no GPUI call
     /// scope. Scoped calls already carry their own generation in `scope`.
