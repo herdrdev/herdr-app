@@ -541,7 +541,7 @@ impl Model {
 
     /// Applies core's 7501 word and decides whether the transition should alert.
     pub fn report_agent(
-        &mut self, address: &str, sub_agent: bool, word: Option<String>, app: Option<String>, bg_waiting: bool, looking: bool,
+        &mut self, address: &str, sub_agent: bool, word: Option<String>, app: Option<String>, bg_waiting: bool, label_status: Option<&str>, looking: bool,
     ) -> (bool, Option<Alert>) {
         let a = self.agents.entry(address.to_owned()).or_insert_with(|| Agent { seen: true, ..Default::default() });
         a.app = app.or(a.app.take());
@@ -550,9 +550,12 @@ impl Model {
         let blocked = |w| matches!(w, Some("blocked" | "error"));
         let busy = |w| w == Some("working") || blocked(w);
         let quiet = new.is_some() && !busy(new);
-        // The bridge can clear the label before the next status arrives. Keep
-        // the old quiet report deferred, unless it already says "done".
-        let hold_wait = a.completion_deferred && prev == new && new != Some("done");
+        // Labels can announce resumed work before the new 7501 word arrives.
+        let hold_wait = a.completion_deferred && match label_status {
+            Some("working") => true,
+            Some("done") => false,
+            _ => prev == new && new != Some("done"),
+        };
         let completion_deferred = quiet && (bg_waiting || hold_wait);
         if prev == new && a.completion_deferred == completion_deferred {
             return (false, None);
@@ -586,7 +589,7 @@ impl Model {
 
     #[cfg(test)]
     pub fn set_word(&mut self, address: &str, word: Option<String>, app: Option<String>, looking: bool) {
-        self.report_agent(address, false, word, app, false, looking);
+        self.report_agent(address, false, word, app, false, None, looking);
     }
 
     /// Marks what the person is looking at as seen.
@@ -758,7 +761,7 @@ mod tests {
     #[test]
     fn alerts_follow_herdr() {
         let mut m = model_with_one();
-        let mut alert = |word: Option<&str>, looking| m.report_agent("t1", false, word.map(str::to_owned), None, false, looking).1;
+        let mut alert = |word: Option<&str>, looking| m.report_agent("t1", false, word.map(str::to_owned), None, false, None, looking).1;
         assert_eq!(alert(Some("idle"), false), None);
         assert_eq!(alert(Some("working"), false), None);
         assert_eq!(alert(Some("blocked"), true), Some(Alert::Blocked));
@@ -777,7 +780,7 @@ mod tests {
         let mut m = model_with_one();
         let mut alert = |address, sub_agent, word: &str| {
             m.set_word(address, Some("working".into()), None, false);
-            m.report_agent(address, sub_agent, Some(word.into()), None, false, false).1
+            m.report_agent(address, sub_agent, Some(word.into()), None, false, None, false).1
         };
         // In a space: it rings.
         assert_eq!(alert("t1", false, "done"), Some(Alert::Done));
@@ -1089,53 +1092,87 @@ mod tests {
     }
 
     #[test]
-    fn background_wait_defers_done_until_a_new_working_turn_finishes() {
-        for finish in ["idle", "done"] {
+    fn background_wait_resumes_work_across_frames() {
+        assert_background_resume(true);
+    }
+
+    #[test]
+    fn background_wait_resumes_work_in_one_frame() {
+        assert_background_resume(false);
+    }
+
+    fn assert_background_resume(split: bool) {
+        for (waiting_word, finish) in [("idle", "idle"), ("idle", "done"), ("done", "done")] {
             let mut m = model_with_one();
-            m.set_word("t1", Some("working".into()), None, false);
-            assert_eq!(m.report_agent("t1", false, Some("idle".into()), None, true, false), (true, None));
+            let report = |m: &mut Model, word: &str, waiting, label_status| {
+                m.report_agent("t1", false, Some(word.into()), None, waiting, label_status, false)
+            };
+            assert_eq!(report(&mut m, "working", false, Some("working")), (true, None));
+            assert_eq!(report(&mut m, waiting_word, true, Some("idle")), (true, None));
+            m.set_turn("t1", 3, Some(2));
+            assert_eq!(m.status("t1"), Some("idle"));
             assert!(m.agents["t1"].seen);
-            assert_eq!(m.status("t1"), Some("idle"));
-            assert_eq!(m.report_agent("t1", false, Some("idle".into()), None, false, false), (false, None));
-            assert_eq!(m.status("t1"), Some("idle"));
-            assert_eq!(m.report_agent("t1", false, Some("working".into()), None, false, false), (true, None));
+            if split {
+                for _ in 0..2 {
+                    assert_eq!(report(&mut m, waiting_word, false, Some("working")), (false, None));
+                    assert_eq!(m.status("t1"), Some("idle"));
+                    assert!(m.agents["t1"].seen);
+                }
+            }
+            assert_eq!(report(&mut m, "working", false, Some("working")), (true, None));
             assert_eq!(m.status("t1"), Some("working"));
-            assert_eq!(m.report_agent("t1", false, Some(finish.into()), None, false, false), (true, Some(Alert::Done)));
+            assert!(!m.agents["t1"].completion_deferred);
+            assert_eq!(m.agents["t1"].seen_turn, Some(2));
+            m.set_turn("t1", 4, Some(2));
+            assert_eq!(report(&mut m, finish, false, Some(finish)), (true, Some(Alert::Done)));
             assert!(!m.agents["t1"].seen);
             assert_eq!(m.status("t1"), Some("done"));
-            assert_eq!(m.report_agent("t1", false, Some(finish.into()), None, false, false), (false, None));
+            assert_eq!(report(&mut m, finish, false, Some(finish)), (false, None));
         }
     }
 
     #[test]
     fn background_wait_never_suppresses_blocked_or_error() {
         for blocked in ["blocked", "error"] {
-            let mut m = model_with_one();
-            m.report_agent("t1", false, Some("working".into()), None, true, false);
-            assert_eq!(m.status("t1"), Some("working"));
-            assert_eq!(m.report_agent("t1", false, Some(blocked.into()), None, true, false), (true, Some(Alert::Blocked)));
-            assert_eq!(m.status("t1"), Some("blocked"));
+            for (waiting, label_status) in [(true, None), (false, Some("working"))] {
+                let mut m = model_with_one();
+                m.report_agent("t1", false, Some("working".into()), None, true, None, false);
+                assert_eq!(m.status("t1"), Some("working"));
+                m.report_agent("t1", false, Some("done".into()), None, true, None, false);
+                assert_eq!(m.report_agent("t1", false, Some(blocked.into()), None, waiting, label_status, false), (true, Some(Alert::Blocked)));
+                assert_eq!(m.status("t1"), Some("blocked"));
+                assert!(!m.agents["t1"].completion_deferred);
+            }
         }
     }
 
     #[test]
     fn background_wait_masks_shared_unread_until_done_without_another_working_report() {
-        for waiting_word in ["idle", "done"] {
+        for (waiting_word, confirmed_word, label_status) in [
+            ("idle", "done", None),
+            ("done", "done", None),
+            ("done", "done", Some("done")),
+            ("idle", "idle", Some("done")),
+        ] {
             let mut m = model_with_one();
+            let report = |m: &mut Model, word: &str, waiting, label_status| {
+                m.report_agent("t1", false, Some(word.into()), None, waiting, label_status, false)
+            };
             m.set_word("t1", Some("working".into()), None, false);
-            assert_eq!(m.report_agent("t1", false, Some(waiting_word.into()), None, true, false), (true, None));
+            assert_eq!(report(&mut m, waiting_word, true, None), (true, None));
             assert!(m.agents["t1"].seen);
             m.set_turn("t1", 3, Some(2));
             assert_eq!(m.status("t1"), Some("idle"));
             if waiting_word == "idle" {
-                assert_eq!(m.report_agent("t1", false, Some("idle".into()), None, false, false), (false, None));
+                assert_eq!(report(&mut m, "idle", false, None), (false, None));
                 assert_eq!(m.status("t1"), Some("idle"));
             }
-            assert_eq!(m.report_agent("t1", false, Some("done".into()), None, false, false), (true, Some(Alert::Done)));
+            assert_eq!(report(&mut m, confirmed_word, false, label_status), (true, Some(Alert::Done)));
             assert!(!m.agents["t1"].seen);
             assert_eq!(m.status("t1"), Some("done"));
             assert_eq!((m.agents["t1"].turn, m.agents["t1"].seen_turn), (3, Some(2)));
-            assert_eq!(m.report_agent("t1", false, Some("done".into()), None, false, false), (false, None));
+            assert_eq!(report(&mut m, confirmed_word, false, label_status), (false, None));
+            assert_eq!(report(&mut m, "done", false, label_status).1, None);
         }
     }
 

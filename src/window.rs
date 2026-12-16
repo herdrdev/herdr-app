@@ -2596,8 +2596,9 @@ impl AppWindow {
             let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
             let bg_waiting = rec.pointer("/labels/wb.bg").and_then(Value::as_str) == Some("waiting");
+            let label_status = rec.pointer("/labels/status").and_then(Value::as_str);
             let child = rec.get("parent").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
-            let (report_changed, alert) = self.model.report_agent(addr, child, word, app, bg_waiting, looking);
+            let (report_changed, alert) = self.model.report_agent(addr, child, word, app, bg_waiting, label_status, looking);
             changed |= report_changed;
             if let Some(alert) = alert {
                 alerts.push((addr.clone(), alert, looking));
@@ -7248,6 +7249,44 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn background_wait_skips_seen_write_until_native_working() {
+        in_own_process("background_wait_seen");
+    }
+
+    #[gpui::test]
+    fn background_wait_seen(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("background_wait_seen") { return; }
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", json!({
+            "id": "root", "type": "row", "children": [
+                {"id": "main", "type": "block", "content": {"tab": "active"}}
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "", "", crate::model::Tab::new("tab", "", "pane", "t1"));
+            let mut report = |this: &mut super::AppWindow, record| {
+                this.live.insert("t1".into(), record);
+                this.tend_terminals(false, window, cx);
+            };
+            this.window_active = false;
+            report(this, json!({"status": "working", "turn": 2, "labels": {"status": "working", "herdr.seen": "2"}}));
+            report(this, json!({"status": "done", "turn": 3, "labels": {"status": "idle", "wb.bg": "waiting", "herdr.seen": "2"}}));
+
+            // The window becomes active as the labels announce resumed work.
+            this.window_active = true;
+            assert!(this.visible_addresses().iter().any(|addr| addr == "t1"));
+            report(this, json!({"status": "done", "turn": 3, "labels": {"status": "working", "herdr.seen": "2"}}));
+            assert_eq!(this.model.status("t1"), Some("idle"));
+            assert_eq!(this.model.agents["t1"].seen_turn, Some(2));
+            assert!(!this.written_seen.contains_key("t1"));
+
+            report(this, json!({"status": "working", "turn": 3, "labels": {"status": "working", "herdr.seen": "2"}}));
+            assert_eq!(this.model.status("t1"), Some("working"));
+            assert_eq!(this.written_seen.get("t1"), Some(&3));
+        }));
     }
 
     #[test]
