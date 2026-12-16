@@ -184,10 +184,11 @@ the highlighted line shows where it will land.
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
 shown one's name. The default is `main` ("Herdr"). Its active tab joins
-the terminal surface, with Files and Changes beside the panes when open.
+the terminal surface, with Files, Changes and Pulls beside the panes when
+open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
-`sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
-Changes panel per space. The welcome sets which panels are available in
+`sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files,
+Changes or Pulls panel per space. The welcome sets which panels are available in
 shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
@@ -1181,8 +1182,26 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
   `~/.herdr/worktrees`; see settings.json above); the
   default sidebar nests worktree spaces under their repo's and shows each
-  space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
-  are Herdr's; duplicate with `mod.clone` before editing.
+  space's repo, branch, ahead/behind and uncommitted changes).
+
+`pulls` is the Pulls panel, beside Files and Changes in `main`'s right
+panel. **This repo** lists the open pull requests of the focused pane's
+repository (Open, Mine, or the ones whose review you owe); **All GitHub**
+lists your own and your review requests across every repository, named by
+repo, with no checkout needed — the detail and the merge go through
+`gh --repo`. A row expands to its checks, its description and **Merge…**,
+which asks first and then offers Squash, Merge commit or Rebase. Anything
+it has already pulled is remembered per view, so switching tabs or spaces
+costs nothing; it checks GitHub again when you come back to the window, on
+a slow timer, or when you ask with the reload button. It reads and merges
+with `gh` on the pane's machine, so that machine needs `gh auth login` once
+and a `gh` that knows `pr` and `search prs`. The numbers a person is likely
+to change are in `SETTINGS` at the top of its `main.js` (how many to list,
+how often to check, how stale a cached list may be, and which merge methods
+are offered); to change more than that, `mod.clone` it and point the
+layout's `pulls` block at the copy.
+
+Shipped mods are Herdr's; duplicate with `mod.clone` before editing.
 
 ### Terminal link handlers
 
