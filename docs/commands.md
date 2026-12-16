@@ -267,6 +267,26 @@ Focus the pane or focusable mod to the "left", "right", "up" or "down".
 |---|---|
 | `direction` | yes |
 
+## `pane.next`
+
+Focus the next pane of the shown tab, in the order `panes()` lists them, wrapping around.
+
+No arguments.
+
+## `pane.prev`
+
+Focus the previous pane of the shown tab, wrapping around.
+
+No arguments.
+
+## `pane.select`
+
+Focus a pane of the shown tab by position (1 = first), in the same order as `pane.next`.
+
+| Argument | Required |
+|---|---|
+| `index` | yes |
+
 ## `pane.resize`
 
 Move the border of a pane (default: the focused one) "left", "right", "up" or "down" by px (default 40), like dragging the divider.
