@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "overlay": { "kind": "dialog", "width": 560, "height": 460 },
+  "palette": [
+    {
+      "title": "Megamind: integrations (Duet, Codex, Muse)",
+      "command": "mod.open",
+      "args": {
+        "name": "mm-integrations"
+      },
+      "words": "megamind integrations integrações duet claude connector conector codex muse mcp owner dono permissão renovar renew"
+    }
+  ]
+}
