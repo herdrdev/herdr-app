@@ -5076,6 +5076,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn application_motion_is_clipped_and_stops_on_input(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.smooth_scrolling = true;
+        crate::settings::set(settings);
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (60, 16), cx));
+        cx.run_until_parked();
+        terminal.update(cx, |t, cx| {
+            let mut g = t.grid.borrow_mut();
+            g.vt.write(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+            redraw_chat(&mut g.vt, 100);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let position = terminal.read_with(cx, |t, _| t.grid.borrow().origin + point(px(10.), px(40.)));
+        for first in [97, 94] {
+            cx.simulate_event(ScrollEvent {
+                position, delta: ScrollDelta::Lines(point(0., 1.)), touch_phase: TouchPhase::Moved, ..Default::default()
+            });
+            terminal.update(cx, |t, cx| {
+                redraw_chat(&mut t.grid.borrow_mut().vt, first);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            terminal.update(cx, |t, _| {
+                let mut g = t.grid.borrow_mut();
+                let layer = g.application_scroll.layer(Duration::ZERO).unwrap();
+                assert_eq!(layer.region, 1..13);
+                assert_eq!(layer.offset_rows, -3.);
+            });
+            if first == 97 {
+                terminal.update(cx, |t, cx| { t.send_key_event(&synthetic_key("x").unwrap(), false, cx); });
+            } else {
+                cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+                cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+            }
+            terminal.update(cx, |t, _| assert!(t.grid.borrow_mut().application_scroll.layer(Duration::ZERO).is_none()));
+        }
+        crate::settings::set((*original).clone());
+    }
+
+    #[gpui::test]
     fn smooth_scrolling_paints_subrow_input_and_yields_to_mouse_apps(cx: &mut gpui::TestAppContext) {
         use super::*;
         let original = crate::settings::get();
