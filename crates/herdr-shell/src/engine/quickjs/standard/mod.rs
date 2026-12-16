@@ -15,10 +15,15 @@ mod connect;
 mod console;
 mod fetch;
 mod fs;
+mod http;
+mod http_server;
 mod net;
 mod os;
 mod process;
 mod websocket;
+
+pub use http_server::HttpListenerStatus;
+pub(crate) use http_server::active_listeners_for_runtime;
 
 #[cfg(test)]
 pub(super) fn direct_test_http_client()
@@ -31,6 +36,7 @@ pub(super) const NAMES: &[&str] = &[
     "console",
     "crypto",
     "fs/promises",
+    "http",
     "net",
     "os",
     "path",
@@ -54,6 +60,7 @@ pub(super) fn loader() -> ModuleLoader {
         .with_module("console", console::ConsoleModule)
         .with_module("crypto", quickjs_jit_stdlib::crypto::CryptoModule)
         .with_module("fs/promises", fs::FsModule)
+        .with_module("http", http::HttpModule)
         .with_module("net", net::NetModule)
         .with_module("os", os::OsModule)
         .with_module("path", quickjs_jit_stdlib::path::PathModule)

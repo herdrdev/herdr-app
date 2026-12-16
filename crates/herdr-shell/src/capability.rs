@@ -236,6 +236,12 @@ impl Capabilities {
         }
     }
 
+    /// A listener introduces inbound authority. An outbound host allowlist
+    /// therefore does not grant it; only trusted unrestricted mods can bind.
+    pub(crate) fn may_listen(&self) -> bool {
+        matches!(self.network, NetworkGrant::Unrestricted)
+    }
+
     pub fn may_reach(&self, host: &str) -> bool {
         match &self.network {
             NetworkGrant::Denied => false,

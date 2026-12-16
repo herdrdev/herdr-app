@@ -1333,6 +1333,48 @@ where
     Ok(promise)
 }
 
+/// Drives an owner-bound background future without allocating a JS promise.
+/// Owner or generation cancellation drops the future and runs `on_cancel`
+/// without stranding warnings or UI wakeups.
+pub(super) fn spawn_owned(
+    ctx: &Ctx<'_>,
+    api: &'static str,
+    on_cancel: impl Fn() + 'static,
+    work: impl Future<Output = ()> + Send + 'static,
+) -> JsResult<()> {
+    let host = host(ctx, api)?;
+    let (cancel, cancelled) = async_channel::bounded::<()>(1);
+    let task = register(
+        ctx,
+        TaskState::new(
+            api,
+            scope::current_view().map(|view| view.downgrade()),
+            None,
+        )
+        .with_cancellation(move || {
+            on_cancel();
+            let _ = cancel.try_send(());
+        }),
+    )?;
+
+    let running = task.clone();
+    let background = host.background.spawn(smol::future::or(
+        async move {
+            let _ = cancelled.recv().await;
+        },
+        work,
+    ));
+    host.foreground
+        .clone()
+        .spawn(async move {
+            background.await;
+            finish(&running);
+        })
+        .detach();
+
+    Ok(())
+}
+
 /// Adds explicit cancellation without changing owning-view cancellation.
 pub(super) fn awaiting_cancellable<'js, T>(
     ctx: &Ctx<'js>,
