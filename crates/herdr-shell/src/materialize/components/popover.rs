@@ -10,13 +10,16 @@
 //! something else: a `Select` owns one, and a popover of its own underneath it
 //! would be a second control fighting the first for the same Escape key.
 //!
-//! `Popover` and `HoverCard` are behavior and nothing else. Base gives neither
-//! a `Styled` nor a `ParentElement` impl, because everything either of them
-//! puts on screen is the element in its `trigger` slot or the element in its
-//! `content` slot, and the script owns both outright. A style call on the root
-//! would vanish rather than land somewhere unexpected, so it is reported
-//! instead. The `Popup` under them is the opposite: it is a real box, and its
-//! bounds are what the surface is anchored to.
+//! `Popover` and `HoverCard` are behavior, not surfaces of their own: what is
+//! on screen is the element in the `trigger` slot and the element in the
+//! `content` slot, and the script owns both outright. Base's `HoverCard` is
+//! `Styled` and refines the trigger container with it, the box the parent lays
+//! out and the card is anchored to, so a script's styles on a `HoverCard` are
+//! passed through. Only `HoverCard` is wired that way so far: a style on a
+//! `Popover` would vanish rather than land somewhere unexpected, so it is
+//! reported. Neither takes a `ParentElement` or state styles. The `Popup` under
+//! them is a real box: its styles, state styles, role and focus all land, and
+//! its bounds are what the surface is anchored to.
 //!
 //! # Why the slots take elements, when `window.open_dialog` takes a function
 //!
@@ -64,7 +67,8 @@ use crate::{
     materialize::{
         Behavior, Children, Slots, StateStyles, dispatch_change, take_slot, tracked_focus,
         warn_ignored_key, warn_unhonoured_a11y, warn_unread_slots, warn_unsupported,
-        warn_without_surface, with_active_and_focus, with_aria, with_gpui_focus, with_hover,
+        warn_without_states_or_children, warn_without_surface, with_active_and_focus, with_aria,
+        with_gpui_focus, with_hover,
     },
 };
 
@@ -219,7 +223,7 @@ pub(in crate::materialize) fn hover_card(
 ) -> AnyElement {
     warn_ignored_key(&behavior, "HoverCard");
     warn_unhonoured_a11y(&behavior, "HoverCard", &[]);
-    warn_without_surface("HoverCard", &refinement, &states, &children);
+    warn_without_states_or_children("HoverCard", &states, &children);
     warn_unsupported(
         "HoverCard",
         &[
@@ -239,7 +243,7 @@ pub(in crate::materialize) fn hover_card(
         );
     }
 
-    HoverCard::new(SharedString::from(id))
+    let mut card = HoverCard::new(SharedString::from(id))
         .when_some(trigger, |card, trigger| card.trigger(trigger))
         .when_some(behavior.anchor, |card, anchor| card.anchor(anchor))
         .when_some(behavior.open_delay, |card, delay| card.open_delay(delay))
@@ -272,6 +276,10 @@ pub(in crate::materialize) fn hover_card(
                     dispatch_change(&runtime, callback, open, window, cx);
                 });
             })
-        })
-        .into_any_element()
+        });
+    // Base's `HoverCard` is `Styled`: its refinement goes to the trigger
+    // container, so `flex_1`, `min_w` and `w_full` written on the card size the
+    // box the parent lays out, and the trigger inside it fills that box.
+    card.style().refine(&refinement);
+    card.into_any_element()
 }

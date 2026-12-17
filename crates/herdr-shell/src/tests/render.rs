@@ -9630,6 +9630,103 @@ export default class Card extends View {
     );
 }
 
+/// A style given to a `HoverCard` lands on the trigger container — the box the
+/// parent lays out — so `flex_1` on the card stretches its trigger across the
+/// row, and the pointer resting past the trigger's own text still opens it.
+#[gpui::test]
+fn a_hover_card_takes_the_flex_width_given_to_it(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex, HoverCard } from "gpui-base";
+
+export default class Card extends View {
+  init() { this.hits = 0; }
+
+  render(cx) {
+    return v_flex()
+      .w(500)
+      .h(120)
+      .child(
+        h_flex()
+          .w(500)
+          .h(40)
+          .gap(8)
+          .items_center()
+          .child(div().w(40).h(28))
+          .child(
+            HoverCard.new("card")
+              .anchor("top_left")
+              .flex_1()
+              .min_w(0)
+              .open_delay(50)
+              .close_delay(50)
+              .trigger(div().flex_1().min_w(0).h(28).border_1().child("Hover"))
+              .content(
+                div()
+                  .id("body")
+                  .w(120)
+                  .h(40)
+                  .on_click((_event, cx) => { this.hits += 1; cx.notify(); })
+                  .child(`Body: ${this.hits}`),
+              ),
+          )
+          .child(div().child("B")),
+      );
+  }
+}
+"#;
+    let view_type = runtime.load_source("card.js", source).expect("load");
+
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let object = runtime_for_view
+            .instantiate(&view_type, window, cx)
+            .expect("instantiate");
+        ScriptView::new(runtime_for_view, object)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let tree = |context: &mut VisualTestContext| {
+        let view = window.root(context).expect("view");
+        context.update(|_, cx| {
+            view.read(cx)
+                .snapshot()
+                .map(crate::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
+        })
+    };
+    let settle = |context: &mut VisualTestContext| {
+        context
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(60));
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    // The card fills what the row has left after the 40px square and the "B"
+    // label, so x=350 is over the trigger container and well past the text the
+    // trigger holds on its own.
+    context.simulate_mouse_move(point(px(350.), px(14.)), None, Modifiers::default());
+    settle(&mut context);
+
+    // The card hangs below the trigger container's left edge, which is where
+    // the 40px square ends.
+    context.simulate_click(point(px(100.), px(50.)), Modifiers::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let opened = tree(&mut context);
+    assert!(
+        opened.contains("text \"Body: 1\""),
+        "the pointer rests over the trigger container, so the card must open and take the click: \
+         {opened}"
+    );
+}
+
 /// The source the combobox tests render.
 ///
 /// The layout is fixed so the click targets can be named rather than searched
