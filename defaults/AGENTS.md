@@ -612,7 +612,9 @@ A floating block sits over its node, `edge` (`top`, `right`, `bottom`,
 `left`) and `align` along it (`start`, `center`, `end`), 12 px in. It sizes
 to its content (render nothing to hide it). People drag it anywhere; on
 release it springs to the nearest edge and third, and Herdr saves the new
-spot. Clicks and hovers on it never reach what's underneath.
+spot. Clicks and hovers on it never reach what's underneath. As in a
+block, an input clicked in it keeps the keyboard; after a drag the
+keyboard goes back to the pane.
 
 `peek` (side edges only) makes it a drawer: only that many px next to the
 edge show until it's hovered, then the rest slides out; it slides back a

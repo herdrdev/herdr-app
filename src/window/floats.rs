@@ -280,7 +280,8 @@ impl AppWindow {
     /// release doesn't also click what's under it); a plain press was a click.
     pub(super) fn float_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(d) = self.float_drag.take() else { return false };
-        cx.defer_in(window, |this, window, cx| this.refocus(window, cx));
+        let dragged = d.moving;
+        cx.defer_in(window, move |this, window, cx| this.refocus(dragged, window, cx));
         if !d.moving {
             return false;
         }
@@ -309,9 +310,15 @@ impl AppWindow {
         true
     }
 
-    /// Gives the keyboard back to what the layout shows (a press on a mod takes it).
-    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Gives the keyboard back to what the layout shows (a press on a mod takes
+    /// it). A drag always does; after a plain click, like in a layout block, an
+    /// input or other focusable control that took the keyboard keeps it.
+    fn refocus(&mut self, dragged: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlays.iter().any(|o| o.kind.modal_keys()) {
+            return;
+        }
+        let window_holds_keys = window.focused(cx).is_none() || self.focus.is_focused(window);
+        if !dragged && !window_holds_keys {
             return;
         }
         let term = match self.agent_block() {
