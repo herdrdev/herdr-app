@@ -402,6 +402,16 @@
                               "bare": true
                             }
                           }
+                        },
+                        {
+                          "id": "pulls",
+                          "type": "block",
+                          "content": {
+                            "mod": "pulls",
+                            "props": {
+                              "bare": true
+                            }
+                          }
                         }
                       ]
                     }
