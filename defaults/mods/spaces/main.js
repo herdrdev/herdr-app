@@ -169,9 +169,37 @@ export default class Spaces extends View {
 
   refreshMachines(cx) {
     cx.spawn(async cx => {
-      try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
+      try {
+        const r = await hc(["machine", "ls", "--json"]);
+        if (r.code === 0) {
+          const listed = JSON.parse(r.stdout).machines ?? [];
+          this.machines = listed.filter((m) => !m.temporary);
+          this.dropRestored(listed);
+        }
+      } catch {}
       cx.notify();
     });
+  }
+
+  // A saved reconnect is over once its machine is connected again: paired from
+  // elsewhere under its name, or its core added under another name.
+  dropRestored(listed) {
+    let dropped = false;
+    for (const [name, state] of Object.entries(this.reconnecting)) {
+      if (state.busy) continue;
+      const id = state.machine?.id;
+      if (!listed.some(m => m.state === "connected" && (m.name === name || (id && m.id === id)))) continue;
+      delete this.reconnecting[name];
+      dropped = true;
+    }
+    if (dropped) localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+  }
+
+  // Dismiss a failed reconnect: nothing retries, and a machine the core no longer
+  // lists loses its row.
+  forget(name) {
+    delete this.reconnecting[name];
+    localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
   }
 
   rebuilt(machine) {
@@ -403,7 +431,12 @@ export default class Spaces extends View {
               .hover(s => s.text_color(t.foreground))
               .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
               .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
-              .child(repair?.busy ? "Connecting…" : "Connect"))))
+              .child(repair?.busy ? "Connecting…" : "Connect"))
+            .when(Boolean(repair) && !repair.busy, el => el.child(div().id(`machine-forget-${m}`).flex_none().text_color(t.dim)
+              .hover(s => s.text_color(t.foreground))
+              .tooltip("Dismiss this failed reconnect")
+              .on_click((_e, cx) => { cx.stop_propagation(); this.forget(m); cx.notify(); })
+              .child("×")))))
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
