@@ -571,6 +571,8 @@ pub struct Vt {
     seen_with: (u16, u64),
     placements_cache: RefCell<Option<Vec<Placement>>>,
     drawn_placements: Vec<Placement>,
+    overscan: bool,
+    captured_guard_row: bool,
     /// Whether the program wants win32 key events (Ghostty doesn't track it).
     pub win32: crate::win32_keys::Win32Input,
 }
@@ -818,6 +820,8 @@ impl Vt {
                 seen_with: (0, 0),
                 placements_cache: RefCell::new(None),
                 drawn_placements: Vec::new(),
+                overscan: false,
+                captured_guard_row: false,
                 win32: Default::default(),
             };
             vt.apply_theme();
@@ -1070,12 +1074,7 @@ impl Vt {
     /// Applies the resulting selection; a plain click clears it.
     pub fn select(&mut self, step: Select, col: u16, row: u16, x: f32, y: f32, cell_w: f32, height: f32) {
         unsafe {
-            let mut r = GhosttyGridRef { size: std::mem::size_of::<GhosttyGridRef>(), ..Default::default() };
-            let mut p = GhosttyPoint { tag: GHOSTTY_POINT_TAG_VIEWPORT, ..Default::default() };
-            p.value.coordinate = GhosttyPointCoordinate { x: col.min(self.cols.saturating_sub(1)), y: row.min(self.rows.saturating_sub(1)) as u32 };
-            if ghostty_terminal_grid_ref(self.term, p, &mut r) != GHOSTTY_SUCCESS {
-                return;
-            }
+            let Some(r) = self.selection_ref(col, row) else { return };
             // Ghostty takes the cell width as a whole number: at zoom a cell is
             // 9.75 px, and 9 put "the middle of a cell" in the wrong place, so
             // the highlight jumped between cells while dragging. Positions and
@@ -1201,12 +1200,7 @@ impl Vt {
     /// Returns false when there is no selection to extend.
     pub fn extend_selection(&mut self, col: u16, row: u16) -> bool {
         let Some(mut selection) = self.selection() else { return false };
-        let mut p = GhosttyPoint { tag: GHOSTTY_POINT_TAG_VIEWPORT, ..Default::default() };
-        p.value.coordinate = GhosttyPointCoordinate { x: col.min(self.cols.saturating_sub(1)), y: row.min(self.rows.saturating_sub(1)) as u32 };
-        let mut end = GhosttyGridRef { size: std::mem::size_of::<GhosttyGridRef>(), ..Default::default() };
-        if unsafe { ghostty_terminal_grid_ref(self.term, p, &mut end) } != GHOSTTY_SUCCESS {
-            return false;
-        }
+        let Some(end) = self.selection_ref(col, row) else { return false };
         selection.end = end;
         unsafe { ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection as *const _ as *const c_void) };
         true
@@ -1290,14 +1284,33 @@ impl Vt {
         (unsafe { ghostty_terminal_grid_ref(self.term, p, &mut r) } == GHOSTTY_SUCCESS).then_some(r)
     }
 
+    fn selection_ref(&self, col: u16, row: u16) -> Option<GhosttyGridRef> {
+        let last = self.rows.saturating_sub(1) + u16::from(self.captured_guard_row);
+        self.displayed_ref(col.min(self.cols.saturating_sub(1)), row.min(last))
+    }
+
+    // Ghostty's viewport excludes the partially visible row below it.
+    fn displayed_ref(&self, col: u16, row: u16) -> Option<GhosttyGridRef> {
+        if row < self.rows {
+            return self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, col, row.into());
+        }
+        if row != self.rows || !self.captured_guard_row { return None; }
+        let y = self.viewport_top()?.checked_add(row.into())?;
+        self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, col, y)
+    }
+
+    fn viewport_top(&self) -> Option<u32> {
+        let first = self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, 0, 0)?;
+        let mut top = GhosttyPointCoordinate::default();
+        let result = unsafe { ghostty_terminal_point_from_grid_ref(self.term, &first, GHOSTTY_POINT_TAG_SCREEN, &mut top) };
+        (result == GHOSTTY_SUCCESS).then_some(top.y)
+    }
+
     /// The text and width of the cells of viewport row `row`, as the screen holds
     /// them now (not as last painted): enough to find where right-to-left text
     /// shows. A wide character's tail cell is empty.
     pub fn viewport_row(&self, row: u16) -> Option<Vec<Cell>> {
-        if row >= self.rows {
-            return None;
-        }
-        let mut r = self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, 0, row as u32)?;
+        let mut r = self.displayed_ref(0, row)?;
         let mut cells = Vec::with_capacity(self.cols as usize);
         for x in 0..self.cols {
             r.x = x;
@@ -1331,18 +1344,11 @@ impl Vt {
     /// link found there wins when it's longer. A matched unresolved path is
     /// considered only after those normal link and peek decisions.
     pub fn link_at(&self, col: u16, row: u16, mut find: impl FnMut(&str, usize, LinkScan) -> Option<std::ops::Range<usize>>) -> Option<LinkHit> {
-        if col >= self.cols || row >= self.rows {
+        if col >= self.cols || row as u32 >= self.rows as u32 + u32::from(self.captured_guard_row) {
             return None;
         }
         // Screen rows count from the top of the scrollback; the viewport starts at `top`.
-        let top = unsafe {
-            let r = self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, 0, 0)?;
-            let mut p = GhosttyPointCoordinate::default();
-            if ghostty_terminal_point_from_grid_ref(self.term, &r, GHOSTTY_POINT_TAG_SCREEN, &mut p) != GHOSTTY_SUCCESS {
-                return None;
-            }
-            p.y
-        };
+        let top = self.viewport_top()?;
         let hovered = top + row as u32;
         // A URL longer than this many rows isn't one worth finding.
         const REACH: u32 = 32;
@@ -1507,7 +1513,7 @@ impl Vt {
         };
         let mut spans = Spans::new();
         for s in chosen {
-            let Some(vy) = s.y.checked_sub(top).filter(|vy| *vy < self.rows as u32) else { continue };
+            let Some(vy) = s.y.checked_sub(top).filter(|vy| *vy < self.rows as u32 + u32::from(self.captured_guard_row)) else { continue };
             let end = s.x + s.width - 1;
             match spans.last_mut() {
                 Some(last) if last.0 == vy as u16 => last.2 = end,
@@ -1600,6 +1606,36 @@ impl Vt {
 
     pub fn alt_screen(&self) -> bool {
         active_screen_is_alt(self.term)
+    }
+
+    /// Rows available above the live bottom, and the current distance from it.
+    pub fn scroll_metrics(&self) -> (u32, u32) {
+        let bar = self.scrollbar();
+        let maximum = bar.total.saturating_sub(bar.len).min(u32::MAX as u64) as u32;
+        (maximum, (maximum as u64).saturating_sub(bar.offset).min(maximum as u64) as u32)
+    }
+
+    pub fn scroll_to_position(&mut self, above_bottom: u32) {
+        let (maximum, current) = self.scroll_metrics();
+        let wanted = above_bottom.min(maximum);
+        if wanted != current { self.scroll_viewport(current as isize - wanted as isize); }
+    }
+
+    pub fn render_held(&self) -> bool { self.shared.held_since.is_some() }
+
+    /// Image placement geometry is viewport-clipped by Ghostty. Keep its
+    /// existing whole-row path until guard-row image geometry is available.
+    pub fn has_image_placements(&self) -> bool {
+        unsafe {
+            let mut graphics: GhosttyKittyGraphics = std::ptr::null_mut();
+            if ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &mut graphics as *mut _ as *mut c_void) != GHOSTTY_SUCCESS || graphics.is_null() { return false; }
+            let mut it: GhosttyKittyGraphicsPlacementIterator = std::ptr::null_mut();
+            if ghostty_kitty_graphics_placement_iterator_new(std::ptr::null(), &mut it) != GHOSTTY_SUCCESS { return true; }
+            let result = ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR, &mut it as *mut _ as *mut c_void);
+            let found = result != GHOSTTY_SUCCESS || ghostty_kitty_graphics_placement_next(it);
+            ghostty_kitty_graphics_placement_iterator_free(it);
+            found
+        }
     }
 
     pub fn scroll_viewport(&mut self, delta: isize) {
@@ -1853,8 +1889,16 @@ impl Vt {
     }
 
     /// Updates the render state (respecting synchronized output) and reads one frame.
-    pub fn frame(&mut self) -> Frame {
+    pub fn frame(&mut self) -> Frame { self.frame_with_overscan(false) }
+
+    /// Capture one neighboring row without resizing or moving the viewport.
+    pub fn frame_with_overscan(&mut self, enabled: bool) -> Frame {
         unsafe {
+            if self.overscan != enabled {
+                let request = GhosttyRenderStateOverscan { above: 0, below: u16::from(enabled) };
+                ghostty_render_state_set(self.shared.state, GHOSTTY_RENDER_STATE_OPTION_OVERSCAN, &request as *const _ as *const c_void);
+                self.overscan = enabled;
+            }
             if let Some(since) = self.shared.held_since
                 && since.elapsed() >= MAX_HOLD
             {
@@ -1869,6 +1913,9 @@ impl Vt {
 
             let mut colors = GhosttyRenderStateColors { size: std::mem::size_of::<GhosttyRenderStateColors>(), ..Default::default() };
             ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLORS, &mut colors as *mut _ as *mut c_void);
+            let mut captured = GhosttyRenderStateOverscan::default();
+            ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_OVERSCAN, &mut captured as *mut _ as *mut c_void);
+            self.captured_guard_row = enabled && captured.below > 0;
             let fg_default = Rgb::from(colors.foreground);
             let bg_default = Rgb::from(colors.background);
 
@@ -1918,6 +1965,7 @@ impl Vt {
                 }
                 rows.push(row);
             }
+            if !enabled { rows.truncate(self.rows as usize); }
             (self.seen, self.seen_with) = (seen, with);
 
             let mut cur = GhosttyRenderStateCursor { size: std::mem::size_of::<GhosttyRenderStateCursor>(), ..Default::default() };
@@ -2895,8 +2943,10 @@ mod tests {
     fn kitty_images_are_stored_placed_and_acknowledged() {
         let mut vt = Vt::new(20, 5);
         vt.resize(20, 5, 8, 16);
+        assert!(!vt.has_image_placements());
         // A 1x1 red PNG, transmitted and displayed, asking for a reply.
         vt.write(b"\x1b_Ga=T,f=100,i=7,q=0;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==\x1b\\");
+        assert!(vt.has_image_placements());
         let p = vt.placements();
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!((p[0].image, p[0].col, p[0].row), (7, 0, 0));
@@ -2983,6 +3033,7 @@ mod tests {
         let mut vt = Vt::new(20, 6);
         vt.resize(20, 6, 8, 8);
         virtual_image(&mut vt, 7, 0);
+        assert!(vt.has_image_placements());
         vt.write(b"\x1b[38;5;7m");
         for row in 0..4 {
             for col in 0..8 {
@@ -3409,5 +3460,69 @@ mod tests {
         vt.scroll_to_bottom();
         let bottom = visible(&mut vt);
         assert!(bottom.iter().any(|row| row.starts_with("0050")), "{bottom:?}");
+    }
+}
+
+#[cfg(test)]
+mod smooth_scroll_tests {
+    use super::*;
+
+    fn history() -> Vt {
+        let mut vt = Vt::new(20, 3);
+        vt.resize(20, 3, 10, 20);
+        vt.write(b"first\r\nsecond\r\nthird\r\nfourth\r\nfifth");
+        vt.scroll_to_position(1);
+        vt
+    }
+
+    #[test]
+    fn overscan_reads_one_guard_row_without_moving_or_resizing_the_terminal() {
+        let mut vt = history();
+        let before = vt.scroll_metrics();
+        let normal = vt.frame();
+        let extended = vt.frame_with_overscan(true);
+        assert_eq!(normal.rows.len(), 3);
+        assert_eq!(extended.rows.len(), 4);
+        assert_eq!(vt.viewport_row(3).unwrap()[0].text.as_str(), "f");
+        assert!(vt.viewport_row(4).is_none());
+        assert_eq!(vt.rows, 3);
+        assert_eq!(vt.scroll_metrics(), before);
+        assert!(extended.rows[3].iter().map(|c| c.text.as_str()).collect::<String>().starts_with("fifth"));
+        assert_eq!(vt.frame().rows.len(), 3);
+        assert!(vt.viewport_row(3).is_none());
+        assert_eq!(vt.scroll_metrics(), before);
+    }
+
+    #[test]
+    fn a_selection_can_copy_the_partially_visible_guard_row() {
+        let mut vt = history();
+        vt.frame_with_overscan(true);
+        vt.select(Select::Press, 0, 3, 1.0, 61.0, 10.0, 80.0);
+        vt.select(Select::Drag, 5, 3, 51.0, 61.0, 10.0, 80.0);
+        vt.select(Select::Release, 5, 3, 51.0, 61.0, 10.0, 80.0);
+        assert_eq!(vt.selection_text().unwrap().trim(), "fifth");
+        let frame = vt.frame_with_overscan(true);
+        assert!(frame.rows[3].iter().take(5).all(|c| c.painted_bg() == Some(vt.theme.selection_bg)));
+    }
+
+    #[test]
+    fn links_in_the_guard_row_keep_their_real_target_and_span() {
+        let mut vt = Vt::new(30, 3);
+        vt.write(b"first\r\nsecond\r\nthird\r\nfourth\r\n\x1b]8;;https://example.org/guard\x1b\\label\x1b]8;;\x1b\\");
+        vt.scroll_to_position(1);
+        vt.frame_with_overscan(true);
+        let hit = vt.link_at(1, 3, |_, _, _| None).unwrap();
+        assert_eq!(hit.target, "https://example.org/guard");
+        assert!(hit.spans.iter().any(|span| span.0 == 3));
+        vt.frame();
+        assert!(vt.link_at(1, 3, |_, _, _| None).is_none());
+    }
+
+    #[test]
+    fn no_guard_is_reported_past_the_live_bottom() {
+        let mut vt = history();
+        vt.scroll_to_bottom();
+        assert_eq!(vt.frame_with_overscan(true).rows.len(), 3);
+        assert!(!vt.captured_guard_row);
     }
 }
