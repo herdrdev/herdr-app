@@ -252,14 +252,25 @@ impl Updater {
     fn check(&self, app: Option<&Path>, check_core_release: bool, releases: &str, manual: bool) -> Duration {
         let allowed = || manual || self.state.lock().unwrap().mode != UpdateMode::Off;
         let mut succeeded = true;
-        if let Some(root) = app && allowed()
-            && let Err(error) = self.check_app(root, releases)
-        {
+        // Always check app updates regardless of remote
+        if let Some(root) = app && allowed() && let Err(error) = self.check_app(root, releases) {
             tracing::warn!("update check: {error}");
             crate::telemetry::count("app_update_failed");
             succeeded = false;
         }
-        if check_core_release && allowed() && let Err(error) = check_core_from(releases) {
+        // Check core: remote active -> remote probe only, never local
+        if crate::settings::load_connection_choices().ok().and_then(|c| c.active_remote).is_some() && check_core_release && allowed() {
+            if let Ok(choices) = crate::settings::load_connection_choices() {
+                if let Some(name) = choices.active_remote {
+                    if let Some(entry) = choices.remotes.iter().find(|r| &r.name == &name) {
+                        match crate::remote::test_connection(entry) {
+                            Ok(v) => tracing::info!("remote core check: {v}"),
+                            Err(e) => tracing::warn!("remote core check: {e}"),
+                        }
+                    }
+                }
+            }
+        } else if check_core_release && allowed() && let Err(error) = check_core_from(releases) {
             tracing::warn!("core update check: {error}");
             succeeded = false;
         }
@@ -468,6 +479,49 @@ pub fn update_core() {
     if disabled_by_env() {
         return;
     }
+    // Remote active: explicit user update targets actual installed target with lock, fail closed
+    if let Some(crate::remote::ConnectedTarget::Remote(entry)) = crate::remote::current_installed_target_with_lock() {
+                let entry = entry.clone();
+                {
+                    let mut c = CORE.lock().unwrap();
+                    if c.updating { return; }
+                    c.updating = true;
+                    c.error = None;
+                }
+                std::thread::spawn(move || {
+                    let mut cmd = match crate::remote::ssh_remote_command(&entry, &["update".into(), "--json".into()]) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            CORE.lock().unwrap().updating = false;
+                            CORE.lock().unwrap().error = Some(e);
+                            return;
+                        }
+                    };
+                    let out = cmd.output();
+                    let mut c = CORE.lock().unwrap();
+                    c.updating = false;
+                    match out {
+                        Ok(o) if o.status.success() => {
+                            let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+                            let now = v.get("now").and_then(|v| v.as_str()).unwrap_or("updated").to_owned();
+                            c.version = Some(now.trim_start_matches("hc ").to_owned());
+                            c.ready = None;
+                            crate::telemetry::count("core_update_ok");
+                        },
+                        Ok(o) => {
+                            let err: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap_or_default();
+                            let msg = err.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("remote update failed");
+                            c.error = Some(msg.to_owned());
+                            crate::telemetry::count("core_update_failed");
+                        },
+                        Err(e) => {
+                            c.error = Some(e.to_string());
+                            crate::telemetry::count("core_update_failed");
+                        }
+                    }
+                });
+                return;
+            }
     {
         let mut c = CORE.lock().unwrap();
         if c.updating || c.managed.is_some() {
@@ -873,6 +927,21 @@ fn take_update_marker(path: &Path, automatic: bool) -> Option<bool> {
 /// Cores before 0.1.5 lack `--version`: they keep their same-generation update
 /// path. A core a package manager owns is left alone.
 pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
+    // Remote active: inform-only probe, never local core update
+    if crate::settings::load_connection_choices().ok().and_then(|c| c.active_remote).is_some() {
+        tracing::info!("after_update: remote active, skipping local core update (inform-only)");
+        // Probe remote version via ssh and notify if newer - inform only
+        if let Ok(choices) = crate::settings::load_connection_choices() {
+            if let Some(name) = choices.active_remote {
+                if let Some(entry) = choices.remotes.iter().find(|r| &r.name == &name) {
+                    if let Ok(version) = crate::remote::test_connection(entry) {
+                        tracing::info!("remote core version: {version}");
+                    }
+                }
+            }
+        }
+        return;
+    }
     let Some(update_core) = take_update_marker(&marker(), automatic_updates()) else { return };
     #[cfg(windows)]
     if let Some(root) = root() {

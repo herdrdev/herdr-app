@@ -967,6 +967,8 @@ What's about the user, never a look:
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
   distro running after the window closes and releases it when you switch environments.
+- `remotes`: `[{ "name": "prod", "host": "example.com", "port": 22, "user": "alice", "key": "~/.ssh/id_rsa" }]` — SSH remotes for connecting to a remote herdr-core. Each entry has `name` (unique, non-empty), `host` (IP/hostname, `~` not expanded except in `key`), `port` (1-65535, default 22), `user` (SSH username), and `key` (path to private key, `~` expanded). Invalid entries are shown as disabled with their error; duplicate names keep the first. Setup and Settings → Remote manage them.
+- `active_remote`: the selected remote's `name`, or `null` for local mode (default). Takes effect on next connect (including reconnect); restart is recommended for a clean switch. Invalid or missing targets fail closed with edit/clear actions, never silent fallback to local.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or

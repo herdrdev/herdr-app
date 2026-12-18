@@ -9,11 +9,13 @@ import { herdEnabled, herdPage } from "./pages/herd.js";
 import { alertsPage } from "./pages/alerts.js";
 import { updatesPage } from "./pages/updates.js";
 import { privacyPage } from "./pages/privacy.js";
+import { remotePage } from "./pages/remote.js";
 
 const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
+  { id: "remote", title: "Remote", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
@@ -28,6 +30,7 @@ export default class Settings extends View {
     this.picking = null;
     this.initLook();
     this.initHerd();
+    this.initRemote(cx);
     this.selectSection(props()?.section ?? "look", cx);
     cx.spawn(async (cx) => {
       for (;;) {
@@ -56,13 +59,15 @@ export default class Settings extends View {
     this.picking = null;
     this.stack.length = 0;
     this.cancelHerdEdit();
+    if (previous === "machines") this.leaveHerd();
+    if (previous === "updates") this.stopUpdateCheck();
+    if (previous === "remote") this.leaveRemote(cx);
     if (previous !== section) {
-      if (previous === "machines") this.leaveHerd();
-      if (previous === "updates") this.stopUpdateCheck();
       this.section = section;
       this.rootScroll?.release();
       this.rootScroll = ScrollHandle.new();
       if (section === "machines") this.enterHerd(cx);
+      if (section === "remote") this.enterRemote(cx);
     }
     this.focus(cx);
     cx.notify();
@@ -202,4 +207,4 @@ export default class Settings extends View {
   }
 }
 
-Object.assign(Settings.prototype, ui, store, lookPage, keyboardPage, herdPage, alertsPage, updatesPage, privacyPage);
+Object.assign(Settings.prototype, ui, store, lookPage, keyboardPage, herdPage, alertsPage, updatesPage, privacyPage, remotePage);

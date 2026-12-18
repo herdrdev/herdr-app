@@ -964,14 +964,19 @@ impl AppWindow {
                         }).is_err() { return; }
                     }
                     cx.background_executor().timer(delay).await;
-                    if let Ok(core) = cx.background_executor().spawn(async { Core::connect() }).await {
-                        break core;
+                    if let Ok((core, target)) = cx.background_executor().spawn(async { crate::remote::connect_target() }).await {
+                        break (core, target);
                     }
                     failures = failures.saturating_add(1);
                 };
+                // Publish target atomically with installing Core on UI thread
+                let (fresh, target) = fresh;
                 if this.update_in(cx, |this, window, cx| {
                     if let Some(id) = &notice { this.close_overlay(id, window, cx); }
-                    this.reconnected(fresh, cx);
+                    crate::remote::with_publish_lock(|| {
+                        crate::remote::set_installed_connection(&fresh, target.clone());
+                        this.reconnected(fresh.clone(), cx);
+                    });
                 }).is_err() {
                     break;
                 }
@@ -3101,7 +3106,10 @@ impl AppWindow {
         let task = task.map(str::trim).filter(|t| !t.is_empty());
         argv.filter(|a| !a.is_empty()).map(|mut cmd| {
             cmd.extend(task.map(str::to_owned));
-            if on.is_some() {
+            // When connected to a remote core, "This Computer" (on=None) is actually the remote's local
+            // so we must use the remote's shell, not the local shell, otherwise "/usr/bin/zsh" may not exist on remote
+            let is_remote_target = matches!(crate::remote::current_installed_target(), Some(crate::remote::ConnectedTarget::Remote(_)));
+            if on.is_some() || is_remote_target {
                 return crate::remote_shell::launch(cmd);
             }
             let sh = shell();
@@ -3124,7 +3132,8 @@ impl AppWindow {
         let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p))
             .filter(|a| a.split_once('/').map(|(m, _)| m) == on)
             .and_then(|a| self.cwds.get(&a).cloned());
-        let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
+        let is_remote_target = matches!(crate::remote::current_installed_target(), Some(crate::remote::ConnectedTarget::Remote(_)));
+        let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() || is_remote_target { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         TerminalLaunch {

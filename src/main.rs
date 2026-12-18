@@ -37,6 +37,7 @@ mod telemetry;
 mod feedback;
 mod terminal;
 mod update;
+mod remote;
 mod update_notes;
 mod vt;
 mod win32_keys;
@@ -95,6 +96,10 @@ fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
 fn prepare_wsl_check() -> Result<(), String> {
     if !cfg!(windows) || !settings::path().try_exists().map_err(|e| e.to_string())? { return Ok(()); }
     let Ok(choices) = settings::load_connection_choices() else { return Ok(()) };
+    // Remote and WSL are mutually exclusive — when remote is active, skip WSL
+    if choices.active_remote.is_some() || choices.active_remote_error.is_some() {
+        return Ok(());
+    }
     wsl::init(choices.wsl);
     if let Some(distro) = wsl::active() {
         // A check runs real mod operations. Never fall back to an unvalidated `hc`.
@@ -174,22 +179,20 @@ fn main() {
 
     telemetry::clock();
     // The core people installed; without one, the setup screen installs it.
+    // Remote and WSL are mutually exclusive — when remote is active, skip WSL
     let choices = settings::load_connection_choices().unwrap_or_default();
-    wsl::init(choices.wsl);
-    let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {
-        Err(error) => Err(setup::Need::Connect(error)),
-        Ok(None) => Err(setup::Need::Install),
-        Ok(Some(bin)) => {
-            core_bin::use_core(bin);
-            match hc::Core::connect() {
-                // One that can't serve this app gets the screen that fixes it.
-                Ok(core) => hc::check(&core.hello).map(|()| core).map_err(setup::Need::Fix),
-                Err(e) => {
-                    eprintln!("herdr-app: {e:#}");
-                    Err(setup::Need::connection(e))
-                }
-            }
-        }
+    if choices.active_remote.is_some() || choices.active_remote_error.is_some() {
+        // Remote active: WSL inactive
+        wsl::init(None);
+    } else {
+        wsl::init(choices.wsl.clone());
+    }
+    let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match crate::remote::connect_target() {
+        Ok((core, target)) => {
+            crate::remote::set_installed_connection(&core, target);
+            Ok(core)
+        },
+        Err(need) => Err(need),
     };
     #[cfg(target_os = "macos")]
     core_bin::install_cli_link();

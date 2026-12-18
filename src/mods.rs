@@ -1129,6 +1129,45 @@ fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
 
 pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
     use std::io::Read;
+    // Remote core: route hc commands through SSH bound to atomically installed target (paired with Core)
+    if command == "hc" {
+        // Use the atomically installed target that is paired with the currently installed Core
+        // Hold publish lock while reading to prevent seeing half-updated state
+        if let Some(crate::remote::ConnectedTarget::Remote(entry)) = crate::remote::current_installed_target_with_lock() {
+            let mut ssh_cmd = crate::remote::ssh_remote_command(&entry, args).map_err(|e| format!("remote hc: {e}"))?;
+                    ssh_cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                    let cwd_path = cwd.map(PathBuf::from).unwrap_or_else(home);
+                    // Note: cwd ignored for remote - runs on remote host
+                    let _ = cwd_path;
+                    let mut child = ssh_cmd.spawn().map_err(|e| format!("cannot run hc via ssh: {e}"))?;
+                    let drain = move |r: Box<dyn Read + Send>| {
+                        std::thread::spawn(move || {
+                            let mut buf = Vec::new();
+                            let mut r = r;
+                            let _ = (&mut r).take(EXEC_OUTPUT).read_to_end(&mut buf);
+                            let _ = std::io::copy(&mut r, &mut std::io::sink());
+                            String::from_utf8_lossy(&buf).into_owned()
+                        })
+                    };
+                    let out = drain(Box::new(child.stdout.take().unwrap()));
+                    let err = drain(Box::new(child.stderr.take().unwrap()));
+                    let start = std::time::Instant::now();
+                    let status = loop {
+                        match child.try_wait() {
+                            Ok(Some(s)) => break s,
+                            Ok(None) if start.elapsed() > limit => {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Err(format!("hc via ssh took longer than {} s and was stopped", limit.as_secs_f64()));
+                            },
+                            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                            Err(e) => return Err(format!("hc via ssh: {e}")),
+                        }
+                    };
+                    let code = status.code().unwrap_or_else(|| if status.success() { 0 } else { 1 });
+                    return Ok((code, out.join().unwrap_or_default(), err.join().unwrap_or_default()));
+            }
+    }
     let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
     let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
@@ -1510,6 +1549,63 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     .map_err(|error| HostError::new(error.to_string()))?;
                 picked_files(paths)
             })
+        })
+        .async_function("remote.testConnection", |a| {
+            let entry: crate::settings::RemoteEntry = serde_json::from_value(from_host(a.value(0)?)).map_err(|e| HostError::new(e.to_string()))?;
+            Ok(async move {
+                // Run blocking ssh probe off the JS thread
+                let (tx, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let result = crate::remote::test_connection(&entry);
+                    let _ = tx.send_blocking(result);
+                });
+                let result = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?;
+                match result {
+                    Ok(version) => Ok(to_host(&json!({"ok": true, "version": version}))),
+                    Err(error) => Ok(to_host(&json!({"ok": false, "error": error}))),
+                }
+            })
+        })
+        .async_function("remote.saveRemote", |a| {
+            let entry: crate::settings::RemoteEntry = serde_json::from_value(from_host(a.value(0)?)).map_err(|e| HostError::new(e.to_string()))?;
+            let original = a.get(1).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });
+            Ok(async move {
+                // Use atomic save with original name to handle rename correctly
+                crate::settings::save_remote_and_activate(original.as_deref(), &entry).map_err(|e| HostError::new(e.to_string()))?;
+                Ok(to_host(&json!({})))
+            })
+        })
+        .async_function("remote.removeRemote", |a| {
+            let name = a.string(0)?.to_owned();
+            Ok(async move {
+                crate::settings::remove_remote(&name).map_err(|e| HostError::new(e.to_string()))?;
+                Ok(HostValue::Null)
+            })
+        })
+        .async_function("remote.setActiveRemote", |a| {
+            let name = match a.get(0) {
+                Some(HostValue::Null) | None => None,
+                Some(v) => Some(a.string(0)?.to_owned()),
+            };
+            Ok(async move {
+                crate::settings::set_active_remote(name.as_deref()).map_err(|e| HostError::new(e.to_string()))?;
+                Ok(HostValue::Null)
+            })
+        })
+        .function("remote.load", |_| {
+            let choices = crate::settings::load_connection_choices().map_err(|e| HostError::new(e))?;
+            let remotes: Vec<serde_json::Value> = choices.remotes.into_iter().map(|r| serde_json::to_value(r).unwrap()).collect();
+            let errors: Vec<serde_json::Value> = choices.remote_errors.into_iter().map(|e| serde_json::json!({"raw_name": e.raw_name, "detail": e.detail, "raw_value": e.raw_value})).collect();
+            Ok(to_host(&json!({
+                "remotes": remotes,
+                "active_remote": choices.active_remote,
+                "remote_errors": errors,
+                "active_remote_error": choices.active_remote_error.map(|e| json!({"detail": e.detail, "raw_value": e.raw_value}))
+            })))
+        })
+        .function("remote.reconnectNow", |_| {
+            crate::remote::trigger_reconnect().map_err(HostError::new)?;
+            Ok(HostValue::Null)
         })
         .function("feedbackClearImages", move |_| {
             if feedback_frame { crate::feedback::clear_shots(); }

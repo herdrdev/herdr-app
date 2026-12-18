@@ -896,6 +896,11 @@ impl TerminalView {
     /// (agents read a dropped image that way). A terminal on another machine
     /// gets each file copied there first (`hc put`), and its path there.
     fn dropped(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        // Remote core: local file upload unsupported
+        if crate::settings::load_connection_choices().ok().and_then(|c| c.active_remote).is_some() {
+            cx.emit(TerminalEvent::Notice { title: "File upload not supported over remote".into(), body: "The file must be transferred to the remote host first (e.g. via scp or rsync), rather than dropping it here. This terminal is on a remote core and cannot read local paths.".into() });
+            return;
+        }
         if !self.address.contains('/') {
             let paths = stage_temporary_screenshot(&paths).unwrap_or(paths);
             if crate::wsl::active().is_none() {
@@ -920,6 +925,10 @@ impl TerminalView {
     /// Copies files to this terminal's machine (`hc put`) and pastes their
     /// paths there; `copies`: the local files were only for sending.
     fn put_there(&self, paths: Vec<std::path::PathBuf>, copies: bool, cx: &mut Context<Self>) {
+        if crate::settings::load_connection_choices().ok().and_then(|c| c.active_remote).is_some() {
+            cx.emit(TerminalEvent::Notice { title: "File upload not supported over remote".into(), body: "The file must be transferred to the remote host first (e.g. via scp or rsync).".into() });
+            return;
+        }
         if let Err(body) = drag_paths::validate_upload(&paths) {
             return drag_paths::unavailable(body);
         }

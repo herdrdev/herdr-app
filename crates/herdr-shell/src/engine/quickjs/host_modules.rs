@@ -237,12 +237,13 @@ impl Loader for HostModuleLoader {
         }
 
         let mut source = String::new();
+        let mut namespaces: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
         for function in found.function_names() {
-            // `function_names` are the keys a host registered from Rust, and a
-            // JavaScript identifier is the one shape that can be exported by
-            // name. Refusing here rather than emitting broken source turns a
-            // host's typo into a sentence naming it.
-            if !is_identifier(function) {
+            // Support dotted names as namespace exports: `remote.testConnection` -> `export const remote = { testConnection: ... }`
+            // Validate each segment is an identifier, not the whole dotted string
+            let segments: Vec<&str> = function.split('.').collect();
+            let is_namespaced = segments.len() == 2 && segments.iter().all(|s| is_identifier(s));
+            if !is_namespaced && !is_identifier(function) {
                 return Err(Exception::throw_message(
                     ctx,
                     &format!(
@@ -251,18 +252,53 @@ impl Loader for HostModuleLoader {
                     ),
                 ));
             }
-            let _ = if found.is_async(function) {
-                writeln!(
-                    source,
-                    "export const {function} = (...args) => \
-                     __host_async_call({module:?}, {function:?}, ...args);"
-                )
+            if is_namespaced {
+                namespaces.entry(segments[0].to_owned()).or_default().push(function.to_owned());
             } else {
-                writeln!(
-                    source,
-                    "export const {function} = __host_function({module:?}, {function:?});"
-                )
-            };
+                let _ = if found.is_async(function) {
+                    writeln!(
+                        source,
+                        "export const {function} = (...args) => \
+                         __host_async_call({module:?}, {function:?}, ...args);"
+                    )
+                } else {
+                    writeln!(
+                        source,
+                        "export const {function} = __host_function({module:?}, {function:?});"
+                    )
+                };
+            }
+        }
+        // Reject flat + namespaced collision (e.g. `remote` and `remote.testConnection` both)
+        for ns in namespaces.keys() {
+            if found.function_names().into_iter().any(|n| n == ns) || found.component_names().into_iter().any(|n| n == ns) {
+                return Err(Exception::throw_message(
+                    ctx,
+                    &format!(
+                        "HostModule `{module}` has both `{}.*` and flat `{}`; cannot export both",
+                        ns, ns
+                    ),
+                ));
+            }
+        }
+        // Emit namespace objects (e.g. remote.testConnection)
+        for (ns, fns) in namespaces {
+            let _ = writeln!(source, "export const {ns} = {{");
+            for full in fns {
+                let method = full.split('.').nth(1).unwrap();
+                let _ = if found.is_async(&full) {
+                    writeln!(
+                        source,
+                        "  {method}: (...args) => __host_async_call({module:?}, {full:?}, ...args),"
+                    )
+                } else {
+                    writeln!(
+                        source,
+                        "  {method}: __host_function({module:?}, {full:?}),"
+                    )
+                };
+            }
+            let _ = writeln!(source, "}};");
         }
         for component in found.component_names() {
             if !is_identifier(component) {
