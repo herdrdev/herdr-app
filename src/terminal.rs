@@ -3716,7 +3716,6 @@ impl Render for TerminalView {
                 }
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.grid.borrow_mut().application_scroll.finish() { cx.notify(); }
                 this.grid.borrow_mut().hover = Some(ev.position);
                 if link_mods(&ev.modifiers) || this.link.is_some() {
                     cx.notify();
@@ -5108,6 +5107,8 @@ mod tests {
                 assert_eq!(layer.region, 1..13);
                 assert_eq!(layer.offset_rows, -3.);
             });
+            cx.simulate_mouse_move(position + point(px(20.), px(0.)), None, Modifiers::default());
+            terminal.update(cx, |t, _| assert!(t.grid.borrow_mut().application_scroll.layer(Duration::ZERO).is_some()));
             if first == 97 {
                 terminal.update(cx, |t, cx| { t.send_key_event(&synthetic_key("x").unwrap(), false, cx); });
             } else {
