@@ -888,7 +888,7 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}` (open or raise the movable Settings window and optionally select a section)
-  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+  (sections: `look`, `machines`, `remote`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; Remote manages SSH remote cores; settings edit the same files you do).
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -967,8 +967,8 @@ What's about the user, never a look:
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
   distro running after the window closes and releases it when you switch environments.
-- `remotes`: `[{ "name": "prod", "host": "example.com", "port": 22, "user": "alice", "key": "~/.ssh/id_rsa" }]` — SSH remotes for connecting to a remote herdr-core. Each entry has `name` (unique, non-empty), `host` (IP/hostname, `~` not expanded except in `key`), `port` (1-65535, default 22), `user` (SSH username), and `key` (path to private key, `~` expanded). Invalid entries are shown as disabled with their error; duplicate names keep the first. Setup and Settings → Remote manage them.
-- `active_remote`: the selected remote's `name`, or `null` for local mode (default). Takes effect on next connect (including reconnect); restart is recommended for a clean switch. Invalid or missing targets fail closed with edit/clear actions, never silent fallback to local.
+- `remotes`: `[{ "name": "prod", "host": "example.com", "port": 22, "user": "alice", "key": "~/.ssh/id_rsa" }]` — SSH remotes for connecting to a remote herdr-core. Each entry has `name` (unique, non-empty), `host` (IP/hostname, `~` not expanded except in `key`), `port` (1-65535, default 22), `user` (SSH username), and `key` (path to private key, `~` expanded). Invalid entries are shown as disabled with their error; duplicate names keep the first. Setup and Settings → Remote manage them (`+ Add a Remote` dialog with `~/.ssh/config` host import and `account@IP:port` + key file entry, plus inline Edit and Delete confirmation).
+- `active_remote`: the selected remote's `name`, or `null` for local mode (default). Settings → Remote marks the active target with a green dot, switches via full-row click, and immediately refreshes state and triggers reconnect on switches, adds, edits, and active-remote deletions without a restart prompt. Invalid or missing targets fail closed with edit/clear actions, never silent fallback to local.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or

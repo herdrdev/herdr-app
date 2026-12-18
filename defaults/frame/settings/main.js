@@ -15,7 +15,7 @@ const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
-  { id: "remote", title: "Remote", icon: "server" },
+  { id: "remote", title: "Remote", icon: "network" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
@@ -59,6 +59,7 @@ export default class Settings extends View {
     this.picking = null;
     this.stack.length = 0;
     this.cancelHerdEdit();
+    this.cancelRemoteEdit();
     if (previous === "machines") this.leaveHerd();
     if (previous === "updates") this.stopUpdateCheck();
     if (previous === "remote") this.leaveRemote(cx);
@@ -91,7 +92,7 @@ export default class Settings extends View {
 
   dismiss(cx) {
     if (this.picking) this.picking = null;
-    else if (!this.cancelHerdEdit()) {
+    else if (!this.cancelHerdEdit() && !this.cancelRemoteEdit()) {
       if (this.stack.length) this.popPage(cx);
       else this.closeWindow();
       return;
@@ -179,7 +180,9 @@ export default class Settings extends View {
     const page = detail ? (member ? this.deviceDetail(t, member) : this.notice(t, "This device is no longer available."))
       : this[this.section ?? "look"](t, cx);
     const title = detail ? member?.name ?? detail.name : sections().find(({ id }) => id === this.section)?.title ?? "Look";
-    const action = !detail && this.section === "machines" ? this.machineHeaderAction(t) : null;
+    const action = !detail && this.section === "machines" ? this.machineHeaderAction(t)
+      : !detail && this.section === "remote" ? this.remoteHeaderAction(t)
+      : null;
     const scrollId = detail ? "st-detail-body" : "st-body";
     return h_flex().id("settings").track_focus(this.handle).w_full().bg(t.canvas)
       .h(Math.max(1, Math.min(740, height * 0.86 / zoom) - 2))
@@ -194,7 +197,7 @@ export default class Settings extends View {
         .child(div().relative().flex_1().min_h(0)
           .id("st-page")
           .on_mouse_down("left", (_e, cx) => {
-            if (!this.picking && !this.renameFocused && !this.handle.is_focused()) this.focus(cx);
+            if (!this.picking && !this.renameFocused && !this.remoteFocused && !this.handle.is_focused()) this.focus(cx);
             cx.stop_propagation();
           })
           .child(div().id(scrollId).size_full().overflow_y_scroll().track_scroll(detail ? this.detailScroll : this.rootScroll)

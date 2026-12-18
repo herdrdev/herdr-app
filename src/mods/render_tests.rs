@@ -235,6 +235,12 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
+    module = module.async_function("remote.testConnection", |_| Ok(async { Ok(to_host(&json!({"ok":true,"version":"0.1.5"}))) }));
+    module = module.async_function("remote.saveRemote", |_| Ok(async { Ok(to_host(&json!({}))) }));
+    module = module.async_function("remote.removeRemote", |_| Ok(async { Ok(HostValue::Null) }));
+    module = module.async_function("remote.setActiveRemote", |_| Ok(async { Ok(HostValue::Null) }));
+    module = module.function("remote.load", |_| Ok(to_host(&json!({"remotes":[],"active_remote":null,"remote_errors":[],"active_remote_error":null}))));
+    module = module.function("remote.reconnectNow", |_| Ok(HostValue::Null));
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
@@ -1040,6 +1046,58 @@ export default class Demo extends View {
         tree.contains("log=😀 héllo wörld:😀 héllo **wörld:at 😀 héllo wörld:😀 héllo **wörld**:- null wörld:wörld:at null\""),
         "{tree}"
     );
+}
+
+#[gpui::test]
+fn settings_remote_and_remote_add_render_the_redesigned_ui(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p["section"] = json!("remote");
+    let data_setup = r#"
+        this.remoteData = {
+            remotes: [{ name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" }],
+            active_remote: "prod",
+            remote_errors: [{ raw_name: "broken", detail: "host is required", raw_value: {} }],
+            active_remote_error: null,
+        };
+    "#;
+    let tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(data_setup)).unwrap();
+    for expected in ["+ Add a Remote", "st-remote-add", "frame/settings/network.svg", "st-remote-local-dot", "st-remote-dot-prod", "st-remote-edit-prod", "st-remote-delete-prod", "st-remote-err-broken"] {
+        assert!(tree.contains(expected), "missing {expected}: {tree}");
+    }
+    assert!(!tree.to_lowercase().contains("restart"), "unexpected restart text in Settings > Remote: {tree}");
+    // Active prod dot and inactive local dot should have different background colors (t.ansi2 vs t.dim).
+    let local_dot = tree.lines().find(|l| l.contains("st-remote-local-dot")).unwrap();
+    let prod_dot = tree.lines().find(|l| l.contains("st-remote-dot-prod")).unwrap();
+    assert_ne!(local_dot.split(".bg[").nth(1), prod_dot.split(".bg[").nth(1), "active dot must differ from inactive dot: {tree}");
+
+    // Inline edit controls
+    let edit_setup = format!(
+        "{data_setup} this.startRemoteEdit({{ name: 'prod', host: '10.0.0.1', port: 22, user: 'alice', key: '~/.ssh/id_prod' }}, cx);"
+    );
+    let edit_tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&edit_setup)).unwrap();
+    for expected in ["st-remote-edit-form-prod", "st-remote-target-input", "st-remote-key-input", "st-remote-browse", "st-remote-name-input", "st-remote-test", "st-remote-cancel", "st-remote-save"] {
+        assert!(edit_tree.contains(expected), "missing {expected}: {edit_tree}");
+    }
+
+    // Inline delete confirmation strip
+    let del_setup = format!("{data_setup} this.startRemoteDelete({{ name: 'prod' }}, cx);");
+    let del_tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&del_setup)).unwrap();
+    for expected in ["st-remote-rm-prod-strip", "st-remote-rm-prod-strip-cancel", "st-remote-rm-prod-strip-confirm"] {
+        assert!(del_tree.contains(expected), "missing {expected}: {del_tree}");
+    }
+
+    // Standalone frame/remote-add dialog
+    let mut ra_props = props();
+    ra_props["from"] = json!("settings");
+    let ra_setup = r#"
+        this.hosts = [{ alias: "box", host: "10.0.0.2", user: "bob", port: 2222, identityFiles: ["~/.ssh/id_box"] }];
+    "#;
+    let ra_tree = describe(cx, &staged, "frame/remote-add", true, ra_props, updates("current", "current"), Some(ra_setup)).unwrap();
+    for expected in ["‹ Remote", "Add a Remote", "ra-row-box", "ra-add-box", "frame/settings/network.svg", "ra-target", "ra-key", "ra-browse", "ra-name", "ra-test", "ra-add"] {
+        assert!(ra_tree.contains(expected), "missing {expected}: {ra_tree}");
+    }
 }
 
 #[gpui::test]

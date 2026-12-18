@@ -147,7 +147,7 @@ documents before relaunching and keeps terminals running; `app.update` requires
 a downloaded update. Local folders, shells, and commands use that distribution,
 while the app home stays on Windows.
 
-Remote cores: `settings.json` can hold `remotes` (array of {name, host, port, user, key}) and `active_remote` (selected name or null for local). When a remote is active, the app connects over SSH (`ssh -i <key> -p <port> <user>@<host> hc connect`) and all core data-plane workspaces/terminals are from the remote, including its own `machine/*` terminals. WSL and remote are mutually exclusive. Switching or editing a remote via Settings → Remote takes effect on next connect (including reconnect), but restart is recommended for a clean switch and is shown as a banner after a confirmed CAS write.
+Remote cores: `settings.json` can hold `remotes` (array of {name, host, port, user, key}) and `active_remote` (selected name or null for local). When a remote is active, the app connects over SSH (`ssh -i <key> -p <port> <user>@<host> hc connect`) and all core data-plane workspaces/terminals are from the remote, including its own `machine/*` terminals. WSL and remote are mutually exclusive. Settings → Remote shows "This computer" and configured remotes with full-row switching (green dot on the active target), inline Edit/Delete confirmation, and a `+ Add a Remote` dialog supporting `~/.ssh/config` import and `account@IP:port` + key file entry; switching, adding, editing, or deleting the active remote immediately refreshes state and triggers reconnect without a restart banner.
 
 A terminal started with hc opts into the window with `herdr.space=<id>`.
 `herdr.tab=<id>` chooses its tab; without it, Herdr creates a tab in that space.

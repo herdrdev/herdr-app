@@ -121,7 +121,7 @@ export const ui = {
   },
 
   iconBox(t, name) {
-    const dir = name === "smartphone" ? "frame/settings/" : "mods/workspace-chrome/";
+    const dir = name === "smartphone" || name === "network" ? "frame/settings/" : "mods/workspace-chrome/";
     return div().size(20).flex_none().flex().items_center().justify_center()
       .child(svg(dir + name + ".svg").size(15).text_color(t.dim));
   },

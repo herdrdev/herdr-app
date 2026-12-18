@@ -45,21 +45,25 @@ const element: any = new Proxy({}, {
 type Rendered = {
   items: (Rendered | string)[];
   id?: string;
+  bgColor?: string;
   click?: (event: unknown, cx: unknown) => void;
+  mouseDowns?: Record<string, (event: unknown, cx: unknown) => void>;
 };
 
 function recordElement() {
   const node: Rendered = { items: [] };
   const proxy: any = new Proxy(node, {
     get(target, method) {
-      if (method in target || method === "id" || method === "click") {
+      if (method in target || method === "id" || method === "click" || method === "bgColor" || method === "mouseDowns") {
         if (method === "id" && !target.id) return (id: string) => { target.id = id; return proxy; };
         return Reflect.get(target, method);
       }
+      if (method === "bg") return (color: string) => { target.bgColor = color; return proxy; };
       if (method === "child") return (item: Rendered | string) => { node.items.push(item); return proxy; };
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
+      if (method === "on_mouse_down") return (button: string, action: any) => { (node.mouseDowns ??= {})[button] = action; return proxy; };
       return () => proxy;
     },
   });
@@ -91,15 +95,41 @@ const commands: string[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
 const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
+const sharedStore: Record<string, unknown> = {};
 let herdHc: ((args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) | undefined;
+let remoteHandler: {
+  load: () => any;
+  saveRemote: (entry: any, original: string | null) => Promise<any>;
+  removeRemote: (name: string) => Promise<any>;
+  setActiveRemote: (name: string | null) => Promise<any>;
+  testConnection: (entry: any) => Promise<any>;
+  reconnectNow: () => any;
+} | undefined;
+let pickFilesHandler: ((opts?: any) => Promise<string[] | null>) | undefined;
 mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElement, image: makeElement, PathBuilder: {} }));
 mock.module("gpui-base", () => ({
   h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: makeElement },
   Scrollbar: { new: makeElement, vertical: makeElement },
-  ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
+  ScrollHandle: { new: () => ({ release() {} }) },
+  InputState: {
+    new: () => {
+      let val = "";
+      const listeners: Record<string, ((e: any, cx: any) => void)[]> = {};
+      return {
+        on(ev: string, fn: (e: any, cx: any) => void) { (listeners[ev] ??= []).push(fn); },
+        set_value(next: string) { val = next; },
+        value() { return val; },
+        focus() {},
+        blur() {},
+        set_selected_range() {},
+        emit(ev: string, cx: any) { for (const fn of listeners[ev] ?? []) fn({}, cx); },
+      };
+    },
+  },
+  Input: { new: makeElement },
 }));
 mock.module("herdr", () => ({
-  theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
+  theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f", ansi2: "#4ade80", accent: "#60a5fa", input: "#ffffff30" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
   telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
   openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
@@ -119,9 +149,18 @@ mock.module("herdr", () => ({
   },
   layoutOptions: () => ({}),
   unavailableLayoutOptions: () => unavailable,
-  shared: (key: string) => key === "herd.enabled" ? herdEnabled : shown.name,
-  home: () => "/home", appHome: () => "/home", setShared: () => {},
+  shared: (key: string) => key === "herd.enabled" ? herdEnabled : key in sharedStore ? sharedStore[key] : shown.name,
+  home: () => "/home", appHome: () => "/home", setShared: (key: string, val: unknown) => { sharedStore[key] = val; },
   notify: (n: any) => { disk.toasts.push(n); },
+  pickFiles: async (opts?: any) => pickFilesHandler ? pickFilesHandler(opts) : null,
+  remote: {
+    load: () => remoteHandler ? remoteHandler.load() : { remotes: [], active_remote: null, remote_errors: [], active_remote_error: null },
+    saveRemote: (entry: any, original: string | null) => remoteHandler!.saveRemote(entry, original),
+    removeRemote: (name: string) => remoteHandler!.removeRemote(name),
+    setActiveRemote: (name: string | null) => remoteHandler!.setActiveRemote(name),
+    testConnection: (entry: any) => remoteHandler!.testConnection(entry),
+    reconnectNow: () => remoteHandler!.reconnectNow(),
+  },
   readTextFile: async () => {
     if (disk.readFail) throw new Error(disk.readFail);
     return disk.raw;
@@ -631,4 +670,506 @@ test("Add a machine closes Settings before opening the settings hand-off", () =>
       })],
     ]);
   } finally { Object.assign(globalThis, { window: previous }); }
+});
+
+function createRemoteHarness(initial: {
+  remotes?: any[];
+  active_remote?: string | null;
+  remote_errors?: any[];
+  active_remote_error?: any;
+} = {}) {
+  const state = {
+    remotes: (initial.remotes ?? []).map((r) => ({ ...r })),
+    active_remote: initial.active_remote ?? null,
+    remote_errors: (initial.remote_errors ?? []).map((e) => ({ ...e })),
+    active_remote_error: initial.active_remote_error ?? null,
+  };
+  const calls: string[] = [];
+  const failures: {
+    load?: string;
+    save?: string;
+    remove?: string;
+    setActive?: string;
+    reconnect?: string;
+  } = {};
+  const tasks: Promise<void>[] = [];
+  let stopped = 0;
+  const cx: any = {
+    notify() {},
+    stop_propagation() { stopped++; },
+    spawn(fn: (cx: any) => Promise<void>) {
+      tasks.push(fn(cx));
+    },
+  };
+  remoteHandler = {
+    load: () => {
+      calls.push("load");
+      if (failures.load) throw new Error(failures.load);
+      return {
+        remotes: state.remotes.map((r) => ({ ...r })),
+        active_remote: state.active_remote,
+        remote_errors: state.remote_errors.map((e) => ({ ...e })),
+        active_remote_error: state.active_remote_error,
+      };
+    },
+    saveRemote: async (entry, original) => {
+      calls.push(`save:${original ?? ""}:${entry.name}`);
+      if (failures.save) throw new Error(failures.save);
+      if (original) {
+        state.remotes = state.remotes.filter((r) => r.name !== original);
+        state.remote_errors = state.remote_errors.filter((e) => e.raw_name !== original);
+      }
+      state.remotes = state.remotes.filter((r) => r.name !== entry.name);
+      state.remote_errors = state.remote_errors.filter((e) => e.raw_name !== entry.name);
+      state.remotes.push({ ...entry });
+      state.active_remote = entry.name;
+      return {};
+    },
+    removeRemote: async (name) => {
+      calls.push(`remove:${name}`);
+      if (failures.remove) throw new Error(failures.remove);
+      state.remotes = state.remotes.filter((r) => r.name !== name);
+      if (state.active_remote === name) state.active_remote = null;
+      return null;
+    },
+    setActiveRemote: async (name) => {
+      calls.push(`setActive:${name ?? "null"}`);
+      if (failures.setActive) throw new Error(failures.setActive);
+      state.active_remote = name;
+      return null;
+    },
+    testConnection: async (entry) => {
+      calls.push(`test:${entry.user}@${entry.host}:${entry.port}`);
+      return { ok: true, version: "0.1.22" };
+    },
+    reconnectNow: () => {
+      calls.push("reconnectNow");
+      if (failures.reconnect) throw new Error(failures.reconnect);
+      return null;
+    },
+  };
+  const view = new Settings();
+  view.initRemote(cx);
+  view.handle = { focus() {}, is_focused: () => false };
+  view.section = "remote";
+  const t = { ...palette({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), ansi2: "#4ade80", accent: "#60a5fa", input: "#ffffff30" };
+  return {
+    view, state, calls, failures, cx, t,
+    get stopped() { return stopped; },
+    resetStopped() { stopped = 0; },
+    async settle() {
+      while (tasks.length) await Promise.all(tasks.splice(0));
+    },
+    render() {
+      return view.remote(t, cx);
+    },
+  };
+}
+
+test("Settings Remote renders full-row radio switching with green dot and no restart text", async () => {
+  const h = createRemoteHarness({
+    remotes: [
+      { name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" },
+      { name: "staging", host: "10.0.0.2", port: 2222, user: "bob", key: "~/.ssh/id_stg" },
+    ],
+    active_remote: null,
+    remote_errors: [{ raw_name: "broken", detail: "host is required", raw_value: {} }],
+  });
+  record = true;
+  try {
+    await h.view.refreshRemote();
+    let tree = h.render();
+    const strings = [...renderedItems(tree)].filter((x): x is string => typeof x === "string");
+    expect(strings.some((s) => /restart/i.test(s))).toBe(false);
+    expect(control(tree, "st-remote-local-dot")?.bgColor).toBe("#4ade80");
+    expect(control(tree, "st-remote-dot-prod")?.bgColor).toBe(h.t.dim);
+    expect(control(tree, "st-remote-err-broken")?.click).toBeUndefined();
+
+    // Header action renders + Add a Remote and opens frame-remote-add
+    const previous = globalThis.window;
+    Object.assign(globalThis, { window: { viewport_size: () => ({ width: 1280, height: 820 }) } });
+    overlayChanges.length = 0;
+    try {
+      const headerBtn = h.view.remoteHeaderAction(h.t);
+      expect(control(headerBtn, "st-remote-add")).toBeDefined();
+      headerBtn.click!(null, h.cx);
+      expect(overlayChanges).toEqual([
+        ["close", "settings"],
+        ["open", expect.objectContaining({ mod: "frame-remote-add", kind: "dialog", props: { from: "settings" } })],
+      ]);
+    } finally {
+      Object.assign(globalThis, { window: previous });
+    }
+
+    // Full-row click switches to prod
+    control(tree, "st-remote-prod")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load", "setActive:prod", "load", "reconnectNow"]);
+    expect(h.state.active_remote).toBe("prod");
+    tree = h.render();
+    expect(control(tree, "st-remote-dot-prod")?.bgColor).toBe("#4ade80");
+    expect(control(tree, "st-remote-local-dot")?.bgColor).toBe(h.t.dim);
+
+    // Full-row click on This computer switches back to local
+    h.calls.length = 0;
+    control(tree, "st-remote-local")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["setActive:null", "load", "reconnectNow"]);
+    expect(h.state.active_remote).toBeNull();
+  } finally {
+    record = false;
+    remoteHandler = undefined;
+  }
+});
+
+test("Settings Remote isolates nested Edit, Delete, inline form, and confirmStrip clicks and cancels on Escape", async () => {
+  const h = createRemoteHarness({
+    remotes: [{ name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" }],
+    active_remote: null,
+  });
+  record = true;
+  try {
+    await h.view.refreshRemote();
+    let tree = h.render();
+
+    // Edit button stops both mouse_down and click without switching active target
+    const editBtn = control(tree, "st-remote-edit-prod")!;
+    h.resetStopped();
+    editBtn.mouseDowns?.left?.(null, h.cx);
+    editBtn.click!(null, h.cx);
+    expect(h.stopped).toBeGreaterThanOrEqual(2);
+    expect(h.calls).toEqual(["load"]);
+    expect(h.view.remoteEdit?.mode).toBe("edit");
+
+    tree = h.render();
+    for (const id of ["st-remote-edit-form-prod", "st-remote-target-input", "st-remote-key-input", "st-remote-name-input", "st-remote-browse", "st-remote-test", "st-remote-cancel", "st-remote-save"]) {
+      const node = control(tree, id)!;
+      expect(node).toBeDefined();
+      h.resetStopped();
+      node.mouseDowns?.left?.(null, h.cx);
+      expect(h.stopped).toBeGreaterThanOrEqual(1);
+    }
+
+    // Escape cancels inline edit without closing Settings
+    overlayChanges.length = 0;
+    h.view.dismiss(h.cx);
+    expect(h.view.remoteEdit).toBeNull();
+    expect(overlayChanges).toEqual([]);
+
+    // Delete button opens confirmStrip without switching active target
+    tree = h.render();
+    const delBtn = control(tree, "st-remote-delete-prod")!;
+    h.resetStopped();
+    delBtn.mouseDowns?.left?.(null, h.cx);
+    delBtn.click!(null, h.cx);
+    expect(h.stopped).toBeGreaterThanOrEqual(2);
+    expect(h.view.remoteEdit?.mode).toBe("delete");
+
+    tree = h.render();
+    expect(control(tree, "st-remote-rm-prod-strip")).toBeDefined();
+    expect(control(tree, "st-remote-rm-prod-strip-cancel")).toBeDefined();
+    expect(control(tree, "st-remote-rm-prod-strip-confirm")).toBeDefined();
+
+    // Escape cancels confirmStrip without removing remote or closing Settings
+    h.view.dismiss(h.cx);
+    expect(h.view.remoteEdit).toBeNull();
+    expect(h.state.remotes).toHaveLength(1);
+    expect(overlayChanges).toEqual([]);
+  } finally {
+    record = false;
+    remoteHandler = undefined;
+  }
+});
+
+test("Settings Remote active deletion clears active_remote and calls reconnectNow while inactive deletion does not", async () => {
+  const h = createRemoteHarness({
+    remotes: [
+      { name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" },
+      { name: "staging", host: "10.0.0.2", port: 22, user: "bob", key: "~/.ssh/id_stg" },
+    ],
+    active_remote: "prod",
+  });
+  record = true;
+  try {
+    await h.view.refreshRemote();
+    h.calls.length = 0;
+
+    // Delete inactive remote staging -> no reconnectNow
+    control(h.render(), "st-remote-delete-staging")!.click!(null, h.cx);
+    control(h.render(), "st-remote-rm-staging-strip-confirm")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["remove:staging", "load"]);
+    expect(h.state.active_remote).toBe("prod");
+
+    // Delete active remote prod -> resets active_remote to null and calls reconnectNow
+    h.calls.length = 0;
+    control(h.render(), "st-remote-delete-prod")!.click!(null, h.cx);
+    control(h.render(), "st-remote-rm-prod-strip-confirm")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["remove:prod", "load", "reconnectNow"]);
+    expect(h.state.active_remote).toBeNull();
+  } finally {
+    record = false;
+    remoteHandler = undefined;
+  }
+});
+
+test("Settings Remote inline edit updates inactive and active entries, enforces UI duplicate checks, and handles IPv6 compatibility", async () => {
+  const h = createRemoteHarness({
+    remotes: [
+      { name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" },
+      { name: "staging", host: "10.0.0.2", port: 22, user: "bob", key: "~/.ssh/id_stg" },
+      { name: "v6legacy", host: "[::1]", port: 2222, user: "carol", key: "~/.ssh/id_v6" },
+    ],
+    active_remote: "prod",
+    remote_errors: [{ raw_name: "broken", detail: "bad", raw_value: {} }],
+  });
+  record = true;
+  try {
+    await h.view.refreshRemote();
+    h.calls.length = 0;
+
+    // 1. Edit inactive remote -> calls saveRemote + load + reconnectNow
+    control(h.render(), "st-remote-edit-staging")!.click!(null, h.cx);
+    h.view.remoteTargetInput.set_value("bob@10.0.0.99:2200");
+    h.view.remoteTargetInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load", "save:staging:staging", "load", "reconnectNow"]);
+    expect(h.state.remotes.find((r) => r.name === "staging")).toMatchObject({ host: "10.0.0.99", port: 2200 });
+    expect(h.state.active_remote).toBe("staging");
+
+    // 2. Reject duplicate name against remotes & remote_errors without calling saveRemote
+    h.calls.length = 0;
+    control(h.render(), "st-remote-edit-staging")!.click!(null, h.cx);
+    h.view.remoteNameInput.set_value("prod");
+    h.view.remoteNameInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load"]);
+    expect(h.view.remoteFormError).toContain("already exists");
+
+    h.calls.length = 0;
+    h.view.remoteNameInput.set_value("broken");
+    h.view.remoteNameInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load"]);
+    expect(h.view.remoteFormError).toContain("already exists");
+    h.view.cancelRemoteEdit();
+
+    // 3. Reject newly introduced bracketed IPv6 on non-IPv6 entry
+    h.calls.length = 0;
+    control(h.render(), "st-remote-edit-prod")!.click!(null, h.cx);
+    h.view.remoteTargetInput.set_value("alice@[::1]:22");
+    h.view.remoteTargetInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual([]);
+    expect(h.view.remoteFormError).toContain("Bracketed IPv6");
+    h.view.cancelRemoteEdit();
+
+    // 4. Preserve editing compatibility for pre-existing bracketed IPv6 entry, while rejecting a different new IPv6 host
+    h.calls.length = 0;
+    control(h.render(), "st-remote-edit-v6legacy")!.click!(null, h.cx);
+    h.view.remoteTargetInput.set_value("carol@[2001:db8::1]:2222");
+    h.view.remoteTargetInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual([]);
+    expect(h.view.remoteFormError).toContain("Bracketed IPv6");
+
+    h.view.remoteTargetInput.set_value("carol@[::1]:2223");
+    h.view.remoteTargetInput.emit("change", h.cx);
+    h.view.remoteKeyInput.set_value("~/.ssh/id_v6_new");
+    h.view.remoteKeyInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load", "save:v6legacy:v6legacy", "load", "reconnectNow"]);
+    expect(h.state.remotes.find((r) => r.name === "v6legacy")).toMatchObject({ host: "[::1]", port: 2223, key: "~/.ssh/id_v6_new" });
+  } finally {
+    record = false;
+    remoteHandler = undefined;
+  }
+});
+
+test("Settings Remote handles CAS write failures, post-write load failure with Retry resuming reconnectNow, and reconnect failure with Retry reconnect", async () => {
+  const h = createRemoteHarness({
+    remotes: [{ name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" }],
+    active_remote: null,
+  });
+  record = true;
+  try {
+    await h.view.refreshRemote();
+
+    // 1. Failed CAS write on switch does not call reconnectNow
+    h.calls.length = 0;
+    h.failures.setActive = "cas conflict";
+    control(h.render(), "st-remote-prod")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["setActive:prod"]);
+    expect(h.view.remoteWriteError).toContain("cas conflict");
+    expect(h.view.pendingReconnect).toBe(false);
+    h.failures.setActive = undefined;
+
+    // 2. Post-write remote.load() failure surfaces Retry which resumes pending reconnectNow()
+    h.calls.length = 0;
+    control(h.render(), "st-remote-edit-prod")!.click!(null, h.cx);
+    h.view.remoteTargetInput.set_value("alice@10.0.0.5:22");
+    h.view.remoteTargetInput.emit("change", h.cx);
+    // Let pre-save load succeed, then fail the post-write load
+    let loadCount = 0;
+    const origLoad = remoteHandler!.load;
+    remoteHandler!.load = () => {
+      loadCount++;
+      if (loadCount === 2) {
+        h.calls.push("load");
+        throw new Error("disk unreadable");
+      }
+      return origLoad();
+    };
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load", "save:prod:prod", "load"]);
+    expect(h.view.pendingReconnect).toBe(true);
+    expect(h.view.remoteLoadError).toContain("disk unreadable");
+
+    const retryBtn = control(h.render(), "st-remote-retry-load");
+    expect(retryBtn).toBeDefined();
+    h.calls.length = 0;
+    retryBtn!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load", "reconnectNow"]);
+    expect(h.view.pendingReconnect).toBe(false);
+    expect(h.view.remoteLoadError).toBeNull();
+
+    // 3. Post-write reconnectNow() failure surfaces Retry reconnect without re-calling saveRemote
+    h.calls.length = 0;
+    h.failures.reconnect = "ssh timeout";
+    control(h.render(), "st-remote-local")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["setActive:null", "load", "reconnectNow"]);
+    expect(h.view.remoteReconnectError).toContain("ssh timeout");
+
+    const retryReconnectBtn = control(h.render(), "st-remote-retry-reconnect");
+    expect(retryReconnectBtn).toBeDefined();
+    h.failures.reconnect = undefined;
+    h.calls.length = 0;
+    retryReconnectBtn!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["reconnectNow"]);
+    expect(h.view.remoteReconnectError).toBeNull();
+  } finally {
+    record = false;
+    remoteHandler = undefined;
+  }
+});
+
+test("Settings Remote rejects unchanged edit name if remote_errors has a same-name malformed entry and preserves pendingReconnect across navigation and subsequent actions", async () => {
+  for (const k of Object.keys(sharedStore)) delete sharedStore[k];
+  const h = createRemoteHarness({
+    remotes: [
+      { name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" },
+      { name: "staging", host: "10.0.0.2", port: 22, user: "bob", key: "~/.ssh/id_stg" },
+    ],
+    active_remote: "prod",
+    remote_errors: [{ raw_name: "prod", detail: "duplicate malformed", raw_value: {} }],
+  });
+  record = true;
+  try {
+    await h.view.refreshRemote();
+
+    // 1. Unchanged edit name still checks remote_errors
+    h.calls.length = 0;
+    control(h.render(), "st-remote-edit-prod")!.click!(null, h.cx);
+    h.view.remoteTargetInput.set_value("alice@10.0.0.9:22");
+    h.view.remoteTargetInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load"]);
+    expect(h.view.remoteFormError).toContain("already exists");
+    h.view.cancelRemoteEdit();
+
+    // 2. Pending reconnect survives failed switch, inactive delete, and section navigation
+    h.state.remote_errors = [];
+    await h.view.refreshRemote();
+    h.calls.length = 0;
+    let failLoad = true;
+    const origLoad = remoteHandler!.load;
+    remoteHandler!.load = () => {
+      if (failLoad) {
+        h.calls.push("load");
+        throw new Error("transient read error");
+      }
+      return origLoad();
+    };
+    control(h.render(), "st-remote-local")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.view.pendingReconnect).toBe(true);
+    expect(sharedStore["remote.pendingReconnect"]).toBe(true);
+
+    // Failed setActiveRemote preserves pendingReconnect and keeps remoteLoadError + Retry visible
+    h.failures.setActive = "cas race";
+    control(h.render(), "st-remote-staging")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.view.pendingReconnect).toBe(true);
+    expect(h.view.remoteLoadError).toContain("transient read error");
+    expect(control(h.render(), "st-remote-retry-load")).toBeDefined();
+    h.failures.setActive = undefined;
+
+    // Failed removeRemote preserves pendingReconnect and keeps remoteLoadError + Retry visible
+    h.failures.remove = "remove error";
+    control(h.render(), "st-remote-delete-staging")!.click!(null, h.cx);
+    control(h.render(), "st-remote-rm-staging-strip-confirm")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.view.pendingReconnect).toBe(true);
+    expect(h.view.remoteLoadError).toContain("transient read error");
+    expect(control(h.render(), "st-remote-retry-load")).toBeDefined();
+    h.failures.remove = undefined;
+
+    // Failed saveRemoteEdit (pre-save load failure) preserves pendingReconnect and keeps remoteLoadError + Retry visible
+    control(h.render(), "st-remote-edit-staging")!.click!(null, h.cx);
+    h.view.remoteTargetInput.set_value("bob@10.0.0.88:22");
+    h.view.remoteTargetInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.view.pendingReconnect).toBe(true);
+    expect(h.view.remoteLoadError).toContain("transient read error");
+    expect(control(h.render(), "st-remote-retry-load")).toBeDefined();
+    h.view.cancelRemoteEdit();
+
+    // Inactive deletion while load still failing preserves pendingReconnect
+    control(h.render(), "st-remote-delete-staging")!.click!(null, h.cx);
+    control(h.render(), "st-remote-rm-staging-strip-confirm")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.view.pendingReconnect).toBe(true);
+
+    // Navigating away and back resumes reconnectNow once load recovers
+    h.view.leaveRemote(h.cx);
+    failLoad = false;
+    h.calls.length = 0;
+    h.view.enterRemote(h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load", "reconnectNow"]);
+    expect(h.view.pendingReconnect).toBe(false);
+    expect(sharedStore["remote.pendingReconnect"]).toBe(false);
+
+    // 3. Handoff from frame-remote-add via sharedStore resumes pendingReconnect on enterRemote
+    sharedStore["remote.pendingReconnect"] = true;
+    h.calls.length = 0;
+    h.view.enterRemote(h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load", "reconnectNow"]);
+    expect(sharedStore["remote.pendingReconnect"]).toBe(false);
+
+    // 4. Handoff of reconnectError from frame-remote-add surfaces Retry reconnect
+    sharedStore["remote.reconnectError"] = "Saved, but reconnect failed: timeout";
+    h.view.enterRemote(h.cx);
+    await h.settle();
+    expect(control(h.render(), "st-remote-retry-reconnect")).toBeDefined();
+  } finally {
+    record = false;
+    remoteHandler = undefined;
+    for (const k of Object.keys(sharedStore)) delete sharedStore[k];
+  }
 });
