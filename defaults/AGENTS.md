@@ -1189,8 +1189,9 @@ panel. **This repo** lists the open pull requests of the focused pane's
 repository (Open, Mine, or the ones whose review you owe); **All GitHub**
 lists your own and your review requests across every repository, named by
 repo, with no checkout needed — the detail and the merge go through
-`gh --repo`. A row expands to its checks, its description and **Merge…**,
-which asks first and then offers Squash, Merge commit or Rebase. Anything
+`gh --repo`. A row expands to its checks, its description, **Open in browser**
+(right-click it to copy the pull request's URL) and **Merge…**, which asks
+first and then offers Squash, Merge commit or Rebase. Anything
 it has already pulled is remembered per view, so switching tabs or spaces
 costs nothing; it checks GitHub again when you come back to the window, on
 a slow timer, or when you ask with the reload button. It reads and merges

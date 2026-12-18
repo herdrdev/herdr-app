@@ -542,11 +542,31 @@ export default class Pulls extends View {
       .when(check.items.length > shown.length, (el) => el.child(div().text_color(t.dim).child(`and ${check.items.length - shown.length} more`)));
   }
 
+  // Right-clicking "Open in browser" copies the URL instead: it is the part worth pasting into a
+  // message, a terminal or another browser. The footer says so, and stops saying it shortly.
+  copyUrl(pr, cx) {
+    if (!pr.url) return;
+    cx.stop_propagation();
+    cx.write_to_clipboard(pr.url);
+    const note = { text: `Copied ${pr.url}`, bad: false };
+    this.note = note;
+    cx.notify();
+    cx.timer.after(4000, (cx) => {
+      if (this.note !== note) return;
+      this.note = null;
+      cx.notify();
+    });
+  }
+
   actions(pr, t, busy) {
     const at = rowKey(pr), repo = rowRepo(pr);
-    const button = (id, label, bg, fg, on) => h_flex().id(id).h(26).px(10).flex_none().items_center().rounded(7)
+    // `right` and `hint` are for the one button that does something on a right-click.
+    const button = (id, label, bg, fg, on, right, hint) => h_flex().id(id).h(26).px(10).flex_none().items_center().rounded(7)
       .bg(bg).text_size(11).text_color(fg).cursor_pointer().hover((s) => s.opacity(0.88))
-      .on_click(on).child(label);
+      .when(Boolean(hint), (el) => el.tooltip(hint))
+      .on_click(on)
+      .when(Boolean(right), (el) => el.on_mouse_down("right", right))
+      .child(label);
     if (busy) return h_flex().gap(6).child(div().text_size(11).text_color(t.muted).child(`Merging ${repo ? `${repo}#` : "#"}${pr.number}…`));
     if (this.confirm === at) {
       return v_flex().gap(8)
@@ -559,7 +579,9 @@ export default class Pulls extends View {
           .child(button("merge-cancel", "Cancel", t.border, t.muted, (_e, cx) => { this.confirm = null; cx.notify(); })));
     }
     return h_flex().gap(6)
-      .child(button("pull-open", "Open in browser", t.border, t.foreground, (_e, cx) => { if (pr.url) cx.open_url(pr.url); }))
+      .child(button("pull-open", "Open in browser", t.border, t.foreground,
+        (_e, cx) => { if (pr.url) cx.open_url(pr.url); },
+        (_e, cx) => this.copyUrl(pr, cx), "Right-click to copy the URL"))
       .child(button("pull-merge", "Merge…", t.border, t.foreground, (_e, cx) => { this.confirm = at; this.note = null; cx.notify(); }));
   }
 }
