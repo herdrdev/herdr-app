@@ -4175,15 +4175,22 @@ impl AppWindow {
             let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
             self.web_find_count.insert(id, (n("current"), n("total")));
         }
-        // Finished downloads → a toast with the saved path.
+        // Download lifecycle events → a start / complete / failed toast.
         let dls: Vec<String> = self
             .webviews
             .values()
             .filter_map(|wv| wv.take_download())
             .collect();
-        for path in dls {
-            let body = format!("Saved to {path}");
-            self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Download complete","body":body,"level":"info"}}), window, cx);
+        for raw in dls {
+            let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("A file");
+            let note = match v.get("state").and_then(|s| s.as_str()) {
+                Some("start") => json!({"title":"Downloading…","body":name,"level":"info"}),
+                Some("fail") => json!({"title":"Download failed","body":format!("{name} couldn't be saved"),"level":"error"}),
+                // "done" (or anything else): name is the saved path.
+                _ => json!({"title":"Download complete","body":format!("Saved to {name}"),"level":"success"}),
+            };
+            self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":note}), window, cx);
         }
         // New-window requests (target=_blank / window.open) → open a new browser tab.
         let news: Vec<(String, String)> = self
@@ -7943,14 +7950,14 @@ impl AppWindow {
                 let ext_icon = has_page.then(|| {
                     div()
                         .id(SharedString::from(format!("web-{id}-ext")))
-                        .flex_none().size(z(20.0)).ml(z(4.0))
+                        .flex_none().size(z(22.0)).ml(z(2.0))
                         .flex().items_center().justify_center()
-                        .rounded(z(5.0)).cursor_pointer()
-                        .text_size(z(13.0)).text_color(c("muted"))
+                        .rounded_md().cursor_pointer()
+                        .text_color(c("muted"))
                         .opacity(0.0).group_hover(addr_group.clone(), |s| s.opacity(1.0))
                         .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                         .tooltip(|_w, cx| cx.new(|_| TextTooltip("Open in external browser".into())).into())
-                        .child(gpui::svg().path("mods/workspace-chrome/external.svg").size(z(13.0)).flex_none().text_color(c("muted")))
+                        .child(gpui::svg().path("mods/workspace-chrome/external.svg").size(z(15.0)).flex_none().text_color(c("muted")))
                         .on_click(cx.listener(move |_this, _, _w, _cx| {
                             crate::links::open(&crate::links::Target::Url(ext_url.clone()));
                         }))
@@ -8034,7 +8041,7 @@ impl AppWindow {
                     ).absolute().top_0().left_0().size_full();
                     let mut b = point_base.cursor_pointer().text_color(point_ink)
                         .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
-                        .tooltip(|_w, cx| cx.new(|_| TextTooltip("Point at items to ask about or change".into())).into())
+                        .tooltip(|_w, cx| cx.new(|_| TextTooltip("Point at an element for the agent".into())).into())
                         .child(pt_probe)
                         .child(gpui::svg().path("mods/workspace-chrome/pointer.svg").size(z(16.0)).text_color(point_ink))
                         .on_click(cx.listener(move |this, _, window, cx| {

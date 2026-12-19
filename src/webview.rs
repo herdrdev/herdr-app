@@ -131,6 +131,12 @@ fn unique_download_path(filename: &str) -> std::path::PathBuf {
     base
 }
 
+/// A download lifecycle event, as JSON the window drains and turns into a toast:
+/// `{"state":"start"|"done"|"fail","name":"<file or path>"}`.
+fn download_event(state: &str, name: &str) -> String {
+    serde_json::json!({ "state": state, "name": name }).to_string()
+}
+
 /// Shared slot for the URL most recently asked to load, so the navigation
 /// delegate can name the site in an error page.
 type LastLoad = Rc<RefCell<Option<String>>>;
@@ -152,10 +158,11 @@ struct NavDelegateIvars {
     last_load: LastLoad,
     error_for: ErrorFor,
     pending_error: PendingError,
-    /// The destination chosen for the in-progress download (moved to `download_msg`
-    /// when it finishes).
+    /// The destination chosen for the in-progress download (drives `is_downloading`;
+    /// its basename names the download in start/fail toasts).
     download_dest: RefCell<Option<String>>,
-    /// A finished download's path, drained by the window to show a toast.
+    /// The latest download lifecycle event (`download_event` JSON), drained by the
+    /// window to show a start / complete / failed toast.
     download_msg: PointMsg,
     /// A URL a page asked to open in a new window/tab (`target=_blank`, `window.open`),
     /// drained by the window to open a new browser tab.
@@ -299,18 +306,29 @@ define_class!(
             let path = unique_download_path(&suggested.to_string());
             let s = path.to_string_lossy().into_owned();
             self.ivars().download_dest.replace(Some(s.clone()));
+            // Announce the start so the window shows a "Downloading…" toast — clicking
+            // a download link otherwise gives no feedback until the file lands.
+            let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| s.clone());
+            self.ivars().download_msg.replace(Some(download_event("start", &name)));
             let url = unsafe { NSURL::fileURLWithPath(&NSString::from_str(&s)) };
             handler.call((Retained::as_ptr(&url) as *mut NSURL,));
         }
         #[unsafe(method(downloadDidFinish:))]
         fn download_finished(&self, _download: &WKDownload) {
             if let Some(path) = self.ivars().download_dest.borrow_mut().take() {
-                self.ivars().download_msg.replace(Some(path));
+                self.ivars().download_msg.replace(Some(download_event("done", &path)));
             }
         }
+        // A download that fails midway must say so: without this the toast never
+        // comes and the user can't tell a stalled download from a finished one.
         #[unsafe(method(download:didFailWithError:resumeData:))]
         fn download_failed(&self, _download: &WKDownload, _error: &NSError, _resume: *mut objc2_foundation::NSData) {
-            self.ivars().download_dest.replace(None);
+            let dest = self.ivars().download_dest.borrow_mut().take();
+            let name = dest
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).file_name().map(|f| f.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "A file".to_owned());
+            self.ivars().download_msg.replace(Some(download_event("fail", &name)));
         }
     }
 );
@@ -508,43 +526,68 @@ fn err_name(code: isize) -> &'static str {
     }
 }
 
-/// The dark, herdr-styled error page shown when a page can't load. The "proxy,
+/// The herdr-styled error page shown when a page can't load, drawn from the live
+/// theme so it matches the app in light and dark. A crossed-out Lucide globe (the
+/// browser's own icon) and a herdr primary button for Reload. The "proxy,
 /// firewall, and DNS" line toggles a detail panel, like Chrome/Codex.
 fn error_html(host: &str, code: isize) -> String {
     let err = err_name(code);
+    // The host comes from a URL, so escape it before interpolating into the page
+    // (a malformed host like `a<b` would otherwise inject markup).
+    let host = host
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    // Follow the live theme (adapts to light/dark); fall back to the dark palette
+    // if a color is missing. The Reload button mirrors herdr's secondary button
+    // (a `raised` fill with a faint `border`), not a heavy solid one.
+    let t = crate::settings::theme();
+    let col = |name: &str, fallback: &str| t.get(name).cloned().unwrap_or_else(|| fallback.to_owned());
+    let bg = col("background", "#21252b");
+    let fg = col("foreground", "#eeeeef");
+    let muted = col("muted", "#8b919c");
+    let dim = col("dim", "#5a616d");
+    let accent = col("accent", "#61afef");
+    let raised = col("raised", "#30343b");
+    let border = col("border", "#ffffff24");
     format!(
         r##"<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
- html,body{{margin:0;height:100%;background:#1d1d1f;color:#e6e6e8;
+ html,body{{margin:0;height:100%;background:{bg};color:{fg};
   font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased;}}
- .wrap{{max-width:620px;margin:0 auto;padding:16vh 40px 40px;}}
- svg{{display:block;margin-bottom:26px;}}
- h1{{font-size:28px;font-weight:600;margin:0 0 14px;color:#cfcfd4;}}
- p{{color:#9a9aa0;font-size:15.5px;margin:4px 0;}}
- ul{{color:#9a9aa0;font-size:15.5px;margin:16px 0 0 2px;padding-left:24px;}}
- li{{margin:6px 0;}}
- a{{color:#4b9bff;text-decoration:none;cursor:pointer;}}
- .code{{color:#6a6a70;font-size:13px;margin-top:30px;letter-spacing:.5px;}}
- button{{margin-top:28px;background:#2b2b30;color:#e6e6e8;border:1px solid #3a3a40;
-  border-radius:9px;padding:10px 20px;font-size:14px;cursor:pointer;}}
- button:hover{{background:#35353b;}}
- #more{{display:none;margin-top:30px;}}
- #more h3{{font-size:15px;font-weight:600;color:#cfcfd4;margin:22px 0 4px;}}
- #more p{{margin:0;}}
+ .wrap{{max-width:560px;margin:0 auto;padding:15vh 40px 40px;}}
+ .icon{{display:block;color:{dim};margin-bottom:20px;}}
+ h1{{font-size:20px;font-weight:600;letter-spacing:-.01em;margin:0 0 10px;color:{fg};}}
+ p{{color:{muted};font-size:13.5px;line-height:1.5;margin:4px 0;}}
+ ul{{color:{muted};font-size:13.5px;margin:12px 0 0 2px;padding-left:20px;}}
+ li{{margin:5px 0;}}
+ a{{color:{accent};text-decoration:none;cursor:pointer;}}
+ a:hover{{text-decoration:underline;}}
+ .code{{color:{dim};font-size:11.5px;margin-top:22px;letter-spacing:.3px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}}
+ .btn{{display:inline-flex;align-items:center;gap:7px;margin-top:22px;
+  background:{raised};color:{fg};border:1px solid {border};border-radius:8px;padding:0 13px;height:32px;
+  font-size:12.5px;font-weight:500;cursor:pointer;-webkit-user-select:none;user-select:none;
+  transition:opacity .12s;}}
+ .btn:hover{{opacity:.82;}}
+ .btn svg{{width:14px;height:14px;color:{muted};}}
+ #more{{display:none;margin-top:22px;}}
+ #more h3{{font-size:13.5px;font-weight:600;color:{fg};margin:18px 0 4px;}}
+ #more p{{margin:0;font-size:13px;}}
 </style></head><body><div class="wrap">
- <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#4b9bff" stroke-width="2"
-  stroke-linecap="round" stroke-linejoin="round">
-  <path d="M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0"/>
-  <path d="M12 9a3 3 0 1 1-3 3"/>
-  <path d="M12 6a6 6 0 1 1-6 6"/>
-  <path d="M12 3a9 9 0 1 1-8.5 6"/></svg>
+ <svg class="icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="10"/>
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
+  <path d="M2 12h20"/>
+  <path d="m4 4 16 16"/></svg>
  <h1>This site can't be reached</h1>
  <p>{host} could not be loaded</p>
  <ul><li>Checking the connection</li>
  <li><a onclick="var m=document.getElementById('more');m.style.display=m.style.display==='block'?'none':'block'">Checking the proxy, firewall, and DNS configuration</a></li></ul>
  <div class="code">{err}</div>
- <button onclick="location.reload()">Reload</button>
+ <button class="btn" onclick="location.reload()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>Reload</button>
  <div id="more">
   <h3>Check your Internet connection</h3>
   <p>Check any cables and restart any routers, modems, or other network devices you may be using</p>
@@ -581,7 +624,7 @@ pub struct WebView {
     favicon_msg: PointMsg,
     /// The latest find `{current,total}` the page posted, drained by the window.
     find_msg: PointMsg,
-    /// A finished download's path, drained by the window to show a toast.
+    /// The latest download lifecycle event (`download_event` JSON), drained by the window.
     download_msg: PointMsg,
     /// A URL a page asked to open in a new window/tab, drained by the window.
     new_window_msg: PointMsg,
@@ -840,7 +883,7 @@ impl WebView {
         self.find_msg.borrow_mut().take()
     }
 
-    /// Take the path of a download that just finished, if any.
+    /// Take the latest download lifecycle event (`download_event` JSON), if any.
     pub fn take_download(&self) -> Option<String> {
         self.download_msg.borrow_mut().take()
     }
