@@ -234,7 +234,14 @@ impl TextViewSelectionAdapter {
                     return;
                 };
                 let focus_handle = view.read(cx).focus_handle.clone();
-                view.update(cx, |state, _| state.is_selecting = true);
+                // HERDR: a double or triple click focuses its view too, after the
+                // view has settled the word or paragraph it selected. Marking it
+                // selecting then would hold back that selection's report.
+                view.update(cx, |state, _| {
+                    if state.multi_click_selection().is_none() {
+                        state.is_selecting = true;
+                    }
+                });
                 focus_handle.focus(window, cx);
             },
             cx,
