@@ -918,6 +918,9 @@ The main ones:
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
   member, Switch to herd removes only the SSH entry.
 - Window: `window.minimize`, `window.maximize` (or back), `window.close`.
+  `window.fill` (macOS) covers the whole screen, the notch row included: no
+  title bar, the menu bar and Dock hidden; again to go back. `window().fullscreen`
+  is true while filled.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
 When the user runs a command without a required name (a key, a click), Herdr
