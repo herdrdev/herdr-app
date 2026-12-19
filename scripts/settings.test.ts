@@ -674,12 +674,23 @@ test("Add a machine closes Settings before opening the settings hand-off", () =>
 
 function createRemoteHarness(initial: {
   remotes?: any[];
+  docker_remotes?: any[];
+  entries?: any[];
   active_remote?: string | null;
   remote_errors?: any[];
   active_remote_error?: any;
 } = {}) {
+  const initialEntries = initial.entries
+    ? initial.entries.map((r) => ({ ...r }))
+    : [
+        ...(initial.remotes ?? []).map((r) => ({ kind: r.kind ?? "ssh", ...r })),
+        ...(initial.docker_remotes ?? []).map((r) => ({ kind: "docker", ...r })),
+      ];
   const state = {
-    remotes: (initial.remotes ?? []).map((r) => ({ ...r })),
+    entries: initialEntries,
+    get remotes() {
+      return this.entries.filter((r) => r.kind !== "docker").map(({ kind: _kind, ...rest }) => ({ ...rest }));
+    },
     active_remote: initial.active_remote ?? null,
     remote_errors: (initial.remote_errors ?? []).map((e) => ({ ...e })),
     active_remote_error: initial.active_remote_error ?? null,
@@ -706,7 +717,9 @@ function createRemoteHarness(initial: {
       calls.push("load");
       if (failures.load) throw new Error(failures.load);
       return {
-        remotes: state.remotes.map((r) => ({ ...r })),
+        remotes: state.remotes,
+        docker_remotes: state.entries.filter((r) => r.kind === "docker").map((r) => ({ ...r })),
+        entries: state.entries.map((r) => ({ ...r })),
         active_remote: state.active_remote,
         remote_errors: state.remote_errors.map((e) => ({ ...e })),
         active_remote_error: state.active_remote_error,
@@ -716,19 +729,19 @@ function createRemoteHarness(initial: {
       calls.push(`save:${original ?? ""}:${entry.name}`);
       if (failures.save) throw new Error(failures.save);
       if (original) {
-        state.remotes = state.remotes.filter((r) => r.name !== original);
+        state.entries = state.entries.filter((r) => r.name !== original);
         state.remote_errors = state.remote_errors.filter((e) => e.raw_name !== original);
       }
-      state.remotes = state.remotes.filter((r) => r.name !== entry.name);
+      state.entries = state.entries.filter((r) => r.name !== entry.name);
       state.remote_errors = state.remote_errors.filter((e) => e.raw_name !== entry.name);
-      state.remotes.push({ ...entry });
+      state.entries.push({ kind: entry.kind ?? "ssh", ...entry });
       state.active_remote = entry.name;
       return {};
     },
     removeRemote: async (name) => {
       calls.push(`remove:${name}`);
       if (failures.remove) throw new Error(failures.remove);
-      state.remotes = state.remotes.filter((r) => r.name !== name);
+      state.entries = state.entries.filter((r) => r.name !== name);
       if (state.active_remote === name) state.active_remote = null;
       return null;
     },
@@ -739,7 +752,11 @@ function createRemoteHarness(initial: {
       return null;
     },
     testConnection: async (entry) => {
-      calls.push(`test:${entry.user}@${entry.host}:${entry.port}`);
+      if (entry.kind === "docker") {
+        calls.push(`test:docker://${entry.user ? `${entry.user}@` : ""}${entry.container}`);
+      } else {
+        calls.push(`test:${entry.user}@${entry.host}:${entry.port}`);
+      }
       return { ok: true, version: "0.1.22" };
     },
     reconnectNow: () => {
@@ -1171,5 +1188,79 @@ test("Settings Remote rejects unchanged edit name if remote_errors has a same-na
     record = false;
     remoteHandler = undefined;
     for (const k of Object.keys(sharedStore)) delete sharedStore[k];
+  }
+});
+
+test("Settings Remote renders Docker rows with docker:// subtitle and supports inline Edit, Test connection, and Delete", async () => {
+  const h = createRemoteHarness({
+    entries: [
+      { kind: "ssh", name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" },
+      { kind: "docker", name: "dev", container: "dev-box" },
+      { kind: "docker", name: "uidbox", container: "c-2", user: "1000:1000" },
+    ],
+    active_remote: "dev",
+  });
+  record = true;
+  try {
+    await h.view.refreshRemote();
+    let tree = h.render();
+    const strings = [...renderedItems(tree)].filter((x): x is string => typeof x === "string");
+    expect(strings).toContain("docker://dev-box");
+    expect(strings).toContain("docker://1000:1000@c-2");
+    expect(control(tree, "st-remote-dot-dev")?.bgColor).toBe("#4ade80");
+    expect(control(tree, "st-remote-dot-prod")?.bgColor).toBe(h.t.dim);
+
+    // Full-row switch to uidbox
+    h.calls.length = 0;
+    control(tree, "st-remote-uidbox")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["setActive:uidbox", "load", "reconnectNow"]);
+    expect(h.state.active_remote).toBe("uidbox");
+
+    // Inline edit for Docker row -> Test connection, reject whitespace user, then save cleared user
+    h.calls.length = 0;
+    control(h.render(), "st-remote-edit-uidbox")!.click!(null, h.cx);
+    tree = h.render();
+    expect(control(tree, "st-remote-container-input")).toBeDefined();
+    expect(control(tree, "st-remote-user-input")).toBeDefined();
+    expect(control(tree, "st-remote-target-input")).toBeUndefined();
+
+    control(tree, "st-remote-test")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["test:docker://1000:1000@c-2"]);
+    expect(h.view.remoteTest).toEqual({ status: "ok", message: "Connected (0.1.22)" });
+
+    // Whitespace-only user rejected before load/save
+    h.calls.length = 0;
+    h.view.remoteUserInput.set_value("   ");
+    h.view.remoteUserInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual([]);
+    expect(h.view.remoteFormError).toContain("whitespace");
+
+    // Valid edit clearing user and updating container + name
+    h.view.remoteContainerInput.set_value("c-3");
+    h.view.remoteContainerInput.emit("change", h.cx);
+    h.view.remoteUserInput.set_value("");
+    h.view.remoteUserInput.emit("change", h.cx);
+    h.view.remoteNameInput.set_value("dev3");
+    h.view.remoteNameInput.emit("change", h.cx);
+    control(h.render(), "st-remote-save")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["load", "save:uidbox:dev3", "load", "reconnectNow"]);
+    expect(h.state.entries.find((r) => r.name === "dev3")).toEqual({ kind: "docker", name: "dev3", container: "c-3" });
+    expect(h.state.active_remote).toBe("dev3");
+
+    // Inline delete active Docker remote resets active_remote to null and calls reconnectNow
+    h.calls.length = 0;
+    control(h.render(), "st-remote-delete-dev3")!.click!(null, h.cx);
+    control(h.render(), "st-remote-rm-dev3-strip-confirm")!.click!(null, h.cx);
+    await h.settle();
+    expect(h.calls).toEqual(["remove:dev3", "load", "reconnectNow"]);
+    expect(h.state.active_remote).toBeNull();
+  } finally {
+    record = false;
+    remoteHandler = undefined;
   }
 });

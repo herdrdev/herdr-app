@@ -892,13 +892,29 @@ impl TerminalView {
         }
     }
 
+        fn remote_upload_unsupported_notice_for(entry: Option<&crate::settings::RemoteEntry>) -> (String, String) {
+        let body = if entry.is_some_and(|e| e.is_docker()) {
+            "The file must be transferred into the container first (e.g. via docker cp), rather than dropping it here. This terminal is on a Docker remote core and cannot read local paths."
+        } else {
+            "The file must be transferred to the remote host first (e.g. via scp or rsync), rather than dropping it here. This terminal is on a remote core and cannot read local paths."
+        };
+        ("File upload not supported over remote".into(), body.into())
+    }
+
+    fn remote_upload_unsupported_notice() -> Option<(String, String)> {
+        let choices = crate::settings::load_connection_choices().ok()?;
+        let name = choices.active_remote.as_deref()?;
+        let entry = choices.remotes.iter().find(|r| r.name() == name);
+        Some(Self::remote_upload_unsupported_notice_for(entry))
+    }
+
     /// Files dropped on the terminal: their paths typed in, quoted, as a paste
     /// (agents read a dropped image that way). A terminal on another machine
     /// gets each file copied there first (`hc put`), and its path there.
     fn dropped(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         // Remote core: local file upload unsupported
-        if crate::settings::load_connection_choices().ok().and_then(|c| c.active_remote).is_some() {
-            cx.emit(TerminalEvent::Notice { title: "File upload not supported over remote".into(), body: "The file must be transferred to the remote host first (e.g. via scp or rsync), rather than dropping it here. This terminal is on a remote core and cannot read local paths.".into() });
+        if let Some((title, body)) = Self::remote_upload_unsupported_notice() {
+            cx.emit(TerminalEvent::Notice { title, body });
             return;
         }
         if !self.address.contains('/') {
@@ -925,8 +941,8 @@ impl TerminalView {
     /// Copies files to this terminal's machine (`hc put`) and pastes their
     /// paths there; `copies`: the local files were only for sending.
     fn put_there(&self, paths: Vec<std::path::PathBuf>, copies: bool, cx: &mut Context<Self>) {
-        if crate::settings::load_connection_choices().ok().and_then(|c| c.active_remote).is_some() {
-            cx.emit(TerminalEvent::Notice { title: "File upload not supported over remote".into(), body: "The file must be transferred to the remote host first (e.g. via scp or rsync).".into() });
+        if let Some((title, body)) = Self::remote_upload_unsupported_notice() {
+            cx.emit(TerminalEvent::Notice { title, body });
             return;
         }
         if let Err(body) = drag_paths::validate_upload(&paths) {
@@ -4461,6 +4477,26 @@ mod tests {
             cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("needle"), "{copy}"));
             root.read_with(cx, |root, cx| assert!(root.0.read(cx).typed_at.get().is_none(), "{copy} sent terminal input"));
         }
+    }
+
+    #[test]
+    fn remote_upload_notice_distinguishes_docker_and_ssh() {
+        let ssh = crate::settings::RemoteEntry::Ssh {
+            name: "prod".into(),
+            host: "10.0.0.1".into(),
+            port: 22,
+            user: "alice".into(),
+            key: "~/.ssh/id".into(),
+        };
+        let docker = crate::settings::RemoteEntry::Docker {
+            name: "dev".into(),
+            container: "dev-box".into(),
+            user: None,
+        };
+        let (_, ssh_body) = super::TerminalView::remote_upload_unsupported_notice_for(Some(&ssh));
+        assert!(ssh_body.contains("scp") && ssh_body.contains("rsync"));
+        let (_, docker_body) = super::TerminalView::remote_upload_unsupported_notice_for(Some(&docker));
+        assert!(docker_body.contains("docker cp"));
     }
 
     #[gpui::test]

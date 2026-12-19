@@ -189,7 +189,7 @@ fn main() {
     }
     let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match crate::remote::connect_target() {
         Ok((core, target)) => {
-            crate::remote::set_installed_connection(&core, target);
+            crate::remote::publish_connection_atomic(&core, target);
             Ok(core)
         },
         Err(need) => Err(need),

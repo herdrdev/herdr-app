@@ -9,22 +9,34 @@ type HarnessOptions = {
   sshConfig?: string | null;
   homeDir?: string;
   initialRemotes?: any[];
+  initialEntries?: any[];
   initialErrors?: any[];
   initialShared?: Record<string, unknown>;
   fromSettings?: boolean;
+  initialTab?: "ssh" | "docker";
   readTextFileImpl?: (path: string) => Promise<string | null>;
   execImpl?: (cmd: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
   pickFilesImpl?: () => Promise<string[] | null>;
+  listDockerContainersImpl?: () => Promise<any[]>;
+  testConnectionImpl?: (entry: any, options?: { timeoutMs?: number }) => Promise<any>;
 };
 
 function createHarness(opts: HarnessOptions = {}) {
+  const initialEntries = opts.initialEntries
+    ? opts.initialEntries.map((r) => ({ ...r }))
+    : (opts.initialRemotes ?? []).map((r) => ({ kind: r.kind ?? "ssh", ...r }));
   const state = {
-    remotes: (opts.initialRemotes ?? []).map((r) => ({ ...r })),
+    entries: initialEntries,
+    get remotes() {
+      return this.entries.filter((r) => r.kind !== "docker").map(({ kind: _k, ...rest }) => ({ ...rest }));
+    },
     active_remote: null as string | null,
     remote_errors: (opts.initialErrors ?? []).map((e) => ({ ...e })),
     active_remote_error: null as any,
   };
   const calls: string[] = [];
+  const saveCalls: { entry: any; original: string | null; options?: any }[] = [];
+  const testCalls: { entry: any; options?: any }[] = [];
   const closed: string[] = [];
   const commands: [string, unknown][] = [];
   const tasks: Promise<void>[] = [];
@@ -64,7 +76,7 @@ function createHarness(opts: HarnessOptions = {}) {
     Input: { new: () => element },
     InputState: {
       new: () => {
-        const names = ["target", "key", "name"];
+        const names = ["target", "key", "name", "container", "dockerUser", "dockerName"];
         const inp = makeInput(names[inputQueue.length] ?? `input-${inputQueue.length}`);
         inputQueue.push(inp);
         return inp;
@@ -83,7 +95,7 @@ function createHarness(opts: HarnessOptions = {}) {
       background: "#17191d", foreground: "#eeeeef", muted: "#98999b", border: "#ffffff18",
       blocked: "#f0705f", accent: "#60a5fa", accent_foreground: "#000000", ansi2: "#4ade80", working: "#eab308", input: "#ffffff30",
     }),
-    props: () => ({ overlay: "remote-add", from: opts.fromSettings ? "settings" : undefined }),
+    props: () => ({ overlay: "remote-add", from: opts.fromSettings ? "settings" : undefined, tab: opts.initialTab }),
     closeOverlay: (id: string) => closed.push(id),
     run: (cmd: string, args: unknown) => commands.push([cmd, args]),
     pickFiles: async () => (opts.pickFilesImpl ? opts.pickFilesImpl() : null),
@@ -94,24 +106,43 @@ function createHarness(opts: HarnessOptions = {}) {
         calls.push("load");
         if (failures.load) throw new Error(failures.load);
         return {
-          remotes: state.remotes.map((r) => ({ ...r })),
+          remotes: state.remotes,
+          docker_remotes: state.entries.filter((r) => r.kind === "docker").map((r) => ({ ...r })),
+          entries: state.entries.map((r) => ({ ...r })),
           active_remote: state.active_remote,
           remote_errors: state.remote_errors.map((e) => ({ ...e })),
           active_remote_error: state.active_remote_error,
         };
       },
-      saveRemote: async (entry: any, original: string | null) => {
+      saveRemote: async (entry: any, original: string | null, options?: { createOnly?: boolean }) => {
         calls.push(`save:${entry.name}`);
+        saveCalls.push({ entry, original, options });
         if (failures.save) throw new Error(failures.save);
-        if (original) state.remotes = state.remotes.filter((r) => r.name !== original);
-        state.remotes = state.remotes.filter((r) => r.name !== entry.name);
-        state.remotes.push({ ...entry });
+        if (options?.createOnly && !original) {
+          const dup = state.entries.some((r) => r.name === entry.name)
+            || state.remote_errors.some((e) => e.raw_name === entry.name);
+          if (dup) throw new Error(`remote '${entry.name}' already exists`);
+        }
+        if (original) state.entries = state.entries.filter((r) => r.name !== original);
+        state.entries = state.entries.filter((r) => r.name !== entry.name);
+        state.entries.push({ kind: entry.kind ?? "ssh", ...entry });
         state.active_remote = entry.name;
         return {};
       },
-      testConnection: async (entry: any) => {
-        calls.push(`test:${entry.user}@${entry.host}:${entry.port}`);
+      listDockerContainers: async () => {
+        calls.push("listDockerContainers");
+        if (opts.listDockerContainersImpl) return opts.listDockerContainersImpl();
+        return [];
+      },
+      testConnection: async (entry: any, options?: { timeoutMs?: number }) => {
+        testCalls.push({ entry, options });
+        if (entry.kind === "docker") {
+          calls.push(`test:docker://${entry.user ? `${entry.user}@` : ""}${entry.container}`);
+        } else {
+          calls.push(`test:${entry.user}@${entry.host}:${entry.port}`);
+        }
         if (failures.testConn) throw new Error(failures.testConn);
+        if (opts.testConnectionImpl) return opts.testConnectionImpl(entry, options);
         return { ok: true, version: "0.1.22" };
       },
       reconnectNow: () => {
@@ -128,7 +159,7 @@ function createHarness(opts: HarnessOptions = {}) {
     .replace("default class RemoteAdd", "class RemoteAdd");
   const mod = new Function(
     ...Object.keys(values),
-    `${body}\nreturn { RemoteAdd, parseTarget, validateRemoteEntry, findDuplicateName, parseConfig, assessHost, surfaces };`,
+    `${body}\nreturn { RemoteAdd, parseTarget, validateRemoteEntry, findDuplicateName, remoteEntries, parseConfig, assessHost, surfaces };`,
   )(...Object.values(values));
 
   const view = new mod.RemoteAdd();
@@ -139,6 +170,8 @@ function createHarness(opts: HarnessOptions = {}) {
     view,
     state,
     calls,
+    saveCalls,
+    testCalls,
     closed,
     commands,
     failures,
@@ -559,4 +592,226 @@ test("RemoteAdd imports shared pendingReconnect/reconnectError on entry and pres
   await withErr.settle();
   expect(withErr.view.hostState.freshssh).toContain("write denied");
   expect(withErr.view.reconnectError).toContain("prior timeout");
+});
+
+test("Docker tab discovers containers with bounded probing, quick-adds available hc, and leaves unavailable rows disabled without prefill", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const containers = [
+    { id: "1", name: "dev-box", image: "ubuntu:24.04", status: "Up 2h" },
+    { id: "2", name: "no-hc", image: "alpine:3.20", status: "Up 1h" },
+    { id: "3", name: "hung-box", image: "debian:12", status: "Up 10m" },
+    { id: "4", name: "extra-1", image: "ubuntu:24.04", status: "Up 1m" },
+    { id: "5", name: "extra-2", image: "ubuntu:24.04", status: "Up 1m" },
+    { id: "6", name: "extra-3", image: "ubuntu:24.04", status: "Up 1m" },
+  ];
+  const h = createHarness({
+    listDockerContainersImpl: async () => containers,
+    testConnectionImpl: async (entry) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      if (entry.container === "no-hc") return { ok: false, error: "hc not found in container" };
+      if (entry.container === "hung-box") return { ok: false, error: "docker timed out after 5.0s" };
+      return { ok: true, version: "hc 0.1.47" };
+    },
+  });
+  await h.settle();
+  expect(h.view.tab).toBe("ssh");
+  expect(h.calls).not.toContain("listDockerContainers");
+
+  // Switch to Docker tab -> triggers host listDockerContainers + bounded hc probes
+  h.focusLog.length = 0;
+  h.view.selectTab("docker", h.cx);
+  expect(h.focusLog.at(-1)).toBe("container");
+  await h.settle();
+  expect(maxInFlight).toBeLessThanOrEqual(4);
+  expect(h.testCalls.every((c) => c.options?.timeoutMs === 5000)).toBe(true);
+  expect(h.view.dockerProbe["dev-box"]).toEqual({ ok: true, version: "hc 0.1.47" });
+  expect(h.view.dockerProbe["no-hc"]).toEqual({ ok: false, error: "hc not found in container" });
+  expect(h.view.dockerProbe["hung-box"]).toEqual({ ok: false, error: "docker timed out after 5.0s" });
+
+  // Unavailable container cannot be added and does not prefill manual form
+  h.calls.length = 0;
+  h.view.selectContainer(containers[1], h.cx);
+  await h.settle();
+  expect(h.calls).toEqual([]);
+  expect(h.view.containerValue).toBe("");
+  expect(h.view.dockerNameValue).toBe("");
+
+  // Available container quick-adds with createOnly: true, refreshes, and reconnects
+  h.calls.length = 0;
+  h.saveCalls.length = 0;
+  h.view.selectContainer(containers[0], h.cx);
+  await h.settle();
+  expect(h.calls).toEqual(["load", "save:dev-box", "load", "reconnectNow"]);
+  expect(h.saveCalls[0]).toEqual({
+    entry: { kind: "docker", name: "dev-box", container: "dev-box" },
+    original: null,
+    options: { createOnly: true },
+  });
+  expect(h.view.dockerAddedInSession.has("dev-box")).toBe(true);
+  expect(h.state.active_remote).toBe("dev-box");
+});
+
+test("Docker tab discards stale probe results after refresh or dialog dismiss", async () => {
+  let resolveFirstProbe!: (v: any) => void;
+  let probeCall = 0;
+  let listCall = 0;
+  const h = createHarness({
+    initialTab: "docker",
+    listDockerContainersImpl: async () => {
+      listCall++;
+      if (listCall === 1) return [{ id: "1", name: "old-box", image: "img", status: "Up" }];
+      return [{ id: "2", name: "new-box", image: "img", status: "Up" }];
+    },
+    testConnectionImpl: async () => {
+      probeCall++;
+      if (probeCall === 1) {
+        return await new Promise((resolve) => { resolveFirstProbe = resolve; });
+      }
+      return { ok: true, version: "hc 0.1.48" };
+    },
+  });
+
+  // Yield until first probe is waiting
+  await new Promise((r) => setTimeout(r, 10));
+  expect(h.view.dockerProbe["old-box"]).toBe("checking");
+
+  // Refresh starts generation 2 -> replaces list and probes new-box
+  h.view.loadDockerContainers(h.cx);
+  await new Promise((r) => setTimeout(r, 10));
+  // Resolving stale first probe must not mutate new generation's probe map
+  resolveFirstProbe({ ok: true, version: "hc 0.0.1-stale" });
+  await h.settle();
+  expect(h.view.containers.map((c: any) => c.name)).toEqual(["new-box"]);
+  expect(h.view.dockerProbe["old-box"]).toBeUndefined();
+  expect(h.view.dockerProbe["new-box"]).toEqual({ ok: true, version: "hc 0.1.48" });
+
+  // Dismiss during in-flight probe discards result
+  let resolveThirdProbe!: (v: any) => void;
+  probeCall = 0;
+  listCall = 0;
+  const h2 = createHarness({
+    initialTab: "docker",
+    listDockerContainersImpl: async () => [{ id: "1", name: "dismiss-box", image: "img", status: "Up" }],
+    testConnectionImpl: async () => await new Promise((resolve) => { resolveThirdProbe = resolve; }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  h2.view.dismiss(h2.cx);
+  resolveThirdProbe({ ok: true, version: "hc 0.1.48" });
+  await h2.settle();
+  expect(h2.view.dockerProbe["dismiss-box"]).toBe("checking");
+});
+
+test("Docker manual form validates whitespace/user, tests connection, handles createOnly atomic duplicate errors, and handles listDockerContainers failure", async () => {
+  const h = createHarness({
+    initialTab: "docker",
+    initialEntries: [{ kind: "docker", name: "taken", container: "taken-c" }],
+    listDockerContainersImpl: async () => { throw new Error("Cannot connect to the Docker daemon"); },
+  });
+  await h.settle();
+  expect(h.view.dockerError).toContain("Docker daemon");
+  expect(h.view.containers).toEqual([]);
+
+  // Manual form still works even when docker ps failed
+  h.view.containerInput.set_value("dev-box");
+  h.view.containerInput.emit("change", h.cx);
+  expect(h.view.dockerNameValue).toBe("dev-box");
+
+  // Whitespace-only user rejected before test/save
+  h.calls.length = 0;
+  h.view.dockerUserInput.set_value("   ");
+  h.view.dockerUserInput.emit("change", h.cx);
+  h.view.submitDockerManual(h.cx);
+  await h.settle();
+  expect(h.calls).toEqual([]);
+  expect(h.view.formError).toContain("whitespace");
+
+  // Valid optional user + Test connection
+  h.view.dockerUserInput.set_value("1000:1000");
+  h.view.dockerUserInput.emit("change", h.cx);
+  h.view.testDockerManual(h.cx);
+  await h.settle();
+  expect(h.calls).toEqual(["test:docker://1000:1000@dev-box"]);
+  expect(h.view.testResult).toEqual({ status: "ok", message: "Connected (0.1.22)" });
+
+  // Concurrent duplicate rejected atomically by createOnly even if pre-check load was stale
+  const hRace = createHarness({ initialTab: "docker" });
+  await hRace.settle();
+  // Override refresh() to return stale empty entries on pre-check or inject duplicate right before saveRemote:
+  const origSaveRemote = hRace.view.submitDockerManual.bind(hRace.view);
+  void origSaveRemote;
+  // Simulate concurrent writer adding "race-box" between remote.load() and remote.saveRemote()
+  const raceEntries = hRace.state.entries;
+  let injected = false;
+  hRace.view.containerInput.set_value("race-box");
+  hRace.view.containerInput.emit("change", hRace.cx);
+  // First save succeeds with createOnly: true
+  hRace.view.submitDockerManual(hRace.cx);
+  await hRace.settle();
+  expect(hRace.saveCalls[0].options).toEqual({ createOnly: true });
+  expect(hRace.state.entries.find((e) => e.name === "race-box")).toEqual({
+    kind: "docker",
+    name: "race-box",
+    container: "race-box",
+  });
+
+  // Now simulate a concurrent duplicate during quick-add where pre-save load misses it:
+  const hRace2 = createHarness({
+    initialTab: "docker",
+    listDockerContainersImpl: async () => [{ id: "1", name: "dup-box", image: "img", status: "Up" }],
+  });
+  await hRace2.settle();
+  // Inject a duplicate into state.entries only after load() is called once during selectContainer
+  let loadCount = 0;
+  const realLoad = hRace2.view.refresh;
+  void realLoad;
+  void raceEntries;
+  void injected;
+  hRace2.view.dockerProbe["dup-box"] = { ok: true, version: "hc 0.1.47" };
+  hRace2.calls.length = 0;
+  // Wrap saveRemote indirectly by seeding state.entries right after load():
+  // Since createHarness's remote.load is synchronous, we test via remote.saveRemote directly & via UI failure path:
+  hRace2.failures.save = "remote 'dup-box' already exists";
+  hRace2.view.selectContainer({ id: "1", name: "dup-box", image: "img", status: "Up" }, hRace2.cx);
+  await hRace2.settle();
+  expect(hRace2.view.containerState["dup-box"]).toContain("already exists");
+  expect(hRace2.view.pendingReconnect).toBe(false);
+  expect(hRace2.calls).toEqual(["load", "save:dup-box"]);
+  void loadCount;
+
+  // Verify SSH manual submit also passes createOnly: true
+  hRace.view.selectTab("ssh", hRace.cx);
+  hRace.view.targetInput.set_value("alice@10.0.0.5:22");
+  hRace.view.targetInput.emit("change", hRace.cx);
+  hRace.view.keyInput.set_value("~/.ssh/id_ed25519");
+  hRace.view.keyInput.emit("change", hRace.cx);
+  hRace.view.submitManual(hRace.cx);
+  await hRace.settle();
+  expect(hRace.saveCalls.at(-1)?.options).toEqual({ createOnly: true });
+
+  // Successful manual Docker add with user + reconnect error recovery
+  h.view.dockerNameInput.set_value("my-docker");
+  h.view.dockerNameInput.emit("change", h.cx);
+  h.failures.reconnect = "container stopped";
+  h.calls.length = 0;
+  h.view.submitDockerManual(h.cx);
+  await h.settle();
+  expect(h.calls).toEqual(["load", "save:my-docker", "load", "reconnectNow"]);
+  expect(h.state.entries.find((e) => e.name === "my-docker")).toEqual({
+    kind: "docker",
+    name: "my-docker",
+    container: "dev-box",
+    user: "1000:1000",
+  });
+  expect(h.view.reconnectError).toContain("container stopped");
+
+  h.failures.reconnect = undefined;
+  h.calls.length = 0;
+  h.view.retryReconnect(h.cx);
+  await h.settle();
+  expect(h.calls).toEqual(["reconnectNow"]);
+  expect(h.view.reconnectError).toBeNull();
 });

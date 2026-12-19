@@ -365,24 +365,134 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
 
 fn default_port() -> u16 { 22 }
 
-/// One SSH remote target.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RemoteEntry {
-    pub name: String,
-    #[serde(default)]
-    pub host: String,
-    #[serde(default = "default_port")]
-    pub port: u16,
-    #[serde(default)]
-    pub user: String,
-    #[serde(default)]
-    pub key: String,
+/// One remote herdr-core target (SSH host or local Docker container).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RemoteEntry {
+    Ssh {
+        name: String,
+        host: String,
+        port: u16,
+        user: String,
+        key: String,
+    },
+    Docker {
+        name: String,
+        container: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
+}
+
+impl RemoteEntry {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Ssh { name, .. } | Self::Docker { name, .. } => name,
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Ssh { .. } => "ssh",
+            Self::Docker { .. } => "docker",
+        }
+    }
+
+    pub fn is_docker(&self) -> bool {
+        matches!(self, Self::Docker { .. })
+    }
+
+    pub fn is_ssh(&self) -> bool {
+        matches!(self, Self::Ssh { .. })
+    }
+
+    fn normalized(self) -> Self {
+        match self {
+            Self::Docker { name, container, user } => Self::Docker {
+                name,
+                container,
+                user: user.filter(|u| !u.is_empty()),
+            },
+            other => other,
+        }
+    }
 }
 
 impl Default for RemoteEntry {
     fn default() -> Self {
-        Self { name: String::new(), host: String::new(), port: default_port(), user: String::new(), key: String::new() }
+        Self::Ssh {
+            name: String::new(),
+            host: String::new(),
+            port: default_port(),
+            user: String::new(),
+            key: String::new(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let Some(obj) = value.as_object() else {
+            return Err(serde::de::Error::custom("remote entry must be an object"));
+        };
+        let kind = match obj.get("kind") {
+            None => "ssh",
+            Some(v) => match v.as_str() {
+                Some("ssh") => "ssh",
+                Some("docker") => "docker",
+                Some(other) => return Err(serde::de::Error::custom(format!("unknown remote kind {other:?}"))),
+                None => return Err(serde::de::Error::custom("remote kind must be a string")),
+            },
+        };
+        match kind {
+            "ssh" => {
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct RawSsh {
+                    name: String,
+                    host: String,
+                    #[serde(default = "default_port")]
+                    port: u16,
+                    user: String,
+                    key: String,
+                }
+                let raw = RawSsh::deserialize(value).map_err(serde::de::Error::custom)?;
+                Ok(RemoteEntry::Ssh {
+                    name: raw.name,
+                    host: raw.host,
+                    port: raw.port,
+                    user: raw.user,
+                    key: raw.key,
+                })
+            }
+            "docker" => {
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct RawDocker {
+                    name: String,
+                    container: String,
+                    user: Option<serde_json::Value>,
+                }
+                let raw = RawDocker::deserialize(value).map_err(serde::de::Error::custom)?;
+                let user = match raw.user {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(s)) => {
+                        if s.is_empty() { None } else { Some(s) }
+                    }
+                    Some(_) => return Err(serde::de::Error::custom("docker user must be a string")),
+                };
+                Ok(RemoteEntry::Docker {
+                    name: raw.name,
+                    container: raw.container,
+                    user,
+                })
+            }
+            _ => unreachable!(),
+        }
     }
 }
 
@@ -670,39 +780,82 @@ impl<'de> Deserialize<'de> for Person {
     }
 }
 
+fn is_valid_docker_container(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else { return false };
+    first.is_ascii_alphanumeric() && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn is_valid_docker_user_segment(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else { return false };
+    (first.is_ascii_alphanumeric() || first == b'_') && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn is_valid_docker_user(s: &str) -> bool {
+    match s.split_once(':') {
+        Some((user, group)) => is_valid_docker_user_segment(user) && is_valid_docker_user_segment(group),
+        None => is_valid_docker_user_segment(s),
+    }
+}
+
 pub fn validate_remote_entry(entry: &RemoteEntry) -> Result<(), String> {
-    if entry.name.trim().is_empty() {
+    let name = entry.name();
+    if name.trim().is_empty() {
         return Err("name is required".into());
     }
-    if entry.name != entry.name.trim() {
+    if name != name.trim() {
         return Err("name must not have leading or trailing whitespace".into());
     }
-    if entry.host.trim().is_empty() {
-        return Err("host is required".into());
-    }
-    if entry.host.starts_with('-') {
-        return Err("host must not start with '-'".into());
-    }
-    if !is_valid_host(&entry.host) {
-        return Err("host contains invalid characters".into());
-    }
-    if entry.user.trim().is_empty() {
-        return Err("user is required".into());
-    }
-    if entry.user != entry.user.trim() {
-        return Err("user must not have leading or trailing whitespace".into());
-    }
-    if entry.user.starts_with('-') {
-        return Err("user must not start with '-'".into());
-    }
-    if !is_valid_host(&entry.user) {
-        return Err("user contains invalid characters".into());
-    }
-    if entry.key.trim().is_empty() {
-        return Err("key is required".into());
-    }
-    if entry.port == 0 {
-        return Err("port must be 1-65535".into());
+    match entry {
+        RemoteEntry::Ssh { host, port, user, key, .. } => {
+            if host.trim().is_empty() {
+                return Err("host is required".into());
+            }
+            if host.starts_with('-') {
+                return Err("host must not start with '-'".into());
+            }
+            if !is_valid_host(host) {
+                return Err("host contains invalid characters".into());
+            }
+            if user.trim().is_empty() {
+                return Err("user is required".into());
+            }
+            if user != user.trim() {
+                return Err("user must not have leading or trailing whitespace".into());
+            }
+            if user.starts_with('-') {
+                return Err("user must not start with '-'".into());
+            }
+            if !is_valid_host(user) {
+                return Err("user contains invalid characters".into());
+            }
+            if key.trim().is_empty() {
+                return Err("key is required".into());
+            }
+            if *port == 0 {
+                return Err("port must be 1-65535".into());
+            }
+        }
+        RemoteEntry::Docker { container, user, .. } => {
+            if container.trim().is_empty() {
+                return Err("container is required".into());
+            }
+            if container != container.trim() {
+                return Err("container must not have leading or trailing whitespace".into());
+            }
+            if !is_valid_docker_container(container) {
+                return Err("container must start with an alphanumeric character and contain only letters, digits, '.', '_', or '-'".into());
+            }
+            if let Some(user) = user && !user.is_empty() {
+                if user != user.trim() {
+                    return Err("user must not have leading or trailing whitespace".into());
+                }
+                if !is_valid_docker_user(user) {
+                    return Err("user must match <name-or-uid>[:<group-or-gid>]".into());
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -743,7 +896,7 @@ pub fn parse_remotes(raw: Vec<serde_json::Value>) -> (Vec<RemoteEntry>, Vec<Remo
                     continue;
                 }
                 // Valid and not duplicate: record
-                seen_names.insert(entry.name.clone());
+                seen_names.insert(entry.name().to_owned());
                 valid.push(entry);
             }
             Err(e) => {
@@ -1091,19 +1244,41 @@ fn parse_person(text: &str) -> Result<Person, String> {
     Ok(person)
 }
 
+fn update_remotes_in_place(
+    existing: Vec<serde_json::Value>,
+    old_name: Option<&str>,
+    entry: &RemoteEntry,
+) -> Vec<serde_json::Value> {
+    let new_val = serde_json::to_value(entry).unwrap();
+    let mut updated = Vec::with_capacity(existing.len() + 1);
+    let mut replaced = false;
+    for val in existing {
+        let name = val.get("name").and_then(|v| v.as_str());
+        let matches_target = name == Some(entry.name()) || old_name.is_some_and(|old| name == Some(old));
+        if matches_target {
+            if !replaced {
+                updated.push(new_val.clone());
+                replaced = true;
+            }
+        } else {
+            updated.push(val);
+        }
+    }
+    if !replaced {
+        updated.push(new_val);
+    }
+    updated
+}
+
 pub fn upsert_remote(entry: &RemoteEntry) -> std::io::Result<()> {
-    validate_remote_entry(entry).map_err(std::io::Error::other)?;
+    let entry = entry.clone().normalized();
+    validate_remote_entry(&entry).map_err(std::io::Error::other)?;
     edit_person_file(&path(), |previous| {
         let text = previous.unwrap_or("{}");
         let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text)?;
         let existing: Vec<serde_json::Value> = raw.get("remotes").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        let (mut remotes, mut errors) = parse_remotes(existing);
-        remotes.retain(|r| r.name != entry.name);
-        errors.retain(|e| e.raw_name.as_deref() != Some(&entry.name));
-        remotes.push(entry.clone());
-        let mut combined: Vec<serde_json::Value> = remotes.into_iter().map(|r| serde_json::to_value(r).unwrap()).collect();
-        combined.extend(errors.into_iter().map(|e| e.raw_value));
-        raw.insert("remotes".into(), serde_json::Value::Array(combined));
+        let updated = update_remotes_in_place(existing, None, &entry);
+        raw.insert("remotes".into(), serde_json::Value::Array(updated));
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
     })
 }
@@ -1114,35 +1289,35 @@ pub fn upsert_remote_with_rename(old_name: Option<&str>, entry: &RemoteEntry) ->
 }
 
 pub fn save_remote_and_activate(old_name: Option<&str>, entry: &RemoteEntry) -> std::io::Result<()> {
-    validate_remote_entry(entry).map_err(std::io::Error::other)?;
-    edit_person_file(&path(), |previous| {
+    save_remote_and_activate_checked(old_name, entry, false)
+}
+
+pub fn save_remote_and_activate_checked(old_name: Option<&str>, entry: &RemoteEntry, create_only: bool) -> std::io::Result<()> {
+    save_remote_and_activate_at(&path(), old_name, entry, create_only)
+}
+
+fn save_remote_and_activate_at(path: &std::path::Path, old_name: Option<&str>, entry: &RemoteEntry, create_only: bool) -> std::io::Result<()> {
+    let entry = entry.clone().normalized();
+    validate_remote_entry(&entry).map_err(std::io::Error::other)?;
+    edit_person_file(path, |previous| {
         let text = previous.unwrap_or("{}");
         let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text)?;
         let existing: Vec<serde_json::Value> = raw.get("remotes").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        let (mut remotes, mut errors) = parse_remotes(existing.clone());
-        // Check for conflicting destination name (rename to existing name)
+        let (remotes, errors) = parse_remotes(existing.clone());
+        let has_conflict = |name: &str| {
+            remotes.iter().any(|r| r.name() == name) || errors.iter().any(|e| e.raw_name.as_deref() == Some(name))
+        };
         if let Some(old) = old_name {
-            if old != entry.name {
-                let conflict = remotes.iter().any(|r| r.name == entry.name) || errors.iter().any(|e| e.raw_name.as_deref() == Some(&entry.name));
-                if conflict {
-                    return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("remote '{}' already exists", entry.name)));
-                }
-                remotes.retain(|r| r.name != old);
-                errors.retain(|e| e.raw_name.as_deref() != Some(old));
+            if old != entry.name() && has_conflict(entry.name()) {
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("remote '{}' already exists", entry.name())));
             }
-        } else {
-            // Not a rename, but check if new name conflicts with existing (and is not same as old)
-            // For plain upsert without old_name, we allow overwrite (existing behavior)
-            // But for save via form, we already checked duplicate elsewhere; keep allow overwrite for API compatibility
+        } else if create_only && has_conflict(entry.name()) {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("remote '{}' already exists", entry.name())));
         }
-        remotes.retain(|r| r.name != entry.name);
-        errors.retain(|e| e.raw_name.as_deref() != Some(&entry.name));
-        remotes.push(entry.clone());
-        let mut combined: Vec<serde_json::Value> = remotes.into_iter().map(|r| serde_json::to_value(r).unwrap()).collect();
-        combined.extend(errors.into_iter().map(|e| e.raw_value));
-        raw.insert("remotes".into(), serde_json::Value::Array(combined));
+        let updated = update_remotes_in_place(existing, old_name, &entry);
+        raw.insert("remotes".into(), serde_json::Value::Array(updated));
         // Atomically set active_remote to new name within same CAS
-        raw.insert("active_remote".into(), serde_json::Value::String(entry.name.clone()));
+        raw.insert("active_remote".into(), serde_json::Value::String(entry.name().to_owned()));
         // Handle rename active migration: if old was active, already overwritten above
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
     })
@@ -1826,5 +2001,167 @@ mod tests {
         let choices = super::parse_connection_choices(settings).unwrap();
         assert_eq!(choices.wsl.as_deref(), Some("Ubuntu"));
         assert_eq!(choices.core.as_deref(), Some("/opt/herdr/hc"));
+    }
+
+    #[test]
+    fn remote_entry_deserializes_legacy_ssh_unknown_kind_and_docker_user_normalization() {
+        let legacy: RemoteEntry = serde_json::from_str(
+            r#"{"name":"prod","host":"10.0.0.1","user":"alice","key":"~/.ssh/id_ed25519","extra_note":"keep"}"#
+        ).unwrap();
+        assert_eq!(legacy, RemoteEntry::Ssh {
+            name: "prod".into(),
+            host: "10.0.0.1".into(),
+            port: 22,
+            user: "alice".into(),
+            key: "~/.ssh/id_ed25519".into(),
+        });
+
+        let explicit_ssh: RemoteEntry = serde_json::from_str(
+            r#"{"kind":"ssh","name":"prod2","host":"example.com","port":2222,"user":"bob","key":"~/.ssh/id","other":true}"#
+        ).unwrap();
+        assert!(explicit_ssh.is_ssh());
+
+        // Unknown kind / non-string kind fails closed per entry in parse_remotes without breaking valid entries
+        let raw = vec![
+            serde_json::json!({"name": "legacy", "host": "10.0.0.1", "user": "alice", "key": "~/.ssh/id", "extra": 1}),
+            serde_json::json!({"kind": "podman", "name": "bad-kind", "container": "dev"}),
+            serde_json::json!({"kind": 123, "name": "num-kind", "container": "dev"}),
+            serde_json::json!({"kind": null, "name": "null-kind", "host": "10.0.0.2", "user": "a", "key": "k"}),
+            serde_json::json!({"kind": "docker", "name": "d1", "container": "dev-box", "extra": "ignored"}),
+            serde_json::json!({"kind": "docker", "name": "d2", "container": "dev-box2", "user": null}),
+            serde_json::json!({"kind": "docker", "name": "d3", "container": "dev-box3", "user": ""}),
+            serde_json::json!({"kind": "docker", "name": "d4", "container": "dev-box4", "user": "1000:1000"}),
+            serde_json::json!({"kind": "docker", "name": "d-ws", "container": "dev-box5", "user": "   "}),
+            serde_json::json!({"kind": "docker", "name": "d-lead", "container": "dev-box6", "user": " alice"}),
+        ];
+        let (valid, errors) = parse_remotes(raw);
+        assert_eq!(valid.len(), 5);
+        assert_eq!(valid[0].name(), "legacy");
+        assert_eq!(valid[1], RemoteEntry::Docker { name: "d1".into(), container: "dev-box".into(), user: None });
+        assert_eq!(valid[2], RemoteEntry::Docker { name: "d2".into(), container: "dev-box2".into(), user: None });
+        assert_eq!(valid[3], RemoteEntry::Docker { name: "d3".into(), container: "dev-box3".into(), user: None });
+        assert_eq!(valid[4], RemoteEntry::Docker { name: "d4".into(), container: "dev-box4".into(), user: Some("1000:1000".into()) });
+
+        let err_names: Vec<_> = errors.iter().filter_map(|e| e.raw_name.as_deref()).collect();
+        assert_eq!(err_names, vec!["bad-kind", "num-kind", "null-kind", "d-ws", "d-lead"]);
+        assert!(errors[0].detail.contains("unknown remote kind"));
+        assert!(errors[1].detail.contains("must be a string"));
+        assert!(errors[2].detail.contains("must be a string"));
+        assert!(errors[3].detail.contains("whitespace"));
+        assert!(errors[4].detail.contains("whitespace"));
+    }
+
+    #[test]
+    fn docker_validation_enforces_container_and_user_rules() {
+        let valid_cases = [
+            ("dev", None),
+            ("dev-box_1.0", Some("alice")),
+            ("0abc", Some("1000")),
+            ("c1", Some("1000:1000")),
+            ("c2", Some("_svc:staff")),
+            ("c3", Some("a.b-c_1:grp.2-3")),
+        ];
+        for (container, user) in valid_cases {
+            let entry = RemoteEntry::Docker {
+                name: "ok".into(),
+                container: container.into(),
+                user: user.map(str::to_owned),
+            };
+            assert!(validate_remote_entry(&entry).is_ok(), "expected valid: {container:?} {user:?}");
+        }
+
+        let invalid_containers = ["", "   ", " dev", "dev ", "-dev", ".dev", "_dev", "dev box", "dev;ls", "dev/box"];
+        for container in invalid_containers {
+            let entry = RemoteEntry::Docker { name: "bad".into(), container: container.into(), user: None };
+            assert!(validate_remote_entry(&entry).is_err(), "expected invalid container: {container:?}");
+        }
+
+        let invalid_users = ["   ", " alice", "alice ", "-alice", ".alice", "alice:", ":1000", ":", "a:b:c", "alice:-grp", "alice:.grp", "alice bob", "alice;id"];
+        for user in invalid_users {
+            let entry = RemoteEntry::Docker { name: "bad".into(), container: "dev".into(), user: Some(user.into()) };
+            assert!(validate_remote_entry(&entry).is_err(), "expected invalid user: {user:?}");
+        }
+    }
+
+    #[test]
+    fn save_remote_and_activate_checked_enforces_create_only_atomically() {
+        let root = crate::test_tmp().join(format!("herdr-remote-create-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        std::fs::write(&path, serde_json::json!({
+            "remotes": [
+                {"kind": "docker", "name": "dev", "container": "dev-1"},
+                {"kind": "podman", "name": "broken", "container": "bad"}
+            ]
+        }).to_string()).unwrap();
+
+        let dup_valid = RemoteEntry::Docker { name: "dev".into(), container: "dev-2".into(), user: None };
+        let err = save_remote_and_activate_at(&path, None, &dup_valid, true).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        let dup_err = RemoteEntry::Docker { name: "broken".into(), container: "dev-2".into(), user: None };
+        let err2 = save_remote_and_activate_at(&path, None, &dup_err, true).unwrap_err();
+        assert_eq!(err2.kind(), std::io::ErrorKind::AlreadyExists);
+
+        // create_only = false still upserts
+        save_remote_and_activate_at(&path, None, &dup_valid, false).unwrap();
+        let choices = parse_connection_choices(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(choices.active_remote.as_deref(), Some("dev"));
+        assert!(choices.remotes.iter().any(|r| matches!(r, RemoteEntry::Docker { name, container, .. } if name == "dev" && container == "dev-2")));
+
+        // New unique Docker remote succeeds with create_only = true and normalizes Some("") user
+        let fresh = RemoteEntry::Docker { name: "fresh".into(), container: "fresh-c".into(), user: Some(String::new()) };
+        save_remote_and_activate_at(&path, None, &fresh, true).unwrap();
+        let saved_text = std::fs::read_to_string(&path).unwrap();
+        let choices2 = parse_connection_choices(&saved_text).unwrap();
+        assert_eq!(choices2.active_remote.as_deref(), Some("fresh"));
+        assert!(choices2.remotes.iter().any(|r| matches!(r, RemoteEntry::Docker { name, user: None, .. } if name == "fresh")));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn save_remote_updates_in_place_preserving_order_and_repairing_malformed_entries() {
+        let root = crate::test_tmp().join(format!("herdr-remote-inplace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        std::fs::write(&path, serde_json::json!({
+            "remotes": [
+                {"kind": "docker", "name": "first", "container": "c-1"},
+                {"kind": "podman", "name": "broken", "container": "bad", "extra": 42},
+                {"kind": "docker", "name": "second", "container": "c-2"},
+                {"kind": "docker", "name": "broken", "container": "dup-broken"}
+            ]
+        }).to_string()).unwrap();
+
+        // Editing "first" updates index 0 in place; "broken" and "second" keep their relative order
+        let edited_first = RemoteEntry::Docker { name: "first".into(), container: "c-1-new".into(), user: Some("alice".into()) };
+        save_remote_and_activate_at(&path, Some("first"), &edited_first, false).unwrap();
+        let raw_arr: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap()["remotes"].as_array().unwrap().clone();
+        assert_eq!(raw_arr[0]["name"], "first");
+        assert_eq!(raw_arr[0]["container"], "c-1-new");
+        assert_eq!(raw_arr[1]["name"], "broken");
+        assert_eq!(raw_arr[1]["extra"], 42);
+        assert_eq!(raw_arr[2]["name"], "second");
+        assert_eq!(raw_arr[3]["name"], "broken");
+
+        // Repairing "broken" with a rename to an existing remote ("second") is rejected
+        let conflict = RemoteEntry::Docker { name: "second".into(), container: "repaired".into(), user: None };
+        let err = save_remote_and_activate_at(&path, Some("broken"), &conflict, false).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        // Repairing "broken" and renaming to "repaired" replaces index 1 in place and drops duplicate "broken"
+        let repaired = RemoteEntry::Docker { name: "repaired".into(), container: "c-repaired".into(), user: None };
+        save_remote_and_activate_at(&path, Some("broken"), &repaired, false).unwrap();
+        let raw_arr2: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap()["remotes"].as_array().unwrap().clone();
+        assert_eq!(raw_arr2.len(), 3);
+        assert_eq!(raw_arr2[0]["name"], "first");
+        assert_eq!(raw_arr2[1]["name"], "repaired");
+        assert_eq!(raw_arr2[1]["container"], "c-repaired");
+        assert_eq!(raw_arr2[2]["name"], "second");
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

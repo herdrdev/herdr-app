@@ -1,4 +1,4 @@
-// Add a remote herdr-core target from ~/.ssh/config or account@IP:port + key file.
+// Add a remote herdr-core target via SSH (~/.ssh/config or target + key) or local Docker container.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, home, readTextFile, theme, props, closeOverlay, run, pickFiles, remote, shared, setShared } from "herdr";
@@ -6,6 +6,8 @@ import { exec, home, readTextFile, theme, props, closeOverlay, run, pickFiles, r
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 const MONO = "JetBrains Mono";
 const MATCH_SENTINEL = Symbol("match");
+const DOCKER_PROBE_CONCURRENCY = 4;
+const DOCKER_PROBE_TIMEOUT_MS = 5000;
 
 function stripQuotes(value) {
   const trimmed = String(value ?? "").trim();
@@ -88,9 +90,29 @@ export function parseTarget(raw) {
   return { user, host, port };
 }
 
+export function remoteEntries(data) {
+  if (Array.isArray(data?.entries)) return data.entries;
+  return [...(data?.remotes ?? []), ...(data?.docker_remotes ?? [])];
+}
+
 export function validateRemoteEntry(entry) {
   if (!entry.name || !entry.name.trim()) return "name is required";
   if (entry.name !== entry.name.trim()) return "name must not have leading/trailing whitespace";
+  if (entry.kind === "docker") {
+    if (!entry.container || !entry.container.trim()) return "container is required";
+    if (entry.container !== entry.container.trim()) return "container must not have leading/trailing whitespace";
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(entry.container)) {
+      return "container must start with an alphanumeric character and contain only letters, digits, '.', '_', or '-'";
+    }
+    if (entry.user != null && entry.user !== "") {
+      if (typeof entry.user !== "string") return "user must be a string";
+      if (entry.user !== entry.user.trim()) return "user must not have leading/trailing whitespace";
+      if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]*)?$/.test(entry.user)) {
+        return "user must match <name-or-uid>[:<group-or-gid>]";
+      }
+    }
+    return null;
+  }
   if (!entry.host || !entry.host.trim()) return "host is required";
   if (entry.host.startsWith("-")) return "host must not start with '-'";
   if (entry.host.startsWith("[")) return "Bracketed IPv6 targets are not supported by SSH transport";
@@ -105,9 +127,9 @@ export function validateRemoteEntry(entry) {
 }
 
 export function findDuplicateName(data, name) {
-  const remotes = data?.remotes ?? [];
+  const entries = remoteEntries(data);
   const errors = data?.remote_errors ?? [];
-  return remotes.some((r) => r.name === name) || errors.some((e) => e.raw_name === name);
+  return entries.some((r) => r.name === name) || errors.some((e) => e.raw_name === name);
 }
 
 // An Include's files, as ssh finds them: ~ is home, a relative path is
@@ -366,8 +388,17 @@ export default class RemoteAdd extends View {
   init(_props, cx) {
     const options = props();
     this.fromSettings = options?.from === "settings";
+    this.tab = options?.tab === "docker" ? "docker" : "ssh";
     this.hosts = null;
-    this.remoteData = { remotes: [], active_remote: null, remote_errors: [], active_remote_error: null };
+    this.containers = null;
+    this.dockerLoading = false;
+    this.dockerError = null;
+    this.dockerProbe = {}; // name -> "checking" | { ok: true, version } | { ok: false, error }
+    this.containerState = {}; // name -> "adding" | error string
+    this.dockerAddedInSession = new Set();
+    this.dockerGeneration = 0;
+
+    this.remoteData = { remotes: [], docker_remotes: [], entries: [], active_remote: null, remote_errors: [], active_remote_error: null };
     this.addedInSession = new Set();
     this.hostState = {}; // alias -> "adding" | error string
     this.busy = false;
@@ -385,9 +416,17 @@ export default class RemoteAdd extends View {
     this.nameValue = "";
     this.nameEdited = false;
 
+    this.containerValue = "";
+    this.dockerUserValue = "";
+    this.dockerNameValue = "";
+    this.dockerNameEdited = false;
+
     this.targetInput = InputState.new({ placeholder: "alice@example.com:22" });
     this.keyInput = InputState.new({ placeholder: "~/.ssh/id_ed25519" });
     this.nameInput = InputState.new({ placeholder: "prod" });
+    this.containerInput = InputState.new({ placeholder: "dev-box" });
+    this.dockerUserInput = InputState.new({ placeholder: "alice or 1000:1000" });
+    this.dockerNameInput = InputState.new({ placeholder: "dev-box" });
 
     this.targetInput.on("focus", (_e, cx) => { this.focused = "target"; cx.notify(); });
     this.targetInput.on("blur", (_e, cx) => { if (this.focused === "target") this.focused = null; cx.notify(); });
@@ -421,11 +460,44 @@ export default class RemoteAdd extends View {
     });
     this.nameInput.on("submit", (_e, cx) => this.submitManual(cx));
 
+    this.containerInput.on("focus", (_e, cx) => { this.focused = "container"; cx.notify(); });
+    this.containerInput.on("blur", (_e, cx) => { if (this.focused === "container") this.focused = null; cx.notify(); });
+    this.containerInput.on("change", (_e, cx) => {
+      this.containerValue = this.containerInput.value();
+      if (!this.dockerNameEdited) {
+        const next = this.containerValue.trim();
+        this.dockerNameValue = next;
+        this.dockerNameInput.set_value(next);
+      }
+      cx.notify();
+    });
+    this.containerInput.on("submit", (_e, cx) => this.submitDockerManual(cx));
+
+    this.dockerUserInput.on("focus", (_e, cx) => { this.focused = "dockerUser"; cx.notify(); });
+    this.dockerUserInput.on("blur", (_e, cx) => { if (this.focused === "dockerUser") this.focused = null; cx.notify(); });
+    this.dockerUserInput.on("change", (_e, cx) => {
+      this.dockerUserValue = this.dockerUserInput.value();
+      cx.notify();
+    });
+    this.dockerUserInput.on("submit", (_e, cx) => this.submitDockerManual(cx));
+
+    this.dockerNameInput.on("focus", (_e, cx) => { this.focused = "dockerName"; cx.notify(); });
+    this.dockerNameInput.on("blur", (_e, cx) => { if (this.focused === "dockerName") this.focused = null; cx.notify(); });
+    this.dockerNameInput.on("change", (_e, cx) => {
+      this.dockerNameValue = this.dockerNameInput.value();
+      this.dockerNameEdited = true;
+      cx.notify();
+    });
+    this.dockerNameInput.on("submit", (_e, cx) => this.submitDockerManual(cx));
+
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.syncSharedRecovery();
     cx.timer.after(150, () => {
-      if (!this.focused) this.targetInput.focus();
+      if (!this.focused) {
+        if (this.tab === "docker") this.containerInput.focus();
+        else this.targetInput.focus();
+      }
     });
     cx.spawn(async (cx) => {
       try {
@@ -443,6 +515,9 @@ export default class RemoteAdd extends View {
       }
       cx.notify();
     });
+    if (this.tab === "docker") {
+      this.loadDockerContainers(cx);
+    }
   }
 
   syncSharedRecovery() {
@@ -457,7 +532,7 @@ export default class RemoteAdd extends View {
 
   async refresh() {
     const data = await remote.load();
-    this.remoteData = data ?? { remotes: [], active_remote: null, remote_errors: [], active_remote_error: null };
+    this.remoteData = data ?? { remotes: [], docker_remotes: [], entries: [], active_remote: null, remote_errors: [], active_remote_error: null };
     this.loadError = null;
     return this.remoteData;
   }
@@ -517,9 +592,94 @@ export default class RemoteAdd extends View {
     });
   }
 
+  selectTab(tab, cx) {
+    if (this.tab === tab) return;
+    this.tab = tab;
+    this.formError = null;
+    this.formHint = null;
+    this.testResult = null;
+    if (tab === "ssh") {
+      this.containerInput.blur();
+      this.dockerUserInput.blur();
+      this.dockerNameInput.blur();
+      this.focused = "target";
+      this.targetInput.focus(cx);
+    } else {
+      this.targetInput.blur();
+      this.keyInput.blur();
+      this.nameInput.blur();
+      this.focused = "container";
+      this.containerInput.focus(cx);
+      if (this.containers === null && !this.dockerLoading) {
+        this.loadDockerContainers(cx);
+      }
+    }
+    cx.notify();
+  }
+
+  loadDockerContainers(cx) {
+    const gen = ++this.dockerGeneration;
+    this.dockerLoading = true;
+    this.dockerError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      let list;
+      try {
+        list = await remote.listDockerContainers();
+      } catch (e) {
+        if (this.dismissing || gen !== this.dockerGeneration) return;
+        this.containers = [];
+        this.dockerProbe = {};
+        this.dockerError = String(e?.message || e);
+        this.dockerLoading = false;
+        cx.notify();
+        return;
+      }
+
+      if (this.dismissing || gen !== this.dockerGeneration) return;
+      this.containers = Array.isArray(list) ? list : [];
+      this.dockerError = null;
+      this.dockerProbe = Object.fromEntries(this.containers.map((c) => [c.name, "checking"]));
+      this.dockerLoading = false;
+      cx.notify();
+
+      const queue = [...this.containers];
+      const workerCount = Math.min(DOCKER_PROBE_CONCURRENCY, queue.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (queue.length > 0) {
+          if (this.dismissing || gen !== this.dockerGeneration) return;
+          const c = queue.shift();
+          if (!c) return;
+          const probeEntry = { kind: "docker", name: c.name, container: c.name };
+          const validErr = validateRemoteEntry(probeEntry);
+          if (validErr) {
+            if (this.dismissing || gen !== this.dockerGeneration) return;
+            this.dockerProbe[c.name] = { ok: false, error: validErr };
+            cx.notify();
+            continue;
+          }
+          try {
+            const res = await remote.testConnection(probeEntry, { timeoutMs: DOCKER_PROBE_TIMEOUT_MS });
+            if (this.dismissing || gen !== this.dockerGeneration) return;
+            this.dockerProbe[c.name] = res?.ok
+              ? { ok: true, version: res.version }
+              : { ok: false, error: res?.error || "hc unavailable" };
+          } catch (e) {
+            if (this.dismissing || gen !== this.dockerGeneration) return;
+            this.dockerProbe[c.name] = { ok: false, error: String(e?.message || e) };
+          }
+          cx.notify();
+        }
+      });
+      await Promise.all(workers);
+    });
+  }
+
   dismiss(_cx) {
     if (this.dismissing) return;
     this.dismissing = true;
+    this.dockerGeneration++;
     closeOverlay(props().overlay);
     if (this.fromSettings) run("app.settings", { section: "remote" });
   }
@@ -586,7 +746,7 @@ export default class RemoteAdd extends View {
       }
 
       try {
-        const res = await remote.saveRemote(check.entry, null);
+        const res = await remote.saveRemote(check.entry, null, { createOnly: true });
         if (res && res.error) throw new Error(res.error);
       } catch (e) {
         this.hostState[h.alias] = String(e?.message || e);
@@ -708,7 +868,7 @@ export default class RemoteAdd extends View {
       }
 
       try {
-        const res = await remote.saveRemote(entry, null);
+        const res = await remote.saveRemote(entry, null, { createOnly: true });
         if (res && res.error) throw new Error(res.error);
       } catch (e) {
         this.formError = String(e?.message || e);
@@ -748,6 +908,229 @@ export default class RemoteAdd extends View {
     });
   }
 
+  selectContainer(c, cx) {
+    const probe = this.dockerProbe[c.name];
+    if (this.busy || this.containerState[c.name] === "adding" || !probe?.ok) return;
+
+    this.containerState[c.name] = "adding";
+    this.busy = true;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      let fresh;
+      try {
+        fresh = await remote.load();
+      } catch (e) {
+        this.containerState[c.name] = `Failed to verify existing remotes: ${String(e?.message || e)}`;
+        this.busy = false;
+        cx.notify();
+        return;
+      }
+
+      if (findDuplicateName(fresh, c.name)) {
+        this.containerState[c.name] = `A remote named "${c.name}" already exists`;
+        this.busy = false;
+        cx.notify();
+        return;
+      }
+
+      const entry = { kind: "docker", name: c.name, container: c.name };
+      try {
+        const res = await remote.saveRemote(entry, null, { createOnly: true });
+        if (res && res.error) throw new Error(res.error);
+      } catch (e) {
+        this.containerState[c.name] = String(e?.message || e);
+        this.busy = false;
+        cx.notify();
+        return;
+      }
+
+      delete this.containerState[c.name];
+      this.dockerAddedInSession.add(c.name);
+      this.pendingReconnect = true;
+      this.reconnectError = null;
+      setShared("remote.pendingReconnect", true);
+      setShared("remote.reconnectError", null);
+
+      try {
+        await this.refresh();
+      } catch (e) {
+        this.loadError = `Saved, but failed to reload remotes: ${String(e?.message || e)}`;
+        this.busy = false;
+        cx.notify();
+        return;
+      }
+
+      await this.runReconnect();
+      this.busy = false;
+      cx.notify();
+    });
+  }
+
+  buildDockerManualEntry() {
+    const rawContainer = String(this.containerValue ?? "");
+    const rawUser = String(this.dockerUserValue ?? "");
+    const rawName = String(this.dockerNameValue ?? "");
+    if (rawContainer !== rawContainer.trim()) return { error: "container must not have leading/trailing whitespace" };
+    if (rawUser !== "" && rawUser !== rawUser.trim()) return { error: "user must not have leading/trailing whitespace" };
+    if (rawName !== rawName.trim()) return { error: "name must not have leading/trailing whitespace" };
+    const container = rawContainer.trim();
+    const name = rawName.trim() || container;
+    const entry = {
+      kind: "docker",
+      name,
+      container,
+      ...(rawUser ? { user: rawUser } : {}),
+    };
+    const err = validateRemoteEntry(entry);
+    if (err) return { error: err };
+    return { entry };
+  }
+
+  testDockerManual(cx) {
+    if (this.busy || this.testResult?.status === "testing") return;
+    const { entry, error } = this.buildDockerManualEntry();
+    if (error) {
+      this.formError = error;
+      cx.notify();
+      return;
+    }
+    this.formError = null;
+    this.testResult = { status: "testing" };
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        const result = await remote.testConnection(entry);
+        this.testResult = result?.ok
+          ? { status: "ok", message: `Connected (${result.version})` }
+          : { status: "error", message: result?.error || "Connection failed" };
+      } catch (e) {
+        this.testResult = { status: "error", message: String(e?.message || e) };
+      }
+      cx.notify();
+    });
+  }
+
+  submitDockerManual(cx) {
+    if (this.busy) return;
+    const { entry, error } = this.buildDockerManualEntry();
+    if (error) {
+      this.formError = error;
+      cx.notify();
+      return;
+    }
+
+    this.busy = true;
+    this.formError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      let fresh;
+      try {
+        fresh = await remote.load();
+      } catch (e) {
+        this.formError = `Failed to verify existing remotes: ${String(e?.message || e)}`;
+        this.busy = false;
+        cx.notify();
+        return;
+      }
+
+      if (findDuplicateName(fresh, entry.name)) {
+        this.formError = `A remote named "${entry.name}" already exists`;
+        this.focused = "dockerName";
+        this.dockerNameInput.focus(cx);
+        this.busy = false;
+        cx.notify();
+        return;
+      }
+
+      try {
+        const res = await remote.saveRemote(entry, null, { createOnly: true });
+        if (res && res.error) throw new Error(res.error);
+      } catch (e) {
+        this.formError = String(e?.message || e);
+        this.busy = false;
+        cx.notify();
+        return;
+      }
+
+      this.dockerAddedInSession.add(entry.name);
+      this.formHint = null;
+      this.formError = null;
+      this.testResult = null;
+      this.containerValue = "";
+      this.dockerUserValue = "";
+      this.dockerNameValue = "";
+      this.dockerNameEdited = false;
+      this.containerInput.set_value("");
+      this.dockerUserInput.set_value("");
+      this.dockerNameInput.set_value("");
+      this.pendingReconnect = true;
+      this.reconnectError = null;
+      setShared("remote.pendingReconnect", true);
+      setShared("remote.reconnectError", null);
+
+      try {
+        await this.refresh();
+      } catch (e) {
+        this.loadError = `Saved, but failed to reload remotes: ${String(e?.message || e)}`;
+        this.busy = false;
+        cx.notify();
+        return;
+      }
+
+      await this.runReconnect();
+      this.busy = false;
+      cx.notify();
+    });
+  }
+
+  tabs(t) {
+    return h_flex().gap(3).p(3).rounded(8).border_1().border_color(t.subtleBorder).bg(t.card)
+      .children([["ssh", "SSH"], ["docker", "Docker"]].map(([tab, label]) =>
+        h_flex().id(`ra-tab-${tab}`).flex_1().h(29).gap(7).items_center().justify_center().rounded(6)
+          .cursor_pointer().hover((s) => s.bg(t.controlHover))
+          .when(this.tab === tab, (el) => el.bg(t.control).text_color(t.foreground))
+          .when(this.tab !== tab, (el) => el.text_color(t.muted))
+          .on_click((_e, cx) => this.selectTab(tab, cx))
+          .child(div().text_size(13).font_medium().child(label))));
+  }
+
+  containerRow(t, c) {
+    const st = this.containerState[c.name];
+    const done = this.dockerAddedInSession.has(c.name);
+    const probe = this.dockerProbe[c.name] ?? "checking";
+    const checking = probe === "checking";
+    const available = Boolean(probe && typeof probe === "object" && probe.ok);
+    const sub = [c.image, c.status].filter(Boolean).join(" · ");
+    const right = done
+      ? h_flex().gap(5).items_center().text_size(12).text_color(t.ansi2).child(svg(I("circle-check")).size(13)).child("Added")
+      : st === "adding"
+        ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(12).text_color(t.working).spin(900)).child("Adding")
+        : checking
+          ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(12).text_color(t.working).spin(900)).child("Checking")
+          : available
+            ? h_flex().gap(8).items_center()
+                .child(div().text_size(11.5).font_family(MONO).text_color(t.ansi2).child(probe.version))
+                .child(div().id(`ra-docker-add-${c.name}`).px(10).h(26).flex().items_center().rounded(7).border_1()
+                  .border_color(t.input).bg(t.control).text_size(12).font_medium()
+                  .cursor_pointer().hover((s) => s.bg(t.controlHover))
+                  .on_click((_e, cx) => { cx?.stop_propagation?.(); this.selectContainer(c, cx); })
+                  .child("Add"))
+            : div().px(8).py(2).rounded(6).bg(t.control).text_size(11.5).text_color(t.dim).child("hc unavailable");
+    const clickable = available && !done && st !== "adding" && !this.busy;
+    return v_flex().flex_none()
+      .child(h_flex().id(`ra-docker-row-${c.name}`).h(40).px(10).gap(10).items_center().rounded(8)
+        .when(!available && !checking && !done, (el) => el.opacity(0.65))
+        .when(clickable, (el) => el.cursor_pointer().hover((s) => s.bg(t.controlHover)).on_click((_e, cx) => this.selectContainer(c, cx)))
+        .child(svg("frame/settings/box.svg").size(15).text_color(t.muted))
+        .child(div().flex_none().text_size(13).text_color(t.foreground).child(c.name))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).font_family(MONO).text_color(t.dim).child(sub))
+        .child(right))
+      .when(typeof st === "string" && st !== "adding", (el) => el.child(div().px(35).pb(6).text_size(12).text_color(t.danger).child(st)));
+  }
+
   hostRow(t, h) {
     const st = this.hostState[h.alias];
     const done = this.addedInSession.has(h.alias);
@@ -783,8 +1166,92 @@ export default class RemoteAdd extends View {
     const colors = theme();
     const t = { ...colors, ...surfaces(colors) };
     const hosts = this.hosts ?? [];
+    const containers = this.containers ?? [];
     const testing = this.testResult?.status === "testing";
-    const canAdd = Boolean(this.target.trim() && this.keyValue.trim()) && !this.busy;
+    const canAdd = this.tab === "docker"
+      ? Boolean(this.containerValue.trim()) && !this.busy
+      : Boolean(this.target.trim() && this.keyValue.trim()) && !this.busy;
+
+    const sshBody = v_flex().gap(10)
+      .child(div().pt(4).pb(2).text_size(11.5).font_medium().text_color(t.dim)
+        .child(hosts.length ? "From your ssh config" : "Your ssh config lists no hosts"))
+      .child(v_flex().id("ra-hosts").max_h(220).min_h(0).flex_shrink(1).overflow_y_scroll().children(
+        this.hosts === null
+          ? [div().px(10).py(8).text_size(12.5).text_color(t.dim).child("Reading ~/.ssh/config…")]
+          : hosts.map((h) => this.hostRow(t, h)),
+      ))
+      .child(div().pt(8).pb(2).text_size(11.5).font_medium().text_color(t.dim).child("Or enter target and SSH key"))
+      .when(Boolean(this.formHint), (form) => form.child(div().px(10).py(7).rounded(7).border_1()
+        .border_color(t.accent + "45").bg(t.accent + "14").text_size(12).text_color(t.foreground).child(this.formHint)))
+      .child(v_flex().gap(8)
+        .child(v_flex().gap(4)
+          .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Target (account@IP:port)"))
+          .child(this.renderInput(t, "ra-target", this.targetInput, this.focused === "target")))
+        .child(v_flex().gap(4)
+          .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Key file"))
+          .child(h_flex().gap(8).items_center()
+            .child(div().flex_1().min_w(0).child(this.renderInput(t, "ra-key", this.keyInput, this.focused === "key")))
+            .child(div().id("ra-browse").h(34).px(12).flex().items_center().rounded(8).border_1().border_color(t.border)
+              .bg(t.control).text_size(12).font_medium().cursor_pointer().hover((s) => s.bg(t.controlHover))
+              .on_click((_e, cx) => this.browseKey(cx)).child("Browse"))))
+        .child(v_flex().gap(4)
+          .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Name"))
+          .child(this.renderInput(t, "ra-name", this.nameInput, this.focused === "name")))
+        .child(h_flex().gap(8).items_center().pt(4)
+          .child(div().id("ra-test").h(34).px(12).flex().items_center().rounded(8).border_1().border_color(t.border)
+            .bg(t.control).text_size(12.5).font_medium()
+            .when(testing || this.busy, (b) => b.opacity(0.6))
+            .when(!testing && !this.busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.controlHover)).on_click((_e, cx) => this.testManual(cx)))
+            .child(testing ? "Testing…" : "Test connection"))
+          .child(div().flex_1())
+          .child(div().id("ra-add").h(34).px(14).flex().items_center().rounded(8)
+            .bg(t.accent).text_color(t.accent_foreground).text_size(12.5).font_medium()
+            .when(!canAdd, (b) => b.opacity(0.4))
+            .cursor_pointer().hover((s) => s.opacity(0.9))
+            .on_click((_e, cx) => this.submitManual(cx))
+            .child(this.busy ? "Adding…" : "Add"))));
+
+    const dockerBody = v_flex().gap(10)
+      .child(h_flex().pt(4).pb(2).items_center().justify_between()
+        .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Running Docker containers"))
+        .child(div().id("ra-docker-refresh").px(10).h(24).flex().items_center().rounded(6).border_1().border_color(t.border)
+          .bg(t.control).text_size(11.5).font_medium()
+          .when(this.dockerLoading || this.busy, (b) => b.opacity(0.6))
+          .when(!this.dockerLoading && !this.busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.controlHover)).on_click((_e, cx) => this.loadDockerContainers(cx)))
+          .child(this.dockerLoading ? "Refreshing…" : "Refresh")))
+      .child(v_flex().id("ra-docker-containers").max_h(220).min_h(0).flex_shrink(1).overflow_y_scroll().children(
+        this.dockerLoading && this.containers === null
+          ? [div().px(10).py(8).text_size(12.5).text_color(t.dim).child("Listing running containers…")]
+          : this.dockerError
+            ? [div().px(10).py(8).text_size(12).text_color(t.danger).child(this.dockerError)]
+            : containers.length === 0
+              ? [div().px(10).py(8).text_size(12.5).text_color(t.dim).child("No running Docker containers found")]
+              : containers.map((c) => this.containerRow(t, c)),
+      ))
+      .child(div().pt(8).pb(2).text_size(11.5).font_medium().text_color(t.dim).child("Or enter container details"))
+      .child(v_flex().gap(8)
+        .child(v_flex().gap(4)
+          .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Container"))
+          .child(this.renderInput(t, "ra-docker-container", this.containerInput, this.focused === "container")))
+        .child(v_flex().gap(4)
+          .child(div().text_size(11.5).font_medium().text_color(t.dim).child("User (optional)"))
+          .child(this.renderInput(t, "ra-docker-user", this.dockerUserInput, this.focused === "dockerUser")))
+        .child(v_flex().gap(4)
+          .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Name"))
+          .child(this.renderInput(t, "ra-docker-name", this.dockerNameInput, this.focused === "dockerName")))
+        .child(h_flex().gap(8).items_center().pt(4)
+          .child(div().id("ra-test").h(34).px(12).flex().items_center().rounded(8).border_1().border_color(t.border)
+            .bg(t.control).text_size(12.5).font_medium()
+            .when(testing || this.busy, (b) => b.opacity(0.6))
+            .when(!testing && !this.busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.controlHover)).on_click((_e, cx) => this.testDockerManual(cx)))
+            .child(testing ? "Testing…" : "Test connection"))
+          .child(div().flex_1())
+          .child(div().id("ra-add").h(34).px(14).flex().items_center().rounded(8)
+            .bg(t.accent).text_color(t.accent_foreground).text_size(12.5).font_medium()
+            .when(!canAdd, (b) => b.opacity(0.4))
+            .cursor_pointer().hover((s) => s.opacity(0.9))
+            .on_click((_e, cx) => this.submitDockerManual(cx))
+            .child(this.busy ? "Adding…" : "Add"))));
 
     return v_flex().id("remote-add").track_focus(this.handle)
       .on_key_down((e, cx) => this.onKey(e, cx))
@@ -802,43 +1269,8 @@ export default class RemoteAdd extends View {
           .child(svg(I("x")).size(15))))
       .when(this.dismissing, (el) => el.child(div().text_size(12).text_color(t.muted).child("Closing…")))
       .when(!this.dismissing, (el) => el
-        .child(div().pt(6).pb(2).text_size(11.5).font_medium().text_color(t.dim)
-          .child(hosts.length ? "From your ssh config" : "Your ssh config lists no hosts"))
-        .child(v_flex().id("ra-hosts").max_h(220).min_h(0).flex_shrink(1).overflow_y_scroll().children(
-          this.hosts === null
-            ? [div().px(10).py(8).text_size(12.5).text_color(t.dim).child("Reading ~/.ssh/config…")]
-            : hosts.map((h) => this.hostRow(t, h)),
-        ))
-        .child(div().pt(10).pb(2).text_size(11.5).font_medium().text_color(t.dim).child("Or enter target and SSH key"))
-        .when(Boolean(this.formHint), (form) => form.child(div().px(10).py(7).rounded(7).border_1()
-          .border_color(t.accent + "45").bg(t.accent + "14").text_size(12).text_color(t.foreground).child(this.formHint)))
-        .child(v_flex().gap(8)
-          .child(v_flex().gap(4)
-            .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Target (account@IP:port)"))
-            .child(this.renderInput(t, "ra-target", this.targetInput, this.focused === "target")))
-          .child(v_flex().gap(4)
-            .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Key file"))
-            .child(h_flex().gap(8).items_center()
-              .child(div().flex_1().min_w(0).child(this.renderInput(t, "ra-key", this.keyInput, this.focused === "key")))
-              .child(div().id("ra-browse").h(34).px(12).flex().items_center().rounded(8).border_1().border_color(t.border)
-                .bg(t.control).text_size(12).font_medium().cursor_pointer().hover((s) => s.bg(t.controlHover))
-                .on_click((_e, cx) => this.browseKey(cx)).child("Browse"))))
-          .child(v_flex().gap(4)
-            .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Name"))
-            .child(this.renderInput(t, "ra-name", this.nameInput, this.focused === "name")))
-          .child(h_flex().gap(8).items_center().pt(4)
-            .child(div().id("ra-test").h(34).px(12).flex().items_center().rounded(8).border_1().border_color(t.border)
-              .bg(t.control).text_size(12.5).font_medium()
-              .when(testing || this.busy, (b) => b.opacity(0.6))
-              .when(!testing && !this.busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.controlHover)).on_click((_e, cx) => this.testManual(cx)))
-              .child(testing ? "Testing…" : "Test connection"))
-            .child(div().flex_1())
-            .child(div().id("ra-add").h(34).px(14).flex().items_center().rounded(8)
-              .bg(t.accent).text_color(t.accent_foreground).text_size(12.5).font_medium()
-              .when(!canAdd, (b) => b.opacity(0.4))
-              .cursor_pointer().hover((s) => s.opacity(0.9))
-              .on_click((_e, cx) => this.submitManual(cx))
-              .child(this.busy ? "Adding…" : "Add"))))
+        .child(this.tabs(t))
+        .child(this.tab === "docker" ? dockerBody : sshBody)
         .when(Boolean(this.formError), (el) => el.child(div().text_size(12).text_color(t.danger).child(this.formError)))
         .when(Boolean(this.testResult && this.testResult.status !== "testing"), (el) => el.child(
           div().text_size(12).text_color(this.testResult.status === "ok" ? t.ansi2 : t.danger).child(this.testResult.message),

@@ -105,6 +105,14 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
     }
 }
 
+pub fn reset_core() {
+    let mut c = CORE.lock().unwrap();
+    c.version = None;
+    c.managed = None;
+    c.ready = None;
+    c.error = None;
+}
+
 fn checks_app() -> Option<PathBuf> {
     root().filter(|_| option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some())
 }
@@ -258,19 +266,60 @@ impl Updater {
             crate::telemetry::count("app_update_failed");
             succeeded = false;
         }
-        // Check core: remote active -> remote probe only, never local
-        if crate::settings::load_connection_choices().ok().and_then(|c| c.active_remote).is_some() && check_core_release && allowed() {
-            if let Ok(choices) = crate::settings::load_connection_choices() {
-                if let Some(name) = choices.active_remote {
-                    if let Some(entry) = choices.remotes.iter().find(|r| &r.name == &name) {
-                        match crate::remote::test_connection(entry) {
-                            Ok(v) => tracing::info!("remote core check: {v}"),
-                            Err(e) => tracing::warn!("remote core check: {e}"),
+        // Check core: remote active -> remote probe only (inform-only), never local
+        let remote_choices = crate::settings::load_connection_choices().ok();
+        let remote_active = remote_choices.as_ref().is_some_and(|c| c.active_remote.is_some() || c.active_remote_error.is_some());
+        if remote_active && check_core_release && allowed() {
+            let choices = remote_choices.unwrap();
+            if let Some(err) = &choices.active_remote_error {
+                tracing::warn!("remote core check: active_remote invalid: {}", err.detail);
+                succeeded = false;
+            } else if let Some(name) = choices.active_remote {
+                let installed = crate::remote::current_installed_connection();
+                match installed {
+                    Some((core, crate::remote::ConnectedTarget::Remote(entry))) if entry.name() == name => {
+                        let entry_for_check = entry.clone();
+                        let core_for_check = core.clone();
+                        if let Err(error) = check_remote_core_with(
+                            || crate::remote::test_connection(&entry),
+                            releases,
+                            None,
+                            || crate::remote::current_installed_remote_matches_unlocked(&entry_for_check, Some(&core_for_check)),
+                        ) {
+                            tracing::warn!("remote core check: {error}");
+                            succeeded = false;
+                        }
+                    }
+                    Some(_) => {
+                        tracing::info!("remote core check: skipping probe while connection target is switching to '{name}'");
+                    }
+                    None => {
+                        if let Some(entry) = choices.remotes.iter().find(|r| r.name() == name).cloned() {
+                            let expected_name = name.clone();
+                            if let Err(error) = check_remote_core_with(
+                                || crate::remote::test_connection(&entry),
+                                releases,
+                                None,
+                                || {
+                                    !crate::remote::has_installed_connection_unlocked()
+                                        && crate::settings::load_connection_choices()
+                                            .ok()
+                                            .and_then(|c| c.active_remote)
+                                            .as_deref()
+                                            == Some(expected_name.as_str())
+                                },
+                            ) {
+                                tracing::warn!("remote core check: {error}");
+                                succeeded = false;
+                            }
+                        } else {
+                            tracing::warn!("remote core check: active remote '{}' not found or invalid", name);
+                            succeeded = false;
                         }
                     }
                 }
             }
-        } else if check_core_release && allowed() && let Err(error) = check_core_from(releases) {
+        } else if !remote_active && check_core_release && allowed() && let Err(error) = check_core_from(releases) {
             tracing::warn!("core update check: {error}");
             succeeded = false;
         }
@@ -453,6 +502,34 @@ fn check_core_from(releases: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Inform-only version check for an active SSH or Docker remote core.
+/// `still_current` is evaluated under `PUBLISH_LOCK` before publishing to `CORE`
+/// so a probe finishing after a target switch cannot overwrite the new target's status.
+fn check_remote_core_with(
+    probe: impl FnOnce() -> Result<String, String>,
+    releases: &str,
+    managed_override: Option<Option<String>>,
+    still_current: impl FnOnce() -> bool,
+) -> Result<Option<String>, String> {
+    let raw = probe()?;
+    let have = raw.trim().trim_start_matches("hc ").trim().to_owned();
+    if have.is_empty() {
+        return Err("empty remote core version".into());
+    }
+    let latest = latest_core(releases)?;
+    let same = latest.generation == Some(crate::hc::GENERATION);
+    let ready = (same && newer(&latest.version, &have)).then_some(latest.version);
+    crate::remote::with_publish_lock(|| {
+        if !still_current() {
+            return Ok(None);
+        }
+        let managed = managed_override.unwrap_or_else(|| CORE.lock().unwrap().managed.clone());
+        set_core(Some(have), managed);
+        CORE.lock().unwrap().ready = ready.clone();
+        Ok(ready)
+    })
+}
+
 #[derive(serde::Deserialize)]
 struct CoreRelease {
     version: String,
@@ -489,7 +566,7 @@ pub fn update_core() {
                     c.error = None;
                 }
                 std::thread::spawn(move || {
-                    let mut cmd = match crate::remote::ssh_remote_command(&entry, &["update".into(), "--json".into()]) {
+                    let mut cmd = match crate::remote::remote_command(&entry, &["update".into(), "--json".into()]) {
                         Ok(c) => c,
                         Err(e) => {
                             CORE.lock().unwrap().updating = false;
@@ -928,17 +1005,57 @@ fn take_update_marker(path: &Path, automatic: bool) -> Option<bool> {
 /// path. A core a package manager owns is left alone.
 pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
     // Remote active: inform-only probe, never local core update
-    if crate::settings::load_connection_choices().ok().and_then(|c| c.active_remote).is_some() {
+    if let Ok(choices) = crate::settings::load_connection_choices()
+        && (choices.active_remote.is_some() || choices.active_remote_error.is_some())
+    {
         tracing::info!("after_update: remote active, skipping local core update (inform-only)");
-        // Probe remote version via ssh and notify if newer - inform only
-        if let Ok(choices) = crate::settings::load_connection_choices() {
-            if let Some(name) = choices.active_remote {
-                if let Some(entry) = choices.remotes.iter().find(|r| &r.name == &name) {
-                    if let Ok(version) = crate::remote::test_connection(entry) {
-                        tracing::info!("remote core version: {version}");
+        let had_marker = take_update_marker(&marker(), automatic_updates()).is_some();
+        #[cfg(windows)]
+        if had_marker && let Some(root) = root() {
+            std::thread::spawn(move || register_windows_install(&root));
+        }
+        if had_marker && let Some(root) = root() {
+            let _ = std::fs::remove_dir_all(beside(&root, ".old"));
+        }
+        if !checks_core() {
+            return;
+        }
+        if let Some(name) = choices.active_remote
+            && let Some(entry) = choices.remotes.iter().find(|r| r.name() == name).cloned()
+        {
+            std::thread::spawn(move || {
+                let managed = connected
+                    .call("server.status", serde_json::json!({}))
+                    .ok()
+                    .and_then(|s| s["installed_by"].as_str().map(str::to_owned));
+                let entry_for_check = entry.clone();
+                let core_for_check = connected.clone();
+                match check_remote_core_with(
+                    || crate::remote::test_connection(&entry),
+                    &releases(),
+                    Some(managed.clone()),
+                    || crate::remote::current_installed_remote_matches_unlocked(&entry_for_check, Some(&core_for_check)),
+                ) {
+                    Ok(Some(available)) => {
+                        tracing::info!("remote core {available} is available for '{}'", entry.name());
+                        if had_marker && managed.is_none() {
+                            crate::mods::request(crate::mods::Request::OpenOverlay {
+                                id: crate::mods::new_overlay_id(),
+                                spec: serde_json::json!({
+                                    "kind": "toast",
+                                    "notification": {
+                                        "title": format!("Remote herdr-core {available} is available"),
+                                        "body": format!("Remote '{}' is running an older core. Open Settings → Updates to update it.", entry.name()),
+                                        "level": "info",
+                                    }
+                                }),
+                            });
+                        }
                     }
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!("remote core check after app update: {e}"),
                 }
-            }
+            });
         }
         return;
     }
@@ -1475,5 +1592,94 @@ mod tests {
     #[test]
     fn sha256_is_hex() {
         assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_core_check_sets_inform_only_ready_version_without_updating() {
+        const CHILD: &str = "HERDR_TEST_REMOTE_CORE_CHECK";
+        if std::env::var_os(CHILD).is_none() {
+            let root = std::env::temp_dir().join(format!("herdr-remote-core-release-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("core")).unwrap();
+            std::fs::write(
+                root.join("core/latest.json"),
+                serde_json::json!({ "version": "0.1.30", "generation": crate::hc::GENERATION }).to_string(),
+            ).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "update::tests::remote_core_check_sets_inform_only_ready_version_without_updating", "--nocapture"])
+                .env(CHILD, "1")
+                .env("HERDR_RELEASES_URL", format!("file://{}", root.display()))
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        set_core(None, None);
+        let ready = check_remote_core_with(|| Ok("hc 0.1.23".into()), &releases(), None, || true).unwrap();
+        assert_eq!(ready.as_deref(), Some("0.1.30"));
+        assert_eq!(core().version.as_deref(), Some("0.1.23"));
+        assert_eq!(core().ready.as_deref(), Some("0.1.30"));
+        assert!(!core().updating);
+
+        let up_to_date = check_remote_core_with(|| Ok("hc 0.1.30".into()), &releases(), None, || true).unwrap();
+        assert_eq!(up_to_date, None);
+        assert_eq!(core().version.as_deref(), Some("0.1.30"));
+        assert_eq!(core().ready, None);
+
+        // Stale probe after target switch does not overwrite the new target's CORE state
+        set_core(Some("0.2.0".into()), Some("homebrew".into()));
+        let stale = check_remote_core_with(|| Ok("hc 0.1.10".into()), &releases(), Some(None), || false).unwrap();
+        assert_eq!(stale, None);
+        assert_eq!(core().version.as_deref(), Some("0.2.0"));
+        assert_eq!(core().managed.as_deref(), Some("homebrew"));
+        assert_eq!(core().ready, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_recovery_connection_publication_discards_stale_remote_probe() {
+        const CHILD: &str = "HERDR_TEST_SETUP_RECOVERY_RACE";
+        if std::env::var_os(CHILD).is_none() {
+            let root = std::env::temp_dir().join(format!("herdr-setup-race-release-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("core")).unwrap();
+            std::fs::write(
+                root.join("core/latest.json"),
+                serde_json::json!({ "version": "0.1.30", "generation": crate::hc::GENERATION }).to_string(),
+            ).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "update::tests::setup_recovery_connection_publication_discards_stale_remote_probe", "--nocapture"])
+                .env(CHILD, "1")
+                .env("HERDR_RELEASES_URL", format!("file://{}", root.display()))
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        // Case 1: probe finishes AFTER setup publishes recovered local connection -> probe is discarded under PUBLISH_LOCK
+        reset_core();
+        assert!(!crate::remote::has_installed_connection_unlocked());
+        let recovered = crate::hc::offline();
+        let res = check_remote_core_with(
+            || {
+                crate::remote::publish_connection_atomic(&recovered, crate::remote::ConnectedTarget::Local);
+                Ok("hc 0.1.10".into())
+            },
+            &releases(),
+            None,
+            || !crate::remote::has_installed_connection_unlocked(),
+        ).unwrap();
+        assert_eq!(res, None);
+        assert_eq!(core().version, None);
+        assert_eq!(core().ready, None);
+
+        // Case 2: probe published just BEFORE setup publishes recovered connection -> publish_connection_atomic clears stale CORE
+        set_core(Some("0.1.10".into()), None);
+        CORE.lock().unwrap().ready = Some("0.1.30".into());
+        let recovered2 = crate::hc::offline();
+        crate::remote::publish_connection_atomic(&recovered2, crate::remote::ConnectedTarget::Local);
+        assert_eq!(core().version, None);
+        assert_eq!(core().ready, None);
     }
 }

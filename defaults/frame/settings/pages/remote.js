@@ -8,6 +8,15 @@ export function formatTarget(entry) {
   return `${entry.user}@${entry.host}:${port}`;
 }
 
+export function formatDockerTarget(entry) {
+  return `docker://${entry.user ? `${entry.user}@` : ""}${entry.container}`;
+}
+
+export function remoteEntries(data) {
+  if (Array.isArray(data?.entries)) return data.entries;
+  return [...(data?.remotes ?? []), ...(data?.docker_remotes ?? [])];
+}
+
 export function parseTarget(raw) {
   const trimmed = String(raw ?? "").trim();
   if (!trimmed) return { error: "Target is required (account@IP:port)" };
@@ -63,6 +72,21 @@ export function parseTarget(raw) {
 export function validateRemoteEntry(entry, { allowExistingBracketedHost = null } = {}) {
   if (!entry.name || !entry.name.trim()) return "name is required";
   if (entry.name !== entry.name.trim()) return "name must not have leading/trailing whitespace";
+  if (entry.kind === "docker") {
+    if (!entry.container || !entry.container.trim()) return "container is required";
+    if (entry.container !== entry.container.trim()) return "container must not have leading/trailing whitespace";
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(entry.container)) {
+      return "container must start with an alphanumeric character and contain only letters, digits, '.', '_', or '-'";
+    }
+    if (entry.user != null && entry.user !== "") {
+      if (typeof entry.user !== "string") return "user must be a string";
+      if (entry.user !== entry.user.trim()) return "user must not have leading/trailing whitespace";
+      if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]*)?$/.test(entry.user)) {
+        return "user must match <name-or-uid>[:<group-or-gid>]";
+      }
+    }
+    return null;
+  }
   if (!entry.host || !entry.host.trim()) return "host is required";
   if (entry.host.startsWith("-")) return "host must not start with '-'";
   if (entry.host.startsWith("[")) {
@@ -82,9 +106,9 @@ export function validateRemoteEntry(entry, { allowExistingBracketedHost = null }
 }
 
 export function findDuplicateName(data, name, original = null) {
-  const remotes = data?.remotes ?? [];
+  const entries = remoteEntries(data);
   const errors = data?.remote_errors ?? [];
-  return remotes.some((r) => r.name === name && r.name !== original)
+  return entries.some((r) => r.name === name && r.name !== original)
     || errors.some((e) => e.raw_name === name);
 }
 
@@ -99,10 +123,12 @@ export const remotePage = {
     this.remoteReconnectError = null;
     this.pendingReconnect = false;
     this.remoteFocused = null;
-    this.remoteData = { remotes: [], active_remote: null, remote_errors: [], active_remote_error: null };
+    this.remoteData = { remotes: [], docker_remotes: [], entries: [], active_remote: null, remote_errors: [], active_remote_error: null };
 
     this.remoteTargetInput = InputState.new({ placeholder: "alice@example.com:22" });
     this.remoteKeyInput = InputState.new({ placeholder: "~/.ssh/id_ed25519" });
+    this.remoteContainerInput = InputState.new({ placeholder: "dev-box" });
+    this.remoteUserInput = InputState.new({ placeholder: "alice or 1000:1000" });
     this.remoteNameInput = InputState.new({ placeholder: "prod" });
 
     const bind = (input, key) => {
@@ -127,6 +153,8 @@ export const remotePage = {
     };
     bind(this.remoteTargetInput, "target");
     bind(this.remoteKeyInput, "key");
+    bind(this.remoteContainerInput, "container");
+    bind(this.remoteUserInput, "user");
     bind(this.remoteNameInput, "name");
   },
 
@@ -151,7 +179,7 @@ export const remotePage = {
 
   async refreshRemote() {
     const data = await herdr.remote.load();
-    this.remoteData = data ?? { remotes: [], active_remote: null, remote_errors: [], active_remote_error: null };
+    this.remoteData = data ?? { remotes: [], docker_remotes: [], entries: [], active_remote: null, remote_errors: [], active_remote_error: null };
     this.remoteLoadError = null;
     return this.remoteData;
   },
@@ -198,9 +226,29 @@ export const remotePage = {
   },
 
   startRemoteEdit(r, cx) {
+    if (r.kind === "docker") {
+      this.remoteEdit = {
+        mode: "edit",
+        kind: "docker",
+        original: r.name,
+        container: r.container ?? "",
+        user: r.user ?? "",
+        name: r.name,
+      };
+      this.remoteFormError = null;
+      this.remoteTest = null;
+      this.remoteContainerInput?.set_value?.(r.container ?? "");
+      this.remoteUserInput?.set_value?.(r.user ?? "");
+      this.remoteNameInput?.set_value?.(r.name);
+      this.remoteFocused = "container";
+      this.remoteContainerInput?.focus?.();
+      cx.notify();
+      return;
+    }
     const target = formatTarget(r);
     this.remoteEdit = {
       mode: "edit",
+      kind: "ssh",
       original: r.name,
       originalHost: r.host,
       target,
@@ -243,11 +291,32 @@ export const remotePage = {
 
   buildEditEntry({ defaultNameFromHost = false } = {}) {
     if (this.remoteEdit?.mode !== "edit") return { error: "No active edit" };
+    if (this.remoteEdit.kind === "docker") {
+      const rawContainer = String(this.remoteEdit.container ?? "");
+      const rawUser = String(this.remoteEdit.user ?? "");
+      const rawName = String(this.remoteEdit.name ?? "");
+      if (rawContainer !== rawContainer.trim()) return { error: "container must not have leading/trailing whitespace" };
+      if (rawUser !== "" && rawUser !== rawUser.trim()) return { error: "user must not have leading/trailing whitespace" };
+      if (rawName !== rawName.trim()) return { error: "name must not have leading/trailing whitespace" };
+      const container = rawContainer.trim();
+      const name = rawName.trim() || (defaultNameFromHost ? container : "");
+      const entry = {
+        kind: "docker",
+        name,
+        container,
+        ...(rawUser ? { user: rawUser } : {}),
+      };
+      const err = validateRemoteEntry(entry);
+      if (err) return { error: err };
+      return { entry };
+    }
     const parsed = parseTarget(this.remoteEdit.target);
     if (parsed.error) return { error: parsed.error };
-    const rawName = (this.remoteEdit.name ?? "").trim();
+    const rawName = String(this.remoteEdit.name ?? "");
+    if (rawName !== rawName.trim()) return { error: "name must not have leading/trailing whitespace" };
     const entry = {
-      name: rawName || (defaultNameFromHost ? parsed.host : ""),
+      kind: "ssh",
+      name: rawName.trim() || (defaultNameFromHost ? parsed.host : ""),
       host: parsed.host,
       port: parsed.port,
       user: parsed.user,
@@ -496,10 +565,12 @@ export const remotePage = {
   },
 
   remoteRow(t, r, active) {
+    const isDocker = r.kind === "docker";
     const isActive = active === r.name;
     const editing = this.remoteEdit?.mode === "edit" && this.remoteEdit.original === r.name;
     const deleting = this.remoteEdit?.mode === "delete" && this.remoteEdit.name === r.name;
     const canSwitch = !isActive && !this.remoteBusy;
+    const subtitle = isDocker ? formatDockerTarget(r) : `${r.user}@${r.host}:${r.port} · ${r.key}`;
 
     const controls = h_flex().flex_none().max_w_full().flex_wrap().gap(6).items_center()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -516,12 +587,12 @@ export const remotePage = {
     const row = v_flex().id(`st-remote-${r.name}`).w_full().min_h(54).px(16).py(12).gap(10)
       .when(canSwitch, (el) => el.cursor_pointer().hover((s) => s.bg(t.rowHover)).on_click((_e, cx) => this.switchRemote(r.name, cx)))
       .child(h_flex().gap(12).items_center().flex_wrap()
-        .child(this.iconBox(t, "network"))
+        .child(this.iconBox(t, isDocker ? "box" : "network"))
         .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(13.5).font_medium().text_color(t.foreground).child(r.name)))
           .child(div().text_size(12).line_height("17px").text_color(t.muted).font_family(MONO)
-            .child(`${r.user}@${r.host}:${r.port} · ${r.key}`)))
+            .child(subtitle)))
         .child(controls)
         .child(div().id(`st-remote-dot-${r.name}`).w(7).h(7).flex_none().rounded(4).bg(isActive ? t.ansi2 : t.dim)));
 
@@ -542,20 +613,28 @@ export const remotePage = {
       const testing = this.remoteTest?.status === "testing";
       const form = v_flex().id(`st-remote-edit-form-${r.name}`).gap(8).pt(4)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => cx.stop_propagation())
-        .child(this.remoteInputField(t, "Target (account@IP:port)", this.remoteTargetInput, this.remoteFocused === "target", "st-remote-target-input"))
-        .child(v_flex().gap(4)
-          .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Key file"))
-          .child(h_flex().gap(8).items_center()
-            .child(div().id("st-remote-key-input").flex_1().min_w(0)
-              .on_mouse_down("left", (_e, cx) => { this.remoteKeyInput?.focus?.(cx); cx.stop_propagation(); })
-              .on_click((_e, cx) => cx.stop_propagation())
-              .child(Input.new(this.remoteKeyInput).w_full().h(32).px(10).rounded(7).border_1()
-                .border_color(this.remoteFocused === "key" ? t.accent : t.input).bg(t.rail).text_size(13).text_color(t.foreground)))
-            .child(this.button(t, "st-remote-browse", "Browse", this.remoteBusy ? undefined : (_e, cx) => {
-              cx?.stop_propagation?.();
-              this.browseRemoteKey(cx);
-            }))))
+        .on_click((_e, cx) => cx.stop_propagation());
+      if (this.remoteEdit.kind === "docker") {
+        form
+          .child(this.remoteInputField(t, "Container", this.remoteContainerInput, this.remoteFocused === "container", "st-remote-container-input"))
+          .child(this.remoteInputField(t, "User (optional)", this.remoteUserInput, this.remoteFocused === "user", "st-remote-user-input"));
+      } else {
+        form
+          .child(this.remoteInputField(t, "Target (account@IP:port)", this.remoteTargetInput, this.remoteFocused === "target", "st-remote-target-input"))
+          .child(v_flex().gap(4)
+            .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Key file"))
+            .child(h_flex().gap(8).items_center()
+              .child(div().id("st-remote-key-input").flex_1().min_w(0)
+                .on_mouse_down("left", (_e, cx) => { this.remoteKeyInput?.focus?.(cx); cx.stop_propagation(); })
+                .on_click((_e, cx) => cx.stop_propagation())
+                .child(Input.new(this.remoteKeyInput).w_full().h(32).px(10).rounded(7).border_1()
+                  .border_color(this.remoteFocused === "key" ? t.accent : t.input).bg(t.rail).text_size(13).text_color(t.foreground)))
+              .child(this.button(t, "st-remote-browse", "Browse", this.remoteBusy ? undefined : (_e, cx) => {
+                cx?.stop_propagation?.();
+                this.browseRemoteKey(cx);
+              }))));
+      }
+      form
         .child(this.remoteInputField(t, "Name", this.remoteNameInput, this.remoteFocused === "name", "st-remote-name-input"))
         .child(h_flex().gap(8).items_center().pt(2).flex_wrap()
           .child(this.button(t, "st-remote-test", testing ? "Testing…" : "Test connection", this.remoteBusy || testing ? undefined : (_e, cx) => {
@@ -589,8 +668,8 @@ export const remotePage = {
 
   renderRemote(_cx, tOverride) {
     const t = tOverride || palette(herdr.theme());
-    const data = this.remoteData || { remotes: [], active_remote: null, remote_errors: [], active_remote_error: null };
-    const remotes = data.remotes || [];
+    const data = this.remoteData || { remotes: [], docker_remotes: [], entries: [], active_remote: null, remote_errors: [], active_remote_error: null };
+    const entries = remoteEntries(data);
     const active = data.active_remote ?? null;
     const errors = data.remote_errors || [];
     const localActive = active == null;
@@ -605,7 +684,7 @@ export const remotePage = {
 
     const errorRows = errors.map((e, i) => h_flex().id(`st-remote-err-${e.raw_name || i}`)
       .w_full().min_h(54).px(16).py(12).gap(12).items_center().opacity(0.65)
-      .child(this.iconBox(t, "network"))
+      .child(this.iconBox(t, e.raw_value?.kind === "docker" ? "box" : "network"))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(div().text_size(13.5).font_medium().text_color(t.foreground).child(e.raw_name || "Invalid remote"))
         .child(div().text_size(12).line_height("17px").text_color(t.danger).child(e.detail)))
@@ -613,7 +692,7 @@ export const remotePage = {
 
     const rows = [
       localRow,
-      ...remotes.map((r) => this.remoteRow(t, r, active)),
+      ...entries.map((r) => this.remoteRow(t, r, active)),
       ...errorRows,
     ];
 
@@ -636,7 +715,7 @@ export const remotePage = {
     }
 
     return v_flex().gap(14)
-      .child(this.group(t, "Remote cores", rows, "Connect to a herdr-core running on a remote host over SSH."))
+      .child(this.group(t, "Remote cores", rows, "Connect to a herdr-core running on a remote host over SSH or inside a local Docker container."))
       .when(footerItems.length > 0, (el) => el.child(v_flex().gap(8).px(2).children(footerItems)));
   },
 };

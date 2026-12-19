@@ -239,7 +239,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("remote.saveRemote", |_| Ok(async { Ok(to_host(&json!({}))) }));
     module = module.async_function("remote.removeRemote", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("remote.setActiveRemote", |_| Ok(async { Ok(HostValue::Null) }));
-    module = module.function("remote.load", |_| Ok(to_host(&json!({"remotes":[],"active_remote":null,"remote_errors":[],"active_remote_error":null}))));
+    module = module.function("remote.load", |_| Ok(to_host(&json!({"remotes":[],"docker_remotes":[],"entries":[],"active_remote":null,"remote_errors":[],"active_remote_error":null}))));
+    module = module.async_function("remote.listDockerContainers", |_| Ok(async { Ok(to_host(&json!([]))) }));
     module = module.function("remote.reconnectNow", |_| Ok(HostValue::Null));
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
@@ -1057,13 +1058,18 @@ fn settings_remote_and_remote_add_render_the_redesigned_ui(cx: &mut TestAppConte
     let data_setup = r#"
         this.remoteData = {
             remotes: [{ name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" }],
+            docker_remotes: [{ kind: "docker", name: "dev", container: "dev-box", user: "alice" }],
+            entries: [
+                { kind: "ssh", name: "prod", host: "10.0.0.1", port: 22, user: "alice", key: "~/.ssh/id_prod" },
+                { kind: "docker", name: "dev", container: "dev-box", user: "alice" },
+            ],
             active_remote: "prod",
             remote_errors: [{ raw_name: "broken", detail: "host is required", raw_value: {} }],
             active_remote_error: null,
         };
     "#;
     let tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(data_setup)).unwrap();
-    for expected in ["+ Add a Remote", "st-remote-add", "frame/settings/network.svg", "st-remote-local-dot", "st-remote-dot-prod", "st-remote-edit-prod", "st-remote-delete-prod", "st-remote-err-broken"] {
+    for expected in ["+ Add a Remote", "st-remote-add", "frame/settings/network.svg", "frame/settings/box.svg", "docker://alice@dev-box", "st-remote-local-dot", "st-remote-dot-prod", "st-remote-dot-dev", "st-remote-edit-prod", "st-remote-delete-prod", "st-remote-edit-dev", "st-remote-delete-dev", "st-remote-err-broken"] {
         assert!(tree.contains(expected), "missing {expected}: {tree}");
     }
     assert!(!tree.to_lowercase().contains("restart"), "unexpected restart text in Settings > Remote: {tree}");
@@ -1072,13 +1078,22 @@ fn settings_remote_and_remote_add_render_the_redesigned_ui(cx: &mut TestAppConte
     let prod_dot = tree.lines().find(|l| l.contains("st-remote-dot-prod")).unwrap();
     assert_ne!(local_dot.split(".bg[").nth(1), prod_dot.split(".bg[").nth(1), "active dot must differ from inactive dot: {tree}");
 
-    // Inline edit controls
+    // Inline SSH edit controls
     let edit_setup = format!(
-        "{data_setup} this.startRemoteEdit({{ name: 'prod', host: '10.0.0.1', port: 22, user: 'alice', key: '~/.ssh/id_prod' }}, cx);"
+        "{data_setup} this.startRemoteEdit({{ kind: 'ssh', name: 'prod', host: '10.0.0.1', port: 22, user: 'alice', key: '~/.ssh/id_prod' }}, cx);"
     );
     let edit_tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&edit_setup)).unwrap();
     for expected in ["st-remote-edit-form-prod", "st-remote-target-input", "st-remote-key-input", "st-remote-browse", "st-remote-name-input", "st-remote-test", "st-remote-cancel", "st-remote-save"] {
         assert!(edit_tree.contains(expected), "missing {expected}: {edit_tree}");
+    }
+
+    // Inline Docker edit controls
+    let docker_edit_setup = format!(
+        "{data_setup} this.startRemoteEdit({{ kind: 'docker', name: 'dev', container: 'dev-box', user: 'alice' }}, cx);"
+    );
+    let docker_edit_tree = describe(cx, &staged, "frame/settings", true, p.clone(), updates("current", "current"), Some(&docker_edit_setup)).unwrap();
+    for expected in ["st-remote-edit-form-dev", "st-remote-container-input", "st-remote-user-input", "st-remote-name-input", "st-remote-test", "st-remote-cancel", "st-remote-save"] {
+        assert!(docker_edit_tree.contains(expected), "missing {expected}: {docker_edit_tree}");
     }
 
     // Inline delete confirmation strip
@@ -1088,15 +1103,49 @@ fn settings_remote_and_remote_add_render_the_redesigned_ui(cx: &mut TestAppConte
         assert!(del_tree.contains(expected), "missing {expected}: {del_tree}");
     }
 
-    // Standalone frame/remote-add dialog
+    // Standalone frame/remote-add dialog (SSH tab + tabs switcher)
     let mut ra_props = props();
     ra_props["from"] = json!("settings");
     let ra_setup = r#"
         this.hosts = [{ alias: "box", host: "10.0.0.2", user: "bob", port: 2222, identityFiles: ["~/.ssh/id_box"] }];
     "#;
-    let ra_tree = describe(cx, &staged, "frame/remote-add", true, ra_props, updates("current", "current"), Some(ra_setup)).unwrap();
-    for expected in ["‹ Remote", "Add a Remote", "ra-row-box", "ra-add-box", "frame/settings/network.svg", "ra-target", "ra-key", "ra-browse", "ra-name", "ra-test", "ra-add"] {
+    let ra_tree = describe(cx, &staged, "frame/remote-add", true, ra_props.clone(), updates("current", "current"), Some(ra_setup)).unwrap();
+    for expected in ["‹ Remote", "Add a Remote", "ra-tab-ssh", "ra-tab-docker", "ra-row-box", "ra-add-box", "frame/settings/network.svg", "ra-target", "ra-key", "ra-browse", "ra-name", "ra-test", "ra-add"] {
         assert!(ra_tree.contains(expected), "missing {expected}: {ra_tree}");
+    }
+
+    // Standalone frame/remote-add dialog (Docker tab with available + unavailable containers + manual form)
+    let ra_docker_setup = r#"
+        this.tab = "docker";
+        this.dockerLoading = false;
+        this.containers = [
+            { id: "c1", name: "dev-box", image: "ubuntu:24.04", status: "Up 2 hours" },
+            { id: "c2", name: "no-hc", image: "alpine:3.20", status: "Up 1 hour" },
+        ];
+        this.dockerProbe = {
+            "dev-box": { ok: true, version: "hc 0.1.47" },
+            "no-hc": { ok: false, error: "hc not found" },
+        };
+    "#;
+    let ra_docker_tree = describe(cx, &staged, "frame/remote-add", true, ra_props, updates("current", "current"), Some(ra_docker_setup)).unwrap();
+    for expected in [
+        "ra-tab-ssh",
+        "ra-tab-docker",
+        "ra-docker-refresh",
+        "ra-docker-containers",
+        "ra-docker-row-dev-box",
+        "ra-docker-add-dev-box",
+        "hc 0.1.47",
+        "ra-docker-row-no-hc",
+        "hc unavailable",
+        "frame/settings/box.svg",
+        "ra-docker-container",
+        "ra-docker-user",
+        "ra-docker-name",
+        "ra-test",
+        "ra-add",
+    ] {
+        assert!(ra_docker_tree.contains(expected), "missing {expected}: {ra_docker_tree}");
     }
 }
 
