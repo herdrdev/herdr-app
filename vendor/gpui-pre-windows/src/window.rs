@@ -1066,13 +1066,17 @@ impl PlatformWindow for WindowsWindow {
 
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         let scale_factor = self.state.scale_factor.get();
-        let caret_position = POINT {
-            x: (bounds.origin.x.as_f32() * scale_factor) as i32,
-            y: (bounds.origin.y.as_f32() * scale_factor) as i32
-                + ((bounds.size.height.as_f32() * scale_factor) as i32 / 2),
+        // logical to physical
+        let x = (bounds.origin.x.as_f32() * scale_factor) as i32;
+        let y = (bounds.origin.y.as_f32() * scale_factor) as i32;
+        let caret_bounds = RECT {
+            left: x,
+            top: y,
+            right: x + (bounds.size.width.as_f32() * scale_factor) as i32,
+            bottom: y + (bounds.size.height.as_f32() * scale_factor) as i32,
         };
 
-        self.0.update_ime_position(self.0.hwnd, caret_position);
+        self.0.update_ime_position(self.0.hwnd, caret_bounds);
     }
 
     fn play_system_bell(&self) {
