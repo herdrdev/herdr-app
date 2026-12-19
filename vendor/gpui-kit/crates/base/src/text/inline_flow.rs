@@ -3413,4 +3413,32 @@ mod tests {
             });
         }
     }
+
+    #[test]
+    fn hanging_punctuation_does_not_split_inline_code_element_or_panic_on_cjk() {
+        use super::super::inline::test_fonts::{BODY, WideMonoTextSystem};
+        use gpui::{Empty, TestApp};
+
+        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+        let mut window = app.open_window(|_, _| Empty);
+        let style = TextStyle {
+            font_family: BODY.into(),
+            font_size: AbsoluteLength::Pixels(px(10.)),
+            ..Default::default()
+        };
+        let source = "prefixword_long `. bar_code`与))))))))";
+        let items = vec![marked_text(source)];
+        let layout = window.update(|_, window, cx| {
+            layout_flow(&items, &[None], &style, Some(px(100.)), window, cx)
+        });
+        let reconstructed: String = layout
+            .fragments
+            .iter()
+            .filter_map(|fragment| match fragment {
+                PositionedFragment::Text { text, .. } => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reconstructed, source.replace('`', ""));
+    }
 }
