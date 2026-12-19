@@ -81,6 +81,7 @@ pub struct Policy {
     /// question asked of persistence.
     application: Rc<str>,
     capabilities: Capabilities,
+    pub(crate) fs_denial_hints: Option<(&'static str, &'static str)>,
     /// A live handle, not a value — and deliberately unlike `capabilities`.
     ///
     /// A grant is frozen with the code it was given to: that is the whole point
@@ -124,6 +125,7 @@ impl Policy {
         Self {
             application: Rc::from(DEFAULT_APPLICATION),
             capabilities: Capabilities::default(),
+            fs_denial_hints: None,
             modules: Rc::new(RefCell::new(Rc::new(HostModules::default()))),
             store: Rc::new(RefCell::new(None)),
             session: Rc::new(RefCell::new(Some(Storage::in_memory()))),
@@ -153,6 +155,13 @@ impl Policy {
 
     pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
         self.capabilities = capabilities;
+        self
+    }
+
+    /// Hosts with fixed filesystem roots can explain their own file access rules
+    /// instead of directing scripts to a plugin manifest.
+    pub fn with_fs_denial_hints(mut self, read: &'static str, write: &'static str) -> Self {
+        self.fs_denial_hints = Some((read, write));
         self
     }
 
@@ -289,6 +298,7 @@ impl Policy {
             // the layout the user had.
             application: self.application.clone(),
             capabilities: self.capabilities.clone(),
+            fs_denial_hints: self.fs_denial_hints,
             modules: self.modules.clone(),
             store: self.store.clone(),
             session: self.session.clone(),

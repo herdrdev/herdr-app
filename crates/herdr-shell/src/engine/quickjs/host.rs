@@ -12,10 +12,8 @@
 //!   [`Capabilities::resolve`], never through `std::fs` directly. `fs` and
 //!   the capability-gated `os.*` entry points that arrive later therefore share
 //!   one policy, and there is no second place for a traversal bug to hide.
-//! - **A denial names its manifest key.** The error a script sees is the
-//!   instruction for fixing it: which `capabilities.*` key to declare. Wording
-//!   follows [`CapabilityError`], and the cases that resolver does not cover
-//!   (clipboard read versus write) are spelled out the same way here.
+//! - **A denial explains the fix.** Plugins get the manifest key to declare.
+//!   Hosts that set fixed filesystem roots can supply their own guidance.
 //!
 //! # Where the work happens
 //!
@@ -528,17 +526,21 @@ fn grant(ctx: &Ctx<'_>, path: &str, access: Access) -> JsResult<Grant> {
         .map_err(|error| Exception::throw_type(ctx, &denial(&error)))
 }
 
-/// Turns a [`CapabilityError`] into a message that always ends in the manifest
-/// key to add. `OutsideRoots` on its own says only that the path is out of
-/// bounds, which leaves an author guessing at the fix.
 fn denial(error: &CapabilityError) -> String {
-    match error {
-        CapabilityError::OutsideRoots { access, .. } => format!(
-            "{error}; add its directory to capabilities.fs.{} in the manifest",
-            access_key(*access)
-        ),
-        other => other.to_string(),
+    let CapabilityError::OutsideRoots { access, .. } = error else {
+        return error.to_string();
+    };
+    if let Some((read, write)) = scope::policy().fs_denial_hints {
+        let hint = match access {
+            Access::Read => read,
+            Access::Write => write,
+        };
+        return format!("{error}. {hint}");
     }
+    format!(
+        "{error}; add its directory to capabilities.fs.{} in the manifest",
+        access_key(*access)
+    )
 }
 
 fn access_key(access: Access) -> &'static str {
