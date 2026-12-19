@@ -2,6 +2,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import * as fs from "fs/promises";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -59,6 +60,17 @@ const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", 
 const PER_FOLDER = 500, TOTAL = 5000;
 
 async function directory(path, on) {
+  // A local Windows folder is read in-process: starting PowerShell for every folder takes over a second. fs.readdir
+  // does not follow links and only reaches the home folder, so an entry that is not a directory is probed (a link
+  // counts when its target lists, as in windowsDirectory below) and a folder it cannot read goes to PowerShell.
+  const localDirectory = async () => {
+    let items;
+    try { items = await fs.readdir(path, { withFileTypes: true }); } catch { return null; }
+    return Promise.all(items.filter((item) => item.name.toLowerCase() !== ".git").slice(0, 501).map(async (item) => ({
+      name: item.name,
+      dir: item.isDirectory() || await fs.readdir(`${path}/${item.name}`).then(() => true, () => false),
+    })));
+  };
   const windowsDirectory = async () => {
     // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
     // Links keep directory attributes even when dangling; check their target.
@@ -69,7 +81,7 @@ async function directory(path, on) {
     const result = JSON.parse(r.stdout || "[]");
     return Array.isArray(result) ? result : [result];
   };
-  if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
+  if (!on && window()?.platform === "windows" && !settings()?.wsl) return (await localDirectory()) ?? windowsDirectory();
   const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
   let r;
   try { r = await exec("sh", ["-c", script, "files", path], { on }); }
