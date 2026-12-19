@@ -3,12 +3,9 @@ use std::{collections::HashMap, ops::Range, sync::LazyLock};
 
 use gpui::{Context, HighlightStyle, SharedString, Window};
 use gpui_base::input::{
-    EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
+    EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope, RopeExt,
 };
-use syntect::{
-    parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
-    util::LinesWithEndings,
-};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 /// Loading the default syntax definitions deserializes a few megabytes, so share
 /// one set across every highlighter instance.
@@ -17,15 +14,36 @@ static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_
 /// A small, WASM-compatible example adapter for Base's parser-independent
 /// highlighting API. Syntect identifies scopes; the application-owned resolver
 /// supplies all colors and font styles.
+///
+/// Parsing is incremental. Every line remembers the parser state it started in
+/// and its highlights relative to the line start, so an edit reparses only from
+/// the edited line until the state matches the one the old document had there.
 pub(crate) struct SyntectHighlighter {
     language: SharedString,
     syntax: &'static SyntaxReference,
-    /// Non-overlapping highlights, ordered by start offset.
-    highlights: Vec<(Range<usize>, &'static str)>,
+    /// One entry per line, in document order.
+    lines: Vec<LineCache>,
+    /// Byte length of the document `lines` was built from.
+    text_len: usize,
     fold_ranges: Vec<FoldRange>,
     /// Scope ids are cheap to compare but expensive to stringify, so remember
     /// the semantic name each one maps to.
     semantic_names: HashMap<Scope, Option<&'static str>>,
+    /// Lines parsed by the last update; tests use it to prove edits stay local.
+    #[cfg(test)]
+    last_parsed_lines: usize,
+}
+
+/// The parse state a line started in, plus the highlights it produced.
+struct LineCache {
+    /// Byte offset where the line starts in the document.
+    start: usize,
+    /// Parser state before this line.
+    state: ParseState,
+    /// Scope stack before this line.
+    scopes: ScopeStack,
+    /// Highlights for this line, relative to `start`.
+    highlights: Vec<(Range<usize>, &'static str)>,
 }
 
 impl SyntectHighlighter {
@@ -35,46 +53,213 @@ impl SyntectHighlighter {
         Some(Self {
             language: language.to_owned().into(),
             syntax,
-            highlights: Vec::new(),
+            lines: Vec::new(),
+            text_len: 0,
             fold_ranges: Vec::new(),
             semantic_names: HashMap::new(),
+            #[cfg(test)]
+            last_parsed_lines: 0,
         })
     }
 
-    fn push_highlight(&mut self, range: Range<usize>, scopes: &ScopeStack) {
-        if range.is_empty() {
-            return;
-        }
-
-        let name = scopes.scopes.iter().rev().find_map(|scope| {
+    /// The semantic name of the innermost scoped region in `scopes`, if any.
+    fn highlight_name(&mut self, scopes: &ScopeStack) -> Option<&'static str> {
+        scopes.scopes.iter().rev().find_map(|scope| {
             *self
                 .semantic_names
                 .entry(*scope)
                 .or_insert_with(|| semantic_name(*scope, self.syntax.name == "Markdown"))
-        });
-        if let Some(name) = name {
-            self.highlights.push((range, name));
+        })
+    }
+
+    /// Parse the whole document from scratch, caching every line.
+    fn reparse(&mut self, text: &Rope) {
+        #[cfg(test)]
+        {
+            self.last_parsed_lines = 0;
+        }
+        let line_count = text.lines_len();
+        self.lines = Vec::with_capacity(line_count);
+        let mut parser = ParseState::new(self.syntax);
+        let mut scopes = ScopeStack::new();
+        for row in 0..line_count {
+            let line = self.parse_row(text, row, &mut parser, &mut scopes);
+            self.lines.push(line);
+        }
+        self.text_len = text.len();
+    }
+
+    /// Reparse from the edited line until the cached state converges, then reuse
+    /// the untouched lines after it.
+    ///
+    /// Returns false when the cache does not describe `edit`, so the caller
+    /// falls back to a full reparse.
+    fn apply_edit(&mut self, edit: InputEdit, text: &Rope) -> bool {
+        let mut old = std::mem::take(&mut self.lines);
+        let old_len = old.len();
+        let new_len = text.lines_len();
+        let first = edit.start_position.row;
+        let old_last = edit.old_end_position.row;
+        let new_last = edit.new_end_position.row;
+
+        if first > old_last
+            || first >= old_len
+            || old_last >= old_len
+            || new_last >= new_len
+            || edit.start_byte > edit.old_end_byte
+            || edit.old_end_byte > self.text_len
+            || edit.new_end_byte > text.len()
+            || text.point_to_offset(edit.start_position) != edit.start_byte
+            || text.point_to_offset(edit.new_end_position) != edit.new_end_byte
+        {
+            return false;
+        }
+
+        let mut tail = old.split_off(first);
+        let mut lines = old;
+        lines.reserve(new_len.saturating_sub(lines.len()));
+
+        // Everything above the edited line is untouched, so its state is still
+        // the right place to start from.
+        let mut parser = tail[0].state.clone();
+        let mut scopes = tail[0].scopes.clone();
+        let byte_delta = edit.new_end_byte as isize - edit.old_end_byte as isize;
+        let row_delta = new_last as isize - old_last as isize;
+
+        for row in first..new_len {
+            lines.push(self.parse_row(text, row, &mut parser, &mut scopes));
+            if row < new_last {
+                // Still inside the lines the edit touched.
+                continue;
+            }
+
+            // `parser` and `scopes` are the state before the next new line. The
+            // same line in the old document sits at `next_old`.
+            let Ok(next_old) = usize::try_from(row as isize + 1 - row_delta) else {
+                return false;
+            };
+            if next_old > old_len {
+                return false;
+            }
+            if next_old == old_len {
+                // The new document ends exactly where the old cache ends.
+                return self.store(lines, text);
+            }
+            let cached = &tail[next_old - first];
+            if cached.state != parser || cached.scopes != scopes {
+                continue;
+            }
+            if new_len - (row + 1) != old_len - next_old {
+                return false;
+            }
+            let Some(boundary_start) = cached.start.checked_add_signed(byte_delta) else {
+                return false;
+            };
+            if boundary_start != text.line_start_offset(row + 1) {
+                return false;
+            }
+            for mut line in tail.split_off(next_old - first) {
+                let Some(start) = line.start.checked_add_signed(byte_delta) else {
+                    return false;
+                };
+                line.start = start;
+                lines.push(line);
+            }
+            return self.store(lines, text);
+        }
+
+        self.store(lines, text)
+    }
+
+    /// Replace the cache with `lines`, rejecting it when it does not line up
+    /// with `text` so the caller can reparse from scratch.
+    fn store(&mut self, lines: Vec<LineCache>, text: &Rope) -> bool {
+        let last_row = text.lines_len() - 1;
+        let valid = lines.len() == text.lines_len()
+            && lines
+                .last()
+                .is_some_and(|line| line.start == text.line_start_offset(last_row));
+        self.lines = lines;
+        self.text_len = text.len();
+        valid
+    }
+
+    /// Parse one line of `text` into a cache entry, advancing `parser`.
+    fn parse_row(
+        &mut self,
+        text: &Rope,
+        row: usize,
+        parser: &mut ParseState,
+        scopes: &mut ScopeStack,
+    ) -> LineCache {
+        let start = text.line_start_offset(row);
+        let mut end = text.line_end_offset(row);
+        // `line_end_offset` leaves out the LF; syntect wants the line as written.
+        if end < text.len() {
+            end += 1;
+        }
+
+        let state = parser.clone();
+        let line_scopes = scopes.clone();
+        let mut highlights = Vec::new();
+        if start < end {
+            let line = text.slice(start..end);
+            match line.as_str() {
+                Some(line) => self.parse_line(line, parser, scopes, &mut highlights),
+                None => self.parse_line(&line.to_string(), parser, scopes, &mut highlights),
+            }
+        }
+        #[cfg(test)]
+        {
+            self.last_parsed_lines += 1;
+        }
+        LineCache {
+            start,
+            state,
+            scopes: line_scopes,
+            highlights,
         }
     }
 
-    fn reparse(&mut self, text: &str) {
-        let mut parser = ParseState::new(self.syntax);
-        let mut scopes = ScopeStack::new();
-        let mut offset = 0;
-        self.highlights.clear();
-
-        for line in LinesWithEndings::from(text) {
-            if let Ok(operations) = parser.parse_line(line, &SYNTAX_SET) {
-                let mut cursor = 0;
-                for (index, operation) in operations {
-                    self.push_highlight(offset + cursor..offset + index, &scopes);
-                    let _ = scopes.apply(&operation);
-                    cursor = index;
-                }
-                self.push_highlight(offset + cursor..offset + line.len(), &scopes);
+    /// Parse `line` with syntect, appending highlights relative to its start.
+    fn parse_line(
+        &mut self,
+        line: &str,
+        parser: &mut ParseState,
+        scopes: &mut ScopeStack,
+        highlights: &mut Vec<(Range<usize>, &'static str)>,
+    ) {
+        let Ok(operations) = parser.parse_line(line, &SYNTAX_SET) else {
+            return;
+        };
+        let mut cursor = 0;
+        for (index, operation) in operations {
+            if cursor < index && let Some(name) = self.highlight_name(scopes) {
+                highlights.push((cursor..index, name));
             }
-            offset += line.len();
+            let _ = scopes.apply(&operation);
+            cursor = index;
         }
+        if cursor < line.len() && let Some(name) = self.highlight_name(scopes) {
+            highlights.push((cursor..line.len(), name));
+        }
+    }
+
+    /// Reparse `text`, reusing the cache when `edit` describes how it changed.
+    fn update_text(&mut self, edit: Option<InputEdit>, text: &Rope, folding: bool) {
+        #[cfg(test)]
+        {
+            self.last_parsed_lines = 0;
+        }
+        let incremental = edit.is_some_and(|edit| self.apply_edit(edit, text));
+        if !incremental {
+            self.reparse(text);
+        }
+        self.fold_ranges = if folding {
+            brace_fold_ranges(text.iter_lines().map(|line| line.chars()))
+        } else {
+            Vec::new()
+        };
     }
 }
 
@@ -91,21 +276,13 @@ impl InputHighlighter for SyntectHighlighter {
 
     fn update(
         &mut self,
-        _edit: Option<InputEdit>,
+        edit: Option<InputEdit>,
         text: &Rope,
         folding: bool,
         _window: &mut Window,
         _cx: &mut Context<EditorState>,
     ) {
-        // `syntect` has no incremental mode, so the whole document is reparsed.
-        // Read the rope once and reuse that string for folding too.
-        let text = text.to_string();
-        self.reparse(&text);
-        self.fold_ranges = if folding {
-            brace_fold_ranges(&text)
-        } else {
-            Vec::new()
-        };
+        self.update_text(edit, text, folding);
     }
 
     fn styles(
@@ -113,7 +290,21 @@ impl InputHighlighter for SyntectHighlighter {
         range: &Range<usize>,
         resolver: &dyn HighlightStyleResolver,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        resolve_styles(&self.highlights, range, resolver)
+        // Only the line holding `range.start` and the lines after it can cover
+        // bytes inside `range`.
+        let first = self
+            .lines
+            .partition_point(|line| line.start <= range.start)
+            .saturating_sub(1);
+        let highlights = self.lines[first..]
+            .iter()
+            .take_while(|line| line.start < range.end)
+            .flat_map(|line| {
+                line.highlights.iter().map(move |(local, name)| {
+                    (line.start + local.start..line.start + local.end, *name)
+                })
+            });
+        resolve_styles(highlights, range, resolver)
     }
 
     fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
@@ -127,18 +318,17 @@ impl InputHighlighter for SyntectHighlighter {
 
 /// Turn the highlights overlapping `range` into gap-free style runs.
 ///
-/// `highlights` is ordered and non-overlapping, so the first candidate is found
-/// by binary search instead of scanning the whole document on every frame.
+/// `highlights` is ordered and non-overlapping, and [`SyntectHighlighter::styles`]
+/// yields only the lines that overlap `range`, so this walks just that slice.
 fn resolve_styles(
-    highlights: &[(Range<usize>, &'static str)],
+    highlights: impl IntoIterator<Item = (Range<usize>, &'static str)>,
     range: &Range<usize>,
     resolver: &dyn HighlightStyleResolver,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let first = highlights.partition_point(|(highlight, _)| highlight.end <= range.start);
     let mut runs = Vec::new();
     let mut cursor = range.start;
 
-    for (highlight_range, name) in &highlights[first..] {
+    for (highlight_range, name) in highlights {
         if highlight_range.start >= range.end {
             break;
         }
@@ -248,12 +438,19 @@ fn markup_fallback(root: &str) -> Option<&'static str> {
     })
 }
 
-fn brace_fold_ranges(text: &str) -> Vec<FoldRange> {
+/// Find brace folds in a document, given one character iterator per line.
+///
+/// Taking character iterators keeps this usable with both strings and rope
+/// lines without flattening the document into one string.
+fn brace_fold_ranges<I>(lines: impl Iterator<Item = I>) -> Vec<FoldRange>
+where
+    I: Iterator<Item = char>,
+{
     let mut starts = Vec::new();
     let mut ranges = Vec::new();
 
-    for (line_number, line) in text.lines().enumerate() {
-        let mut chars = line.chars().peekable();
+    for (line_number, line) in lines.enumerate() {
+        let mut chars = line.peekable();
         let mut quoted = false;
         let mut escaped = false;
         while let Some(character) = chars.next() {
@@ -323,11 +520,12 @@ impl HighlightStyleResolver for SyntaxStyles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_base::input::{Point, RopeExt};
 
     #[test]
     fn resolved_styles_cover_the_requested_range_without_gaps() {
         let runs = resolve_styles(
-            &[(2..4, "keyword"), (6..8, "string")],
+            [(2..4, "keyword"), (6..8, "string")],
             &(0..10),
             &SyntaxStyles::default(),
         );
@@ -347,10 +545,10 @@ mod tests {
     }
 
     fn highlight_names<'a>(language: &str, text: &'a str) -> Vec<(&'a str, &'static str)> {
+        let rope = Rope::from(text);
         let mut highlighter = SyntectHighlighter::new(language).unwrap();
-        highlighter.reparse(text);
-        highlighter
-            .highlights
+        highlighter.update_text(None, &rope, false);
+        document_highlights(&highlighter)
             .into_iter()
             .map(|(range, name)| (text[range].trim(), name))
             .filter(|(text, _)| !text.is_empty())
@@ -411,5 +609,478 @@ mod tests {
             ("heading".into(), heading),
         ]));
         assert_eq!(styles.style("heading").unwrap().color, Some(heading));
+    }
+
+    /// Flatten the cached per-line highlights into document byte ranges.
+    fn document_highlights(highlighter: &SyntectHighlighter) -> Vec<(Range<usize>, &'static str)> {
+        highlighter
+            .lines
+            .iter()
+            .flat_map(|line| {
+                line.highlights.iter().map(move |(local, name)| {
+                    (line.start + local.start..line.start + local.end, *name)
+                })
+            })
+            .collect()
+    }
+
+    /// Prove an incrementally updated highlighter is indistinguishable from one
+    /// that reparsed the whole document.
+    fn assert_same_as_full_reparse(
+        language: &str,
+        rope: &Rope,
+        highlighter: &SyntectHighlighter,
+        context: &str,
+    ) {
+        let mut fresh = SyntectHighlighter::new(language).unwrap();
+        fresh.update_text(None, rope, false);
+
+        assert_eq!(
+            document_highlights(highlighter),
+            document_highlights(&fresh),
+            "{context}: highlights differ"
+        );
+        assert_eq!(
+            highlighter.lines.len(),
+            fresh.lines.len(),
+            "{context}: line count differs"
+        );
+        for (line, expected) in highlighter.lines.iter().zip(&fresh.lines) {
+            assert_eq!(line.start, expected.start, "{context}: line start differs");
+            assert_eq!(line.state, expected.state, "{context}: parse state differs");
+            assert_eq!(
+                line.scopes, expected.scopes,
+                "{context}: scope stack differs"
+            );
+            assert_eq!(
+                line.highlights, expected.highlights,
+                "{context}: line highlights differ"
+            );
+        }
+
+        let resolver = SyntaxStyles::default();
+        let len = rope.len();
+        for range in [0..len, 0..len / 2, len / 3..len, len.saturating_sub(9)..len] {
+            assert_eq!(
+                highlighter.styles(&range, &resolver),
+                fresh.styles(&range, &resolver),
+                "{context}: styles for {range:?} differ"
+            );
+        }
+    }
+
+    /// An edit addressed by (row, byte column) before applying it.
+    #[derive(Debug, Clone, Copy)]
+    struct LineEdit {
+        start: (usize, usize),
+        end: (usize, usize),
+        text: &'static str,
+    }
+
+    /// Replace `start..end` in `rope` and describe the change as an edit.
+    fn edit(rope: &mut Rope, start: usize, end: usize, replacement: &str) -> InputEdit {
+        let start_position = rope.offset_to_point(start);
+        let old_end_position = rope.offset_to_point(end);
+        rope.replace(start..end, replacement);
+        let new_end_byte = start + replacement.len();
+        let new_end_position = rope.offset_to_point(new_end_byte);
+        InputEdit {
+            start_byte: start,
+            old_end_byte: end,
+            new_end_byte,
+            start_position,
+            old_end_position,
+            new_end_position,
+        }
+    }
+
+    /// Drive one edit through the incremental path.
+    fn apply_edit(
+        rope: &mut Rope,
+        highlighter: &mut SyntectHighlighter,
+        start: usize,
+        end: usize,
+        replacement: &str,
+    ) {
+        let edit = edit(rope, start, end, replacement);
+        highlighter.update_text(Some(edit), rope, false);
+    }
+
+    /// Apply line-addressed edits one after another, checking each result
+    /// against a fresh full reparse.
+    fn apply_line_edits(language: &str, initial: &str, edits: &[LineEdit]) {
+        let mut rope = Rope::from(initial);
+        let mut highlighter = SyntectHighlighter::new(language).unwrap();
+        highlighter.update_text(None, &rope, false);
+        assert_same_as_full_reparse(language, &rope, &highlighter, "initial document");
+
+        for (index, line_edit) in edits.iter().enumerate() {
+            let start = rope.point_to_offset(Point::new(line_edit.start.0, line_edit.start.1));
+            let end = rope.point_to_offset(Point::new(line_edit.end.0, line_edit.end.1));
+            apply_edit(&mut rope, &mut highlighter, start, end, line_edit.text);
+            assert_eq!(
+                highlighter.text_len,
+                rope.len(),
+                "edit {index}: cached length"
+            );
+            assert_same_as_full_reparse(
+                language,
+                &rope,
+                &highlighter,
+                &format!("edit {index} {line_edit:?}"),
+            );
+        }
+    }
+
+    #[test]
+    fn single_character_edits_match_a_full_reparse() {
+        let text = "const answer = 42;\nfunction double(value) {\n    return value * 2;\n}\n";
+        apply_line_edits(
+            "javascript",
+            text,
+            &[
+                LineEdit {
+                    start: (0, 17),
+                    end: (0, 17),
+                    text: "3",
+                },
+                LineEdit {
+                    start: (0, 17),
+                    end: (0, 18),
+                    text: "",
+                },
+                LineEdit {
+                    start: (2, 10),
+                    end: (2, 10),
+                    text: "x",
+                },
+                LineEdit {
+                    start: (2, 10),
+                    end: (2, 11),
+                    text: "",
+                },
+                LineEdit {
+                    start: (4, 0),
+                    end: (4, 1),
+                    text: "",
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn newline_insertion_and_deletion_match_a_full_reparse() {
+        let text = "const answer = 42;\nfunction double(value) {\n    return value * 2;\n}\n";
+        apply_line_edits(
+            "javascript",
+            text,
+            &[
+                // Split line 1 at its end.
+                LineEdit {
+                    start: (1, 24),
+                    end: (1, 24),
+                    text: "\n",
+                },
+                // Join it back.
+                LineEdit {
+                    start: (1, 24),
+                    end: (2, 0),
+                    text: "",
+                },
+                // Join line 0 and line 1.
+                LineEdit {
+                    start: (0, 18),
+                    end: (1, 0),
+                    text: "",
+                },
+                // Split them again.
+                LineEdit {
+                    start: (0, 18),
+                    end: (0, 18),
+                    text: "\n",
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn multi_line_paste_and_deletion_match_a_full_reparse() {
+        let text = "const answer = 42;\nfunction double(value) {\n    return value * 2;\n}\n";
+        apply_line_edits(
+            "javascript",
+            text,
+            &[
+                LineEdit {
+                    start: (1, 0),
+                    end: (1, 0),
+                    text: "/* pasted\n   block comment\n*/\n",
+                },
+                LineEdit {
+                    start: (1, 0),
+                    end: (4, 0),
+                    text: "",
+                },
+                LineEdit {
+                    start: (2, 0),
+                    end: (3, 0),
+                    text: "",
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn block_comment_propagation_converges_back_to_a_full_reparse() {
+        let text = "const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst e = 5;\n";
+        apply_line_edits(
+            "javascript",
+            text,
+            &[
+                // Comment out everything below the first line.
+                LineEdit {
+                    start: (0, 0),
+                    end: (0, 0),
+                    text: "/*",
+                },
+                // Close the comment before line 2, returning the rest to code.
+                LineEdit {
+                    start: (2, 0),
+                    end: (2, 0),
+                    text: "*/",
+                },
+                // The state has converged: this edit only parses its own line.
+                LineEdit {
+                    start: (4, 0),
+                    end: (4, 0),
+                    text: "x",
+                },
+                LineEdit {
+                    start: (0, 0),
+                    end: (0, 2),
+                    text: "",
+                },
+                LineEdit {
+                    start: (2, 0),
+                    end: (2, 2),
+                    text: "",
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn edits_at_the_document_edges_match_a_full_reparse() {
+        apply_line_edits(
+            "javascript",
+            "const a = 1;\nconst b = 2;\n",
+            &[
+                // Line 0.
+                LineEdit {
+                    start: (0, 0),
+                    end: (0, 0),
+                    text: "/",
+                },
+                LineEdit {
+                    start: (0, 0),
+                    end: (0, 1),
+                    text: "",
+                },
+                // EOF, on the empty line after the trailing newline.
+                LineEdit {
+                    start: (2, 0),
+                    end: (2, 0),
+                    text: "const c = 3;",
+                },
+                LineEdit {
+                    start: (2, 12),
+                    end: (2, 12),
+                    text: "\n",
+                },
+            ],
+        );
+
+        apply_line_edits(
+            "javascript",
+            "const a = 1;",
+            &[
+                // No trailing newline in the initial document.
+                LineEdit {
+                    start: (0, 12),
+                    end: (0, 12),
+                    text: "\nconst b = 2;",
+                },
+                LineEdit {
+                    start: (1, 11),
+                    end: (1, 11),
+                    text: "3",
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn edits_on_an_empty_document_match_a_full_reparse() {
+        apply_line_edits(
+            "javascript",
+            "",
+            &[
+                LineEdit {
+                    start: (0, 0),
+                    end: (0, 0),
+                    text: "const x = 1;",
+                },
+                LineEdit {
+                    start: (0, 11),
+                    end: (0, 11),
+                    text: "0",
+                },
+                LineEdit {
+                    start: (0, 0),
+                    end: (0, 5),
+                    text: "let",
+                },
+                LineEdit {
+                    start: (0, 11),
+                    end: (0, 11),
+                    text: "\n",
+                },
+                LineEdit {
+                    start: (0, 11),
+                    end: (1, 0),
+                    text: "",
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn crlf_documents_match_a_full_reparse() {
+        apply_line_edits(
+            "javascript",
+            "const a = 1;\r\nconst b = 2;\r\n",
+            &[
+                LineEdit {
+                    start: (0, 11),
+                    end: (0, 11),
+                    text: "0",
+                },
+                // Join the lines by deleting the CRLF (the `\r` stays on line 0).
+                LineEdit {
+                    start: (0, 13),
+                    end: (1, 0),
+                    text: "",
+                },
+                // Split them again with a CRLF.
+                LineEdit {
+                    start: (0, 13),
+                    end: (0, 13),
+                    text: "\r\n",
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn multi_byte_utf8_edits_match_a_full_reparse() {
+        let line = "const name = \"héllo 世界\";";
+        let text = format!("{line}\nconsole.log(name);\n");
+        let quote = line.find('"').unwrap();
+        let wide = line.find('世').unwrap();
+        apply_line_edits(
+            "javascript",
+            &text,
+            &[
+                LineEdit {
+                    start: (0, quote + 1),
+                    end: (0, quote + 1),
+                    text: "ü",
+                },
+                LineEdit {
+                    start: (0, quote + 1),
+                    end: (0, quote + 3),
+                    text: "",
+                },
+                LineEdit {
+                    start: (0, wide),
+                    end: (0, wide + "世界".len()),
+                    text: "world",
+                },
+                LineEdit {
+                    start: (1, 0),
+                    end: (1, 0),
+                    text: "// ",
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn a_none_edit_rebuilds_the_whole_cache() {
+        let mut rope = Rope::from("const a = 1;\nconst b = 2;\n");
+        let mut highlighter = SyntectHighlighter::new("javascript").unwrap();
+        highlighter.update_text(None, &rope, false);
+
+        apply_edit(&mut rope, &mut highlighter, 10, 11, "0");
+        assert!(highlighter.last_parsed_lines <= 2);
+
+        highlighter.update_text(None, &rope, false);
+        assert_eq!(highlighter.last_parsed_lines, rope.lines_len());
+        assert_same_as_full_reparse("javascript", &rope, &highlighter, "after a full reparse");
+    }
+
+    #[test]
+    fn a_single_line_edit_reparses_only_nearby_lines() {
+        let mut text = String::with_capacity(6_000 * 32);
+        for index in 0..6_000 {
+            text.push_str(&format!("let value{index} = compute({index});\n"));
+        }
+        let mut rope = Rope::from(text.as_str());
+        let mut highlighter = SyntectHighlighter::new("javascript").unwrap();
+        highlighter.update_text(None, &rope, false);
+
+        let start = rope.point_to_offset(Point::new(3_000, 4));
+        apply_edit(&mut rope, &mut highlighter, start, start, "x");
+        assert!(highlighter.last_parsed_lines >= 1);
+        assert!(
+            highlighter.last_parsed_lines <= 2,
+            "reparsed {} lines for a single-line edit",
+            highlighter.last_parsed_lines
+        );
+        assert_same_as_full_reparse("javascript", &rope, &highlighter, "large document");
+
+        let start = rope.point_to_offset(Point::new(0, 0));
+        apply_edit(&mut rope, &mut highlighter, start, start, " ");
+        assert!(
+            highlighter.last_parsed_lines <= 2,
+            "reparsed {} lines for an edit on the first line",
+            highlighter.last_parsed_lines
+        );
+        assert_same_as_full_reparse("javascript", &rope, &highlighter, "large document, line 0");
+    }
+
+    fn fold_lines(highlighter: &SyntectHighlighter, rope: &Rope) -> Vec<(usize, usize)> {
+        highlighter
+            .fold_ranges(rope)
+            .into_iter()
+            .map(|range| (range.start_line, range.end_line))
+            .collect()
+    }
+
+    #[test]
+    fn folding_follows_the_rope_and_keeps_updating_incrementally() {
+        let mut rope = Rope::from("function f() {\n  if (x) {\n    return 1;\n  }\n}\n");
+        let mut highlighter = SyntectHighlighter::new("javascript").unwrap();
+        highlighter.update_text(None, &rope, true);
+        assert_eq!(fold_lines(&highlighter, &rope), vec![(1, 3), (0, 4)]);
+
+        // An edit that does not change the braces still refreshes the folds.
+        let start = rope.point_to_offset(Point::new(2, 4));
+        let edit = edit(&mut rope, start, start, "x");
+        highlighter.update_text(Some(edit), &rope, true);
+        assert_eq!(fold_lines(&highlighter, &rope), vec![(1, 3), (0, 4)]);
+
+        let mut folding_off = SyntectHighlighter::new("javascript").unwrap();
+        folding_off.update_text(None, &rope, false);
+        assert!(fold_lines(&folding_off, &rope).is_empty());
     }
 }
