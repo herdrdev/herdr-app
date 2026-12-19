@@ -11,6 +11,7 @@ function version(value) {
 
 // Pin the bootstrap itself, not just the artifacts it verifies. Review both
 // installers before changing these hashes. The signed release can vary.
+// megamind/mods/mm-projects/mm-bootstrap.js keeps the same two hashes.
 const installMac = `set -eu
 file=$(mktemp)
 trap 'rm -f "$file"' EXIT
@@ -92,7 +93,13 @@ export function componentUpdates(platform, { exec, readTextFile, home }) {
     const current = await installed(id);
     if (current.custom || current.version !== offer.version) throw new Error("Installation changed");
     if (id === "mm") {
-      if (win) await powershell(`$env:MM_VERSION = '${tag}'\n${installWindows}`, 600000);
+      // mm 0.5.0+ updates itself; "Update" asks it to do so now instead of reinstalling it.
+      const clean = current.version.replace(/^v/, "").split(/[.-]/).map(Number);
+      const selfUpdating = clean[0] > 0 || clean[1] >= 4;
+      if (selfUpdating) {
+        if (win) await powershell(`& (Join-Path $env:LOCALAPPDATA 'Programs\\Megamind\\mm.exe') update; exit $LASTEXITCODE`, 600000);
+        else await command(`${home()}/.local/bin/mm`, ["update"], 600000);
+      } else if (win) await powershell(`$env:MM_VERSION = '${tag}'\n${installWindows}`, 600000);
       else await command("/bin/sh", ["-c", installMac, "mm-install", tag], 600000);
     } else {
       // The Agent wrapper downloads and verifies its own signed artifacts.

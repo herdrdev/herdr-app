@@ -3,6 +3,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { run, layout, props, spaces, agents, panes, theme, checking, shared, setShared, openOverlay, closeOverlay, exec, appHome, readTextFile, pickFolder, window, notify } from "herdr";
 import { PAGES, siteUrl, diagnose, teamState, TeamSync, FollowUp } from "./entry.js";
 import { mmInstalled } from "./local.js";
+import { ensureSelfUpdatingMm } from "./mm-bootstrap.js";
 
 import { binding, pathKey, spaceKey } from "./binding.js";
 import { QUEUE, removeQueued } from "./removal.js";
@@ -62,6 +63,12 @@ export default class MegamindProjects extends View {
     if (!this.directory) cx.timer.every(15000, (cx) => this.refresh(cx));
     // Only while the person is in the browser for a team: back in the window, or on schedule, sync.
     cx.timer.every(2000, (cx) => { const want = this.follow.tick(window()?.active); if (want) this.refresh(cx, want); });
+    // An mm older than 0.5.0 cannot update itself: install a self-updating one once (mm-bootstrap.js).
+    if (!this.directory) {
+      const bootstrap = (cx) => cx.spawn(async (cx) => { if ((await ensureSelfUpdatingMm()) === "installed") this.refresh(cx); });
+      cx.timer.after(60000, bootstrap);
+      cx.timer.every(6 * 60 * 60 * 1000, bootstrap);
+    }
   }
 
   async installed() {
