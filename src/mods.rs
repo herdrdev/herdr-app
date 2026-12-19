@@ -565,6 +565,7 @@ pub enum Request {
 }
 
 static REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
+static PENDING_REQUESTS: std::sync::Mutex<Vec<Request>> = std::sync::Mutex::new(Vec::new());
 
 thread_local! {
     static FINAL_KILLS: RefCell<Option<(std::sync::Arc<crate::hc::Core>, std::time::Instant)>> = const { RefCell::new(None) };
@@ -711,6 +712,13 @@ pub fn request_sender() -> Option<async_channel::Sender<Request>> {
 pub fn request(r: Request) {
     if let Some(tx) = REQUESTS.get() {
         let _ = tx.try_send(r);
+        return;
+    }
+    let mut pending = PENDING_REQUESTS.lock().unwrap();
+    if let Some(tx) = REQUESTS.get() {
+        let _ = tx.try_send(r);
+    } else if pending.len() < 64 {
+        pending.push(r);
     }
 }
 
@@ -1129,6 +1137,46 @@ fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
 
 pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
     use std::io::Read;
+    // Remote core: route hc commands through active transport bound to atomically installed target (paired with Core)
+    if command == "hc" {
+        // Use the atomically installed target that is paired with the currently installed Core
+        // Hold publish lock while reading to prevent seeing half-updated state
+        if let Some(crate::remote::ConnectedTarget::Remote(entry)) = crate::remote::current_installed_target_with_lock() {
+            let transport = entry.kind();
+            let mut remote_cmd = crate::remote::remote_command(&entry, args).map_err(|e| format!("remote hc: {e}"))?;
+                    remote_cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                    let cwd_path = cwd.map(PathBuf::from).unwrap_or_else(home);
+                    // Note: cwd ignored for remote - runs on remote host/container
+                    let _ = cwd_path;
+                    let mut child = remote_cmd.spawn().map_err(|e| format!("cannot run hc via {transport}: {e}"))?;
+                    let drain = move |r: Box<dyn Read + Send>| {
+                        std::thread::spawn(move || {
+                            let mut buf = Vec::new();
+                            let mut r = r;
+                            let _ = (&mut r).take(EXEC_OUTPUT).read_to_end(&mut buf);
+                            let _ = std::io::copy(&mut r, &mut std::io::sink());
+                            String::from_utf8_lossy(&buf).into_owned()
+                        })
+                    };
+                    let out = drain(Box::new(child.stdout.take().unwrap()));
+                    let err = drain(Box::new(child.stderr.take().unwrap()));
+                    let start = std::time::Instant::now();
+                    let status = loop {
+                        match child.try_wait() {
+                            Ok(Some(s)) => break s,
+                            Ok(None) if start.elapsed() > limit => {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Err(format!("hc via {transport} took longer than {} s and was stopped", limit.as_secs_f64()));
+                            },
+                            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                            Err(e) => return Err(format!("hc via {transport}: {e}")),
+                        }
+                    };
+                    let code = status.code().unwrap_or_else(|| if status.success() { 0 } else { 1 });
+                    return Ok((code, out.join().unwrap_or_default(), err.join().unwrap_or_default()));
+            }
+    }
     let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
     let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
@@ -1511,6 +1559,80 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 picked_files(paths)
             })
         })
+        .async_function("remote.testConnection", |a| {
+            let entry: crate::settings::RemoteEntry = serde_json::from_value(from_host(a.value(0)?)).map_err(|e| HostError::new(e.to_string()))?;
+            let opts = a.get(1).map(from_host).unwrap_or(serde_json::Value::Null);
+            let timeout = opts
+                .get("timeoutMs")
+                .and_then(|v| v.as_u64().or_else(|| v.as_f64().filter(|f| *f > 0.0).map(|f| f as u64)))
+                .filter(|&ms| ms > 0)
+                .map(|ms| Duration::from_millis(ms.min(600_000)));
+            Ok(async move {
+                // Run blocking probe off the JS thread
+                let (tx, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let result = match timeout {
+                        Some(limit) => crate::remote::test_connection_with_timeout(&entry, limit),
+                        None => crate::remote::test_connection(&entry),
+                    };
+                    let _ = tx.send_blocking(result);
+                });
+                let result = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?;
+                match result {
+                    Ok(version) => Ok(to_host(&json!({"ok": true, "version": version}))),
+                    Err(error) => Ok(to_host(&json!({"ok": false, "error": error}))),
+                }
+            })
+        })
+        .async_function("remote.saveRemote", |a| {
+            let entry: crate::settings::RemoteEntry = serde_json::from_value(from_host(a.value(0)?)).map_err(|e| HostError::new(e.to_string()))?;
+            let original = a.get(1).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });
+            let opts = a.get(2).map(from_host).unwrap_or(serde_json::Value::Null);
+            let create_only = opts.get("createOnly").and_then(|v| v.as_bool()).unwrap_or(false);
+            Ok(async move {
+                // Use atomic save with original name / createOnly to handle rename & duplicate conflicts atomically
+                crate::settings::save_remote_and_activate_checked(original.as_deref(), &entry, create_only)
+                    .map_err(|e| HostError::new(e.to_string()))?;
+                Ok(to_host(&json!({})))
+            })
+        })
+        .async_function("remote.removeRemote", |a| {
+            let name = a.string(0)?.to_owned();
+            Ok(async move {
+                crate::settings::remove_remote(&name).map_err(|e| HostError::new(e.to_string()))?;
+                Ok(HostValue::Null)
+            })
+        })
+        .async_function("remote.setActiveRemote", |a| {
+            let name = match a.get(0) {
+                Some(HostValue::Null) | None => None,
+                Some(_) => Some(a.string(0)?.to_owned()),
+            };
+            Ok(async move {
+                crate::settings::set_active_remote(name.as_deref()).map_err(|e| HostError::new(e.to_string()))?;
+                Ok(HostValue::Null)
+            })
+        })
+        .function("remote.load", |_| {
+            let choices = crate::settings::load_connection_choices().map_err(|e| HostError::new(e))?;
+            Ok(to_host(&remote_load_value(choices)))
+        })
+        .async_function("remote.listDockerContainers", |_| {
+            Ok(async move {
+                let (tx, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let result = crate::remote::list_docker_containers();
+                    let _ = tx.send_blocking(result);
+                });
+                let containers = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?
+                    .map_err(HostError::new)?;
+                Ok(to_host(&json!(containers)))
+            })
+        })
+        .function("remote.reconnectNow", |_| {
+            crate::remote::trigger_reconnect().map_err(HostError::new)?;
+            Ok(HostValue::Null)
+        })
         .function("feedbackClearImages", move |_| {
             if feedback_frame { crate::feedback::clear_shots(); }
             Ok(HostValue::Null)
@@ -1694,6 +1816,45 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     }
 }
 
+fn remote_load_value(choices: crate::settings::ConnectionChoices) -> serde_json::Value {
+    let entries: Vec<serde_json::Value> = choices.remotes.iter().map(|r| serde_json::to_value(r).unwrap()).collect();
+    let remotes: Vec<serde_json::Value> = choices
+        .remotes
+        .iter()
+        .filter_map(|r| match r {
+            crate::settings::RemoteEntry::Ssh { name, host, port, user, key } => Some(json!({
+                "name": name,
+                "host": host,
+                "port": port,
+                "user": user,
+                "key": key,
+            })),
+            crate::settings::RemoteEntry::Docker { .. } => None,
+        })
+        .collect();
+    let docker_remotes: Vec<serde_json::Value> = choices
+        .remotes
+        .iter()
+        .filter_map(|r| match r {
+            crate::settings::RemoteEntry::Docker { .. } => Some(serde_json::to_value(r).unwrap()),
+            crate::settings::RemoteEntry::Ssh { .. } => None,
+        })
+        .collect();
+    let errors: Vec<serde_json::Value> = choices
+        .remote_errors
+        .into_iter()
+        .map(|e| json!({"raw_name": e.raw_name, "detail": e.detail, "raw_value": e.raw_value}))
+        .collect();
+    json!({
+        "remotes": remotes,
+        "docker_remotes": docker_remotes,
+        "entries": entries,
+        "active_remote": choices.active_remote,
+        "remote_errors": errors,
+        "active_remote_error": choices.active_remote_error.map(|e| json!({"detail": e.detail, "raw_value": e.raw_value})),
+    })
+}
+
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
     herdr_shell::init(cx);
@@ -1764,7 +1925,13 @@ pub fn install_policy() -> async_channel::Receiver<Request> {
             .expect("herdr module is valid")
     });
     let (tx, rx) = async_channel::unbounded();
-    let _ = REQUESTS.set(tx);
+    {
+        let mut pending = PENDING_REQUESTS.lock().unwrap();
+        let _ = REQUESTS.set(tx.clone());
+        for r in pending.drain(..) {
+            let _ = tx.try_send(r);
+        }
+    }
     rx
 }
 
@@ -2640,5 +2807,77 @@ mod tests {
         assert_eq!(read("d/notes.md"), "my notes", "a dropped default with an added file stays");
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn remote_load_value_preserves_ssh_only_remotes_and_ordered_entries() {
+        let choices = crate::settings::ConnectionChoices {
+            remotes: vec![
+                crate::settings::RemoteEntry::Docker {
+                    name: "dev".into(),
+                    container: "dev-box".into(),
+                    user: Some("alice".into()),
+                },
+                crate::settings::RemoteEntry::Ssh {
+                    name: "prod".into(),
+                    host: "10.0.0.1".into(),
+                    port: 2222,
+                    user: "bob".into(),
+                    key: "~/.ssh/id_prod".into(),
+                },
+            ],
+            active_remote: Some("dev".into()),
+            ..Default::default()
+        };
+        let loaded = remote_load_value(choices);
+        assert_eq!(loaded["remotes"], json!([{
+            "name": "prod",
+            "host": "10.0.0.1",
+            "port": 2222,
+            "user": "bob",
+            "key": "~/.ssh/id_prod",
+        }]));
+        assert_eq!(loaded["docker_remotes"], json!([{
+            "kind": "docker",
+            "name": "dev",
+            "container": "dev-box",
+            "user": "alice",
+        }]));
+        assert_eq!(loaded["entries"], json!([
+            {
+                "kind": "docker",
+                "name": "dev",
+                "container": "dev-box",
+                "user": "alice",
+            },
+            {
+                "kind": "ssh",
+                "name": "prod",
+                "host": "10.0.0.1",
+                "port": 2222,
+                "user": "bob",
+                "key": "~/.ssh/id_prod",
+            },
+        ]));
+        assert_eq!(loaded["active_remote"], "dev");
+    }
+
+    #[test]
+    fn early_requests_queue_until_install_policy_initializes_channel() {
+        const CHILD: &str = "HERDR_TEST_EARLY_REQUEST_QUEUE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "mods::tests::early_requests_queue_until_install_policy_initializes_channel", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        request(Request::Refresh);
+        let rx = install_policy();
+        assert!(matches!(rx.try_recv(), Ok(Request::Refresh)));
+        request(Request::Refresh);
+        assert!(matches!(rx.try_recv(), Ok(Request::Refresh)));
     }
 }

@@ -146,6 +146,7 @@ import {
   setShared,
   nextCommand,
   watchFolder,
+  remote,
 } from "herdr";
 
 class ChildCard extends View {
@@ -496,6 +497,13 @@ export default class KitchenSink extends View {
       await pickFiles({ prompt: "Pick", multiple: true });
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
+      void remote.load();
+      remote.reconnectNow();
+      await remote.listDockerContainers();
+      await remote.testConnection({ kind: "docker", name: "ks", container: "ks-box" }, { timeoutMs: 5000 });
+      await remote.saveRemote({ kind: "ssh", name: "ks-ssh", host: "127.0.0.1", port: 22, user: "alice", key: "~/.ssh/id" }, null, { createOnly: true });
+      await remote.setActiveRemote("ks-ssh");
+      await remote.removeRemote("ks-ssh");
       await nextCommand();
       await nextSystemNotificationClick();
       await localStorage.flush();
