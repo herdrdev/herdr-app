@@ -15,7 +15,7 @@ async function harness() {
   const after = new Map<number, ((context: unknown) => void)[]>();
   const delay = Promise.withResolvers<void>();
   const globals = {
-    View: class {}, checking: () => false, ScrollHandle: { new: () => ({}) },
+    View: class {}, checking: () => false, props: () => null, ScrollHandle: { new: () => ({}) },
     localStorage: {
       getItem: (key: string) => data.get(key),
       setItem: (key: string, value: string) => data.set(key, value),

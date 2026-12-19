@@ -185,8 +185,8 @@ struct Grid {
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
     track: Option<Bounds<Pixels>>,
-    /// Each row's drawing by position, kept while the row is the same (`Rc`).
-    painted: Vec<(Rc<Vec<vt::Cell>>, Vec<RowOp>, Option<usize>)>,
+    /// Each row's drawing, kept while the row is the same `Rc`, wherever it moved.
+    painted: Vec<PaintedRow>,
     /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
 }
@@ -227,7 +227,7 @@ pub struct TerminalView {
     pending_focus: bool,
     /// The window frame this terminal was last put on screen in (`FRAME`).
     shown_in: Cell<u64>,
-    /// When the person last typed here: output right after is shown at once.
+    /// When the person last typed or sent an active pointer event here.
     typed_at: Cell<Option<Instant>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
     scrolled: Point<f32>,
@@ -336,7 +336,12 @@ impl Grid {
         let dev = device_cell(cell, scale);
         self.refresh_theme(&vt::theme(), dev, (self.size_control && changed).then_some(self.fitted));
         self.ready_to_attach();
-        if !self.size_control && self.resize_vt(cols, rows) {
+        if self.size_control {
+            if dev != self.vt_cell {
+                self.vt.set_cell_size(dev.0, dev.1);
+                self.vt_cell = dev;
+            }
+        } else if self.resize_vt(cols, rows) {
             self.request_fit();
             if let Some(ch) = self.channel {
                 self.core.automatic_input(ch, &self.vt.take_replies());
@@ -389,8 +394,13 @@ fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: GhosttyMouseAction
 }
 
 impl TerminalView {
+    #[cfg(test)]
+    fn attach(core: Arc<Core>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
+        Self::attach_with_mode(core, address, size_hint, true, cx)
+    }
+
     /// Waits for pane layout before replay, bounded so an unpainted view still attaches.
-    pub fn attach(core: Arc<Core>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
+    pub fn attach_with_mode(core: Arc<Core>, address: String, size_hint: (u16, u16), resumed: bool, cx: &mut Context<Self>) -> Self {
         let attach_deadline = cx.background_executor().now() + Duration::from_millis(100);
         let mut view = TerminalView {
             address: address.clone(),
@@ -456,7 +466,7 @@ impl TerminalView {
             _render_hold: None,
             _reader: None,
         };
-        view.connect(core, cx);
+        view.connect(core, resumed, cx);
         view
     }
 
@@ -467,7 +477,7 @@ impl TerminalView {
         }
         self.ended = None;
         self.lost = false;
-        self.connect(core, cx);
+        self.connect(core, true, cx);
         cx.notify();
     }
 
@@ -478,7 +488,7 @@ impl TerminalView {
 
     /// Attaches off the UI thread: a terminal on a machine still dialing can
     /// take seconds, and the window must keep drawing meanwhile.
-    fn connect(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
+    fn connect(&mut self, core: Arc<Core>, resumed: bool, cx: &mut Context<Self>) {
         self._render_hold = None;
         let fit_ready = {
             let mut g = self.grid.borrow_mut();
@@ -527,7 +537,7 @@ impl TerminalView {
                 let facts = display_update(&mut g.told_display, &vt::theme(), cell).unwrap();
                 (g.fitted.0, g.fitted.1, facts)
             }) else { return };
-            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, true) }).await;
+            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, resumed) }).await;
             let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx)) else {
                 return;
             };
@@ -571,7 +581,7 @@ impl TerminalView {
                     g.core.detach(attached.channel);
                     let core = g.core.clone();
                     drop(g);
-                    self.connect(core, cx);
+                    self.connect(core, true, cx);
                     return None;
                 }
                 g.channel = Some(attached.channel);
@@ -762,7 +772,7 @@ impl TerminalView {
     }
 
     /// Output is drawn on a shared clock (~30 a second), so panes printing
-    /// out of step share window frames; right after typing, at once.
+    /// out of step share window frames; right after active input, at once.
     fn redraw_soon(&self, cx: &mut Context<Self>) {
         if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
             cx.notify();
@@ -841,6 +851,17 @@ impl TerminalView {
             && !bytes.is_empty()
         {
             g.vt.scroll_to_bottom();
+            g.core.input(ch, bytes);
+        }
+    }
+
+    fn send_pointer_input(&self, g: &Grid, bytes: &[u8], interactive: bool) {
+        if let Some(ch) = g.channel
+            && !bytes.is_empty()
+        {
+            if interactive {
+                self.typed_at.set(Some(Instant::now()));
+            }
             g.core.input(ch, bytes);
         }
     }
@@ -1247,9 +1268,7 @@ impl TerminalView {
         if g.vt.mouse_tracking() {
             let ((x, y), size) = mouse_at(&g, ev.position);
             let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
-            if let Some(ch) = g.channel {
-                g.core.input(ch, &out);
-            }
+            self.send_pointer_input(&g, &out, true);
         } else if n == 0 {
             return;
         } else if g.vt.alt_screen() {
@@ -1258,9 +1277,7 @@ impl TerminalView {
             for _ in 0..n {
                 out.extend(g.vt.encode_key(key, 0, 0, None, None));
             }
-            if let Some(ch) = g.channel {
-                g.core.input(ch, &out);
-            }
+            self.send_pointer_input(&g, &out, true);
         } else {
             g.vt.scroll_viewport(if up { -(n as isize) } else { n as isize });
         }
@@ -1338,9 +1355,8 @@ impl TerminalView {
         }
         let any = !g.buttons_down.is_empty();
         let bytes = g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
-        if let Some(ch) = g.channel {
-            g.core.input(ch, &bytes);
-        }
+        // Unpressed pointer motion keeps the normal output pacing.
+        self.send_pointer_input(&g, &bytes, action != GHOSTTY_MOUSE_ACTION_MOTION || button.is_some());
         true
     }
 
@@ -2547,6 +2563,36 @@ enum RowOp {
     Decoration { from: usize, to: usize, underline: Option<(vt::Underline, Hsla)>, strike: Option<Hsla> },
 }
 
+/// A row's drawing as last painted, with the cells and ligature cursor column
+/// it was built from.
+struct PaintedRow {
+    cells: Rc<Vec<vt::Cell>>,
+    cursor: Option<usize>,
+    ops: Vec<RowOp>,
+}
+
+/// This frame's row drawings: a row that is the same `Rc` as one painted last
+/// frame (`Vt::frame` keeps a row that didn't change, even when it moved) with
+/// the same cursor column keeps its drawing; only the others are `build`.
+/// Drawings are in cells from the row's start, so they move with their row.
+fn keep_rows(
+    last: Vec<PaintedRow>,
+    rows: &[Rc<Vec<vt::Cell>>],
+    cursor: Option<(u16, u16)>,
+    mut build: impl FnMut(&[vt::Cell], Option<usize>) -> Vec<RowOp>,
+) -> Vec<PaintedRow> {
+    let mut kept: HashMap<_, _> =
+        last.into_iter().map(|p| ((Rc::as_ptr(&p.cells), p.cursor), p.ops)).collect();
+    rows.iter()
+        .enumerate()
+        .map(|(y, row)| {
+            let column = cursor.filter(|(_, cy)| *cy as usize == y).map(|(x, _)| x as usize);
+            let ops = kept.remove(&(Rc::as_ptr(row), column)).unwrap_or_else(|| build(row, column));
+            PaintedRow { cells: row.clone(), cursor: column, ops }
+        })
+        .collect()
+}
+
 /// A row's drawing: its backgrounds, merged into runs of one color, then its
 /// text in runs of one style (wide characters, sprites and icons on their own),
 /// then its underlines and strikethroughs.
@@ -2868,13 +2914,15 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
-    let placements = g.vt.placements();
+    let held = g.vt.render_hold_deadline().is_some();
+    let placements = g.vt.placements_for_paint().to_vec();
     let mut images = Vec::new();
     let mut keep = std::collections::HashSet::new();
     for p in &placements {
         let key = (p.image, p.generation, p.source);
         keep.insert(key);
-        if !g.images.contains_key(&key)
+        if !held
+            && !g.images.contains_key(&key)
             && let Some((w, h, bgra)) = g.vt.image_bgra(p.image, p.source)
             && let Some(buf) = image::RgbaImage::from_raw(w, h, bgra)
         {
@@ -2948,35 +2996,22 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
 
     // Each row's drawing is built once and painted again while the row is the
-    // same (`Vt::frame` keeps a row libghostty didn't change): an agent's spinner
-    // line rebuilds one row, not the whole screen.
+    // same: an agent's spinner line, or a line of output scrolling the screen,
+    // rebuilds the rows that changed, not the whole screen.
     let settings = crate::settings::get();
     let ligatures = settings.font_ligatures;
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font and the bold weight, so a weight change redraws kept rows too.
     let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl);
-    // When every row changed (output scrolling), nothing is kept: the next
-    // frame would find none of them the same.
-    let mut painted = std::mem::take(&mut grid.borrow_mut().painted);
-    if grid.borrow().painted_with != with || frame.all {
-        painted.clear();
+    let mut last = std::mem::take(&mut grid.borrow_mut().painted);
+    if grid.borrow().painted_with != with {
+        last.clear();
     }
-    painted.truncate(frame.rows.len());
-    for (y, row) in frame.rows.iter().enumerate() {
-        let column = cursor.filter(|(_, cy)| *cy as usize == y).map(|(x, _)| x as usize);
-        if frame.all || painted.get(y).is_none_or(|(r, _, c)| !Rc::ptr_eq(r, row) || *c != column) {
-            let ops = row_ops(row, cell, column, window);
-            if y < painted.len() {
-                painted[y] = (row.clone(), ops, column);
-            } else {
-                painted.push((row.clone(), ops, column));
-            }
-        }
-    }
+    let painted = keep_rows(last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, window));
 
     let mut selection = Vec::new();
-    for (y, (_, ops, _)) in painted.iter().enumerate() {
-        for op in ops {
+    for (y, row) in painted.iter().enumerate() {
+        for op in row.ops.iter() {
             if let RowOp::Bg { from, to, color, selected } = op {
                 let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
                 let quad = fill(snap_box(b), *color);
@@ -3017,8 +3052,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
         }
     }
-    for (y, (_, ops, _)) in painted.iter().enumerate() {
-        for op in ops {
+    for (y, row) in painted.iter().enumerate() {
+        for op in row.ops.iter() {
             match op {
                 RowOp::Bg { .. } => {}
                 RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
@@ -3533,7 +3568,7 @@ impl Render for TerminalView {
                                 .text_color(color("foreground"))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(div().flex_none().size(px(6.0)).rounded_full().bg(color("accent")))
-                                .child(div().min_w_0().truncate().child("Another client is controlling this pane"))
+                                .child(div().min_w_0().truncate().child("Terminal size differs from this pane"))
                                 .child(
                                     div()
                                         .id("fit-terminal")
@@ -3880,9 +3915,10 @@ mod tests {
 
             terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: false }], cx);
             assert!(terminal.grid.borrow().show_fit());
-            terminal.fit(110, 30, size(px(8.), px(18.)), 1.);
+            terminal.fit(110, 30, size(px(8.), px(18.)), 1.5);
             terminal.grid.borrow().request_fit();
             assert_eq!(terminal.dimensions(), (88, 24));
+            assert_eq!(terminal.grid.borrow().vt_cell, (12, 27));
             assert!(terminal.grid.borrow().show_fit());
 
             terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: true }], cx);
@@ -4696,6 +4732,52 @@ mod tests {
         assert!(cache.resolved.is_none());
     }
 
+    #[gpui::test]
+    fn terminal_pointer_input_prioritizes_wheel_and_button_responses(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 20), cx));
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.grid.borrow_mut().channel = Some(7);
+            let pos = point(px(27.), px(27.));
+            let wheel = ScrollEvent {
+                position: pos,
+                delta: ScrollDelta::Lines(point(0., 4.)),
+                ..Default::default()
+            };
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.get().is_none(), "scrollback is local to the app");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1049h");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "wheel sent arrow keys to the program");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1003h\x1b[?1006h");
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "wheel sent mouse input to the program");
+
+            let mods = Modifiers::default();
+            let left = Some(MouseButton::Left);
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, pos, mods));
+            assert!(terminal.typed_at.get().is_none(), "hover should keep normal output pacing");
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_PRESS, left, pos, mods));
+            assert!(terminal.typed_at.replace(None).is_some());
+            let hover = point(px(36.), px(36.));
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, hover, mods));
+            assert!(terminal.typed_at.get().is_none(), "an earlier press should not turn hover into a drag");
+            let drag = point(px(45.), px(45.));
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_MOTION, left, drag, mods));
+            assert!(terminal.typed_at.replace(None).is_some());
+            assert!(terminal.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, left, drag, mods));
+            assert!(terminal.typed_at.replace(None).is_some());
+
+            terminal.grid.borrow_mut().channel = None;
+            terminal.scroll(&wheel, window, cx);
+            assert!(terminal.typed_at.get().is_none(), "a detached pane sends nothing");
+        });
+    }
+
     #[test]
     fn mouse_buttons_only_follow_the_pane_that_took_each_press() {
         use super::*;
@@ -5389,6 +5471,46 @@ mod tests {
                 }
             }
         }).unwrap();
+    }
+
+    #[test]
+    fn only_rows_that_changed_are_built_again() {
+        use super::*;
+        fn paint(last: Vec<PaintedRow>, vt: &mut Vt, ligatures: bool, built: &mut Vec<String>) -> Vec<PaintedRow> {
+            let frame = vt.frame();
+            let cursor = frame.cursor_cell.filter(|_| ligatures);
+            keep_rows(last, &frame.rows, cursor, |row, _| {
+                built.push(row.iter().map(|c| c.text.as_str()).collect());
+                Vec::new()
+            })
+        }
+        let mut vt = Vt::new(10, 4);
+        let mut built = Vec::new();
+        vt.write(b"a\r\nb\r\nc\r\nd");
+        let painted = paint(Vec::new(), &mut vt, false, &mut built);
+        assert_eq!(built, ["a", "b", "c", "d"]);
+
+        built.clear();
+        let painted = paint(painted, &mut vt, false, &mut built);
+        assert!(built.is_empty(), "nothing changed: {built:?}");
+
+        // Output scrolls the screen: every row moved, one is new.
+        vt.write(b"\r\ne");
+        let painted = paint(painted, &mut vt, false, &mut built);
+        assert_eq!(built, ["e"]);
+
+        built.clear();
+        vt.write(b"\x1b[2;1HC\x1b[4;2H");
+        let painted = paint(painted, &mut vt, false, &mut built);
+        assert_eq!(built, ["C"]);
+
+        // With ligatures the cursor's row is shaped around it: the row it
+        // leaves and the row it enters are built again.
+        let painted = paint(painted, &mut vt, true, &mut built);
+        built.clear();
+        vt.write(b"\r\nf");
+        paint(painted, &mut vt, true, &mut built);
+        assert_eq!(built, ["e", "f"]);
     }
 
     #[gpui::test]
