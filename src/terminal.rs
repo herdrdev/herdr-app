@@ -1258,16 +1258,36 @@ impl TerminalView {
 
     fn scroll(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        let mut g = self.grid.borrow_mut();
+        let g = self.grid.borrow();
         let steps = scroll_delta_steps(&mut self.scrolled, ev.delta, ev.touch_phase, g.cell, g.vt.cols, g.vt.rows, crate::settings::get().terminal_scroll_speed);
         let n = steps.y.unsigned_abs() as usize;
         if steps.x == 0 && n == 0 {
             return;
         }
+        let at = mouse_at(&g, ev.position);
+        drop(g);
+        self.wheel_steps(steps, ev.modifiers, Some(at), cx);
+    }
+
+    /// Scrolls as the mouse wheel does, for `terminal.wheel`: `lines` notches (negative goes up,
+    /// toward history), at the middle of the terminal.
+    pub fn wheel(&mut self, lines: i32, cx: &mut Context<Self>) {
+        if lines == 0 {
+            return;
+        }
+        self.wheel_steps(point(0, -lines), Modifiers::default(), None, cx);
+    }
+
+    /// The mouse wheel: wheel events to a program that tracks the mouse, arrow keys on the
+    /// alternate screen, else Herdr's view of the history. Positive `steps.y` goes up. `at` is
+    /// where the pointer is (`mouse_at`); None means the middle of the terminal.
+    fn wheel_steps(&mut self, steps: Point<i32>, mods: Modifiers, at: Option<MousePlace>, cx: &mut Context<Self>) {
+        let mut g = self.grid.borrow_mut();
+        let n = steps.y.unsigned_abs() as usize;
         let up = steps.y > 0;
         if g.vt.mouse_tracking() {
-            let ((x, y), size) = mouse_at(&g, ev.position);
-            let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
+            let ((x, y), size) = at.unwrap_or_else(|| mouse_middle(&g));
+            let out = scroll_mouse_bytes(&mut g.vt, steps, mods, x, y, size);
             self.send_pointer_input(&g, &out, true);
         } else if n == 0 {
             return;
@@ -1630,6 +1650,19 @@ fn is_given(args: &Value, key: &str) -> bool {
     args.get(key).is_some_and(|value| !value.is_null())
 }
 
+/// `terminal.wheel`'s notches: a whole number, at most `WHEEL_MAX` either way (each can become
+/// a key or a mouse event sent to the program).
+pub fn wheel_lines(args: &Value) -> Result<i32, String> {
+    let value = &args["lines"];
+    let lines = value.as_i64().ok_or_else(|| format!("terminal.wheel lines is not a whole number: {value}"))?;
+    if lines.abs() > WHEEL_MAX {
+        return Err(format!("terminal.wheel lines is at most {WHEEL_MAX} either way, not {lines}"));
+    }
+    Ok(lines as i32)
+}
+
+const WHEEL_MAX: i64 = 1000;
+
 fn whole_lines_arg(args: &Value) -> Result<isize, String> {
     let value = &args["lines"];
     value.as_i64().and_then(|lines| isize::try_from(lines).ok()).ok_or_else(|| format!("terminal.scroll lines is not a whole number: {value}"))
@@ -1933,9 +1966,20 @@ fn macos_wheel_steps(ticks: f32) -> i32 {
 
 /// A pointer position and the grid for mouse reports, in device pixels
 /// (SGR-pixels mode reports pixels, as in Ghostty).
-fn mouse_at(g: &Grid, p: Point<Pixels>) -> ((f32, f32), (u32, u32, f32, f32)) {
+/// A pointer for the mouse encoder: its position in device pixels, then the terminal's
+/// columns, rows and cell size in device pixels.
+type MousePlace = ((f32, f32), (u32, u32, f32, f32));
+
+fn mouse_at(g: &Grid, p: Point<Pixels>) -> MousePlace {
     let ((x, y), s) = (local(g, p), g.scale);
     ((x * s, y * s), (g.vt.cols as u32, g.vt.rows as u32, f32::from(g.cell.width) * s, f32::from(g.cell.height) * s))
+}
+
+/// As `mouse_at`, for a pointer in the middle of the terminal's cells.
+fn mouse_middle(g: &Grid) -> MousePlace {
+    let s = g.scale;
+    let (w, h) = (f32::from(g.cell.width) * s, f32::from(g.cell.height) * s);
+    ((g.vt.cols as f32 * w / 2., g.vt.rows as f32 * h / 2.), (g.vt.cols as u32, g.vt.rows as u32, w, h))
 }
 
 /// An icon's glyph in the bundled symbols font, with its outline's bounds in
@@ -3732,7 +3776,7 @@ impl Focusable for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollTarget, pages_to_lines, scroll_target, scroll_state_changed};
+    use super::{ScrollTarget, pages_to_lines, scroll_target, scroll_state_changed, wheel_lines};
     use serde_json::{Value, json};
 
     #[test]
@@ -4775,6 +4819,38 @@ mod tests {
             terminal.grid.borrow_mut().channel = None;
             terminal.scroll(&wheel, window, cx);
             assert!(terminal.typed_at.get().is_none(), "a detached pane sends nothing");
+        });
+    }
+
+    #[gpui::test]
+    fn terminal_wheel_command_scrolls_like_the_mouse_wheel(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 20), cx));
+        terminal.update_in(cx, |terminal, _window, cx| {
+            terminal.grid.borrow_mut().channel = Some(7);
+            terminal.grid.borrow_mut().vt.write(&b"line\r\n".repeat(60));
+            terminal.wheel(-3, cx);
+            assert!(terminal.typed_at.get().is_none(), "history scrolls in the app");
+            let wheeled = terminal.scroll_metrics().map(|m| m.from_bottom);
+            terminal.scroll_history(ScrollTarget::Bottom, cx);
+            terminal.scroll_history(ScrollTarget::Lines(-3), cx);
+            assert_eq!(wheeled, terminal.scroll_metrics().map(|m| m.from_bottom), "the same as terminal.scroll lines -3");
+            assert!(wheeled.is_some_and(|n| n > 0), "up into the history");
+
+            terminal.wheel(3, cx);
+            assert_eq!(terminal.scroll_metrics().map(|m| m.from_bottom), Some(0), "back down to the live screen");
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1049h");
+            terminal.wheel(-3, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "arrow keys to the program on the alternate screen");
+
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1003h\x1b[?1006h");
+            terminal.wheel(2, cx);
+            assert!(terminal.typed_at.replace(None).is_some(), "wheel events to a program that tracks the mouse");
+
+            terminal.wheel(0, cx);
+            assert!(terminal.typed_at.get().is_none(), "no notches, nothing sent");
         });
     }
 
@@ -6420,6 +6496,15 @@ mod tests {
         assert_eq!(scroll_target(&json!({ "to": "top" })), Ok(ScrollTarget::Top));
         assert_eq!(scroll_target(&json!({ "to": "bottom", "terminal": "t1" })), Ok(ScrollTarget::Bottom));
         assert_eq!(scroll_target(&json!({ "lines": null, "to": "top" })), Ok(ScrollTarget::Top), "null is omitted");
+    }
+
+    #[test]
+    fn wheel_takes_bounded_whole_lines() {
+        assert_eq!(wheel_lines(&json!({ "lines": -3 })), Ok(-3));
+        assert_eq!(wheel_lines(&json!({ "lines": 1000, "terminal": "t1" })), Ok(1000));
+        assert_eq!(wheel_lines(&json!({})), Err("terminal.wheel lines is not a whole number: null".into()));
+        assert_eq!(wheel_lines(&json!({ "lines": 1.5 })), Err("terminal.wheel lines is not a whole number: 1.5".into()));
+        assert_eq!(wheel_lines(&json!({ "lines": -1001 })), Err("terminal.wheel lines is at most 1000 either way, not -1001".into()));
     }
 
     #[test]
