@@ -5403,7 +5403,23 @@ impl AppWindow {
                 }
                 None => div().into_any_element(),
             },
-            Content::Mod { .. } => self.render_slot(&n.id, cx),
+            Content::Mod { .. } => {
+                let slot = self.render_slot(&n.id, cx);
+                // A mod pane of the tab in view gets the pane menu on a right-click its mod
+                // did not take, as a terminal pane does.
+                let in_tab = self.model.active_tab().is_some_and(|t| t.root.find(&n.id).is_some_and(Node::is_pane));
+                if !in_tab {
+                    return slot;
+                }
+                let id = n.id.clone();
+                div().size_full().flex()
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.open_menu("pane", json!({ "pane": id }), Some(ev.position), window, cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(slot)
+                    .into_any_element()
+            }
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
                     Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),
