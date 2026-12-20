@@ -469,6 +469,9 @@ struct Behavior {
     /// Which item a `VirtualList` measures to infer its cross-axis size.
     /// `None` keeps base's own default, which is the first.
     item_to_measure_index: Option<usize>,
+    /// Whether a `list` measures every item up front rather than only what it
+    /// draws, so its scrollbar is sized by the whole collection.
+    measure_all: bool,
     /// The dock commands a chrome element carries — what base is asked to do
     /// when it is clicked or dragged.
     ///
@@ -3794,6 +3797,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
                 .map(|level| level.max(1.0) as usize);
         }
         "keep_mounted" => behavior.keep_mounted = flag.unwrap_or(true),
+        "measure_all" => behavior.measure_all = flag.unwrap_or(true),
         "key_context" => {
             behavior.key_context = args
                 .first()

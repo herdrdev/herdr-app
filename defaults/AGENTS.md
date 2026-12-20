@@ -1353,6 +1353,10 @@ definite height from their container: a `flex_1()` chain with no explicit
 `h(n)` anywhere lays out at zero and draws nothing. `track_scroll` works on a
 plain scroll area and the virtual-list pair; `list` and `uniform_list` keep
 their own position, so pair a `Scrollbar` of the same id instead.
+A `list` measures an item by drawing it and counts undrawn ones as zero high, so
+its bar starts long and shrinks as you scroll. `.measure_all()` measures every item
+on the first layout and whenever the count changes: fine for a few hundred
+items, too slow for thousands.
 `.on_drop((event, cx) => …)` on a plain layout element receives external files as
 `event.paths` (absolute paths). The feedback form accepts dropped images with
 the same limits, previews and removal as picked images.
