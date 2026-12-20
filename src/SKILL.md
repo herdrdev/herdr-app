@@ -98,6 +98,13 @@ the same tab. Give `direction` or `target`, not both. Focus stays with the same 
 herdr-app do pane.swap '{"pane":"p12","target":"p14"}'
 ```
 
+`pane.edge {edge, pane?}` puts `pane` (default: the focused one) along a whole
+edge of its tab, `left`, `right`, `top` or `bottom`, with the rest of the tab beside it:
+
+```sh
+herdr-app do pane.edge '{"pane":"p12","edge":"left"}'
+```
+
 `terminal.send_key {keys, terminal?}` sends one key such as `ctrl-b` in keys.json
 syntax. It defaults to the focused terminal, requires an attached view, and uses
 the program's current keyboard mode and the same connection as typing.

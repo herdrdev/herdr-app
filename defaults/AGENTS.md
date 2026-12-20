@@ -308,7 +308,9 @@ Properties any node can have:
   Unlike `resizable`, it inherits: the nearest explicit ancestor wins, through the
   tab tree and then the layout's tab block and its ancestors. Root `"movable": false`
   opts the layout out. Composition terminal blocks aren't tab panes and never drag.
-  Center drop swaps panes; an edge drop places beside it. Escape or dropping outside
+  Center drop swaps panes; an edge drop places beside it. The middle of each edge of
+  the tab itself is its own drop: the pane then runs that whole edge (`pane.edge`).
+  Escape or dropping outside
   another pane cancels. Zoomed tabs and one-pane tabs don't drag. The grip appears
   on top-edge hover, regardless of the header's position or presence. Only the grip
   starts dragging; header mods don't need drag handlers. `panes()` exposes `movable`.
@@ -802,7 +804,7 @@ The main ones:
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
-  `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
+  `pane.swap {pane?, direction | target}`, `pane.edge {edge, pane?}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
   resize mode is a mod that runs it on h/j/k/l).
@@ -816,6 +818,9 @@ The main ones:
   `pane.swap {direction}` uses geometry only. Focus history lasts until the window closes.
   `pane.swap {target}` trades the places of `pane` (default: the focused one) and
   `target`, another pane of the same tab; give `direction` or `target`, not both.
+  `pane.edge {edge: "left" | "right" | "top" | "bottom"}` puts `pane` (default: the
+  focused one) along that whole edge of its tab, a third of it, with every other
+  pane beside it. A pane alone in its tab is refused.
   A swap moves panes, not focus: the focused pane stays focused in its new place.
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
   address, then its model pane. Clicking a terminal block focuses it too.

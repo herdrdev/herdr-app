@@ -390,6 +390,27 @@ impl Model {
         true
     }
 
+    /// Puts a pane along one whole edge of its tab: everything else in the tab sits beside it.
+    pub fn edge_pane(&mut self, pane: &str, edge: crate::layout::Edge) -> bool {
+        use crate::layout::{Edge, Size};
+        let Some(tab) = self.tab_of(pane) else { return false };
+        if !tab.root.find(pane).is_some_and(Node::is_pane) || tab.root.panes().len() < 2 {
+            return false;
+        }
+        let mut rest = tab.root.clone();
+        let Some(mut node) = rest.remove(pane) else { return false };
+        node.size = Some(Size::Weight { weight: 1.0 });
+        rest.size = Some(Size::Weight { weight: 2.0 });
+        let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
+        let machine = self.space_of(pane).and_then(|s| s.machine.clone());
+        let container = self.fresh_id_on("s", machine.as_deref());
+        let children = if matches!(edge, Edge::Left | Edge::Top) { vec![node, rest] } else { vec![rest, node] };
+        let tab = self.tab_of_mut(pane).unwrap();
+        tab.root = Node::container(container, axis, children);
+        tab.focus(pane);
+        true
+    }
+
     pub fn swap_panes(&mut self, pane: &str, target: &str) -> Result<(), String> {
         let is_pane = |m: &Model, id: &str| m.tab_of(id).and_then(|c| c.root.find(id)).is_some_and(Node::is_pane);
         if !is_pane(self, pane) {
@@ -930,6 +951,42 @@ mod tests {
                 assert_eq!(source.abs_diff(target), 1);
             }
         }
+    }
+
+    #[test]
+    fn a_pane_put_on_an_edge_runs_the_whole_tab_with_the_rest_beside_it() {
+        use crate::layout::Edge;
+        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+            let mut m = model_with_one();
+            m.split("x1", Axis::Row, "x2", "t2");
+            m.split("x2", Axis::Column, "x3", "t3");
+            assert!(m.edge_pane("x3", edge));
+            assert_eq!(m.focused_pane().as_deref(), Some("x3"));
+            for (pane, address) in [("x1", "t1"), ("x2", "t2"), ("x3", "t3")] {
+                assert_eq!(m.address_of(pane).as_deref(), Some(address));
+            }
+            let root = &m.active_tab().unwrap().root;
+            assert_eq!(root.panes().len(), 3);
+            // The root is the pane and everything else, along the edge's axis.
+            let expected_axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
+            assert_eq!(root.axis(), Some(expected_axis));
+            let ids: Vec<_> = root.children().iter().map(|n| n.id.as_str()).collect();
+            assert_eq!(ids.len(), 2);
+            assert_eq!(ids[0] == "x3", matches!(edge, Edge::Left | Edge::Top));
+            assert!(ids.contains(&"x3"));
+            let rest = root.children().iter().find(|n| n.id != "x3").unwrap();
+            assert_eq!(rest.panes().len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_pane_alone_in_its_tab_or_unknown_has_no_edge_to_move_to() {
+        use crate::layout::Edge;
+        let mut m = model_with_one();
+        let before = m.active_tab().unwrap().root.clone();
+        assert!(!m.edge_pane("x1", Edge::Left));
+        assert!(!m.edge_pane("nope", Edge::Left));
+        assert_eq!(m.active_tab().unwrap().root, before);
     }
 
     #[test]
