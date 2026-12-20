@@ -388,8 +388,11 @@ mod tests {
     #[test]
     fn macports_install_dirs_are_searched() {
         let dirs = usual_dirs(Path::new("/home/test"));
-        assert!(dirs.contains(&PathBuf::from("/opt/local/bin")), "{dirs:?}");
-        assert!(dirs.contains(&PathBuf::from("/opt/local/sbin")), "{dirs:?}");
+        assert_eq!(
+            &dirs[3..5],
+            &[PathBuf::from("/opt/local/bin"), PathBuf::from("/opt/local/sbin")],
+            "{dirs:?}"
+        );
     }
 
     #[cfg(unix)]
