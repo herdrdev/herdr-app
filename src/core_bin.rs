@@ -171,7 +171,7 @@ fn dirs_on(path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 /// Where herdr-core gets installed: its own installer and Herdr 1.x's
-/// (~/.local/bin), Homebrew, mise, Nix, cargo.
+/// (~/.local/bin), Homebrew, MacPorts, mise, Nix, cargo.
 fn usual_dirs(home: &Path) -> Vec<PathBuf> {
     if cfg!(windows) {
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
@@ -181,6 +181,8 @@ fn usual_dirs(home: &Path) -> Vec<PathBuf> {
         home.join(".local/bin"),
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/local/bin"),
+        PathBuf::from("/opt/local/sbin"),
         home.join(".local/share/mise/shims"),
         home.join(".nix-profile/bin"),
         PathBuf::from("/run/current-system/sw/bin"),
@@ -380,6 +382,14 @@ mod tests {
         let dirs = usual_dirs(home);
         assert_eq!(&dirs[dirs.len() - 2..], &[dir.clone(), legacy]);
         assert_eq!(names(&dir)[0], dir.join("herdr-core"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn macports_install_dirs_are_searched() {
+        let dirs = usual_dirs(Path::new("/home/test"));
+        assert!(dirs.contains(&PathBuf::from("/opt/local/bin")), "{dirs:?}");
+        assert!(dirs.contains(&PathBuf::from("/opt/local/sbin")), "{dirs:?}");
     }
 
     #[cfg(unix)]
