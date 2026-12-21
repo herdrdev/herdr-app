@@ -257,14 +257,21 @@ fn configure_process_tree(command: &mut Command) {
 }
 
 #[cfg(windows)]
-fn configure_process_tree(command: &mut Command) {
-    use std::os::windows::process::CommandExt as _;
-    use windows::Win32::System::Threading::CREATE_SUSPENDED;
+fn windows_creation_flags() -> u32 {
+    use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
     // Assignment to a Job Object is not an atomic option on `Command`. Keep
     // the primary thread suspended so the process cannot create a descendant
     // in the interval between `spawn` and `AssignProcessToJobObject`.
-    command.creation_flags(CREATE_SUSPENDED.0);
+    // `CREATE_NO_WINDOW` keeps background commands from flashing a console
+    // window when the host app has no console of its own.
+    CREATE_SUSPENDED.0 | CREATE_NO_WINDOW.0
+}
+
+#[cfg(windows)]
+fn configure_process_tree(command: &mut Command) {
+    use std::os::windows::process::CommandExt as _;
+    command.creation_flags(windows_creation_flags());
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -674,5 +681,15 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_creation_flags_hide_console_window() {
+        use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+
+        let flags = windows_creation_flags();
+        assert_ne!(flags & CREATE_SUSPENDED.0, 0);
+        assert_ne!(flags & CREATE_NO_WINDOW.0, 0);
     }
 }

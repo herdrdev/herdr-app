@@ -471,8 +471,21 @@ fn dependency_cache_root(home: &Path) -> PathBuf {
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
+#[cfg(windows)]
+fn windows_git_creation_flags() -> u32 {
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    // The host app has no console on Windows, so spawning git without
+    // `CREATE_NO_WINDOW` flashes a console window for every call.
+    CREATE_NO_WINDOW.0
+}
+
 fn git_command() -> Command {
     let mut command = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(windows_git_creation_flags());
+    }
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "Never")
@@ -1219,5 +1232,18 @@ mod tests {
             std::fs::read_link(fixture.link("@omarchy/ui")).expect("a nested link"),
             dependency.root
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_git_command_hides_console_window() {
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        assert_ne!(super::windows_git_creation_flags() & CREATE_NO_WINDOW.0, 0);
+        let output = super::git_command()
+            .arg("--version")
+            .output()
+            .expect("git should run");
+        assert!(output.status.success());
     }
 }
