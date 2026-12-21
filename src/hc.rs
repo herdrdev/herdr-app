@@ -12,6 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const HEADER: usize = 9;
+/// How long connect waits for the hello reply: room for `hc connect` to start the core first.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+/// The same wait when the core runs in WSL, where the distribution may still be starting.
 const WSL_HELLO_TIMEOUT: Duration = Duration::from_secs(45);
 pub const DATA: u8 = 0;
 pub const CREDIT: u8 = 1;
@@ -337,6 +340,32 @@ fn read_frame(r: &mut impl Read) -> Option<(u32, u8, Vec<u8>)> {
     Some((channel, h[4], payload))
 }
 
+/// One line from `r` within `limit`, read on its own thread; the reader comes back with the line. At the
+/// deadline the thread is left blocked: the caller kills the child, which closes the pipe and ends it.
+fn read_line_within<R: BufRead + Send + 'static>(mut r: R, limit: Duration) -> Result<(String, R)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new().name("hc-hello".into()).spawn(move || {
+        let mut line = String::new();
+        let read = r.read_line(&mut line).map(|_| line);
+        let _ = tx.send((read, r));
+    })?;
+    match rx.recv_timeout(limit) {
+        Ok((line, r)) => Ok((line?, r)),
+        Err(_) => Err(HelloTimeout(limit).into()),
+    }
+}
+
+/// The deadline of read_line_within passed: connect tells it apart from a broken pipe.
+#[derive(Debug)]
+struct HelloTimeout(Duration);
+
+impl std::fmt::Display for HelloTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the core did not answer hello within {} s", self.0.as_secs_f64())
+    }
+}
+impl std::error::Error for HelloTimeout {}
+
 #[derive(Debug)]
 pub struct ConnectError(pub String);
 
@@ -355,13 +384,6 @@ fn connect_error(stderr: &str) -> Option<ConnectError> {
         Some(hint) => format!("{message}\n\n{hint}"),
         None => message.to_owned(),
     }))
-}
-
-fn read_hello(stdin: &mut impl Write, stdout: &mut impl BufRead) -> Result<Value> {
-    stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n")?;
-    let mut line = String::new();
-    stdout.read_line(&mut line)?;
-    serde_json::from_str(&line).context("bad hello reply from core")
 }
 
 impl Core {
@@ -387,28 +409,27 @@ impl Core {
             let _ = error_tx.send(String::from_utf8_lossy(&captured).into_owned());
         })?;
         let mut stdin = child.stdin.take().unwrap();
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let hello = if let Some(distro) = crate::wsl::active() {
-            let (send, receive) = mpsc::channel();
-            match std::thread::Builder::new().name("hc-wsl-hello".into()).spawn(move || {
-                let result = read_hello(&mut stdin, &mut reader).map(|hello| (stdin, reader, hello));
-                let _ = send.send(result);
-            }) {
-                Ok(_) => match receive.recv_timeout(WSL_HELLO_TIMEOUT) {
-                    Ok(result) => result,
-                    Err(mpsc::RecvTimeoutError::Timeout) => Err(ConnectError(format!(
-                        "herdr-core in WSL ({distro}) did not respond within {} seconds. Try again once the distribution is ready.",
-                        WSL_HELLO_TIMEOUT.as_secs(),
-                    )).into()),
-                    Err(error) => Err(error.into()),
-                },
-                Err(error) => Err(error.into()),
-            }
-        } else {
-            read_hello(&mut stdin, &mut reader).map(|hello| (stdin, reader, hello))
-        };
-        let (mut stdin, mut reader, hello) = match hello {
-            Ok(connected) => connected,
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        // The hello reply is read on its own thread with a deadline: a core that accepts the connection
+        // and never answers would otherwise block connect forever. In WSL the distribution may still be
+        // starting: a longer wait, and a message that says so.
+        let wsl = crate::wsl::active();
+        let limit = if wsl.is_some() { WSL_HELLO_TIMEOUT } else { HELLO_TIMEOUT };
+        let mut reader = Some(reader);
+        let hello = (|| -> Result<Value> {
+            stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n")?;
+            let (line, r) = read_line_within(reader.take().unwrap(), limit).map_err(|error| match wsl {
+                Some(distro) if error.is::<HelloTimeout>() => ConnectError(format!(
+                    "herdr-core in WSL ({distro}) did not respond within {} seconds. Try again once the distribution is ready.",
+                    limit.as_secs(),
+                )).into(),
+                _ => error,
+            })?;
+            reader = Some(r);
+            serde_json::from_str(&line).context("bad hello reply from core")
+        })();
+        let hello = match hello {
+            Ok(hello) => hello,
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -420,6 +441,7 @@ impl Core {
         if let Some(err) = hello.get("error") {
             bail!("core refused hello: {err}");
         }
+        let mut reader = reader.expect("the hello thread gives the reader back with the reply");
 
         let (writer, frames) = mpsc::channel::<Vec<u8>>();
         std::thread::Builder::new().name("hc-writer".into()).spawn(move || {
@@ -701,6 +723,23 @@ pub fn with_test_rpc(mut rpc: impl FnMut(Value) -> Option<std::result::Result<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_core_that_never_answers_hello_is_dropped_at_the_deadline() {
+        struct Silent;
+        impl Read for Silent {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_secs(5));
+                Ok(0)
+            }
+        }
+        let start = std::time::Instant::now();
+        let r = read_line_within(BufReader::new(Silent), Duration::from_millis(200));
+        assert!(r.err().is_some_and(|e| e.is::<HelloTimeout>()));
+        assert!(start.elapsed() < Duration::from_secs(2), "waited {:?}", start.elapsed());
+        let (line, _) = read_line_within(std::io::Cursor::new(b"{\"result\":{}}\nrest".to_vec()), Duration::from_secs(5)).unwrap();
+        assert_eq!(line, "{\"result\":{}}\n");
+    }
 
     #[test]
     fn startup_errors_keep_the_cores_message_and_recovery_hint() {
