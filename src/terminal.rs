@@ -103,9 +103,6 @@ impl LinkCache {
 pub enum TerminalEvent {
     Peek(String),
     Link(links::Click),
-    /// A clicked web URL to open in herdr's own browser panel, not the OS browser.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    OpenWeb(String),
     TitleChanged,
     SelectionChanged,
     /// History scroll position changed enough for mods that watch `panes().scroll`.
@@ -1474,14 +1471,11 @@ impl TerminalView {
     fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
         match target {
             LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
-            LinkTarget::External(click) => match click.native {
-                // Web links open in herdr's browser panel (macOS only, where it
-                // exists); files/other, and web links elsewhere, open natively.
-                #[cfg(target_os = "macos")]
-                Some(links::Target::Url(url)) => cx.emit(TerminalEvent::OpenWeb(url)),
-                Some(target) => links::open(&target),
-                None => {}
-            },
+            LinkTarget::External(click) => {
+                if let Some(target) = click.native {
+                    links::open(&target);
+                }
+            }
             LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
         }
     }
