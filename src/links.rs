@@ -21,7 +21,10 @@ static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     let no_trailing_colon = r"(?<!:)";
     let dotted = r"(?=[\w\-.~:\/?#@!$&*+;=%]*\.)";
     let undotted = r"(?![\w\-.~:\/?#@!$&*+;=%]*\.)";
-    let dotted_spaces = r"(?:(?<!:) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)[\w\-.~:\/?#@!$&*+;=%]*[\/.])*";
+    // A segment after a space must contain `/` or `.` anywhere (not just at
+    // its end), and is then consumed whole, so trailing extensions like
+    // `name.plan.md` after a space are not truncated to `name.plan.`.
+    let dotted_spaces = r"(?:(?<!:) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)(?=[\w\-.~:\/?#@!$&*+;=%]*[\/.])[\w\-.~:\/?#@!$&*+;=%]+)*";
     let any_spaces = r"(?:(?<!:) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)[\w\-.~:\/?#@!$&*+;=%]+)*";
     let rooted = r"(?:\.\.\/|\.\/|(?<!\w)~\/|(?:[\w][\w\-.]*\/)*(?<!\w)\$[A-Za-z_]\w*\/|\.[\w][\w\-.]*\/|(?<![\w~\/])\/(?!\/))";
     let scheme_url = format!("(?:{schemes})(?:{ipv6}|{scheme_chars}+{bracketed})+{no_trailing_punctuation}");
@@ -935,6 +938,20 @@ mod tests {
             ("../test folder/file.txt", "../test folder/file.txt"),
             ("/tmp/test folder/file.txt", "/tmp/test folder/file.txt"),
             ("/tmp/test  folder/file.txt", "/tmp/test"),
+            // Dotted trailing extension after a space must not be truncated
+            // (e.g. `name.plan.md` was cut to `name.plan.`).
+            (
+                "/Users/user/.cursor/plans/LuobuStage NTP-683966ce.plan.md",
+                "/Users/user/.cursor/plans/LuobuStage NTP-683966ce.plan.md",
+            ),
+            (
+                "/Users/user/.cursor/plans/LuobuStage NTP-683966ce.plan.md:12",
+                "/Users/user/.cursor/plans/LuobuStage NTP-683966ce.plan.md:12",
+            ),
+            ("/tmp/foo bar/baz qux.txt", "/tmp/foo bar/baz qux.txt"),
+            // Prose after a dotted path is still not swallowed.
+            ("/tmp/a.b is down", "/tmp/a.b"),
+            ("/tmp/a.b see /usr/bin/x", "/tmp/a.b"),
             ("diff --git a/src/font/shaper/harfbuzz.zig b/src/font/shaper/harfbuzz.zig", "a/src/font/shaper/harfbuzz.zig"),
             ("/tmp/foo /tmp/bar", "/tmp/foo"),
             ("/tmp/foo.txt /tmp/bar.txt", "/tmp/foo.txt"),
