@@ -37,6 +37,11 @@ export default class Probe extends View {
           typeof entry.name === "string" && typeof entry.isDirectory() === "boolean"
         );
         const there = await fs.exists("notes.txt");
+        const info = await fs.stat("notes.txt");
+        const folder = await fs.stat(".");
+        const missing = await fs.stat("nope.txt");
+        const statted = `${info.size}:${info.isFile()}:${info.isDirectory()}:${info.mtimeMs > 1e12}`
+          + `/${folder.isDirectory()}:${folder.isFile()}/${missing}`;
 
         await fs.mkdir("nested/deeper", { recursive: true });
         const nested = await fs.exists("nested/deeper");
@@ -44,7 +49,7 @@ export default class Probe extends View {
         await fs.unlink("notes.txt");
         const gone = !(await fs.exists("notes.txt"));
 
-        this.state = `${back}|${bytes instanceof Uint8Array}:${[...bytes].join(",")}|${names.join(",")}|${entryShape}|${there}|${nested}|${gone}`;
+        this.state = `${back}|${bytes instanceof Uint8Array}:${[...bytes].join(",")}|${names.join(",")}|${entryShape}|${there}|${statted}|${nested}|${gone}`;
       } catch (error) {
         this.state = `failed: ${error.message}`;
       }
@@ -112,7 +117,7 @@ fn every_fs_call_settles_through_a_promise(cx: &mut TestAppContext) {
 
     let after = snapshot_text(&mut context, &view);
     assert!(
-        after.contains("hello|true:0,255,42|bytes.bin,notes.txt|true|true|true|true"),
+        after.contains("hello|true:0,255,42|bytes.bin,notes.txt|true|true|5:true:false:true/true:false/null|true|true"),
         "the round trip did not settle as expected: {after}"
     );
 
@@ -198,6 +203,34 @@ fn an_oversized_write_is_refused_before_reaching_disk(cx: &mut TestAppContext) {
 #[gpui::test]
 fn fs_is_denied_by_default_through_the_javascript_module(cx: &mut TestAppContext) {
     let rendered = denial_probe(cx, Capabilities::new(), "notes.txt");
+    assert!(
+        rendered.contains("rejected:") && rendered.contains("capabilities.fs.read"),
+        "{rendered}"
+    );
+}
+
+/// `stat` is a read like any other: with no granted root it rejects, naming the
+/// manifest key, instead of answering `null` (which would say "not there").
+#[gpui::test]
+fn stat_is_denied_outside_the_granted_roots(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    crate::set_capabilities(Capabilities::new());
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = DENIAL_PROBE
+        .replace("__PATH__", "notes.txt")
+        .replace("await fs.readFile(", "await fs.stat(");
+    let view_type = runtime
+        .load_source("fs-stat-denial.js", &source)
+        .expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = context
+        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+        .expect("instantiate");
+    context.run_until_parked();
+    draw(&mut context, &view);
+    let rendered = snapshot_text(&mut context, &view);
     assert!(
         rendered.contains("rejected:") && rendered.contains("capabilities.fs.read"),
         "{rendered}"

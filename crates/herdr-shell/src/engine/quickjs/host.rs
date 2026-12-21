@@ -335,6 +335,81 @@ pub(super) fn exists<'js>(ctx: Ctx<'js>, path: String) -> JsResult<Promise<'js>>
     })
 }
 
+/// What a script may learn about a path without reading it: how big it is, when
+/// it last changed, and whether it is a file or a folder.
+///
+/// A path that is not there answers `null`, as `readTextFile` does, rather than
+/// throwing: asking "how big is this, if it exists" is the common question and
+/// should not need a `try`. A path outside the granted roots still throws, for
+/// the reason [`exists`] gives: "you may not look" is not "it is not there".
+///
+/// A symbolic link is followed, as `stat` does, and the answer is about its
+/// target (inside the granted roots, like every other call here).
+pub(super) fn stat<'js>(ctx: Ctx<'js>, path: String) -> JsResult<Promise<'js>> {
+    let grant = grant(&ctx, &path, Access::Read)?;
+    let name = grant.describe();
+    let (dir, relative) = grant.into_parts();
+
+    scheduler::blocking(&ctx, "fs.stat(path)", move || {
+        match dir.metadata(&relative) {
+            Ok(metadata) => Ok(StatResult(Some(Stats::from(&metadata)))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(StatResult(None)),
+            Err(error) => Err(message("stat", &name, &error)),
+        }
+    })
+}
+
+/// `{ size, mtimeMs, isFile(), isDirectory() }`, shaped like Node's `Stats`
+/// where that costs nothing, and with the two kind checks as methods the way
+/// [`Dirent`]'s `isDirectory` is.
+struct Stats {
+    size: f64,
+    /// Milliseconds since the Unix epoch; `null` where the platform or the
+    /// filesystem keeps no modification time, or it is before 1970.
+    modified_ms: Option<f64>,
+    is_file: bool,
+    is_dir: bool,
+}
+
+impl From<&cap_std::fs::Metadata> for Stats {
+    fn from(metadata: &cap_std::fs::Metadata) -> Self {
+        let modified_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.into_std().duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_secs_f64() * 1000.0);
+        Self {
+            // A float holds every size up to 2^53 bytes (8 PiB) exactly.
+            size: metadata.len() as f64,
+            modified_ms,
+            is_file: metadata.is_file(),
+            is_dir: metadata.is_dir(),
+        }
+    }
+}
+
+/// `Stats`, or `null` for a path that is not there (`Option` alone would
+/// become `undefined`).
+struct StatResult(Option<Stats>);
+
+impl<'js> IntoJs<'js> for StatResult {
+    fn into_js(self, ctx: &Ctx<'js>) -> JsResult<Value<'js>> {
+        let Some(stats) = self.0 else {
+            return Ok(Value::new_null(ctx.clone()));
+        };
+        let object = Object::new(ctx.clone())?;
+        object.set("size", stats.size)?;
+        match stats.modified_ms {
+            Some(ms) => object.set("mtimeMs", ms)?,
+            None => object.set("mtimeMs", Value::new_null(ctx.clone()))?,
+        }
+        let (is_file, is_dir) = (stats.is_file, stats.is_dir);
+        object.set("isFile", Func::from(move || is_file))?;
+        object.set("isDirectory", Func::from(move || is_dir))?;
+        Ok(object.into_value())
+    }
+}
+
 /// Deleting a file, and deleting a directory, are two calls.
 ///
 /// Rust splits them and so does this, because "remove" alone does not say
@@ -460,8 +535,8 @@ fn too_large(name: &str, size: u64) -> String {
 
 /// One entry of `fs.readdir(..., { withFileTypes: true })`.
 ///
-/// `is_dir` rides along because there is no `stat` in this surface, and without
-/// it every caller would have to guess from the name.
+/// `is_dir` rides along so a caller listing a folder does not have to guess from
+/// the name, or `stat` every entry to find out.
 struct Dirent {
     name: String,
     is_dir: bool,

@@ -9,6 +9,7 @@ const EXPORTS: &[&str] = &[
     "writeFile",
     "readdir",
     "exists",
+    "stat",
     "unlink",
     "rmdir",
     "mkdir",
@@ -31,6 +32,7 @@ impl ModuleDef for FsModule {
         fs.set("writeFile", Func::from(super::super::host::write_file))?;
         fs.set("readdir", Func::from(super::super::host::list_dir))?;
         fs.set("exists", Func::from(super::super::host::exists))?;
+        fs.set("stat", Func::from(super::super::host::stat))?;
         fs.set("unlink", Func::from(super::super::host::remove_file))?;
         fs.set("rmdir", Func::from(super::super::host::remove_dir))?;
         fs.set("mkdir", Func::from(super::super::host::mkdir))?;
