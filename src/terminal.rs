@@ -104,6 +104,7 @@ pub enum TerminalEvent {
     Peek(String),
     Link(links::Click),
     /// A clicked web URL to open in herdr's own browser panel, not the OS browser.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     OpenWeb(String),
     TitleChanged,
     SelectionChanged,
@@ -1001,6 +1002,12 @@ impl TerminalView {
         }
     }
 
+    /// Whether text pasted with `send_text(_, false)` stays unsent: only when the
+    /// program asked for bracketed paste. Otherwise each newline would be Enter.
+    pub fn pastes_unsent(&self) -> bool {
+        self.grid.borrow().vt.bracketed_paste()
+    }
+
     /// Type arbitrary text into the terminal as a paste (bracketed-paste aware),
     /// optionally submitting it with a trailing Enter.
     pub fn send_text(&self, text: &str, submit: bool) {
@@ -1468,7 +1475,9 @@ impl TerminalView {
         match target {
             LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
             LinkTarget::External(click) => match click.native {
-                // Web links open in herdr's browser panel; files/other open natively.
+                // Web links open in herdr's browser panel (macOS only, where it
+                // exists); files/other, and web links elsewhere, open natively.
+                #[cfg(target_os = "macos")]
                 Some(links::Target::Url(url)) => cx.emit(TerminalEvent::OpenWeb(url)),
                 Some(target) => links::open(&target),
                 None => {}

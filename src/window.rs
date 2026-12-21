@@ -250,7 +250,7 @@ fn web_set_allowed_hosts(hosts: &[String]) {
 
 /// Whether `url` may load: true when the allow-list is empty, or its host is on
 /// it. Non-http targets (about:, data:) are always allowed.
-fn web_host_allowed(url: &str) -> bool {
+pub(crate) fn web_host_allowed(url: &str) -> bool {
     let list = web_allowed_hosts();
     if list.is_empty() {
         return true;
@@ -4219,6 +4219,11 @@ impl AppWindow {
             };
             self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":note}), window, cx);
         }
+        // In-page navigations the allow-list stopped (links, redirects, scripts).
+        let blocked: Vec<String> = self.webviews.values().filter_map(|wv| wv.take_blocked()).collect();
+        for url in blocked {
+            self.web_blocked_toast(&url, window, cx);
+        }
         // New-window requests (target=_blank / window.open) → open a new browser tab.
         let news: Vec<(String, String)> = self
             .webviews
@@ -4284,13 +4289,16 @@ impl AppWindow {
     /// Insert a grabbed element into one agent's input (unsent) and confirm.
     #[cfg(target_os = "macos")]
     fn send_point_to(&mut self, addr: &str, msg: &str, label: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Ok(view) = self.shown_terminal_view(addr, window, cx) {
+        // Without bracketed paste the element's newlines would be typed as Enter,
+        // sending page text line by line: copy it instead.
+        let view = self.shown_terminal_view(addr, window, cx).ok().filter(|v| v.read(cx).pastes_unsent());
+        if let Some(view) = view {
             view.update(cx, |v, _| v.send_text(msg, false));
             let body = format!("Added to {label}. Review and send it when ready.");
             self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Point","body":body,"level":"info"}}), window, cx);
         } else {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(msg.to_string()));
-            self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Point","body":"That session isn't on screen — element copied to the clipboard.","level":"info"}}), window, cx);
+            self.open_overlay(crate::mods::new_overlay_id(), json!({"kind":"toast","notification":{"title":"Point","body":"That session can't take it unsent — element copied to the clipboard.","level":"info"}}), window, cx);
         }
         cx.notify();
     }
@@ -4408,10 +4416,14 @@ impl AppWindow {
         if self.model.active_space().is_none_or(|s| s.machine.is_some()) {
             return false;
         }
-        // Only a blank tab (no URL) shows the dev-server cards, so only scan then.
+        // Only a blank tab (no URL) in a browser pane that's on screen shows the
+        // dev-server cards, so only scan then.
         let urls = self.web_urls.borrow();
-        self.web_active
-            .values()
+        self.shown_chrome()
+            .visible_blocks()
+            .into_iter()
+            .filter(|n| matches!(n.content(), Some(Content::Web { .. })))
+            .filter_map(|n| self.web_active.get(&self.web_pane_scope(&n.id)))
             .any(|tab| urls.get(tab).map(|u| u.trim().is_empty()).unwrap_or(true))
     }
 

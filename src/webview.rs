@@ -28,7 +28,7 @@ use objc2_foundation::{
     NSURLCredentialPersistence, NSURLRequest, NSURLResponse, NSURLSessionAuthChallengeDisposition,
 };
 use objc2_web_kit::{
-    WKDownload, WKDownloadDelegate, WKFrameInfo, WKNavigation, WKNavigationAction,
+    WKContentWorld, WKDownload, WKDownloadDelegate, WKFrameInfo, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy,
     WKNavigationType, WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate,
     WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
@@ -167,6 +167,8 @@ struct NavDelegateIvars {
     /// A URL a page asked to open in a new window/tab (`target=_blank`, `window.open`),
     /// drained by the window to open a new browser tab.
     new_window: PointMsg,
+    /// A page navigation the allow-list cancelled, drained by the window to toast it.
+    blocked: PointMsg,
     /// Whether the "point" picker is active: re-injected after each navigation so
     /// the picker survives redirects and refreshes while it's on.
     point_on: Rc<Cell<bool>>,
@@ -210,6 +212,24 @@ define_class!(
                 handler.call((WKNavigationActionPolicy::Cancel,));
                 return;
             }
+            // The allow-list covers the page's own navigations (links, redirects,
+            // scripts), not only addresses typed into the bar.
+            let main_frame_url = unsafe {
+                action
+                    .targetFrame()
+                    .filter(|f| f.isMainFrame())
+                    .and_then(|_| action.request().URL())
+                    .and_then(|u| u.absoluteString())
+                    .map(|u| u.to_string())
+            };
+            if let Some(url) = main_frame_url
+                && (url.starts_with("http://") || url.starts_with("https://"))
+                && !crate::window::web_host_allowed(&url)
+            {
+                self.ivars().blocked.replace(Some(url));
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
             handler.call((WKNavigationActionPolicy::Allow,));
         }
         // Refresh the favicon after every completed navigation — including Back/
@@ -218,7 +238,7 @@ define_class!(
         fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             unsafe { web_view.evaluateJavaScript_completionHandler(&NSString::from_str(FAVICON_JS), None) };
             if self.ivars().point_on.get() {
-                unsafe { web_view.evaluateJavaScript_completionHandler(&NSString::from_str(&point_on_js()), None) };
+                eval_in_point_world(web_view, &point_on_js());
             }
         }
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
@@ -338,7 +358,7 @@ define_class!(
 );
 
 impl NavDelegate {
-    fn new(mtm: MainThreadMarker, last_load: LastLoad, error_for: ErrorFor, pending_error: PendingError, download_msg: PointMsg, new_window: PointMsg, point_on: Rc<Cell<bool>>) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, last_load: LastLoad, error_for: ErrorFor, pending_error: PendingError, download_msg: PointMsg, new_window: PointMsg, blocked: PointMsg, point_on: Rc<Cell<bool>>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(NavDelegateIvars {
             last_load,
             error_for,
@@ -346,6 +366,7 @@ impl NavDelegate {
             download_dest: RefCell::new(None),
             download_msg,
             new_window,
+            blocked,
             point_on,
         });
         // SAFETY: `NSObject`'s `init` is its designated initializer.
@@ -565,6 +586,21 @@ fn accent_fill(hex: &str) -> String {
 
 const POINT_OFF_JS: &str = "if(window.__herdrPickOff)window.__herdrPickOff();";
 
+/// Run picker script in herdr's isolated content world: it shares the page's DOM
+/// but not its JavaScript, so the page can't reach the `herdrPoint` handler.
+fn eval_in_point_world(web_view: &WKWebView, js: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    // SAFETY: main thread; fire-and-forget script evaluation in the main frame.
+    unsafe {
+        web_view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+            &NSString::from_str(js),
+            None,
+            &WKContentWorld::defaultClientWorld(mtm),
+            None,
+        );
+    }
+}
+
 /// The URL that failed, pulled from the error (so we can tell this navigation's
 /// failure apart from a stale cancellation).
 fn failing_url(error: &NSError) -> Option<String> {
@@ -690,6 +726,7 @@ pub struct WebView {
     download_msg: PointMsg,
     /// A URL a page asked to open in a new window/tab, drained by the window.
     new_window_msg: PointMsg,
+    blocked_msg: PointMsg,
     /// Whether the "point" picker is active; shared with the delegate so it re-injects
     /// the picker after each navigation.
     point_on: Rc<Cell<bool>>,
@@ -740,7 +777,9 @@ impl WebView {
             ucc.addUserScript(&fav_clear);
             ucc.addUserScript(&finder);
             let handler = ProtocolObject::from_ref(&*point_handler);
-            ucc.addScriptMessageHandler_name(handler, &NSString::from_str("herdrPoint"));
+            // The picker runs in herdr's own content world, so only its script can
+            // post a picked element: the page's scripts can't see this handler.
+            ucc.addScriptMessageHandler_contentWorld_name(handler, &WKContentWorld::defaultClientWorld(mtm), &NSString::from_str("herdrPoint"));
             ucc.addScriptMessageHandler_name(handler, &NSString::from_str("herdrFavicon"));
             ucc.addScriptMessageHandler_name(handler, &NSString::from_str("herdrFind"));
             WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config)
@@ -766,9 +805,10 @@ impl WebView {
         let pending_error: PendingError = Rc::new(RefCell::new(None));
         let download_msg: PointMsg = Rc::new(RefCell::new(None));
         let new_window_msg: PointMsg = Rc::new(RefCell::new(None));
+        let blocked_msg: PointMsg = Rc::new(RefCell::new(None));
         let point_on: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let nav_delegate =
-            NavDelegate::new(mtm, last_load.clone(), error_for.clone(), pending_error.clone(), download_msg.clone(), new_window_msg.clone(), point_on.clone());
+            NavDelegate::new(mtm, last_load.clone(), error_for.clone(), pending_error.clone(), download_msg.clone(), new_window_msg.clone(), blocked_msg.clone(), point_on.clone());
         unsafe {
             webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*nav_delegate)));
             webview.setUIDelegate(Some(ProtocolObject::from_ref(&*nav_delegate)));
@@ -790,6 +830,7 @@ impl WebView {
             find_msg,
             download_msg,
             new_window_msg,
+            blocked_msg,
             point_on,
             _nav_delegate: nav_delegate,
             _point_handler: point_handler,
@@ -963,6 +1004,11 @@ impl WebView {
         self.download_msg.borrow_mut().take()
     }
 
+    /// Take a page navigation the allow-list cancelled, if any.
+    pub fn take_blocked(&self) -> Option<String> {
+        self.blocked_msg.borrow_mut().take()
+    }
+
     /// Take a URL a page asked to open in a new window/tab, if any.
     pub fn take_new_window(&self) -> Option<String> {
         self.new_window_msg.borrow_mut().take()
@@ -985,6 +1031,7 @@ impl WebView {
             || self.find_msg.borrow().is_some()
             || self.download_msg.borrow().is_some()
             || self.new_window_msg.borrow().is_some()
+            || self.blocked_msg.borrow().is_some()
     }
 
     /// Capture the visible page as a PNG and save it; returns the saved path.
@@ -1016,7 +1063,9 @@ impl WebView {
     /// Turn the page's "point at an element" picker on or off.
     pub fn set_point_mode(&self, on: bool) {
         self.point_on.set(on);
-        if on { self.eval(&point_on_js()); } else { self.eval(POINT_OFF_JS); }
+        self.point_msg.borrow_mut().take();
+        let js = if on { point_on_js() } else { POINT_OFF_JS.to_owned() };
+        eval_in_point_world(&self.webview, &js);
     }
 
     /// Take the most recent element the picker posted, if any.
