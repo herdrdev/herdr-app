@@ -793,10 +793,25 @@ fn materialize_node(
     let (mut refinement, mut behavior, states, motions, slot_specs) = resolve_ops(arena, node);
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
     apply_motion(motion_identity, &motions, &mut refinement, window, cx);
-    let svg_animation = if matches!(component, Component::Svg(_)) {
-        svg_animation(&mut behavior, &mut refinement)
-    } else {
-        None
+    let scene_animation = match component {
+        Component::Svg(_) => svg_animation(&mut behavior, &mut refinement),
+        // Only the background quad fades. Anything else painted by the div
+        // must continue to inherit the sampled element opacity.
+        Component::Div
+            if behavior.loops.len() == 1
+                && behavior.frames.is_none()
+                && node.children().is_empty()
+                && motions.is_empty()
+                && states.hover.is_none()
+                && !states.needs_identity()
+                && refinement.background.is_some()
+                && refinement.border_color.is_none()
+                && refinement.box_shadow.is_none()
+                && !checking() =>
+        {
+            take_opacity_loop(&mut behavior, &mut refinement)
+        }
+        _ => None,
     };
     let frame_text = apply_loops(&behavior, &mut refinement, window, cx);
     let inherited = refinement.text.color.unwrap_or(inherited);
@@ -903,7 +918,7 @@ fn materialize_node(
                 children,
                 slots,
                 slot_specs,
-                svg_animation,
+                scene_animation,
             }),
             window,
             cx,
@@ -1051,7 +1066,7 @@ struct MaterializeParts {
     children: Children,
     slots: Slots,
     slot_specs: SlotSpecs,
-    svg_animation: Option<gpui::TimedTransformation>,
+    scene_animation: Option<gpui::TimedTransformation>,
 }
 
 /// Dispatches a built-in component through small `#[inline(never)]` helpers
@@ -1167,10 +1182,14 @@ fn materialize_flex_component(
         behavior,
         states,
         children,
+        scene_animation,
         ..
     } = *parts;
     let base = match component {
-        Component::Div => div(),
+        Component::Div => match scene_animation {
+            Some(fade) => div().with_timed_background_opacity(fade),
+            None => div(),
+        },
         Component::HFlex => h_flex(),
         Component::VFlex => v_flex(),
         _ => unreachable!(),
@@ -1755,7 +1774,7 @@ fn materialize_media_component(
     let MaterializeParts {
         refinement,
         behavior,
-        svg_animation,
+        scene_animation,
         ..
     } = *parts;
     match component {
@@ -1771,7 +1790,7 @@ fn materialize_media_component(
             let mut image = gpui::svg().path(path);
             image.style().refine(&refinement);
             image.style().text.color = Some(inherited);
-            if let Some(animation) = svg_animation {
+            if let Some(animation) = scene_animation {
                 image = image.with_timed_transformation(animation);
             }
             image.into_any_element()
@@ -3261,7 +3280,7 @@ fn svg_animation(
     behavior: &mut Behavior,
     refinement: &mut StyleRefinement,
 ) -> Option<gpui::TimedTransformation> {
-    use gpui::{Easing, TimedTransformation, Transformation};
+    use gpui::{TimedTransformation, Transformation};
 
     if checking() {
         return None;
@@ -3279,6 +3298,15 @@ fn svg_animation(
     {
         return None;
     }
+    take_opacity_loop(behavior, refinement)
+}
+
+fn take_opacity_loop(
+    behavior: &mut Behavior,
+    refinement: &mut StyleRefinement,
+) -> Option<gpui::TimedTransformation> {
+    use gpui::{Easing, TimedTransformation, Transformation};
+
     let index = behavior
         .loops
         .iter()
