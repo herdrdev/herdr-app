@@ -888,6 +888,90 @@ export default class extends View { render() { return div(); } }
 }
 
 #[gpui::test]
+fn reload_rebinds_a_fixed_http_listener_port_without_a_close_hook(cx: &mut TestAppContext) {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpStream;
+
+    cx.executor().allow_parking();
+    cx.update(herdr_shell::init);
+    let mod_source = |tag: &str, port: u16| format!(r#"
+import {{ View, div }} from "gpui-kit";
+import {{ listen }} from "http";
+import {{ note }} from "fixture";
+export default class extends View {{
+  init(_, cx) {{
+    cx.spawn(async () => {{
+      const server = await listen({{ host: "127.0.0.1", port: {port} }});
+      note("{tag}", server.port);
+      for (;;) {{
+        const req = await server.nextRequest();
+        if (req === null) break;
+        await req.respond({{ status: 200, body: "{tag}:" + req.path }});
+      }}
+    }});
+  }}
+  render() {{ return div(); }}
+}}"#);
+    let fixture = Fixture::new(&mod_source("v1", 0));
+    let events = Rc::new(RefCell::new(Vec::<(String, u16)>::new()));
+    let recorded = events.clone();
+    herdr_shell::policy::set_default(Policy::new().with_application("http-probe").with_capabilities(capabilities())
+        .with_host_module(HostModule::new("fixture").function("note", move |a| {
+            recorded.borrow_mut().push((a.string(0)?.to_owned(), a.number(1)? as u16));
+            Ok(HostValue::Null)
+        })).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
+    let wait_for = |cx: &mut TestAppContext, tag: &str| -> u16 {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            if let Some((_, port)) = events.borrow().iter().find(|(seen, _)| seen == tag) { return *port; }
+            assert!(Instant::now() < deadline, "timed out waiting for {tag}: {:?}", *events.borrow());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let port = wait_for(cx, "v1");
+    let listed = runtime.http_listeners();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].application, "http-probe");
+    assert_eq!(listed[0].host, "127.0.0.1");
+    assert_eq!(listed[0].port, port);
+
+    std::fs::write(fixture.0.join("main.js"), mod_source("v2", port)).unwrap();
+    window.update(cx, |_, window, cx| runtime.reload_now(&root, window, cx).unwrap()).unwrap();
+    assert_eq!(wait_for(cx, "v2"), port);
+    assert_eq!(runtime.http_listeners().len(), 1);
+    assert_eq!(runtime.http_listeners()[0].port, port);
+
+    let client = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        stream.write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !client.is_finished() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "reloaded listener did not answer /ping");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let response = client.join().unwrap();
+    assert!(response.starts_with("HTTP/1.1 200") && response.contains("v2:/ping"), "{response}");
+    drop(root);
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !runtime.http_listeners().is_empty() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "listener remained registered after window removal");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[gpui::test]
 fn explicit_host_cancellation_drops_work_and_settles_once(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let fixture = Fixture::new(r#"
