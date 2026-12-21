@@ -787,7 +787,7 @@ impl<T: TrackedDecoration> DecorationCollections<T> {
     }
 }
 
-fn adjust_range_for_edit(
+pub(super) fn adjust_range_for_edit(
     range: &Range<usize>,
     edited_range: &Range<usize>,
     inserted_len: usize,
@@ -835,7 +835,11 @@ fn adjust_range_for_edit(
 
 /// A point stays before text inserted at its offset, and a replacement that covers
 /// it moves it to where the replacement starts.
-fn adjust_point_for_edit(offset: usize, edited_range: &Range<usize>, inserted_len: usize) -> usize {
+pub(super) fn adjust_point_for_edit(
+    offset: usize,
+    edited_range: &Range<usize>,
+    inserted_len: usize,
+) -> usize {
     if offset <= edited_range.start {
         offset
     } else if offset >= edited_range.end {

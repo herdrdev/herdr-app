@@ -10,7 +10,19 @@ pub struct CompletionMenuState {
     pub trigger_start_offset: Option<usize>,
     pub query: String,
     pub items: Vec<CompletionItem>,
+    /// HERDR: LSP's `isIncomplete`. A complete answer already holds every item
+    /// for a longer word, so typing on narrows it instead of asking again.
+    pub is_incomplete: bool,
     revision: u64,
+}
+
+/// HERDR: how an accepted completion treats the rest of the word after the caret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionInsert {
+    /// Leave it: LSP's `insert` range, Enter in IntelliJ.
+    Insert,
+    /// Overwrite it: LSP's `replace` range, Tab in IntelliJ.
+    Replace,
 }
 
 impl CompletionMenuState {
@@ -163,35 +175,121 @@ impl InputBaseState<EditorMode> {
         }
     }
 
+    /// Insert `item` over the word at the caret, or over the item's own range,
+    /// together with any non-overlapping `additional_text_edits` as one undo step.
     pub fn insert_completion(
         &mut self,
         item: &CompletionItem,
-        fallback_range: Range<usize>,
+        how: CompletionInsert,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut range = fallback_range;
-        let mut new_text = item.label.clone();
-        if let Some(edit) = item.text_edit.as_ref() {
-            match edit {
-                lsp_types::CompletionTextEdit::Edit(edit) => {
-                    new_text.clone_from(&edit.new_text);
-                    range = self.text.position_to_offset(&edit.range.start)
-                        ..self.text.position_to_offset(&edit.range.end);
-                }
-                lsp_types::CompletionTextEdit::InsertAndReplace(edit) => {
-                    new_text.clone_from(&edit.new_text);
-                    range = self.text.position_to_offset(&edit.replace.start)
-                        ..self.text.position_to_offset(&edit.replace.end);
-                }
-            }
-        } else if let Some(insert_text) = item.insert_text.as_ref() {
-            new_text.clone_from(insert_text);
-            range = range.end..range.end;
+        if !self.is_editable() {
+            return;
         }
+        let cursor = self.cursor();
+        let offsets = |state: &Self, range: &lsp_types::Range| {
+            let start = state.text.position_to_offset(&range.start);
+            let end = state.text.position_to_offset(&range.end);
+            start.min(end)..start.max(end)
+        };
+        let typed_after_offset = |state: &Self, end: usize| -> usize {
+            if end < cursor
+                && state
+                    .text
+                    .slice(end..cursor)
+                    .chars()
+                    .all(is_word_char)
+            {
+                cursor - end
+            } else {
+                0
+            }
+        };
+        let (range, new_text, typed_after) = match &item.text_edit {
+            Some(lsp_types::CompletionTextEdit::Edit(edit)) => {
+                let mut range = offsets(self, &edit.range);
+                let typed = typed_after_offset(self, range.end);
+                range.end += typed;
+                (range, edit.new_text.clone(), typed)
+            }
+            Some(lsp_types::CompletionTextEdit::InsertAndReplace(edit)) => {
+                let insert = offsets(self, &edit.insert);
+                let replace = offsets(self, &edit.replace);
+                let typed = typed_after_offset(self, insert.end);
+                // HERDR: keys typed after the server answered extend `insert` to the
+                // caret and shift `replace.end` forward over the same word suffix.
+                let range = match how {
+                    CompletionInsert::Insert => insert.start..(insert.end + typed),
+                    CompletionInsert::Replace => {
+                        let end = self
+                            .text
+                            .clip_offset((replace.end + typed).min(self.text.len()), sum_tree::Bias::Right);
+                        replace.start..end.max(replace.start)
+                    }
+                };
+                (range, edit.new_text.clone(), typed)
+            }
+            None => {
+                let word = self.completion_word_range();
+                let range = match how {
+                    CompletionInsert::Insert => word.start..cursor,
+                    CompletionInsert::Replace => word,
+                };
+                let text = item.insert_text.as_ref().unwrap_or(&item.label);
+                (range, text.clone(), 0)
+            }
+        };
+
+        // HERDR: apply `additional_text_edits` in the same pre-edit batch as the
+        // completion so edits after the caret stay accurate and Ctrl+Z undoes both.
+        let main_start = range.start;
+        let main_len = new_text.len();
+        let mut combined = vec![(range.clone(), new_text.clone())];
+        let mut additional_delta_before: isize = 0;
+        let has_additional = item
+            .additional_text_edits
+            .as_ref()
+            .is_some_and(|edits| !edits.is_empty());
+        if let Some(additional) = item.additional_text_edits.as_ref().filter(|e| !e.is_empty()) {
+            let cursor_line = self.text.offset_to_position(cursor).line;
+            let orig_cursor = cursor.saturating_sub(typed_after);
+            for edit in additional {
+                let mut edit_range = offsets(self, &edit.range);
+                if typed_after > 0
+                    && edit.range.start.line == cursor_line
+                    && edit_range.start >= orig_cursor
+                {
+                    let len = self.text.len();
+                    edit_range = (edit_range.start + typed_after).min(len)
+                        ..(edit_range.end + typed_after).min(len);
+                }
+                let precedes_main = edit_range.end < main_start
+                    || (edit_range.end == main_start && !(range.is_empty() && edit_range.is_empty()));
+                if precedes_main {
+                    additional_delta_before +=
+                        edit.new_text.len() as isize - edit_range.len() as isize;
+                }
+                combined.push((edit_range, edit.new_text.clone()));
+            }
+        }
+
+        let (batch, caret) = if has_additional {
+            match merge_non_overlapping_edits(combined) {
+                Ok(merged) => {
+                    let caret = (main_start as isize + additional_delta_before)
+                        .max(0) as usize
+                        + main_len;
+                    (merged, caret)
+                }
+                Err(_) => (vec![(range, new_text)], main_start + main_len),
+            }
+        } else {
+            (combined, main_start + main_len)
+        };
+
         self.completion_inserting = true;
-        let range = self.range_to_utf16(&range);
-        self.replace_text_in_range_silent(Some(range), &new_text, window, cx);
+        self.replace_text_in_ranges_with_selections(&batch, &[(caret..caret, false)], window, cx);
         self.completion_inserting = false;
         self.focus(window, cx);
     }
