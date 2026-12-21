@@ -54,7 +54,7 @@
 //! [`Scrollbar`]: gpui_base::Scrollbar
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::{Rc, Weak},
 };
@@ -73,6 +73,7 @@ use crate::{
         components::scrollbar::{SharedScroll, shared_scroll_position},
         materialize_subtree, warn_ignored_key, warn_unhonoured_a11y,
     },
+    script_callback::ScriptCallbackRoute,
     spec::{CallbackId, VirtualListSpec},
 };
 
@@ -153,6 +154,7 @@ pub(in crate::materialize) fn virtual_list(
     let handlers = ItemHandlers {
         click: behavior.on_item_click,
         secondary_click: behavior.on_item_secondary_click,
+        link_click: behavior.on_item_link_click,
     };
     let describe = move |_: &mut VirtualItems,
                          range: Range<usize>,
@@ -268,7 +270,9 @@ pub(in crate::materialize) fn render_range(
             .iter()
             .zip(described.keys())
             .map(|(root, key)| {
-                let item = materialize_subtree(&runtime, described.arena(), *root, window, cx);
+                let item = with_item_link(&runtime, handlers.link_click, key, || {
+                    materialize_subtree(&runtime, described.arena(), *root, window, cx)
+                });
                 if handlers.is_empty() {
                     item
                 } else {
@@ -288,6 +292,59 @@ pub(in crate::materialize) struct ItemHandlers {
     pub(in crate::materialize) click: Option<CallbackId>,
     /// `on_item_secondary_click`: the key and the press, on a right press.
     pub(in crate::materialize) secondary_click: Option<CallbackId>,
+    /// `on_item_link_click`: the key and the link, when a text view in the row
+    /// has a link followed. Not a hit box of its own, so it does not wrap the
+    /// row; the row's text views find it while they are materialized.
+    pub(in crate::materialize) link_click: Option<CallbackId>,
+}
+
+/// Where a link followed inside the row being materialized goes: the list's
+/// `on_item_link_click`, with that row's key. A route rather than the runtime
+/// itself, because a text view's link handler has to be `Send`.
+#[derive(Clone)]
+pub(in crate::materialize) struct ItemLink {
+    route: ScriptCallbackRoute,
+    key: String,
+}
+
+impl ItemLink {
+    pub(in crate::materialize) fn dispatch(&self, url: &str, window: &mut Window, cx: &mut App) {
+        self.route.emit_item_link(&self.key, url, window, cx);
+    }
+}
+
+thread_local! {
+    /// The row being materialized, while it is. A text view has no other way
+    /// to learn that it sits in a list row: the row's description is the
+    /// script's, and only the list knows the key and the handler.
+    static ITEM_LINK: RefCell<Option<ItemLink>> = const { RefCell::new(None) };
+}
+
+/// The list row a text view being materialized belongs to, if that list
+/// reports links.
+pub(in crate::materialize) fn current_item_link() -> Option<ItemLink> {
+    ITEM_LINK.with(|link| link.borrow().clone())
+}
+
+/// Materializes one row with its link route in place, and puts back whatever
+/// was there, so a list inside a row of another list routes to its own.
+fn with_item_link<T>(
+    runtime: &Rc<ShellRuntime>,
+    callback: Option<CallbackId>,
+    key: &str,
+    materialize: impl FnOnce() -> T,
+) -> T {
+    let Some(callback) = callback else {
+        return materialize();
+    };
+    let row = ItemLink {
+        route: ScriptCallbackRoute::new(Rc::downgrade(runtime), callback),
+        key: key.to_owned(),
+    };
+    let outer = ITEM_LINK.with(|link| link.replace(Some(row)));
+    let item = materialize();
+    ITEM_LINK.with(|link| *link.borrow_mut() = outer);
+    item
 }
 
 impl ItemHandlers {

@@ -466,6 +466,10 @@ struct Behavior {
     /// the press itself. Registered on the list for the same reason
     /// `on_item_click` is.
     on_item_secondary_click: Option<CallbackId>,
+    /// Reports a link activated in a text view inside a virtual list row, with
+    /// the row's key and the link's target. A row cannot register
+    /// `on_link_click` itself, for the reason it cannot register `on_click`.
+    on_item_link_click: Option<CallbackId>,
     /// Which item a `VirtualList` measures to infer its cross-axis size.
     /// `None` keeps base's own default, which is the first.
     item_to_measure_index: Option<usize>,
@@ -1264,23 +1268,37 @@ fn materialize_text_view(
         view = view.on_link_click(move |url, _event, window, cx| {
             route.emit(crate::HostValue::from(url.to_string()), window, cx);
         });
+    } else if let Some(row) = components::virtual_list::current_item_link() {
+        // Inside a list row, which cannot register `on_link_click`: the
+        // list's `on_item_link_click` takes every link, as a text view's own
+        // handler would, with the row's key.
+        view = view.on_link_click(move |url, event, window, cx| {
+            if link_activates(event) {
+                row.dispatch(url, window, cx);
+            }
+        });
     } else {
         view = view.on_link_click(|url, event, _, cx| {
             // Preserve Base's activation behavior, but apply Shell's URL rules.
-            let activate = match event {
-                gpui::ClickEvent::Mouse(click) => {
-                    matches!(click.up.button, MouseButton::Left | MouseButton::Middle)
-                }
-                gpui::ClickEvent::Keyboard(_) => true,
-                gpui::ClickEvent::Touch(click) => !click.long_press,
-            };
-            if activate && is_openable_url(url) {
+            if link_activates(event) && is_openable_url(url) {
                 cx.open_url(url);
             }
         });
     }
     Styled::style(&mut view).refine(&refinement);
     text_view::with_policy(view, spec.policy).into_any_element()
+}
+
+/// Whether a press on a link follows it: Base's own rule, a left or middle
+/// click, the keyboard, or a touch that was not held.
+fn link_activates(event: &gpui::ClickEvent) -> bool {
+    match event {
+        gpui::ClickEvent::Mouse(click) => {
+            matches!(click.up.button, MouseButton::Left | MouseButton::Middle)
+        }
+        gpui::ClickEvent::Keyboard(_) => true,
+        gpui::ClickEvent::Touch(click) => !click.long_press,
+    }
 }
 
 #[inline(never)]
@@ -3212,6 +3230,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_confirm" => behavior.on_confirm = Some(*id),
                 "on_dismiss" => behavior.on_dismiss = Some(*id),
                 "on_item_click" => behavior.on_item_click = Some(*id),
+                "on_item_link_click" => behavior.on_item_link_click = Some(*id),
                 "on_item_secondary_click" => behavior.on_item_secondary_click = Some(*id),
                 "tab_bar" => behavior.dock_chrome.tab_bar = Some(*id),
                 "empty_group" => behavior.dock_chrome.empty_group = Some(*id),

@@ -3827,6 +3827,21 @@ impl ShellRuntime {
         });
     }
 
+    /// Reports a link followed in a text view inside a virtual list row: the
+    /// row's key, then the link's target as written.
+    pub(crate) fn dispatch_item_link(
+        self: &Rc<Self>,
+        id: CallbackId,
+        key: &str,
+        url: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.dispatch_item(id, "item link", window, cx, |_, handler, context| {
+            handler.call::<_, ()>((key, url, context))
+        });
+    }
+
     /// Delivers a secondary press on a virtual list row: the row's key, then
     /// the press exactly as `on_mouse_down` would report it, with
     /// `local_position` measured from the row's own box.
@@ -7505,6 +7520,7 @@ impl ShellRuntime {
                 "keep_mounted",
                 "on_item_click",
                 "on_item_secondary_click",
+                "on_item_link_click",
                 "on_change",
                 "token",
                 "on_token_click",
@@ -8506,6 +8522,7 @@ impl ShellRuntime {
             | "on_step"
             | "on_item_click"
             | "on_item_secondary_click"
+            | "on_item_link_click"
             | "on_mouse_move"
             | "on_window_mouse_move"
             | "on_hover"
@@ -8539,10 +8556,10 @@ impl ShellRuntime {
                             "`{method}` cannot be registered from a virtual list's item \
                              renderer: the rows are rebuilt every frame, so a handler \
                              registered there would pile up for as long as the view stood. \
-                             Use `on_item_click((key, cx) => ...)` or \
-                             `on_item_secondary_click((key, event, cx) => ...)` on the list \
-                             itself, and read the row out of your own data with the stable key \
-                             it gives you"
+                             Use `on_item_click((key, cx) => ...)`, \
+                             `on_item_secondary_click((key, event, cx) => ...)` or \
+                             `on_item_link_click((key, url, cx) => ...)` on the list itself, and \
+                             read the row out of your own data with the stable key it gives you"
                         ),
                     ));
                 }
@@ -10527,6 +10544,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_pinch" => "on_pinch",
         "on_item_click" => "on_item_click",
         "on_item_secondary_click" => "on_item_secondary_click",
+        "on_item_link_click" => "on_item_link_click",
         "on_resize" => "on_resize",
         "on_size_change" => "on_size_change",
         "tab_bar" => "tab_bar",
