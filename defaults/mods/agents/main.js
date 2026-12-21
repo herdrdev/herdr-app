@@ -182,11 +182,15 @@ export default class Agents extends View {
     });
   }
 
-  subRow(t, s, shown, compact) {
+  // place: where a kept helper lives when not beside its parent ({ text, start }), or null.
+  subRow(t, s, shown, compact, place) {
     const k = s.t;
     const st = kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
+    const text = on ? t.foreground : t.muted;
+    const where = place?.text ?? null;
+    const own = k.name || k.template;
     return h_flex()
       .id(`sub-${k.address}`)
       .pl(39)
@@ -204,7 +208,12 @@ export default class Agents extends View {
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
+      .when(!where, (el) => el.child(div().flex_1().truncate().text_color(text).child(own || k.program?.name || k.address)))
+      .when(Boolean(where), (el) => el.tooltip(where).child(h_flex().flex_1().min_w(0).gap(5).items_center()
+        .when(Boolean(own), (el) => el.child(div().min_w(0).max_w(120).truncate().text_color(text).child(own)))
+        .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap()
+          .when(Boolean(place?.start), (e) => e.text_ellipsis_start()).when(!place?.start, (e) => e.text_ellipsis())
+          .text_color(own ? t.dim : text).child(where))))
       .child(this.status(t, { status: st }, compact));
   }
 
@@ -226,6 +235,7 @@ export default class Agents extends View {
     const sort = sortOf();
     let list = agents();
     this.listed = new Map(list.map((a) => [a.address, a.status]));
+    this.placed = new Map(list.map((a) => [a.address, a]));
     const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
@@ -252,7 +262,7 @@ export default class Agents extends View {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
       if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
+      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority, place(s.t)))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
@@ -293,6 +303,29 @@ export default class Agents extends View {
       return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || "")];
     }));
     const label = (a) => labels.get(a.address);
+    // Where a kept helper lives when it isn't beside its parent (the nearest one with a pane):
+    // another space (a worker in its own worktree, cut from the start: worktrees of one run
+    // share their beginning) or its own tab, named by the same rules as a row.
+    const byAddress = new Map(all.map((x) => [x.address, x]));
+    const homeOf = (k) => {
+      let at = byAddress.get(k.parent);
+      for (let hops = 0; at && hops < 32; hops++, at = byAddress.get(at.parent)) {
+        if (this.placed.has(at.address)) return this.placed.get(at.address);
+      }
+      return null;
+    };
+    const perTab = new Map();
+    for (const a of this.placed.values()) perTab.set(a.tab, (perTab.get(a.tab) ?? 0) + 1);
+    const place = (k) => {
+      const kept = this.placed.get(k.address);
+      const home = kept && homeOf(k);
+      if (!home || kept.tab === home.tab) return null;
+      if (kept.space !== home.space) return { text: kept.space_name, start: true };
+      const tab = tabs.get(kept.tab);
+      const many = perTab.get(kept.tab) > 1;
+      const text = tab ? title(many ? { ...tab, named: false } : tab, many ? kept : leads.get(kept.tab)) : null;
+      return text && !/^\d+$/.test(text) ? { text, start: false } : null;
+    };
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
     const seen = {};
     for (const a of list) { const k = `${a.space_name}\u0000${detail.get(a.address) ?? ""}`; seen[k] = (seen[k] ?? 0) + 1; }
