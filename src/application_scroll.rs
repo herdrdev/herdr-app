@@ -256,7 +256,7 @@ impl<R: Clone + PartialEq> ApplicationScroll<R> {
         now: Duration,
         mut anchor: impl FnMut(&R) -> Option<u64>,
         mut overlay: impl FnMut(&R, &R) -> bool,
-        uncover: impl FnMut(&R, &R, &R) -> Option<(R, bool)>,
+        mut uncover: impl FnMut(&R, &R, &R) -> Option<(R, bool)>,
     ) -> Option<ScrollRegion> {
         self.advance(now);
         if self.previous == rows {
@@ -381,16 +381,25 @@ impl<R: Clone + PartialEq> ApplicationScroll<R> {
                     && region.clone().filter(|&at| rows[at] != self.previous[at] && anchor(&rows[at]).is_some()).take(3).count() == 3;
                 let limit = region.len() as isize - 1;
                 self.motion = follows.then(|| {
-                    let (old, new) = (&self.previous[region.clone()], &rows[region.clone()]);
-                    let buffer: Vec<R> = if direction < 0 {
+                    let start = (region.start as isize - layer.first_row) as usize;
+                    let old = &layer.rows[start..start + region.len()];
+                    let new = &rows[region.clone()];
+                    let mut buffer: Vec<R> = if direction < 0 {
                         new.iter().chain(&old[1..]).cloned().collect()
                     } else {
                         old[..old.len() - 1].iter().chain(new).cloned().collect()
                     };
+                    let first_row = region.start as isize - if direction > 0 { limit } else { 0 };
+                    // Without overlapping rows, the prior layer still identifies the fixed overlay.
+                    if let Some(y) = self.covered.filter(|y| region.contains(y)) {
+                        if let Some((text, _)) = uncover(&self.previous[y], &old[y - region.start], &rows[y]) {
+                            buffer[(y as isize - first_row) as usize] = text;
+                        }
+                    }
                     let offset = (direction * limit) as f64;
                     Motion {
                         layer: Layer {
-                            first_row: region.start as isize - if direction > 0 { limit } else { 0 },
+                            first_row,
                             region,
                             rows: buffer.into(),
                             offset_rows: offset,
