@@ -1494,9 +1494,10 @@ All of it is in `herdr.d.ts`. In short:
 - Window title: `setWindowTitle(title)` sets the OS window's title, which window switchers,
   taskbars and time trackers read. The last call wins; `null` restores `Herdr`. Call it when the
   title changes, not on every render.
-- App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
-  ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
-  clears it.
+- App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS) or, as a small red
+  disc, on its taskbar button (Windows: two characters at most read there, so send "9+" past 9;
+  Linux ignores it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null`
+  or `""` clears it. A minimized window may not render: call it from `cx.timer.every` too.
 - System notifications: `systemNotify({ tag, title, body })` posts a native notification
   (Notification Center on macOS) as Herdr. A newer one from this mod with the same `tag`
   replaces the older one; other mods' tags never clash with yours. `withdrawSystemNotification(tag)`

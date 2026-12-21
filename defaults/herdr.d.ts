@@ -350,10 +350,12 @@ export function window(): {
  *  again when your mod starts. Call it when the title changes, not on every render. */
 export function setWindowTitle(title: string | null): null;
 
-/** Sets the badge on the app's icon: the red label on the macOS Dock icon, e.g. how many agents
- *  need you. The last call wins, whichever mod made it; null or "" clears it. Other platforms
- *  ignore it for now. It doesn't outlive the app, so set it again when your mod starts. Call it
- *  when the text changes, not on every render. */
+/** Sets the badge on the app's icon: the red label on the macOS Dock icon, or a small red disc on
+ *  the Windows taskbar button (two characters at most read there, so send "9+" past 9), e.g. how
+ *  many agents need you. The last call wins, whichever mod made it; null or "" clears it. Linux
+ *  ignores it for now. It doesn't outlive the app, so set it again when your mod starts. A
+ *  minimized window doesn't render, so call it from a `cx.timer` too; a text that didn't change
+ *  costs nothing. */
 export function setBadge(text: string | null): null;
 
 /** Posts a native notification (Notification Center on macOS) as Herdr. A newer one from this mod
