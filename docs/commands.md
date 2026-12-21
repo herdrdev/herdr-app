@@ -340,6 +340,14 @@ Clear a terminal's selection (default: the focused one).
 |---|---|
 | `terminal` | no |
 
+## `terminal.block_select`
+
+Bound to the block-select modifiers (e.g. cmd-alt-drag): dragging a terminal while holding them selects a rectangle. The binding's modifiers make the drag select a block.
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
 ## `terminal.copy`
 
 Copy the focused terminal's selection. With nothing selected, that key goes to the program.
