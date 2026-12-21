@@ -5181,7 +5181,7 @@ impl AppWindow {
             el = el.rounded(settings::z(r));
         }
         if let Some(bg) = &f.background {
-            el = paint(el, bg);
+            el = paint(el, bg, &format!("frame-{}", n.id));
         }
         if let Some(l) = line {
             el = el.border(settings::z(l.width)).border_color(c(&l.color));
@@ -6404,7 +6404,7 @@ fn apply_look(el: Div, n: &Node, focused: bool) -> Div {
     if let Some(bg) = focus.and_then(|f| f.background.as_ref()) {
         el = el.bg(c(bg));
     } else if let Some(bg) = &n.background {
-        el = paint(el, bg);
+        el = paint(el, bg, &format!("node-{}", n.id));
     }
     if let Some(line) = pane_size::node_border(n, focused) {
         el = el.border(settings::z(line.width)).border_color(c(&line.color));
@@ -6420,8 +6420,9 @@ fn apply_look(el: Div, n: &Node, focused: bool) -> Div {
 }
 
 /// A color or gradient paints the element; an image is a layer behind
-/// whatever comes after it (call before adding content).
-fn paint(el: Div, bg: &Paint) -> Div {
+/// whatever comes after it (call before adding content). `key` names the
+/// image element, so each animated image (webp, gif) keeps its own frame.
+fn paint(el: Div, bg: &Paint, key: &str) -> Div {
     match bg {
         Paint::Color(name) => el.bg(c(name)),
         Paint::Gradient { gradient: [a, b], angle } => el.bg(linear_gradient(*angle, linear_color_stop(c(a), 0.), linear_color_stop(c(b), 1.))),
@@ -6430,7 +6431,7 @@ fn paint(el: Div, bg: &Paint) -> Div {
                 Fit::Cover => ObjectFit::Cover,
                 Fit::Contain => ObjectFit::Contain,
             };
-            el.child(img(mods::app_dir().join(image)).absolute().top_0().left_0().size_full().object_fit(fit))
+            el.child(img(mods::app_dir().join(image)).id(SharedString::from(format!("background-{key}"))).absolute().top_0().left_0().size_full().object_fit(fit))
         }
     }
 }
