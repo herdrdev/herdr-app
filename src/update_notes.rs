@@ -35,7 +35,12 @@ pub fn parse(text: &str) -> Vec<Note> {
 fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
     let mut notes: Vec<Note> = Vec::new();
     let mut fixed = false;
-    for line in text.lines().map(str::trim) {
+    let mut item_visible = true;
+    let applies = |platforms: &str| {
+        platforms.trim().is_empty() || platforms.split_whitespace().any(|platform| platform == os)
+    };
+    let mut lines = text.lines().map(str::trim).peekable();
+    while let Some(line) = lines.next() {
         if let Some(heading) = line.strip_prefix("## [") {
             if let Some((version, date)) = heading.split_once("] - ") {
                 notes.push(Note { version: version.into(), date: date.into(), ..Note::default() });
@@ -43,14 +48,19 @@ fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
             }
         } else if let Some(note) = notes.last_mut() {
             if let Some(platforms) = line.strip_prefix("<!-- spotlight ").and_then(|s| s.strip_suffix("-->")) {
-                note.spotlight |= platforms.trim().is_empty() || platforms.split_whitespace().any(|platform| platform == os);
+                note.spotlight |= applies(platforms);
             } else if line.starts_with("### ") {
                 fixed = line == "### Fixed";
             } else if let Some(url) = line.strip_prefix("![").and_then(|s| s.split_once("](")).and_then(|(_, s)| s.strip_suffix(')')) {
-                if url.starts_with("https://") && let Some(item) = note.items.last_mut() {
+                if item_visible && url.starts_with("https://") && let Some(item) = note.items.last_mut() {
                     item.media.push(Media { path: url.into(), ..Media::default() });
                 }
             } else if let Some(text) = line.strip_prefix("- ") {
+                item_visible = lines.peek()
+                    .and_then(|line| line.strip_prefix("<!-- only "))
+                    .and_then(|line| line.strip_suffix("-->"))
+                    .is_none_or(applies);
+                if !item_visible { continue; }
                 let (headline, detail) = text.strip_prefix("**").and_then(|s| s.split_once("**"))
                     .map_or(("", text), |(headline, detail)| (headline, detail.trim()));
                 note.items.push(Item { headline: headline.into(), detail: detail.into(), fixed, ..Item::default() });
@@ -125,14 +135,16 @@ pub fn started(first_install: bool) {
     let state = Launch::new(record, env!("CARGO_PKG_VERSION"), first_install);
     save(&state.record);
     *launch = Some(state);
-    std::thread::spawn(|| fetch_media(&all()));
+    if crate::update::background_updates_allowed() {
+        std::thread::spawn(|| fetch_media(&all(), false));
+    }
 }
 
-pub fn cache(text: &str) {
+pub fn cache(text: &str, manual: bool) {
     let notes = parse(text);
     if notes.is_empty() { return; }
     *FETCHED.lock().unwrap() = Some(notes.clone());
-    std::thread::spawn(move || fetch_media(&notes));
+    std::thread::spawn(move || fetch_media(&notes, manual));
     if let Err(e) = std::fs::write(path("update-notes-cache.md"), text) {
         tracing::warn!("update notes cache: {e}");
     }
@@ -184,7 +196,7 @@ fn preview_media(url: &str) -> bool {
     true
 }
 
-fn fetch_media(notes: &[Note]) {
+fn fetch_media(notes: &[Note], manual: bool) {
     let dir = path("update-notes-media");
     if std::fs::create_dir_all(&dir).is_err() { return; }
     for media in notes.iter().flat_map(|n| &n.items).flat_map(|item| &item.media) {
@@ -192,6 +204,7 @@ fn fetch_media(notes: &[Note]) {
         if preview_media(url) { continue; }
         let file = media_path(url);
         if file.is_file() { continue; }
+        if !manual && !crate::update::background_updates_allowed() { return; }
         // The same URL may be in both the startup and newly fetched feed.
         let temp = file.with_extension(format!("{:?}.new", std::thread::current().id()));
         let result = crate::spawn::command(crate::update::system("curl"))
@@ -297,6 +310,28 @@ mod tests {
         for marker in ["<!-- spotlightmacos -->", "<!-- spotlighted -->", "<!-- spotlight macos", "- <!-- spotlight macos -->"] {
             let text = format!("## [1.8.0] - 2026-10-23\n{marker}\n");
             assert!(!parse_for_os(&text, "macos")[0].spotlight);
+        }
+    }
+    #[test]
+    fn item_platform_filter_keeps_media_with_its_item() {
+        let text = "## [1.8.0] - 2026-10-23\n<!-- spotlight -->\n### New\n- Main layout\n- WSL support\n<!-- only windows -->\n![wsl](https://example.com/wsl.webp)\n### Fixed\n- Linux and macOS fix\n<!-- only linux macos -->\n- General fix\n## [1.7.0] - 2026-10-22\n- Previous release\n";
+        for (os, extra) in [("windows", "WSL support"), ("linux", "Linux and macOS fix"), ("macos", "Linux and macOS fix")] {
+            let notes = parse_for_os(text, os);
+            let items = &notes[0].items;
+            assert!(notes[0].spotlight);
+            assert_eq!(items.iter().map(|item| item.detail.as_str()).collect::<Vec<_>>(), ["Main layout", extra, "General fix"]);
+            assert!(items[0].media.is_empty());
+            assert_eq!(items[1].media.len(), usize::from(os == "windows"));
+            assert_eq!(items[1].fixed, os != "windows");
+            assert!(items[2].fixed);
+            assert_eq!(notes[1].items[0].detail, "Previous release");
+        }
+    }
+    #[test]
+    fn item_platform_filter_requires_its_own_comment_after_the_item() {
+        for marker in ["<!-- onlywindows -->", "<!-- only windows", "<!-- only windows --> extra", "\n<!-- only windows -->", "<!-- only -->"] {
+            let text = format!("## [1.8.0] - 2026-10-23\n- Still visible\n{marker}\n");
+            assert_eq!(parse_for_os(&text, "linux")[0].items[0].detail, "Still visible");
         }
     }
     #[test]
