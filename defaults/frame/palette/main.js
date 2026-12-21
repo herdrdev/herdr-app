@@ -24,6 +24,7 @@ const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent",
 // The palette's names for commands: [command, args, group, title, keywords].
 const NAMED = [
   ["tab.new", {}, "Tab", "New tab", "tab agent new task"],
+  ["web.open", {}, "Tab", "New browser tab", "browser web url navigate internet page"],
   ["mod.open", { name: "picker" }, "Tab", "Go to space or tab…", "switch jump find"],
   ["tab.rename", {}, "Tab", "Rename tab", "tab"],
   ["tab.close", {}, "Tab", "Close tab", "tab kill"],
@@ -167,8 +168,8 @@ function entries(mods = []) {
   // Anything new in the app shows up too, until it gets a better name here.
   const named = new Set(NAMED.map(([n]) => n));
   for (const c of known.values()) {
-    // The browser lives only in the panel (like Files/Changes), so its web.*
-    // commands aren't offered in the palette.
+    // The browser's other web.* commands act on its panel (like Files/Changes),
+    // so only "New browser tab" above is offered in the palette.
     if (named.has(c.name) || HIDDEN.has(c.name) || c.name.startsWith("web.") || c.args.some((a) => a.required && a.name !== "name")) continue;
     list.push({ name: c.name, args: {}, ...titleOf(c.name), words: c.about });
   }
