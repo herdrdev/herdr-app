@@ -999,6 +999,22 @@ impl TerminalView {
         }
     }
 
+    /// Whether text pasted with `send_text(_, false)` stays unsent: only when the
+    /// program asked for bracketed paste. Otherwise each newline would be Enter.
+    pub fn pastes_unsent(&self) -> bool {
+        self.grid.borrow().vt.bracketed_paste()
+    }
+
+    /// Type arbitrary text into the terminal as a paste (bracketed-paste aware),
+    /// optionally submitting it with a trailing Enter.
+    pub fn send_text(&self, text: &str, submit: bool) {
+        let mut bytes = self.grid.borrow().vt.paste_bytes(text);
+        if submit {
+            bytes.push(b'\r');
+        }
+        self.send(&bytes);
+    }
+
     /// Ctrl+V: a remote image, clipboard text on Windows, or the key itself.
     pub fn paste_image(&mut self, cx: &mut Context<Self>) {
         if self.send_image(cx) {

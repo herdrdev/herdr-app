@@ -1800,6 +1800,12 @@ impl Vt {
         self.feed_search();
     }
 
+    /// Whether the program in the terminal asked for bracketed paste, so pasted
+    /// newlines arrive as text instead of as Enter.
+    pub fn bracketed_paste(&self) -> bool {
+        self.mode(BRACKETED_PASTE)
+    }
+
     /// Wraps pasted text the way the program asked (bracketed paste or not).
     pub fn paste_bytes(&self, text: &str) -> Vec<u8> {
         if self.mode(BRACKETED_PASTE) {
