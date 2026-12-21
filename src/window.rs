@@ -266,7 +266,6 @@ pub(crate) fn web_host_allowed(url: &str) -> bool {
 
 /// Decode a `data:image/…;base64,…` favicon URL into a gpui image. Returns `None`
 /// for formats gpui can't raster (e.g. SVG) so the tab keeps its globe.
-#[cfg(target_os = "macos")]
 fn decode_data_url_image(data_url: &str) -> Option<gpui::Image> {
     use base64::Engine;
     let rest = data_url.strip_prefix("data:")?;
@@ -4286,7 +4285,6 @@ impl AppWindow {
     }
 
     /// Insert a grabbed element into one agent's input (unsent) and confirm.
-    #[cfg(target_os = "macos")]
     fn send_point_to(&mut self, addr: &str, msg: &str, label: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Without bracketed paste the element's newlines would be typed as Enter,
         // sending page text line by line: copy it instead.
@@ -7315,10 +7313,15 @@ impl AppWindow {
         let copy_u = effective.to_string();
         let (zreload, hrid) = (id.to_string(), id.to_string());
         let (fid, sid, clid, aid) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
+        #[cfg(not(target_os = "macos"))]
+        let _ = (&hrid, &sid, &clid);
 
         // Zoom stepper: one row with − / percentage / + / reset, à la Orca. The
         // steppers keep the menu open so the page can be zoomed in place.
+        #[cfg(target_os = "macos")]
         let cur_zoom = self.webviews.get(id).map(|wv| wv.zoom()).unwrap_or(1.0);
+        #[cfg(not(target_os = "macos"))]
+        let cur_zoom = 1.0_f64;
         let pct = (cur_zoom * 100.0).round() as i32;
         let zbtn = |key: &str, icon: &str, op: ZoomOp| {
             let zid = id.to_string();
@@ -7441,7 +7444,9 @@ impl AppWindow {
             }))
             .child("Clear browsing data")
             .on_click(cx.listener(move |this, _, _w, cx| {
-                if let Some(wv) = this.webviews.get(&clid) { wv.clear_data(); } this.web_more_menu = None; this.web_more_sub = None; cx.notify();
+                #[cfg(target_os = "macos")]
+                if let Some(wv) = this.webviews.get(&clid) { wv.clear_data(); }
+                this.web_more_menu = None; this.web_more_sub = None; cx.notify();
             }));
         let menu = div().id(SharedString::from(format!("webmore-menu-{id}")))
             .flex().flex_col().min_w(z(224.0)).max_h(z(440.0)).overflow_y_scroll()
@@ -7455,7 +7460,10 @@ impl AppWindow {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_u.clone())); this.web_more_menu = None; this.web_more_sub = None; cx.notify();
             }))))
             .child(row("shot", "Save screenshot", has_page).when(has_page, |d| d.on_click(cx.listener(move |this, _, w, cx| {
+                #[cfg(target_os = "macos")]
                 let saved = this.webviews.get(&sid).and_then(|wv| wv.screenshot());
+                #[cfg(not(target_os = "macos"))]
+                let saved: Option<std::path::PathBuf> = None;
                 this.web_more_menu = None; this.web_more_sub = None;
                 if let Some(p) = saved {
                     let body = format!("Saving to {}", p.display());
