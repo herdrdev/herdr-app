@@ -510,7 +510,7 @@ mod tests {
     #[gpui::test]
     fn splits_go_beside_the_pane_and_closing_one_collapses_its_split(cx: &mut gpui::TestAppContext) {
         let views: Vec<Entity<TerminalView>> = (1..=3)
-            .map(|n| cx.new(|cx| TerminalView::attach(crate::hc::offline(), format!("t{n}"), (40, 5), cx)))
+            .map(|n| cx.new(|cx| TerminalView::attach_with_mode(crate::hc::offline(), format!("t{n}"), (40, 5), false, cx)))
             .collect();
         let ids: Vec<EntityId> = views.iter().map(|v| v.entity_id()).collect();
         let mut root = Node::Leaf(views[0].clone());
