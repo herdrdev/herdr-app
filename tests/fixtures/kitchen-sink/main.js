@@ -1113,6 +1113,7 @@ export default class KitchenSink extends View {
             list("ks-list", 3, (i) => `l-${i}`, (i) => div().h(18).child(`L${i}`))
               .w(100)
               .h(60)
+              .measure_all()
               .on_item_click((_key, cx) => cx.notify())
               .on_item_secondary_click((_key, _ev, cx) => cx.notify()),
           )
