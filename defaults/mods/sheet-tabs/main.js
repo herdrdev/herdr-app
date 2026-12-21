@@ -143,11 +143,14 @@ export default class Tabs extends View {
   // 25 px) switches one tab, a longer swipe keeps going a tab per 60 px, at
   // most one every 100 ms so each shows.
   wheel(e) {
+    const s = this.swipe, now = Date.now(), d = e.delta_lines ?? e.delta;
+    // A gesture that starts sideways only scrolls the strip, drift included.
+    if (e.touch_phase === "started" || now - s.at > 250) s.axis = Math.abs(d.x) > Math.abs(d.y) ? "x" : "y";
+    if (s.axis === "x") { s.at = this.scrolledAt = now; return; }
     if (e.delta_lines) {
       if (e.delta_lines.y) run(e.delta_lines.y > 0 ? "tab.prev" : "tab.next");
       return;
     }
-    const s = this.swipe, now = Date.now();
     // Phases often arrive only as moves (a macOS touchpad included): a pause
     // or a turn starts a new gesture.
     if (e.touch_phase === "started" || now - s.at > 250 || e.delta.y * s.acc < 0) Object.assign(s, { acc: 0, steps: 0 });
@@ -259,6 +262,11 @@ export default class Tabs extends View {
     const narrowTab = tabWidth < 145;
 
     const stop = (_e, cx) => cx.stop_propagation();
+    // Mid-scroll the edge pills resize the strip; revealing the active tab then loops.
+    const reveal = (cx) => {
+      if (active < 0 || Date.now() - (this.scrolledAt ?? 0) < 1000) return;
+      this.scroll.scroll_to_item(active); cx.notify();
+    };
     const button = (id, icon, label, action, round = false, size = round ? 22 : 28) => div().id(id).size(size).flex_none().flex().items_center().justify_center()
       .rounded(round ? size / 2 : 6).when(round, el => el.bg(t.raised)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon);
@@ -302,7 +310,7 @@ export default class Tabs extends View {
         // A rename or status dot on this or an earlier tab can push the active one out.
         .on_size_change((size, cx) => {
           this.widths.set(c.id, size.width / settings().zoom);
-          if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
+          if (i <= active) reveal(cx);
           this.measure(cx);
         })
         .child(tab)
@@ -360,7 +368,7 @@ export default class Tabs extends View {
       .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft)))
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
-          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.measure(cx); })
+          .on_size_change((_size, cx) => { reveal(cx); this.measure(cx); })
           .children(shown.map(item)))
         .when(hiddenLeft.length > 0, el => el.child(fade("left")))
         .when(hiddenRight.length > 0, el => el.child(fade("right"))))
