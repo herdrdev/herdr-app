@@ -480,8 +480,11 @@ layout's look and a block can differ:
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
   writing hex when a layout should work light and dark.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
-  "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
-  colors are derived from these, `colors` overrides them. Herdr ships
+  "selection_foreground"?, "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
+  colors are derived from these, `colors` overrides them. Set `selection_foreground` also
+  in settings.json's `colors` to force terminal text to one color while selected.
+  It leaves text outside the selection alone and takes precedence over `minimum_contrast`
+  for selected cells. Unset, the program's foreground colors stay unchanged. Herdr ships
   `atom-one-dark`. The original unedited Atom One Dark and Win98 theme files
   are upgraded to readable terminal colors; edited theme files are kept.
   A theme named like a layout (`themes/win98.json`) is
@@ -1424,7 +1427,7 @@ All of it is in `herdr.d.ts`. In short:
   (sidebars, bars), surface, popover, raised, hover, selected, border,
   input (a stronger border), foreground, muted, dim, accent,
   accent_foreground, solid and solid_foreground (a primary button),
-  selection, working, blocked, done, idle, unknown, ansi0..15; light and
+  selection and optional selection_foreground (selected terminal text), working, blocked, done, idle, unknown, ansi0..15; light and
   dark themes name the same ones), `settings()` (with `dark`: the
   appearance now), `keys()`, `commands()` (every app
   command, its arguments and what it does), `layouts()` (the layout names).
