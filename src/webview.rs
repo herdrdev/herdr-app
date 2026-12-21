@@ -82,8 +82,7 @@ fn run_prompt(message: &str, default: &str, secure: bool) -> Option<String> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(message));
     let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0));
-    // SAFETY: main thread; standard text-field construction.
-    let field: Retained<NSTextField> = unsafe {
+    let field: Retained<NSTextField> = {
         if secure {
             Retained::into_super(NSSecureTextField::initWithFrame(NSSecureTextField::alloc(mtm), frame))
         } else {
@@ -252,11 +251,9 @@ define_class!(
             if password_based && challenge.previousFailureCount() == 0 {
                 let host = space.host().to_string();
                 if let (Some(user), Some(pass)) = (run_prompt(&format!("Sign in to {host}"), "", false), run_prompt("Password", "", true)) {
-                    let cred = unsafe {
-                        NSURLCredential::credentialWithUser_password_persistence(
-                            &NSString::from_str(&user), &NSString::from_str(&pass), NSURLCredentialPersistence::ForSession,
-                        )
-                    };
+                    let cred = NSURLCredential::credentialWithUser_password_persistence(
+                        &NSString::from_str(&user), &NSString::from_str(&pass), NSURLCredentialPersistence::ForSession,
+                    );
                     handler.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&cred) as *mut NSURLCredential));
                     return;
                 }
@@ -317,7 +314,7 @@ define_class!(
             // a download link otherwise gives no feedback until the file lands.
             let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| s.clone());
             self.ivars().download_msg.replace(Some(download_event("start", &name)));
-            let url = unsafe { NSURL::fileURLWithPath(&NSString::from_str(&s)) };
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&s));
             handler.call((Retained::as_ptr(&url) as *mut NSURL,));
         }
         #[unsafe(method(downloadDidFinish:))]
