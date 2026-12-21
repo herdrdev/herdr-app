@@ -143,6 +143,66 @@ Open a web page in a new browser tab, named `title` (macOS). Asks for the URL wh
 | `space` | no |
 | `name` | no |
 
+## `web.go`
+
+Navigate the web pane `id` (default: the shown one) to a URL. Asks for the URL when none is given; the prompt returns it as `name`.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `url` | no |
+| `name` | no |
+
+## `web.back`
+
+Go back in the web pane `id` (default: the shown one).
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `web.forward`
+
+Go forward in the web pane `id` (default: the shown one).
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `web.reload`
+
+Reload the web pane `id` (default: the shown one).
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `web.tab.new`
+
+Open a new, empty tab in the browser pane `pane` and make it active.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `web.tab.select`
+
+Switch the browser pane `pane` to its tab `tab`.
+
+| Argument | Required |
+|---|---|
+| `pane` | yes |
+| `tab` | yes |
+
+## `web.tab.close`
+
+Close the browser tab `tab` in pane `pane` (keeps at least one).
+
+| Argument | Required |
+|---|---|
+| `pane` | yes |
+| `tab` | yes |
+
 ## `terminal.keep`
 
 Give a running terminal without a pane (a sub-agent) a pane: a new tab, or "right"/"down".
