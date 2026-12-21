@@ -28,7 +28,10 @@ use windows::{
             Ole::*,
             Power::*,
             SystemInformation::*,
-            SystemServices::{GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION},
+            SystemServices::{
+                GUID_POWER_SAVING_STATUS, GUID_SESSION_DISPLAY_STATUS, MONITOR_DISPLAY_STATE,
+                POWER_REQUEST_CONTEXT_VERSION, PowerMonitorDim, PowerMonitorOff, PowerMonitorOn,
+            },
             Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
         },
         UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
@@ -71,6 +74,8 @@ pub struct WindowsPlatform {
     handle: HWND,
     suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,
     power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,
+    // HERDR: keeps GUID_SESSION_DISPLAY_STATUS registered for the platform window lifetime.
+    display_status_notification: Option<HPOWERNOTIFY>,
     disable_direct_composition: bool,
     has_package_identity: bool,
     app_identity: RefCell<Option<(String, String)>>,
@@ -80,6 +85,8 @@ pub struct WindowsPlatform {
 struct WindowsPlatformInner {
     state: WindowsPlatformState,
     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+    // HERDR: shared with the VSync thread to pause DwmFlush while displays are off.
+    display_power: Arc<DisplayPowerState>,
     // The below members will never change throughout the entire lifecycle of the app.
     validation_number: usize,
     main_receiver: PriorityQueueReceiver<RunnableVariant>,
@@ -266,6 +273,19 @@ impl WindowsPlatform {
         } else {
             HICON::default()
         };
+        // HERDR: subscribe to session display power state so VSync pauses while displays are off.
+        let display_status_notification = if !headless {
+            unsafe {
+                RegisterPowerSettingNotification(
+                    HANDLE(handle.0),
+                    &GUID_SESSION_DISPLAY_STATUS,
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                )
+                .log_err()
+            }
+        } else {
+            None
+        };
 
         Ok(Self {
             inner,
@@ -280,6 +300,7 @@ impl WindowsPlatform {
             text_system,
             suspend_resume_notification: RefCell::new(None),
             power_saving_notification: RefCell::new(None),
+            display_status_notification,
             disable_direct_composition,
             has_package_identity: has_package_identity(),
             drop_target_helper,
@@ -421,7 +442,7 @@ impl WindowsPlatform {
         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
             // Not joined: the thread can be sending this thread a message. It exits after its
             // next vsync, and drops its reference to the devices then.
-            stop.store(true, Ordering::Release);
+            self.inner.display_power.wake_for_stop(&stop);
         }
         self.inner.state.directx_devices.borrow_mut().take();
     }
@@ -437,16 +458,25 @@ impl WindowsPlatform {
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
         let invalidate_devices = self.invalidate_devices.clone();
+        let display_power = self.inner.display_power.clone();
 
         std::thread::Builder::new()
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
                 loop {
+                    // HERDR: park VSync while the session display is off so
+                    // DwmFlush does not spin dwm.exe on a core.
+                    if !display_power.wait_until_display_on(&stop) {
+                        break;
+                    }
                     let signal_source = vsync_provider.wait_for_vsync();
                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
                         break;
+                    }
+                    if display_power.is_display_off() {
+                        continue;
                     }
                     if check_device_lost(&directx_device.device)
                         || invalidate_devices.fetch_and(false, Ordering::Acquire)
@@ -1159,6 +1189,7 @@ impl WindowsPlatformInner {
         Ok(Rc::new(Self {
             state,
             raw_window_handles: context.raw_window_handles.clone(),
+            display_power: Arc::new(DisplayPowerState::new()),
             dispatcher: context
                 .dispatcher
                 .as_ref()
@@ -1418,6 +1449,8 @@ impl WindowsPlatformInner {
                             |callback| callback(),
                         );
                     }
+                } else if let Some(display_off) = unsafe { session_display_off(lparam) } {
+                    self.display_power.set_display_off(display_off);
                 }
             }
             _ => {}
@@ -1455,10 +1488,31 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
     }
 }
 
+// HERDR: parse GUID_SESSION_DISPLAY_STATUS broadcasts into display-off state.
+unsafe fn session_display_off(lparam: LPARAM) -> Option<bool> {
+    let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref()? };
+    if setting.PowerSetting != GUID_SESSION_DISPLAY_STATUS || setting.DataLength != 4 {
+        return None;
+    }
+    let data = unsafe {
+        std::ptr::addr_of!(setting.Data)
+            .cast::<u32>()
+            .read_unaligned()
+    };
+    let state = MONITOR_DISPLAY_STATE(data as i32);
+    if state == PowerMonitorOff {
+        Some(true)
+    } else if state == PowerMonitorOn || state == PowerMonitorDim {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
-            stop.store(true, Ordering::Release);
+            self.inner.display_power.wake_for_stop(&stop);
         }
         unsafe {
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
@@ -1466,6 +1520,9 @@ impl Drop for WindowsPlatform {
                 UnregisterSuspendResumeNotification(notification).log_err();
             }
             if let Some(notification) = self.power_saving_notification.borrow_mut().take() {
+                UnregisterPowerSettingNotification(notification).log_err();
+            }
+            if let Some(notification) = self.display_status_notification.take() {
                 UnregisterPowerSettingNotification(notification).log_err();
             }
             DestroyWindow(self.handle)
@@ -1932,7 +1989,14 @@ mod tests {
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    use super::{encode_restart_arguments, username_and_password};
+    use super::{encode_restart_arguments, session_display_off, username_and_password};
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+    use windows::Win32::System::SystemServices::{
+        GUID_POWER_SAVING_STATUS, GUID_SESSION_DISPLAY_STATUS, PowerMonitorDim, PowerMonitorOff,
+        PowerMonitorOn,
+    };
+    use windows::core::GUID;
 
     #[test]
     fn test_read_credential_with_username() {
@@ -2043,6 +2107,60 @@ mod tests {
                 "a\nb\nc\rd".to_string(),
                 vec![6],
             )),
+        );
+    }
+
+    #[test]
+    fn test_session_display_off() {
+        #[repr(C)]
+        struct TestSetting {
+            power_setting: GUID,
+            data_length: u32,
+            data: u32,
+        }
+
+        assert_eq!(
+            std::mem::offset_of!(POWERBROADCAST_SETTING, Data),
+            std::mem::offset_of!(TestSetting, data)
+        );
+
+        let make = |power_setting, data_length, data| TestSetting {
+            power_setting,
+            data_length,
+            data,
+        };
+
+        let off = make(GUID_SESSION_DISPLAY_STATUS, 4, PowerMonitorOff.0 as u32);
+        let on = make(GUID_SESSION_DISPLAY_STATUS, 4, PowerMonitorOn.0 as u32);
+        let dim = make(GUID_SESSION_DISPLAY_STATUS, 4, PowerMonitorDim.0 as u32);
+        let unknown = make(GUID_SESSION_DISPLAY_STATUS, 4, 99);
+        let short = make(GUID_SESSION_DISPLAY_STATUS, 1, PowerMonitorOff.0 as u32);
+        let other = make(GUID_POWER_SAVING_STATUS, 4, 0);
+
+        assert_eq!(unsafe { session_display_off(LPARAM(0)) }, None);
+        assert_eq!(
+            unsafe { session_display_off(LPARAM(&raw const off as isize)) },
+            Some(true)
+        );
+        assert_eq!(
+            unsafe { session_display_off(LPARAM(&raw const on as isize)) },
+            Some(false)
+        );
+        assert_eq!(
+            unsafe { session_display_off(LPARAM(&raw const dim as isize)) },
+            Some(false)
+        );
+        assert_eq!(
+            unsafe { session_display_off(LPARAM(&raw const unknown as isize)) },
+            None
+        );
+        assert_eq!(
+            unsafe { session_display_off(LPARAM(&raw const short as isize)) },
+            None
+        );
+        assert_eq!(
+            unsafe { session_display_off(LPARAM(&raw const other as isize)) },
+            None
         );
     }
 }
