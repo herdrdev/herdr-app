@@ -724,6 +724,24 @@ mod tests {
     }
 
     #[test]
+    fn a_full_screen_jump_keeps_the_button_out_of_the_moving_rows() {
+        for (wheel, step) in [(3, -3isize), (-3, 3)] {
+            let mut s = ApplicationScroll::default();
+            covered_update(&mut s, &button_frame(100), 0);
+            s.wheel(wheel, ms(1));
+            covered_update(&mut s, &button_frame((100 + step) as usize), 2);
+            for (at, multiple) in [(18, 15), (34, 30)] {
+                let first = (100 + step * multiple) as usize;
+                s.wheel(wheel, ms(at));
+                covered_update(&mut s, &button_frame(first), at);
+                let layer = s.layer(ms(at)).unwrap();
+                assert!(!layer.rows.iter().any(|row| row.contains("button")));
+                assert_eq!(layer.rows[(12 - layer.first_row) as usize], frame(first)[12]);
+            }
+        }
+    }
+
+    #[test]
     fn fast_input_limits_the_lag_without_dropping_the_motion() {
         for (wheel, step) in [(6, -6isize), (-6, 6)] {
             let mut s = started();
