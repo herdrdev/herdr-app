@@ -343,7 +343,7 @@ impl ScratchWindow {
     fn add(&mut self, address: String, beside: Option<EntityId>, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.core.clone();
         ADDRESSES.with(|a| a.borrow_mut().push(address.clone()));
-        let view = cx.new(|cx| TerminalView::attach(core, address, (100, 30), cx));
+        let view = cx.new(|cx| TerminalView::attach_with_mode(core, address, (100, 30), false, cx));
         let subscription = cx.subscribe_in(&view, window, |this, view, ev: &TerminalEvent, window, cx| {
             if matches!(ev, TerminalEvent::Ended) {
                 this.root = this.root.take().and_then(|r| r.remove(view.entity_id()));
