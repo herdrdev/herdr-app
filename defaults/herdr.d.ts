@@ -37,6 +37,15 @@ export function writeTextFile(path: string, text: string, expected: string | nul
  *  Rejects if the check fails; failed checks are not cached. Start one with its `run` as `argv`. */
 export function knownAgents(options?: { on?: string | null }): Promise<(Program & { run: string[]; installed: boolean })[]>;
 
+/** Windows: the shells a new terminal on this computer can start (PowerShell 7, Windows PowerShell,
+ *  Command Prompt, Git Bash: `id` is "pwsh", "powershell", "cmd" or "git-bash"), in that order, and
+ *  the one new terminals start by default (settings.json `shell`, else the core's own). `admin.ok`:
+ *  one can start as administrator (Windows sudo, inline); else `admin.reason` says why and how to
+ *  fix it, or is null when this Windows has no sudo. Pass `shell` (and `admin: true`) to space.new,
+ *  tab.new, pane.split or terminal.open. Empty list on macOS and Linux, and when Herdr runs this
+ *  computer's terminals in WSL. */
+export function shells(): { list: { id: string; name: string; default: boolean }[]; admin: { ok: boolean; reason: string | null } };
+
 /** Opens the system's folder picker (this machine). Resolves with the chosen folder, or null
  *  when the person cancels. `prompt`: the confirm button's text (default "Open"). */
 export function pickFolder(options?: { prompt?: string }): Promise<string | null>;
@@ -59,20 +68,22 @@ export function playSound(sound: string): null;
  * the call returns; terminal.keep/park finish in the background and toast on failure.
  * A rename without a name is asked for;
  * "" gives the space or tab Herdr's automatic name again. The main ones:
- * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
+ * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, shell?, admin?, focus?}, space.close {id?}, space.rename {id?, name},
  *   space.move {id, index}, space.select {index | id}, space.next, space.prev.
- * Tabs: tab.new {name?, space?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
+ * Tabs: tab.new {name?, space?, folder?, argv?, task?, shell?, admin?, focus?} (argv: an agent, task: its first message;
+ *   shell, admin: Windows, see shells())
  *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
  *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
  *   tab.next, tab.prev.
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
  * space, selected tab and keyboard focus; background tabs are appended in creation order.
  * With no space shown, a new space is shown even with focus: false.
- * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
+ * Panes: pane.split {direction: "right" | "down", pane?, shell?, admin?} (a split starts the shell picked for the
+ *   terminal it splits, never as administrator), pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
  *   pane.resize {direction, pane?, px?},
  *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}.
  *   Pane menus get target { pane, terminal }.
- * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
+ * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down", shell?, admin?}, terminal.kill {terminal},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
  *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),

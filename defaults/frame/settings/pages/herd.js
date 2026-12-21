@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { MONO } from "../ui.js";
-import { hc, exec, run, updates, settings, shared, openOverlay, window } from "herdr";
+import { hc, exec, run, updates, settings, shared, shells, openOverlay, window } from "herdr";
 
 async function herdCommand(args) {
   const r = await hc(["--json", ...args]);
@@ -278,10 +278,47 @@ export const herdPage = {
   },
 
   wslButton(t) {
-    const open = this.picking === "wsl";
-    const label = this.person.wsl ? `${this.person.wsl} (WSL)` : "Windows";
+    const now = this.person.wsl ?? null;
+    const distros = [...this.wslDistros];
+    if (now && !distros.includes(now)) distros.unshift(now);
+    const choices = [[null, "Windows", "windows"], ...distros.map((d) => [d, `${d} (WSL)`, d])];
+    return this.dropdown(t, "wsl", now ? `${now} (WSL)` : "Windows", choices, now, (value, cx) => this.selectWsl(value, cx));
+  },
+
+  selectShell(value, cx) {
+    const now = this.person.shell ?? null;
+    this.picking = null;
+    this.handle.focus();
+    if (now === value) {
+      cx.notify();
+      return;
+    }
+    // New tabs and spaces read it at once; terminals already running keep their shell.
+    this.change((p) => {
+      if (value === null) delete p.shell;
+      else p.shell = value;
+    }, cx, "shell");
+  },
+
+  // Windows, terminals on this computer: the shell new tabs and spaces start.
+  shellRows(t) {
+    const list = shells().list;
+    if (list.length < 2) return [];
+    const now = this.person.shell ?? null;
+    const choices = [[null, "Automatic", "auto"], ...list.map((s) => [s.id, s.name, s.id])];
+    if (now && !list.some((s) => s.id === now)) choices.push([now, `${now} (not found)`, now]);
+    const label = choices.find(([value]) => value === now)[1];
+    const control = this.dropdown(t, "shell", label, choices, now, (value, cx) => this.selectShell(value, cx));
+    return [this.row(t, "New terminals",
+      "The shell new tabs and spaces start here. Automatic: PowerShell 7 when installed. Splits keep the shell they split.",
+      control, "shell").id("st-shell")];
+  },
+
+  // A small select: choices are [value, label, id], the current one checked.
+  dropdown(t, key, label, choices, now, select) {
+    const open = this.picking === key;
     const trigger = h_flex()
-      .id("st-wsl-button")
+      .id(`st-${key}-button`)
       .min_w(140)
       .px(12)
       .py(5)
@@ -297,48 +334,40 @@ export const herdPage = {
       .child(div().text_size(13).text_color(t.foreground).child(label))
       .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted));
     trigger.on_click((_e, cx) => {
-      this.picking = open ? null : "wsl";
+      this.picking = open ? null : key;
       if (open) this.handle.focus();
       cx.notify();
     });
-    return Popup.new("st-wsl-popover", trigger)
-      .when(open, (el) => el.content(this.wslList(t)));
-  },
-
-  wslList(t) {
-    const now = this.person.wsl ?? null;
-    const distros = [...this.wslDistros];
-    if (now && !distros.includes(now)) distros.unshift(now);
-    const choices = [[null, "Windows"], ...distros.map((d) => [d, `${d} (WSL)`])];
-    return v_flex()
-      .id("st-wsl-list")
-      .on_mouse_down_out((_e, cx) => { this.picking = null; cx.notify(); })
-      .min_w(140)
-      .mt(4)
-      .p(4)
-      .rounded(8)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.card)
-      .shadow_md()
-      .children(
-        choices.map(([value, label]) => {
-          const on = now === value;
-          return h_flex()
-            .id(`st-wsl-${value ?? "windows"}`)
-            .px(10)
-            .py(6)
-            .gap(12)
-            .items_center()
-            .justify_between()
-            .rounded(6)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.rowHover))
-            .on_click((_e, cx) => this.selectWsl(value, cx))
-            .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(label))
-            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
-        }),
-      );
+    return Popup.new(`st-${key}-popover`, trigger)
+      .when(open, (el) => el.content(v_flex()
+        .id(`st-${key}-list`)
+        .on_mouse_down_out((_e, cx) => { this.picking = null; cx.notify(); })
+        .min_w(140)
+        .mt(4)
+        .p(4)
+        .rounded(8)
+        .border_1()
+        .border_color(t.border)
+        .bg(t.card)
+        .shadow_md()
+        .children(
+          choices.map(([value, text, id]) => {
+            const on = now === value;
+            return h_flex()
+              .id(`st-${key}-${id}`)
+              .px(10)
+              .py(6)
+              .gap(12)
+              .items_center()
+              .justify_between()
+              .rounded(6)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.rowHover))
+              .on_click((_e, cx) => select(value, cx))
+              .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(text))
+              .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
+          }),
+        )));
   },
 
   machineHeaderAction(t) {
@@ -566,6 +595,7 @@ export const herdPage = {
       const plainRows = [
         this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
         ...((hasWsl && this.wslListError) || this.settingsErrors?.wsl ? [this.row(t, "WSL", this.wslListError, div(), "wsl")] : []),
+        ...this.shellRows(t),
         ...remote.map(m => this.machineRow(t, m, version)),
       ];
       const needsFooter = !this.machineList || remote.length === 0 || this.machineError || this.machineNotice;
@@ -594,6 +624,7 @@ export const herdPage = {
     const rows = [
       localRow,
       ...((hasWsl && this.wslListError) || this.settingsErrors?.wsl ? [this.row(t, "WSL", this.wslListError, div(), "wsl")] : []),
+      ...this.shellRows(t),
       ...remote.filter(m => m.network && !members.some(member => member.key === m.key)).map(m => this.row(t, m.name, "Your herd", div())),
       ...members.filter(m => !m.is_self && m.inbound !== "nobody" && !m.blocked && !hidden.has(m.key)
         && !ssh.some(s => s.shadows_network === m.name)).map(m => this.memberRow(t, m, remote)),

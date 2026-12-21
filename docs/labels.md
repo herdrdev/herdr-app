@@ -60,6 +60,15 @@ client's usual order.
 In the desktop app, mods pin with `terminal.pin {terminal, pinned}` and
 read `pinned` from `agents()`; they never write the label themselves.
 
+## `herdr.shell=<id>`: the shell a person picked (Windows)
+
+The desktop app writes it when a person picks the shell of a new terminal
+(`pwsh`, `powershell`, `cmd` or `git-bash`), and a split of that terminal
+starts the same shell. It counts only while the terminal's program is still
+that shell (directly, or through Windows `sudo`): a terminal the core
+restarted runs the core's own shell and is no longer the one picked.
+Clients that don't start shells can ignore it.
+
 ## Adding more
 
 Labels suit small values that change at human speed. Use the `herdr.`
