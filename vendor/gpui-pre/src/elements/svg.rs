@@ -420,7 +420,7 @@ impl TimedTransformation {
             .to(from.with_rotation(radians(from.rotate.0 + TAU)))
     }
 
-    fn is_animated(&self) -> bool {
+    pub(crate) fn is_animated(&self) -> bool {
         !self.period.is_zero() && self.from != self.to
     }
 

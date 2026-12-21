@@ -1916,6 +1916,12 @@ pub struct Div {
 }
 
 impl Div {
+    /// HERDR: Animate only this div's background at presentation time.
+    pub fn with_timed_background_opacity(mut self, fade: crate::TimedTransformation) -> Self {
+        self.interactivity.background_fade = Some(Box::new(fade));
+        self
+    }
+
     /// Add a listener to be called when the children of this `Div` are prepainted.
     /// This allows you to store the [`Bounds`] of the children for later use.
     pub fn on_children_prepainted(
@@ -2236,6 +2242,7 @@ pub(crate) struct AriaProperties {
 /// interactivity in the `Div` element.
 #[derive(Default)]
 pub struct Interactivity {
+    pub(crate) background_fade: Option<Box<crate::TimedTransformation>>,
     /// The element ID of the element. In id is required to support a stateful subset of the interactivity such as on_click.
     pub element_id: Option<ElementId>,
     /// Whether the element was clicked. This will only be present after layout.
@@ -2659,7 +2666,8 @@ impl Interactivity {
                 }
 
                 window.with_element_opacity(style.opacity, |window| {
-                    style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
+                    let fade = self.background_fade.take();
+                    style.paint_with_fade(bounds, window, cx, fade, |window, cx| {
                         window.with_text_style(style.text_style().cloned(), |window| {
                             window.with_content_mask(
                                 style.overflow_mask(bounds, window.rem_size()),

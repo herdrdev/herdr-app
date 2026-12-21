@@ -692,6 +692,18 @@ impl Style {
         cx: &mut App,
         continuation: impl FnOnce(&mut Window, &mut App),
     ) {
+        self.paint_with_fade(bounds, window, cx, None, continuation);
+    }
+
+    // HERDR: keep the usual radii, snapping and clipping for timed fills.
+    pub(crate) fn paint_with_fade(
+        &self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        fade: Option<Box<crate::TimedTransformation>>,
+        continuation: impl FnOnce(&mut Window, &mut App),
+    ) {
         #[cfg(debug_assertions)]
         if self.debug_below {
             cx.set_global(DebugBelow)
@@ -727,14 +739,26 @@ impl Style {
                 None => Hsla::default(),
             };
             border_color.a = 0.;
-            window.paint_quad(quad(
-                bounds,
-                corner_radii,
-                background_color.unwrap_or_default(),
-                Edges::default(),
-                border_color,
-                self.border_style,
-            ));
+            let background = background_color.unwrap_or_default();
+            let (background, fade) = match fade {
+                Some(fade) if fade.is_animated() && !cx.reduce_motion() => (background, Some(fade)),
+                Some(fade) => {
+                    let alpha = fade.at(std::time::Duration::ZERO).alpha_factor();
+                    (background.opacity(alpha), None)
+                }
+                None => (background, None),
+            };
+            window.paint_quad_with_fade(
+                quad(
+                    bounds,
+                    corner_radii,
+                    background,
+                    Edges::default(),
+                    border_color,
+                    self.border_style,
+                ),
+                fade,
+            );
         }
 
         window.paint_inset_shadows(bounds, corner_radii, &self.box_shadow);

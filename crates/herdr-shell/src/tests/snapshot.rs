@@ -20,6 +20,87 @@ use crate::{
 };
 use gpui::{AppContext as _, Entity, IntoElement as _, TestAppContext, VisualTestContext};
 
+const PULSE: &str = r##"
+import { View, div } from "gpui-kit";
+export default class Pulse extends View {
+  render() {
+    return div().opacity(0.5).child(
+      div().w(40).h(8).bg("#44aaff").loop("opacity", { from: 0.2, to: 1, period: 800, easing: "linear" })
+    );
+  }
+}
+"##;
+
+fn pulse_window<'a>(
+    cx: &'a mut TestAppContext,
+    source: &str,
+) -> (std::rc::Rc<ShellRuntime>, &'a mut VisualTestContext) {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let view_type = runtime.load_source(ENTRY, source).expect("load");
+    let (_, context) = cx.add_window_view(|window, cx| {
+        let object = runtime
+            .instantiate(&view_type, window, cx)
+            .expect("instantiate");
+        ScriptView::new(runtime.clone(), object)
+    });
+    (runtime, context)
+}
+
+#[gpui::test]
+fn leaf_opacity_loop_pulses_without_rendering_the_view(cx: &mut TestAppContext) {
+    assert_pulse(cx, PULSE, true, &[0.3, 0.5, 0.3, 0.1]);
+}
+
+#[gpui::test]
+fn reduced_motion_keeps_the_start_opacity_without_requesting_frames(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    assert_pulse(cx, PULSE, false, &[0.1, 0.1]);
+}
+
+#[gpui::test]
+fn constant_opacity_does_not_request_frames(cx: &mut TestAppContext) {
+    let source = PULSE.replace("to: 1", "to: 0.2");
+    assert_pulse(cx, &source, false, &[0.1, 0.1]);
+}
+
+fn assert_pulse(cx: &mut TestAppContext, source: &str, animated: bool, samples: &[f32]) {
+    let (runtime, context) = pulse_window(cx, source);
+    context.update(|window, _| assert_eq!(window.scene_animation_interval().is_some(), animated));
+    let before = runtime.metrics().read().materializations();
+    for &expected in samples {
+        context
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        context.run_until_parked();
+        let alpha = context.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter_map(|quad| quad.background.as_solid())
+                .find(|color| color.s > 0.9)
+                .expect("blue fill")
+                .a
+        });
+        assert!((alpha - expected).abs() < 0.001, "{alpha} != {expected}");
+    }
+    assert_eq!(runtime.metrics().read().materializations(), before);
+}
+
+#[gpui::test]
+fn opacity_loop_with_text_still_redraws_the_view(cx: &mut TestAppContext) {
+    let source = PULSE.replace(".w(40)", ".child(\"text\").w(40)");
+    let (runtime, context) = pulse_window(cx, &source);
+    let before = runtime.metrics().read().materializations();
+    context
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    context.run_until_parked();
+    assert!(runtime.metrics().read().materializations() > before);
+}
+
 const TOGGLE: &str = r#"
 import { div, View } from "gpui-kit";
 import { v_flex, Checkbox } from "gpui-base";
