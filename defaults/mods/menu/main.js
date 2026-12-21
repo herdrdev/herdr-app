@@ -5,7 +5,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } from "herdr";
+import * as herdr from "herdr";
+const { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec } = herdr;
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -36,6 +37,7 @@ function items(p, git) {
       // no pane to split, zoom or close: its pane is the block's id.
       const inTab = panes().some((pane) => pane.pane === tg.pane);
       return [
+        ...(herdr.revealMenuFile ? [["Show in Explorer", "revealMenuFile", {}]] : []),
         ...(inTab
           ? [
               ["Rename", "pane.rename", { pane: tg.pane }],
@@ -81,6 +83,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
+  if (command === "revealMenuFile") return "mods/workspace-chrome/folder.svg";
   const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
@@ -161,6 +164,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    else if (it[1] === "revealMenuFile") herdr.revealMenuFile();
     else run(it[1], it[2]);
   }
 
