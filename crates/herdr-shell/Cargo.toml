@@ -81,6 +81,7 @@ usvg = { version = "0.46", default-features = false }
 tracing = "0.1.41"
 
 [dev-dependencies]
+gpui-base = { path = "../../vendor/gpui-kit/crates/base", features = ["test-support"] }
 tempfile = "3"
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 
