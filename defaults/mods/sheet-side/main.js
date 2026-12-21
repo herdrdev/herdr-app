@@ -176,7 +176,8 @@ export default class SheetSide extends View {
       .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
-      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)
+      // Folded, there is no heading: keep the first agent off the divider above, as the heading's mt(6) does.
+      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8).when(narrow, el => el.pt(6))
         .overflow_y_scrollbar().mode("hover").children(this.agents.rows(t, narrow)))
       .when(!narrow && this.unpaired && !shared("herd.discoveryDismissed"), el => el.child(this.herdDiscovery(t)))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
