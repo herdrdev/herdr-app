@@ -172,6 +172,42 @@ fn a_timer_that_stops_itself_still_redraws(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn render_checks_explicit_task_owners_without_reading_the_leased_view(cx: &mut TestAppContext) {
+    let source = r#"
+        import { View } from "gpui-kit";
+        let first;
+        export default class Owned extends View {
+            init() { first ??= this; }
+            render(cx) {
+                if (this === first) return "first";
+                try {
+                    cx.spawn(async () => {}, { owner: first });
+                    return "accepted another view";
+                } catch (error) {
+                    if (!String(error).includes("opts.owner must be the view")) throw error;
+                }
+                if (!this.task) {
+                    this.task = cx.spawn(async taskCx => {
+                        await taskCx.sleep(1);
+                        this.finished = true;
+                        taskCx.notify();
+                    }, { owner: this });
+                }
+                return this.finished ? "finished" : "queued";
+            }
+        }
+    "#;
+    let mut app = App::new(cx, "render-owner", source);
+    let views = app.copies(2);
+    assert!(app.text(&views[0]).contains("first"));
+    assert!(app.text(&views[1]).contains("queued"));
+    app.settle();
+    assert!(!app.dirty(&views[0]));
+    assert!(app.dirty(&views[1]));
+    assert!(app.text(&views[1]).contains("finished"));
+}
+
+#[gpui::test]
 fn owner_this_is_the_view_during_a_reloads_init(cx: &mut TestAppContext) {
     let source = |caption: &str| {
         format!(
