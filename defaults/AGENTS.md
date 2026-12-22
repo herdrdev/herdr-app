@@ -1044,9 +1044,9 @@ What's about the user, never a look:
   Default `"ctrl-alt"` (`"alt"` on macOS); `"alt"` suits window managers that
   leave Alt+drag alone. Extra keys don't matter, so add Shift to block-select in a
   program that takes the mouse. Shift itself isn't allowed: Shift+drag extends.
-  Available in Settings → Keyboard and mouse.
+  Available in Settings → Controls.
 - `option_as_alt`: macOS only, `"auto"` (default), `"on"`, `"off"`, `"left"`, or `"right"`.
-  Available in Settings → Keyboard and mouse.
+  Available in Settings → Controls.
   `"auto"` sends Option as Alt on US, US International, ABC and ABC-India;
   other layouts keep native Option text and dead keys. `"on"` enables terminal
   Alt shortcuts (including Option+E without composition); `"off"` keeps native

@@ -12,7 +12,7 @@ import { privacyPage } from "./pages/privacy.js";
 
 const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
-  { id: "keyboard", title: "Keyboard and mouse", icon: "keyboard" },
+  { id: "keyboard", title: "Controls", icon: "keyboard" },
   { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
