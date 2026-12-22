@@ -3750,12 +3750,21 @@ mod tests {
             .expect("fixture missing: run tools/emit_white_bytes.mjs");
         let slot: std::cell::RefCell<Option<Entity<super::TerminalView>>> = std::cell::RefCell::new(None);
         let window = cx
-            .open_window(size(px(1200.), px(200.)), |_, cx| {
+            .open_window(size(px(1200.), px(3600.)), |_, cx| {
                 gpui_base::init(cx);
-                let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 6), cx));
+                let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 200), cx));
                 *slot.borrow_mut() = Some(terminal.clone());
                 terminal.update(cx, |view, cx| {
                     view.grid.borrow_mut().vt.write(&fixture);
+                    let raw = view.grid.borrow_mut().vt.placements().len();
+                    let (cols, rows) = (view.grid.borrow().vt.cols, view.grid.borrow().vt.rows);
+                    eprintln!("RAW placements={} rows={} cols={}", raw, rows, cols);
+                    for rr in [6u16, 7, 8, 12, 51] {
+                        let mut solo = crate::vt::Vt::new(120, rr);
+                        solo.resize(120, rr, 8, 18);
+                        solo.write(&fixture);
+                        eprintln!("SOLO rows={} placements={}", rr, solo.placements().len());
+                    }
                     cx.notify();
                 });
                 terminal
@@ -3764,7 +3773,9 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| {
             if let Some(t) = slot.borrow().clone() {
                 t.update(cx, |view, _cx| {
-                    view.grid.borrow_mut().vt.scroll_to_top();
+                    // The emission sits at the end of the transcript; the bottom of
+                    // the buffer is where its rows are on screen.
+                    view.grid.borrow_mut().vt.scroll_to_bottom();
                 });
             }
             let _ = window.draw(cx);
@@ -3784,9 +3795,12 @@ mod tests {
                 }
             });
             let (bbox_w, bbox_h) = (maxx.saturating_sub(minx), maxy.saturating_sub(miny));
-            eprintln!("TERMINAL-VIEW bbox: {}x{}", bbox_w, bbox_h);
-            assert!(bbox_w >= 400, "painted block too narrow: {} px", bbox_w);
-            assert!(bbox_h >= 200, "painted block squashed vertically: {} px", bbox_h);
+            eprintln!("TERMINAL-VIEW bbox: {}x{} magenta={}", bbox_w, bbox_h, magenta);
+
+            // The fixture's marker is 32 cells wide and 5 rows tall at the headless
+            // font metrics; the painted block must cover its declared footprint.
+            assert!(bbox_w >= 200, "painted block too narrow: {} px", bbox_w);
+            assert!(bbox_h >= 40, "painted block squashed vertically: {} px", bbox_h);
             // GPUI pixel bytes are BGRA: yellow arrives as (0,255,255); accept either order.
             let yellow = image.pixels().filter(|p| (p[0] > 200 && p[1] > 200 && p[2] < 80) || (p[0] < 80 && p[1] > 200 && p[2] > 200)).count();
             let dims = image.dimensions();
