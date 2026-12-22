@@ -1849,6 +1849,9 @@ impl ShellRuntime {
         // where they are applied. A runaway script must not be able to hold the
         // UI thread (§19.3).
         js_runtime.set_memory_limit(sandbox::memory_limit_bytes());
+        // Raise QuickJS GC threshold from 256 KiB default to 32 MiB to avoid
+        // frequent stop-the-world GC pauses during rendering and scrolling.
+        js_runtime.set_gc_threshold(32 * 1024 * 1024);
         js_runtime.set_max_stack_size(sandbox::max_stack_size_bytes());
         js_runtime.set_interrupt_handler(Some(Box::new(sandbox::interrupt_handler())));
 
