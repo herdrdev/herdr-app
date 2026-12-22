@@ -267,6 +267,99 @@ for (const sort of ["priority", "grouped"]) test(`${sort}: a kept sub-agent keep
   expect(keptRender(sort, { kept: [{ address: "t3", parent: "t9" }] }).ids).toContain("ag-t3"); // its parent ended
 });
 
+// #2118: a pinned kept sub-agent must render once (in Pinned), not twice (also under its parent).
+for (const sort of ["priority", "grouped"]) test(`${sort}: a pinned kept sub-agent renders once under Pinned, not under its parent`, () => {
+  const { ids } = keptRender(sort, { pinned: ["t3"] });
+  expect(ids.filter(id => id === "ag-t3")).toHaveLength(1);
+  expect(ids).not.toContain("sub-t3");
+});
+
+for (const sort of ["priority", "grouped"]) test(`${sort}: a pinned kept sub-agent's unpinned grandchildren render once, under it`, () => {
+  const { ids } = keptRender(sort, { pinned: ["t3"], kept: [{ address: "t3", parent: "t1" }, { address: "t4", parent: "t3" }] });
+  expect(ids.filter(id => id === "ag-t3")).toHaveLength(1);
+  expect(ids.filter(id => id === "sub-t4")).toHaveLength(1); // once, under the pinned t3
+  expect(ids).not.toContain("sub-t3");
+  expect(ids).not.toContain("ag-t4");
+});
+
+for (const sort of ["priority", "grouped"]) test(`${sort}: a pinned kept sub-agent whose child is also pinned shows each once in Pinned`, () => {
+  const { ids } = keptRender(sort, {
+    pinned: ["t3", "t4"],
+    kept: [{ address: "t3", parent: "t1" }, { address: "t4", parent: "t3" }],
+  });
+  expect(ids.filter(id => id === "ag-t3")).toHaveLength(1);
+  expect(ids.filter(id => id === "ag-t4")).toHaveLength(1);
+  expect(ids).not.toContain("sub-t3");
+  expect(ids).not.toContain("sub-t4");
+});
+
+// #2118 for sheet-side/agents.js: load AgentList and drive rows() through a minimal mock.
+const sheetSource = (await readFile(new URL("../defaults/mods/sheet-side/agents.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+
+function sheetRender({ kept = [{ address: "t3", parent: "t1" }], pinned = [] as string[] } = {}) {
+  const program = { name: "Claude", key: "claude", agent: true };
+  const row = (address: string, seq: number) => ({ address, pane: `p-${address}`, tab: "tab1", space: "s1", space_name: "Project", program, tab_name: "Project", title: `Task ${address}`, status: "working", seq, pinned: pinned.includes(address), focused: false });
+  const list = [row("t1", 1), ...kept.map((k, i) => row(k.address, i + 2))];
+  const live = (address: string, parent: string | null) => ({ address, parent, state: "live", status: "working", program, labels: {} });
+  const data = new Map<string, string>();
+  const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) };
+  const globals = {
+    agents: () => list,
+    terminals: () => [live("t1", null), ...kept.map(k => live(k.address, k.parent))],
+    panes: () => list.map(a => ({ tab: a.tab, terminal: a.address, program, title: a.title })),
+    focused: () => null,
+    spaces: () => [{ tabs: [{ id: "tab1", name: "Project", named: true }] }],
+    hc: async () => ({ code: 0, stdout: "", stderr: "" }),
+    run: () => {}, shared: () => "priority", setAgentOrder: () => {},
+    window: () => ({ visible: true }), layoutOptions: () => ({ helpers: "shown" }),
+    localStorage: storage,
+    div: element, h_flex: element, svg: element, image: element,
+  };
+  const AgentList = new Function(...Object.keys(globals), `${sheetSource}; return AgentList;`)(...Object.values(globals));
+  const agent = new AgentList({ timer: { every() {} } }, false);
+  const ids: string[] = [];
+  const walk = (node: any) => {
+    if (node?.id) ids.push(node.id);
+    (node?.children ?? []).forEach(walk);
+  };
+  for (const node of agent.rows({}, false)) walk(node?.node ?? node);
+  return { ids };
+}
+
+test("sheet-side #2118: a pinned kept sub-agent renders once under Pinned, not under its parent", () => {
+  const { ids } = sheetRender({ pinned: ["t3"] });
+  expect(ids.filter(id => id === "agent-t3")).toHaveLength(1);
+  // sub-row ids are helper-${parent}-${address}; the duplicate would be helper-t1-t3
+  expect(ids).not.toContain("helper-t1-t3");
+});
+
+test("sheet-side #2118: a pinned sub-agent's unpinned grandchild shows once, under it", () => {
+  const { ids } = sheetRender({ pinned: ["t3"], kept: [{ address: "t3", parent: "t1" }, { address: "t4", parent: "t3" }] });
+  expect(ids.filter(id => id === "agent-t3")).toHaveLength(1);
+  // grandchild must render exactly once under the pinned sub-agent, not under the original parent
+  expect(ids.filter(id => id === "helper-t3-t4")).toHaveLength(1);
+  expect(ids).not.toContain("helper-t1-t4");
+  expect(ids).not.toContain("helper-t1-t3");
+});
+
+test("sheet-side #2118: both pinned parent and pinned child render once each in Pinned", () => {
+  const { ids } = sheetRender({ pinned: ["t3", "t4"], kept: [{ address: "t3", parent: "t1" }, { address: "t4", parent: "t3" }] });
+  expect(ids.filter(id => id === "agent-t3")).toHaveLength(1);
+  expect(ids.filter(id => id === "agent-t4")).toHaveLength(1);
+  expect(ids).not.toContain("helper-t1-t3");
+  expect(ids).not.toContain("helper-t3-t4");
+  expect(ids).not.toContain("helper-t1-t4");
+});
+
+test("sheet-side: unpinned kept sub-agents stay nested under their parent (unchanged)", () => {
+  const { ids } = sheetRender({ kept: [{ address: "t3", parent: "t1" }, { address: "t4", parent: "t3" }] });
+  expect(ids).toContain("agent-t1");
+  expect(ids).toContain("helper-t1-t3");
+  expect(ids).toContain("helper-t1-t4");
+  expect(ids).not.toContain("agent-t3");
+});
+
 test("a kept sub-agent's done doesn't pull its working parent above other working agents", () => {
   const { order, texts } = keptRender("priority", { statuses: { t3: "done" }, others: ["t5"] });
   expect(order).toEqual(["t5", "t1"]);
