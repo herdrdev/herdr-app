@@ -70,6 +70,8 @@ mod rope_ext;
 mod scrollbar_presentation;
 #[path = "editor/search.rs"]
 mod search;
+#[path = "editor/search_bar.rs"]
+mod search_bar;
 #[path = "base/selection.rs"]
 mod selection;
 #[path = "editor/spacers.rs"]

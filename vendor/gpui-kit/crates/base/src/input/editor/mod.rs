@@ -1,6 +1,7 @@
 use gpui::{
-    App, Div, Entity, EntityId, InteractiveElement as _, IntoElement, Pixels, ShapedLine,
-    SharedString, Stateful, TextRun, TextStyle, View, ViewElement, Window, px,
+    App, Div, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    ShapedLine, SharedString, Stateful, Styled as _, TextRun, TextStyle, View, ViewElement, Window,
+    px,
 };
 
 use super::{EditorMode, InputBaseState, InputModeKind, element::LINE_NUMBER_RIGHT_MARGIN};
@@ -159,6 +160,14 @@ impl InputModeKind for EditorMode {
             .extras
             .overview_ruler_decorations
             .adjust_for_edit(range, new_len);
+    }
+
+    fn search_opened(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.show_search_bar(window, cx);
     }
 
     fn refresh_language_features(
@@ -357,12 +366,24 @@ impl<R: EditorLineNumberRenderer> View for Editor<R> {
     }
 
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // HERDR: the find bar is the text's sibling, not its child: keys in the bar's
+        // fields that the fields don't handle (Enter, Undo) must not reach the editor.
+        let bar = super::search_bar::render(&self.state, window, cx);
         // Preserve the entity's identity for invalidation and element-state scoping.
-        self.state.update(cx, |state, cx| {
+        let text = self.state.update(cx, |state, cx| {
             state
                 .render_with_line_numbers(self.line_number_renderer, window, cx)
                 .into_any_element()
-        })
+        });
+        gpui::div()
+            .relative()
+            .flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .child(text)
+            .children(bar)
     }
 }
 
