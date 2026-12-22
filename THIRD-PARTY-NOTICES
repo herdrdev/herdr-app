@@ -2,8 +2,8 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: aad7a641e9b5dca9afba10c00912f4c3a05263fb8c6351a9d0c878b516d738d3 Cargo.lock
-Input-SHA256: 335a511a7487c53ab03a571a77f8c4f48c5ee594135ed9f8a19a1956626c9219 Cargo.toml
+Input-SHA256: 891bc9563cfd33784195ed19fb888f984e8ef234fd403d2035c04802fc230f89 Cargo.lock
+Input-SHA256: 21850ee65f5ff500bee1652c875968c5f5d6d549f5b8f4d6d45e7760e0ffc11b Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
@@ -11,9 +11,8 @@ Input-SHA256: 30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad a
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: 9ccb6b1a96db08162bbeea238747fcf1e6d08537260f92529ae2eebe74d0f1b3 crates/ghostty-sys/Cargo.toml
 Input-SHA256: fbc6bf4ca768aadc8a6fed045721777034e8d4e2679af7cac7facac54dbce432 crates/ghostty-sys/build.rs
-Input-SHA256: bf4459da803344bfefa26ce32b2c7e9cb26f909ab6a4f7b22fe0e7a7f909ceba crates/herdr-shell/Cargo.toml
+Input-SHA256: 9ebdefa0b80a3919ad1dde7d4cd91d51ff9a28985b6d2e1ebe4fc71a1c3cacb2 crates/herdr-shell/Cargo.toml
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 crates/herdr-shell/LICENSE-APACHE
-Input-SHA256: cd6a0e1b53913eb4f2559b79aae3b7877b41e9c559c56a0231501cbd0fe2ad3a crates/herdr-shell/rquickjs-compat/Cargo.toml
 Input-SHA256: add9d7531d1b21646317a8958e38fc727506fa39d24bdecb44154d943c82753a defaults/icons/LICENSE-LobeHub.txt
 Input-SHA256: b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57 defaults/icons/LICENSE-Lucide.txt
 Input-SHA256: 16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63 defaults/icons/LICENSE-oh-my-pi.txt
@@ -22,6 +21,7 @@ Input-SHA256: e7bae1721866dc0152e9e8f9fb8c0033a6f8ee98f63c4d64b0f06bf6f27a13e8 d
 Input-SHA256: 9348ddfd44da5a127c59141981954746a860ec8e03e0412cf3af7134af0f97e2 defaults/mods/win98/fonts/LICENSE-PxPlus.txt
 Input-SHA256: 3f941b3b89cf7b8370ceb83cc76d2120d471b58735d8ca60238a751a48d7f72f licenses/CC-BY-SA-3.0.txt
 Input-SHA256: a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 licenses/CC0-1.0.txt
+Input-SHA256: 86127b95ff36a743781937497ce390f375989b0d436e0f58967e4c34af699941 licenses/LLRT-NOTICE.txt
 Input-SHA256: 22c1bd99806822d9b184c4e5079ff3845b1e9fcaaabfd3a6e48dd9f443fd4cff licenses/QuickJS-source.txt
 Input-SHA256: 96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171 licenses/QuickJS.txt
 Input-SHA256: a754355f3b49ef0cd20e2a65f29a45b3164693d1c929474fa90b4e635d9b90a4 licenses/README.md
@@ -33,7 +33,7 @@ Input-SHA256: f8ac2c75e7f629a87565c80d61ff9fe5aa15cdea0bda997d52a4dc13fdbd19cb l
 Input-SHA256: 5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177 licenses/Zig.txt
 Input-SHA256: d25e82e26acd42ca3ccc9993622631163425b869b9e16284226d534cff6470f2 licenses/highway-BSD3.txt
 Input-SHA256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1 licenses/highway.txt
-Input-SHA256: e8196a18ca8dc6f0422026f525e24cf9ba37c4e1943f9dfc9c6a6f614678db30 licenses/inventory.json
+Input-SHA256: 6e9bc41d73165910411927666fdd2b2e9e007cfc713bb171ed5d7c1e2b7c6e4a licenses/inventory.json
 Input-SHA256: f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af licenses/musl.txt
 Input-SHA256: 204bbed08ddeeecb362b4da36d3479a0167b7356a9d6024a24f9833affbe228a licenses/simdutf-TH.txt
 Input-SHA256: fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f licenses/simdutf.txt
@@ -68,7 +68,7 @@ Input-SHA256: a1bd3a6c26cfb927cf58bc26b193bc68ffdbd48c11f52989b755b8a8aa0b28c2 v
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-windows/LICENSE-APACHE
 Input-SHA256: fd0385cf550b5c8048651d2e3ffb0ac7fac307df86cdda0dfc2f81f222575e9f vendor/gpui-pre/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre/LICENSE-APACHE
-Input-SHA256: d98d4bb75c6a1f9fcd3d8db8febb95eaa15dbddf1e5ce02c06fd1bf41d33b751 vendor/quickjs-jit-runtime/Cargo.toml
+Input-SHA256: 5deec57f5b446e24804a8daeb0592d41b80ff5a73ac09e74b9df47a0491dccef vendor/quickjs-jit-runtime/Cargo.toml
 Input-SHA256: 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70 vendor/quickjs-jit-runtime/LICENSE
 
 Cargo dependencies
@@ -698,6 +698,213 @@ Apache License 2.0 (Apache-2.0)
    See the License for the specific language governing permissions and
    limitations under the License.
 
+
+----------------------------------------------------------------------
+Apache License 2.0 (Apache-2.0)
+  quickjs-jit-stdlib 0.14.2 — https://github.com/longbridge/quickjs-jit
+
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
@@ -7134,7 +7341,7 @@ Apache License 2.0 (Apache-2.0)
   async-recursion 1.1.1 — https://github.com/dcchut/async-recursion
   core_detect 1.0.0 — https://github.com/thomcc/core_detect
   gif 0.14.2 — https://github.com/image-rs/image-gif
-  rsa 0.10.0-rc.18 — https://github.com/RustCrypto/RSA
+  rsa 0.10.0-rc.19 — https://github.com/RustCrypto/RSA
   weezl 0.1.12 — https://github.com/image-rs/weezl
 
                               Apache License
@@ -8382,6 +8589,7 @@ Apache License 2.0 (Apache-2.0)
   cbc 0.1.2 — https://github.com/RustCrypto/block-modes
   cbc 0.2.1 — https://github.com/RustCrypto/block-modes
   chacha20 0.10.2 — https://github.com/RustCrypto/stream-ciphers
+  chacha20poly1305 0.11.0 — https://github.com/RustCrypto/AEADs
   cipher 0.4.4 — https://github.com/RustCrypto/traits
   cipher 0.5.2 — https://github.com/RustCrypto/traits
   const-oid 0.10.2 — https://github.com/RustCrypto/formats
@@ -8391,8 +8599,9 @@ Apache License 2.0 (Apache-2.0)
   crypto-bigint 0.7.11 — https://github.com/RustCrypto/crypto-bigint
   crypto-common 0.1.7 — https://github.com/RustCrypto/traits
   crypto-common 0.2.2 — https://github.com/RustCrypto/traits
+  cshake 0.2.1 — https://github.com/RustCrypto/XOFs
   ctr 0.10.1 — https://github.com/RustCrypto/block-modes
-  der 0.8.1 — https://github.com/RustCrypto/formats
+  der 0.8.3 — https://github.com/RustCrypto/formats
   der_derive 0.8.0 — https://github.com/RustCrypto/formats
   digest 0.10.7 — https://github.com/RustCrypto/traits
   digest 0.11.3 — https://github.com/RustCrypto/traits
@@ -8403,6 +8612,7 @@ Apache License 2.0 (Apache-2.0)
   hybrid-array 0.4.14 — https://github.com/RustCrypto/hybrid-array
   inout 0.1.4 — https://github.com/RustCrypto/utils
   inout 0.2.2 — https://github.com/RustCrypto/utils
+  keccak 0.2.2 — https://github.com/RustCrypto/sponges
   md-5 0.10.6 — https://github.com/RustCrypto/hashes
   md-5 0.11.0 — https://github.com/RustCrypto/hashes
   p256 0.14.0 — https://github.com/RustCrypto/elliptic-curves
@@ -8411,8 +8621,9 @@ Apache License 2.0 (Apache-2.0)
   pbkdf2 0.12.2 — https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2
   pbkdf2 0.13.0 — https://github.com/RustCrypto/password-hashes
   pem-rfc7468 1.0.0 — https://github.com/RustCrypto/formats
-  pkcs1 0.8.0-rc.4 — https://github.com/RustCrypto/formats
+  pkcs1 0.8.0 — https://github.com/RustCrypto/formats
   pkcs8 0.11.0 — https://github.com/RustCrypto/formats
+  poly1305 0.9.1 — https://github.com/RustCrypto/universal-hashes
   polyval 0.7.3 — https://github.com/RustCrypto/universal-hashes
   primefield 0.14.0 — https://github.com/RustCrypto/elliptic-curves
   primeorder 0.14.0 — https://github.com/RustCrypto/elliptic-curves
@@ -8421,8 +8632,11 @@ Apache License 2.0 (Apache-2.0)
   sha1 0.11.0 — https://github.com/RustCrypto/hashes
   sha2 0.10.9 — https://github.com/RustCrypto/hashes
   sha2 0.11.0 — https://github.com/RustCrypto/hashes
+  sha3 0.12.0 — https://github.com/RustCrypto/hashes
+  shake 0.1.0 — https://github.com/RustCrypto/XOFs
   signature 3.0.0 — https://github.com/RustCrypto/traits
-  spki 0.8.0 — https://github.com/RustCrypto/formats
+  spki 0.8.1 — https://github.com/RustCrypto/formats
+  sponge-cursor 0.1.0 — https://github.com/RustCrypto/utils
   universal-hash 0.6.1 — https://github.com/RustCrypto/traits
   wnaf 0.14.1 — https://github.com/RustCrypto/elliptic-curves
 
@@ -11757,24 +11971,6 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  llrt_abort 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_async_hooks 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_buffer 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_build 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_compression 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_context 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_crypto 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_encoding 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_events 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_exceptions 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_hooking 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_json 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_path 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_stream_web 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_timers 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_url 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_utils 0.9.0-beta — https://github.com/awslabs/llrt
-  llrt_zlib 0.9.0-beta — https://github.com/awslabs/llrt
   ghostty-sys 0.0.0
   gpui-fps 0.11.0 — https://github.com/longbridge/gpui-kit/tree/main/crates/fps
   accesskit 0.24.1 — https://github.com/AccessKit/accesskit
@@ -11802,7 +11998,6 @@ Apache License 2.0 (Apache-2.0)
   fiat-crypto 0.3.0 — https://github.com/mit-plv/fiat-crypto
   gl_generator 0.14.0 — https://github.com/brendanzab/gl-rs/
   half 2.7.1 — https://github.com/VoidStarKat/half-rs
-  ident_case 1.0.1 — https://github.com/TedDriggs/ident_case
   image-webp 0.2.4 — https://github.com/image-rs/image-webp
   image 0.25.10 — https://github.com/image-rs/image
   inventory 0.3.24 — https://github.com/dtolnay/inventory
@@ -12848,9 +13043,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------
 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
-  zstd-safe 7.4.2 — https://github.com/gyscos/zstd-rs
+  zstd-safe 8.4.0 — https://github.com/gyscos/zstd-rs
   zstd-sys 2.2.0+zstd.1.6.0 — https://github.com/gyscos/zstd-rs
-  zstd 0.13.6 — https://github.com/gyscos/zstd-rs
+  zstd 0.14.5 — https://github.com/gyscos/zstd-rs
 
 BSD 3-Clause License
 
@@ -12957,8 +13152,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------
 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
-  alloc-no-stdlib 2.0.4 — https://github.com/dropbox/rust-alloc-no-stdlib
-  brotli 8.0.4 — https://github.com/dropbox/rust-brotli
+  alloc-no-stdlib 3.0.0 — https://github.com/dropbox/rust-alloc-no-stdlib
+  brotli 9.1.6 — https://github.com/dropbox/rust-brotli
 
 Copyright (c) 2016 Dropbox, Inc.
 All rights reserved.
@@ -13181,7 +13376,7 @@ USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------
 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
-  alloc-stdlib 0.2.4 — https://github.com/dropbox/rust-alloc-no-stdlib
+  alloc-stdlib 0.3.0 — https://github.com/dropbox/rust-alloc-no-stdlib
   exr 1.74.2 — https://github.com/johannesvollmer/exrs
   sha1_smol 1.0.1 — https://github.com/mitsuhiko/sha1-smol
 
@@ -14894,7 +15089,7 @@ FT_END_HEADER
 
 ----------------------------------------------------------------------
 MIT License (MIT)
-  brotli 8.0.4 — https://github.com/dropbox/rust-brotli
+  brotli 9.1.6 — https://github.com/dropbox/rust-brotli
 
 Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
 
@@ -16154,8 +16349,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------------------------------------
 MIT License (MIT)
-  quickjs-jit 0.12.11 — https://github.com/longbridge/rquickjs.git
-  quickjs-jit-runtime 0.12.11 — https://github.com/longbridge/rquickjs.git
+  quickjs-jit 0.14.2 — https://github.com/longbridge/rquickjs.git
+  quickjs-jit-runtime 0.14.2 — https://github.com/longbridge/rquickjs.git
 
 MIT License
 
@@ -16455,6 +16650,7 @@ SOFTWARE.
 MIT License (MIT)
   convert_case 0.10.0 — https://github.com/rutrum/convert-case
   convert_case 0.11.0 — https://github.com/rutrum/convert-case
+  convert_case 0.12.0 — https://github.com/rutrum/convert-case
 
 MIT License
 
@@ -16480,13 +16676,11 @@ SOFTWARE.
 
 ----------------------------------------------------------------------
 MIT License (MIT)
-  quickjs-jit-stdlib 0.12.7 — https://github.com/longbridge/quickjs-jit
-  quickjs-jit-core 0.12.11 — https://github.com/longbridge/rquickjs.git
-  quickjs-jit-macro 0.12.11 — https://github.com/longbridge/rquickjs.git
-  rquickjs 0.12.9
+  quickjs-jit-core 0.14.2 — https://github.com/longbridge/rquickjs.git
+  quickjs-jit-macro 0.14.2 — https://github.com/longbridge/rquickjs.git
   base64-simd 0.8.0 — https://github.com/Nugine/simd
   block2 0.6.2 — https://github.com/madsmtm/objc2
-  brotli-decompressor 5.0.3 — https://github.com/dropbox/rust-brotli-decompressor
+  brotli-decompressor 6.4.2 — https://github.com/dropbox/rust-brotli-decompressor
   harfrust 0.5.2 — https://github.com/harfbuzz/harfrust
   hex-simd 0.8.0 — https://github.com/Nugine/simd
   libm 0.2.16 — https://github.com/rust-lang/compiler-builtins
@@ -17398,8 +17592,8 @@ SOFTWARE.
 
 ----------------------------------------------------------------------
 MIT License (MIT)
-  quickjs-jit 0.12.11 — https://github.com/longbridge/rquickjs.git
-  quickjs-jit-sys 0.12.11 — https://github.com/longbridge/rquickjs.git
+  quickjs-jit 0.14.2 — https://github.com/longbridge/rquickjs.git
+  quickjs-jit-sys 0.14.2 — https://github.com/longbridge/rquickjs.git
 
 The MIT License (MIT)
  
@@ -18752,8 +18946,25 @@ END OF TERMS AND CONDITIONS
 
 
 ----------------------------------------------------------------------
+LLRT (bundled by quickjs-jit-stdlib)
+https://github.com/longbridge/quickjs-jit/tree/84f0856f704b515aba7e08905abc6666efd7bac1/stdlib
+
+--- licenses/LLRT-NOTICE.txt ---
+quickjs-jit-stdlib
+
+This package redistributes source code of LLRT (https://github.com/awslabs/llrt),
+revision d9fd873e793c6551c5d92b2e31480f3279e3cd8d, under the Apache License 2.0, with modifications
+(module paths, feature names, and the patches listed in UPSTREAM.json).
+
+The NOTICE file of LLRT follows.
+
+LLRT
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+
+----------------------------------------------------------------------
 QuickJS / quickjs-ng (embedded by quickjs-jit-sys)
-https://github.com/longbridge/quickjs-jit/tree/96593cd7a54440ac060a391b8baea7e9a3cf1393/sys/quickjs
+https://github.com/longbridge/quickjs-jit/tree/84f0856f704b515aba7e08905abc6666efd7bac1/sys/quickjs
 
 --- licenses/QuickJS.txt ---
 The MIT License (MIT)

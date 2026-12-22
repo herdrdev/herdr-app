@@ -32,15 +32,14 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features =
 gpui-base = { path = "../../vendor/gpui-kit/crates/base", version = "0.11.0", features = ["inspector"] }
 gpui-fps = { path = "../../vendor/gpui-kit/crates/fps", version = "0.11.0" }
 
-# Keep the bindings, runtime, and LLRT compatibility facade on the same release.
-rquickjs = { package = "quickjs-jit", version = "0.12.11", git = "https://github.com/longbridge/quickjs-jit", rev = "96593cd7a54440ac060a391b8baea7e9a3cf1393", features = [
+# Keep the bindings, runtime, and standard library on the same release.
+rquickjs = { package = "quickjs-jit", version = "0.14.2", git = "https://github.com/longbridge/quickjs-jit", rev = "84f0856f704b515aba7e08905abc6666efd7bac1", features = [
     "macro",
     "loader",
     "jit-abi",
 ], optional = true }
-rquickjs-jit = { package = "quickjs-jit-runtime", version = "0.12.11", git = "https://github.com/longbridge/quickjs-jit", rev = "96593cd7a54440ac060a391b8baea7e9a3cf1393", features = ["compiler"], optional = true }
-# The stdlib facade pins LLRT modules and shares our VM through rquickjs-compat.
-quickjs-jit-stdlib = { version = "0.12.7", git = "https://github.com/longbridge/quickjs-jit", rev = "605da483611a3548edb8c33fdff602e3f5f42076", optional = true }
+rquickjs-jit = { package = "quickjs-jit-runtime", version = "0.14.2", git = "https://github.com/longbridge/quickjs-jit", rev = "84f0856f704b515aba7e08905abc6666efd7bac1", features = ["compiler"], optional = true }
+quickjs-jit-stdlib = { version = "0.14.2", git = "https://github.com/longbridge/quickjs-jit", rev = "84f0856f704b515aba7e08905abc6666efd7bac1", features = ["zlib-zstd"], optional = true }
 # The date type `gpui_base::Date` is built from, for the calendar binding. Same
 # version as `gpui-base`'s, because the two exchange `jiff::civil::Date` values.
 jiff = "1.0"

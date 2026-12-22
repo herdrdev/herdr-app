@@ -41,6 +41,5 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-git = [
-    "https://github.com/awslabs/llrt",
     "https://github.com/longbridge/quickjs-jit",
 ]

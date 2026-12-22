@@ -5,7 +5,6 @@
     "crates/ghostty-sys/Cargo.toml",
     "crates/herdr-shell/Cargo.toml",
     "crates/herdr-shell/LICENSE-APACHE",
-    "crates/herdr-shell/rquickjs-compat/Cargo.toml",
     "defaults/icons/LICENSES.md",
     "vendor/gpui-kit/Cargo.toml",
     "vendor/gpui-kit/LICENSE-APACHE",
@@ -57,8 +56,13 @@
       ]
     },
     {
+      "name": "LLRT (bundled by quickjs-jit-stdlib)",
+      "source": "https://github.com/longbridge/quickjs-jit/tree/84f0856f704b515aba7e08905abc6666efd7bac1/stdlib",
+      "files": ["licenses/LLRT-NOTICE.txt"]
+    },
+    {
       "name": "QuickJS / quickjs-ng (embedded by quickjs-jit-sys)",
-      "source": "https://github.com/longbridge/quickjs-jit/tree/96593cd7a54440ac060a391b8baea7e9a3cf1393/sys/quickjs",
+      "source": "https://github.com/longbridge/quickjs-jit/tree/84f0856f704b515aba7e08905abc6666efd7bac1/sys/quickjs",
       "files": [
         "licenses/QuickJS.txt",
         "licenses/QuickJS-source.txt"
