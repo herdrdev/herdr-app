@@ -1,20 +1,47 @@
 import { test, expect } from "bun:test";
-import { readFile, mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
+import { chmod, readFile, mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const source = await readFile(new URL("../defaults/mods/files/main.js", import.meta.url), "utf8");
-const directorySource = source.slice(source.indexOf("async function directory("), source.indexOf("\nexport default class"));
+const directorySource = source.slice(source.indexOf("const PER_FOLDER"), source.indexOf("\nexport default class"));
 const loadDirectory = (exec: Function, platform: string, settings = {}) => new Function("exec", "window", "settings", `${directorySource}; return directory;`)(exec, () => ({ platform }), () => settings);
-const directory = loadDirectory(
-  async (command: string, args: string[]) => {
-    // Hidden like the app's spawns: a visible console would give PowerShell UTF-8 and hide code page bugs.
-    const p = Bun.spawn([command, ...args], { stdout: "pipe", stderr: "pipe", windowsHide: true });
-    const [code, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
-    return { code, stdout, stderr };
-  },
-  process.platform === "win32" ? "windows" : process.platform,
-);
+async function runCommand(command: string, args: string[]) {
+  // Hidden like the app's spawns: a visible console would give PowerShell UTF-8 and hide code page bugs.
+  const p = Bun.spawn([command, ...args], { stdout: "pipe", stderr: "pipe", windowsHide: true });
+  const [code, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  return { code, stdout, stderr };
+}
+
+const platform = process.platform === "win32" ? "windows" : process.platform;
+const directory = loadDirectory(runCommand, platform);
+
+async function filesPanel(root: string, run = runCommand) {
+  const Files = new Function("View", "spaces", "panes", "focused", "exec", "watchFolder", "window", "settings", "Date",
+    source.replace(/^import .*;\r?\n/gm, "").replace("export default class", "return class"))(
+    class {}, () => [{ active: true, folder: root }], () => [], () => null,
+    async (command: string, args: string[]) => command === "git" ? { code: 128 } : run(command, args),
+    () => new Promise(() => {}), () => ({ platform }), () => ({}), { now: () => now },
+  );
+  let now = 0;
+  let tick: (cx: unknown) => void;
+  let task: Promise<void>;
+  const cx = {
+    timer: { every(_interval: number, callback: (cx: unknown) => void) { tick = callback; } },
+    notify() {},
+    spawn(run: (cx: unknown) => Promise<void>) { task = run(cx); },
+  };
+  const view = new Files();
+  view.init({}, cx);
+  await task!;
+  return {
+    children: (path = "") => view.entries.get(path)?.map((entry: { name: string }) => entry.name),
+    error: () => view.error,
+    async expand(path: string) { view.toggle(path, cx); await task; },
+    async refresh() { view.refresh(cx); await task; },
+    async advanceClock(ms: number) { now += ms; tick(cx); await task; },
+  };
+}
 
 test("Files previews guest files under / without constructing a UNC path", async () => {
   const reads: string[] = [];
@@ -166,3 +193,139 @@ test("Files uses guest shell only for WSL or remote folders on Windows", async (
     }
   }
 });
+
+test("Files continues refreshing after an expanded folder is deleted", async () => {
+  const root = await mkdtemp(join(tmpdir(), "herdr-files-refresh-"));
+  try {
+    const parent = join(root, "project"), removed = join(parent, "test"), kept = join(parent, "tests");
+    await mkdir(join(removed, "nested"), { recursive: true });
+    await mkdir(kept);
+    const panel = await filesPanel(root);
+    await panel.expand("project");
+    await panel.expand("project/test");
+    await panel.expand("project/test/nested");
+    await panel.expand("project/tests");
+
+    await rm(removed, { recursive: true });
+    await writeFile(join(kept, "new.txt"), "hello");
+    await panel.refresh();
+    expect(panel.children("project")).toEqual(["tests"]);
+    expect(panel.children("project/tests")).toEqual(["new.txt"]);
+    expect(panel.error()).toBeNull();
+
+    await mkdir(removed);
+    await writeFile(join(removed, "recreated.txt"), "hello");
+    await panel.refresh();
+    expect(panel.children("project")).toEqual(["test", "tests"]);
+    expect(panel.children("project/test")).toBeUndefined();
+    expect(panel.children("project/test/nested")).toBeUndefined();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test("Files recovers when an expanded folder disappears after its parent is listed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "herdr-files-race-"));
+  const removed = join(root, "removed"), kept = join(root, "kept");
+  try {
+    await mkdir(removed);
+    await mkdir(kept);
+    let removeAfterListing = false;
+    const panel = await filesPanel(root, async (command, args) => {
+      const result = await runCommand(command, args);
+      if (removeAfterListing) {
+        removeAfterListing = false;
+        await rm(removed, { recursive: true });
+      }
+      return result;
+    });
+    await panel.expand("removed");
+    await panel.expand("kept");
+
+    await writeFile(join(kept, "new.txt"), "hello");
+    removeAfterListing = true;
+    await panel.refresh();
+    expect(panel.children()).toEqual(["kept"]);
+    expect(panel.children("kept")).toEqual(["new.txt"]);
+    expect(panel.error()).toBeNull();
+
+    await rm(root, { recursive: true });
+    await panel.refresh();
+    expect(panel.error()).toContain(platform === "windows" ? "PathNotFound" : "Cannot list this folder");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test("Files polls past a deleted expanded folder when its parent listing is capped", async () => {
+  const root = await mkdtemp(join(tmpdir(), "herdr-files-poll-"));
+  try {
+    const parent = join(root, "project"), removed = join(parent, "test"), kept = join(root, "tests");
+    await mkdir(removed, { recursive: true });
+    await mkdir(kept);
+    await writeFile(join(removed, "old.txt"), "old");
+    const panel = await filesPanel(root);
+    await panel.expand("project");
+    await panel.expand("project/test");
+    await panel.expand("tests");
+    expect(panel.children("project/test")).toEqual(["old.txt"]);
+
+    await rm(removed, { recursive: true });
+    for (let i = 0; i <= 500; i++) await writeFile(join(parent, `file-${i}.txt`), "");
+    await writeFile(join(kept, "new.txt"), "new");
+
+    await panel.advanceClock(9500);
+    expect(panel.children("project")).toEqual(["test"]);
+
+    await panel.advanceClock(500);
+    expect(panel.children("project")).toHaveLength(500);
+    expect(panel.children("project")).not.toContain("test");
+    expect(panel.children("project/test")).toBeUndefined();
+    expect(panel.children("tests")).toEqual(["new.txt"]);
+    expect(panel.error()).toBeNull();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test.skipIf(process.platform === "win32")("Files preserves a surviving expanded folder outside a capped POSIX listing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "herdr-files-capped-"));
+  try {
+    const hidden = join(root, ".test");
+    await mkdir(hidden);
+    const panel = await filesPanel(root);
+    await panel.expand(".test");
+    for (let i = 0; i <= 500; i++) await writeFile(join(root, `file-${i}.txt`), "");
+    await writeFile(join(hidden, "new.txt"), "new");
+
+    await panel.refresh();
+    expect(panel.children()).not.toContain(".test");
+    expect(panel.children(".test")).toEqual(["new.txt"]);
+    expect(panel.error()).toBeNull();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("Files reports an unreadable expanded POSIX folder and recovers when permission returns", async () => {
+  const root = await mkdtemp(join(tmpdir(), "herdr-files-denied-"));
+  const folder = join(root, "denied");
+  try {
+    await mkdir(folder);
+    const panel = await filesPanel(root);
+    await panel.expand("denied");
+    await writeFile(join(folder, "new.txt"), "new");
+
+    await chmod(folder, 0o000);
+    await panel.refresh();
+    expect(panel.error()).toContain("Cannot list this folder");
+
+    await chmod(folder, 0o700);
+    await panel.refresh();
+    expect(panel.children("denied")).toEqual(["new.txt"]);
+    expect(panel.error()).toBeNull();
+  } finally {
+    await chmod(folder, 0o700).catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
