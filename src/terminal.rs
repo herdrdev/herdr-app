@@ -3732,6 +3732,76 @@ impl Focusable for TerminalView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn white_emission_fixture_pixels_paint_in_terminal_view() {
+        use gpui::*;
+        let mut cx = gpui::HeadlessAppContext::with_platform(
+            gpui_platform::current_platform(true).text_system(),
+            std::sync::Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        let fixture = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/white-emission.bin"))
+            .expect("fixture missing: run tools/emit_white_bytes.mjs");
+        let slot: std::cell::RefCell<Option<Entity<super::TerminalView>>> = std::cell::RefCell::new(None);
+        let window = cx
+            .open_window(size(px(1200.), px(200.)), |_, cx| {
+                gpui_base::init(cx);
+                let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 6), cx));
+                *slot.borrow_mut() = Some(terminal.clone());
+                terminal.update(cx, |view, cx| {
+                    view.grid.borrow_mut().vt.write(&fixture);
+                    cx.notify();
+                });
+                terminal
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            if let Some(t) = slot.borrow().clone() {
+                t.update(cx, |view, _cx| {
+                    view.grid.borrow_mut().vt.scroll_to_top();
+                });
+            }
+            let _ = window.draw(cx);
+            let image = window.render_to_image().expect("headless render");
+            let magenta = image.pixels().filter(|p| p[0] > 200 && p[2] > 200 && p[1] < 80).count();
+            // The painted block must span its declared footprint, not a squashed sliver:
+            // width >= letterboxed image width, height >= many grid rows.
+            let (dw, dh) = (image.dimensions().0 as usize, image.dimensions().1 as usize);
+            let (mut minx, mut miny, mut maxx, mut maxy) = (usize::MAX, usize::MAX, 0usize, 0usize);
+            image.pixels().enumerate().for_each(|(i, p)| {
+                if p[0] > 200 && p[2] > 200 && p[1] < 80 {
+                    let (x, y) = (i % dw, i / dw);
+                    minx = minx.min(x);
+                    maxx = maxx.max(x);
+                    miny = miny.min(y);
+                    maxy = maxy.max(y);
+                }
+            });
+            let (bbox_w, bbox_h) = (maxx.saturating_sub(minx), maxy.saturating_sub(miny));
+            eprintln!("TERMINAL-VIEW bbox: {}x{}", bbox_w, bbox_h);
+            assert!(bbox_w >= 400, "painted block too narrow: {} px", bbox_w);
+            assert!(bbox_h >= 200, "painted block squashed vertically: {} px", bbox_h);
+            // GPUI pixel bytes are BGRA: yellow arrives as (0,255,255); accept either order.
+            let yellow = image.pixels().filter(|p| (p[0] > 200 && p[1] > 200 && p[2] < 80) || (p[0] < 80 && p[1] > 200 && p[2] > 200)).count();
+            let dims = image.dimensions();
+            eprintln!("TERMINAL-VIEW pixels: magenta={magenta} yellow={yellow} dims={:?}", dims);
+            {
+                let dir = "/home/sven/src/adm3a/out/herdr-proof";
+                let rgba: Vec<u8> = image.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+                std::fs::write(format!("{dir}/headless-frame.rgba"), &rgba).ok();
+                std::fs::write(format!("{dir}/headless-frame.size"), format!("{} {}", dims.0, dims.1)).ok();
+            }
+            assert!(magenta > 0 && yellow > 0, "the white region's pixels must paint in the terminal view");
+        })
+        .unwrap();
+    }
+
     use super::{ScrollTarget, pages_to_lines, scroll_target, scroll_state_changed};
     use serde_json::{Value, json};
 
