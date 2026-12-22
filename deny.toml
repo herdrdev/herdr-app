@@ -42,4 +42,5 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-git = [
     "https://github.com/longbridge/quickjs-jit",
+    "https://github.com/trishume/syntect",
 ]

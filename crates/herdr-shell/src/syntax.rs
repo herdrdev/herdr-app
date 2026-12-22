@@ -1,5 +1,5 @@
 // HERDR: built-in pure-Rust syntax highlighting for script editors, adapted from Base's showcase.
-use std::{collections::HashMap, ops::Range, sync::LazyLock};
+use std::{collections::HashMap, num::NonZeroUsize, ops::Range, sync::LazyLock};
 
 use gpui::{Context, HighlightStyle, SharedString, Window};
 use gpui_base::input::{
@@ -28,6 +28,8 @@ pub(crate) struct SyntectHighlighter {
     semantic_names: HashMap<Scope, Option<&'static str>>,
 }
 
+const MAX_TOKENS_PER_LINE: usize = 8192;
+
 impl SyntectHighlighter {
     pub(crate) fn new(language: &str) -> Option<Self> {
         let syntax = find_syntax(language)?;
@@ -46,34 +48,71 @@ impl SyntectHighlighter {
             return;
         }
 
-        let name = scopes.scopes.iter().rev().find_map(|scope| {
+        let markdown = self.syntax.name == "Markdown";
+        let mut names = scopes.scopes.iter().rev().filter_map(|scope| {
             *self
                 .semantic_names
                 .entry(*scope)
-                .or_insert_with(|| semantic_name(*scope, self.syntax.name == "Markdown"))
+                .or_insert_with(|| semantic_name(*scope, markdown))
         });
+        let mut name = names.next();
+        // URL escapes and separators have their own nested scopes.
+        if markdown && name != Some("link") && names.any(|outer| outer == "link") {
+            name = Some("link");
+        }
         if let Some(name) = name {
-            self.highlights.push((range, name));
+            // Syntect splits a Markdown URL at each path separator.
+            if name == "link"
+                && let Some((previous, "link")) = self.highlights.last_mut()
+                && previous.end == range.start
+            {
+                previous.end = range.end;
+            } else {
+                self.highlights.push((range, name));
+            }
         }
     }
 
     fn reparse(&mut self, text: &str) {
         let mut parser = ParseState::new(self.syntax);
-        let mut scopes = ScopeStack::new();
-        let mut offset = 0;
+        let mut lines = Vec::new();
+        let mut base = 0;
         self.highlights.clear();
 
+        let limit = NonZeroUsize::new(MAX_TOKENS_PER_LINE);
         for line in LinesWithEndings::from(text) {
-            if let Ok(operations) = parser.parse_line(line, &SYNTAX_SET) {
+            if let Ok(parsed) = parser.parse_line_with_limit(line, &SYNTAX_SET, limit) {
+                // Corrections are one-based since the last reset. Later replays win.
+                for (number, ops) in parsed.replayed {
+                    if let Some(index) = number.checked_sub(1)
+                        && let Some((_, previous)) = lines.get_mut(base + index)
+                    {
+                        *previous = Some(ops);
+                    }
+                }
+                lines.push((line.len(), Some(parsed.ops)));
+            } else {
+                lines.push((line.len(), None));
+                parser = ParseState::new(self.syntax);
+                base = lines.len();
+            }
+        }
+
+        let mut scopes = ScopeStack::new();
+        let mut offset = 0;
+        for (len, ops) in lines {
+            if let Some(ops) = ops {
                 let mut cursor = 0;
-                for (index, operation) in operations {
+                for (index, operation) in ops {
                     self.push_highlight(offset + cursor..offset + index, &scopes);
                     let _ = scopes.apply(&operation);
                     cursor = index;
                 }
-                self.push_highlight(offset + cursor..offset + line.len(), &scopes);
+                self.push_highlight(offset + cursor..offset + len, &scopes);
+            } else {
+                scopes = ScopeStack::new();
             }
-            offset += line.len();
+            offset += len;
         }
     }
 }
@@ -228,7 +267,13 @@ fn markup_name(scope: &str) -> Option<&'static str> {
             ],
             "list",
         ),
-        (&["markup.underline.link"], "link"),
+        (
+            &[
+                "markup.underline.link",
+                "punctuation.separator.path.markdown",
+            ],
+            "link",
+        ),
     ];
     NAMES
         .iter()
@@ -355,6 +400,71 @@ mod tests {
             .map(|(range, name)| (text[range].trim(), name))
             .filter(|(text, _)| !text.is_empty())
             .collect()
+    }
+
+    #[test]
+    fn js_highlighter_does_not_hang_on_arrow_function_near_stack_limit() {
+        let text = format!("{}\n() => 1;\n{}", "{".repeat(94), "}".repeat(94));
+        let mut highlighter = SyntectHighlighter::new("js").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            highlighter.reparse(&text);
+            highlighter.reparse("const answer = 42;");
+            tx.send(highlighter.highlights).unwrap();
+        });
+        let highlights = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert!(highlights.contains(&(15..17, "number")));
+    }
+
+    #[test]
+    fn over_budget_line_is_plain_and_next_line_starts_fresh() {
+        let text = format!(
+            "/*\n*/{}\nconst answer = 42;",
+            ";".repeat(MAX_TOKENS_PER_LINE)
+        );
+        let mut expected = highlight_names("js", "/*\n");
+        expected.extend(highlight_names("js", "const answer = 42;"));
+        assert_eq!(highlight_names("js", &text), expected);
+    }
+
+    #[test]
+    fn normal_code_keeps_its_highlights() {
+        for (language, text, keyword) in [
+            ("js", "const answer = 42;", "const"),
+            ("rs", "let answer = 42;", "let"),
+        ] {
+            let names = highlight_names(language, text);
+            assert!(names.contains(&(keyword, "keyword")), "{names:?}");
+            assert!(names.contains(&("42", "number")), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn markdown_quote_ends_after_unmatched_backtick() {
+        let text = "> a stray ` backtick\n\nplain text\n";
+        let mut highlighter = SyntectHighlighter::new("md").unwrap();
+        highlighter.reparse(text);
+        let plain = text.find("plain text").unwrap();
+        assert!(
+            highlighter
+                .highlights
+                .iter()
+                .all(|(range, _)| range.end <= plain),
+            "{:?}",
+            highlighter.highlights
+        );
+    }
+
+    #[test]
+    fn markdown_links_include_url_escapes() {
+        for url in [
+            "https://example.org/a%20b",
+            "https://example.org/a/b?q=a%20b",
+        ] {
+            let text = format!("[x]({url})");
+            let names = highlight_names("md", &text);
+            assert!(names.contains(&(url, "link")), "{names:?}");
+        }
     }
 
     #[test]
