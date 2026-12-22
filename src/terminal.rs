@@ -3732,6 +3732,10 @@ impl Focusable for TerminalView {
 
 #[cfg(test)]
 mod tests {
+    // The headless renderer's pixel pipeline is only exercised on linux; the
+    // macOS headless platform panics without a GPU and windows orders the
+    // pixel channels differently. Gate rather than pretend portability.
+    #[cfg(target_os = "linux")]
     #[test]
     fn white_emission_fixture_pixels_paint_in_terminal_view() {
         use gpui::*;
