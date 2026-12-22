@@ -85,6 +85,11 @@ impl EventLines {
         *high = (*high).max(seen);
     }
 
+    /// Every terminal the core holds, live or finished: only `removed` drops one.
+    pub fn held(&self) -> HashSet<String> {
+        self.terminals.iter().filter_map(|t| t["address"].as_str().map(str::to_owned)).collect()
+    }
+
     /// The live terminals, as `terminal.list` puts them.
     pub fn live(&self) -> Value {
         let live: Vec<&Value> = self.terminals.iter().filter(|t| t["state"] == "live").collect();
@@ -732,8 +737,15 @@ mod tests {
         assert_eq!(lines.live()["terminals"][1]["foreground"]["cwd"], "/src");
         lines.push(event(10, "finished", "t1", json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 1})).as_bytes());
         assert_eq!(addresses(&lines), ["t2"], "finished: no longer live");
+        let held = |l: &EventLines| {
+            let mut held: Vec<String> = l.held().into_iter().collect();
+            held.sort();
+            held
+        };
+        assert_eq!(held(&lines), ["t1", "t2"], "finished: still held");
         lines.push(event(11, "removed", "t2", json!({})).as_bytes());
         assert!(addresses(&lines).is_empty());
+        assert_eq!(held(&lines), ["t1"], "removed: gone");
         let missed = format!("{}\n", json!({"method": "missed", "params": {"seq": 20, "terminals": [rec("t9")]}}));
         let got = lines.push(missed.as_bytes());
         assert!(got.terminals && got.docs, "missed: everything again");
