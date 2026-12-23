@@ -453,10 +453,10 @@ pub fn picture_handlers(above: &str, active: &Handlers) -> Vec<String> {
     names
 }
 
-/// A click on a picture. `path` holds the pixels the terminal has; the program may
+/// A click on a picture, as the file it was saved to. `path` holds the pixels the terminal has; the program may
 /// have shrunk them, so a mod that knows the original can use `above` to find it.
 pub fn picture_click(handlers: Vec<String>, above: &str, path: &Path) -> Click {
-    let link = json!({"kind": "picture", "raw": "", "path": path.to_str(), "above": above});
+    let link = json!({"kind": "file", "raw": path.to_str(), "path": path.to_str(), "above": above});
     Click { handlers: handlers.into_iter().map(|id| (id, link.clone())).collect(), native: None }
 }
 

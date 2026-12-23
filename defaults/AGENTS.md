@@ -1203,9 +1203,10 @@ that layout. Edit `link_handlers` to reorder or remove it.
 A `"picture"` rule takes clicks on pictures a program drew in the terminal
 (Kitty graphics). Its pattern is matched against the text on the four rows above
 the picture, where programs label it (`"\\[Image #\\d+\\]"`; `""` takes every
-picture). `link.above` is that text and `link.path` a PNG of the pixels the
-terminal has, under the app's home and kept for a day. Programs often shrink a
-picture before drawing it, so look up the original by its label when you can.
+picture). The mod gets a `"file"` link whose `path` is a PNG of the pixels the
+terminal has, under the app's home and kept for a day. `link.above` is the text
+the pattern saw; other links don't have it. Programs often shrink a picture
+before drawing it, so look up the original by its label when you can.
 
 Export `handleLink(click)` from `link.js` (it can be async). It receives
 `{link, source}` and can import the usual functions from `"herdr"`. The source

@@ -518,15 +518,10 @@ export interface LinkClick {
         line?: number;
         /** 1-based column from a plain path suffix, if present and valid and the line is valid. */
         column?: number;
-      }
-    | {
-        /** A picture a program drew in the terminal (Kitty graphics). */
-        kind: "picture";
-        raw: string;
-        /** A PNG of the pixels the terminal has, under the app's home. Kept for a day. */
-        path: string;
-        /** The text on the four rows above the picture, where programs label it; blank rows left out. */
-        above: string;
+        /** Only for a `picture` rule: the text on the four rows above the picture, where programs
+         *  label it, blank rows left out. `path` is then a PNG of the pixels the terminal has,
+         *  under the app's home and kept for a day. */
+        above?: string;
       };
   source: {
     terminal: string;

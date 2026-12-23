@@ -5464,7 +5464,7 @@ mod tests {
         assert_eq!(click.native, None);
         assert_eq!(click.handlers.len(), 1);
         let (name, link) = &click.handlers[0];
-        assert_eq!((name.as_str(), &link["kind"], &link["above"]), ("viewer", &"picture".into(), &"[Image #3]".into()));
+        assert_eq!((name.as_str(), &link["kind"], &link["above"]), ("viewer", &"file".into(), &"[Image #3]".into()));
         let path = std::path::PathBuf::from(link["path"].as_str().unwrap());
         let saved = image::open(&path).unwrap().to_rgba8();
         let _ = std::fs::remove_file(path);
