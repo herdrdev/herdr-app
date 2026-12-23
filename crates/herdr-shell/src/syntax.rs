@@ -1,5 +1,5 @@
 // HERDR: built-in pure-Rust syntax highlighting for script editors, adapted from Base's showcase.
-use std::{collections::HashMap, ops::Range, sync::LazyLock};
+use std::{cell::RefCell, collections::HashMap, ops::Range, sync::LazyLock};
 
 use gpui::{Context, HighlightStyle, SharedString, Window};
 use gpui_base::input::{
@@ -316,6 +316,159 @@ impl InputHighlighter for SyntectHighlighter {
     }
 }
 
+/// Above this many edits between two frames one full reparse costs less than an
+/// incremental one for each: every edit also moves the lines after it.
+const MOST_INCREMENTAL_EDITS: usize = 100;
+
+/// Collects edits and parses when something asks for the result, once per frame. Undo and
+/// typing with many cursors make an edit for each place.
+pub(crate) struct LazyHighlighter {
+    language: SharedString,
+    parsed: RefCell<Parsed>,
+    folds: RefCell<Folds>,
+}
+
+struct Parsed {
+    highlighter: SyntectHighlighter,
+    /// Edits not parsed yet, each with the text after it.
+    pending: Vec<(Option<InputEdit>, Rope)>,
+}
+
+/// The brace folds, with the braces of every line kept: undo asks after each of its edits,
+/// and reading the whole text each time would take seconds for thousands of them.
+#[derive(Default)]
+struct Folds {
+    /// The text to read all lines from again.
+    whole: Option<Rope>,
+    /// The braces of each line, true for an opening one.
+    lines: Vec<Vec<bool>>,
+    changed: bool,
+    ranges: Vec<FoldRange>,
+}
+
+impl Folds {
+    fn edited(&mut self, edit: Option<InputEdit>, text: &Rope) {
+        self.changed = true;
+        if self.whole.is_some() || !edit.is_some_and(|edit| self.apply_edit(edit, text)) {
+            self.whole = Some(text.clone());
+        }
+    }
+
+    /// Reads the edited lines again. False when the lines kept do not match `edit`.
+    fn apply_edit(&mut self, edit: InputEdit, text: &Rope) -> bool {
+        let first = edit.start_position.row;
+        let (old_last, new_last) = (edit.old_end_position.row, edit.new_end_position.row);
+        if first > old_last
+            || first > new_last
+            || old_last >= self.lines.len()
+            || new_last >= text.lines_len()
+            || text.point_to_offset(edit.start_position) != edit.start_byte
+            || text.point_to_offset(edit.new_end_position) != edit.new_end_byte
+        {
+            return false;
+        }
+        self.lines.splice(
+            first..=old_last,
+            (first..=new_last).map(|row| line_braces(text.slice_line(row).chars())),
+        );
+        self.lines.len() == text.lines_len()
+    }
+
+    fn ranges(&mut self) -> Vec<FoldRange> {
+        if let Some(text) = self.whole.take() {
+            let text = text.to_string();
+            self.lines = text.split('\n').map(|line| line_braces(line.chars())).collect();
+        }
+        if std::mem::take(&mut self.changed) {
+            self.ranges = match_braces(self.lines.iter().map(|line| line.iter().copied()));
+        }
+        self.ranges.clone()
+    }
+}
+
+impl LazyHighlighter {
+    pub(crate) fn new(language: &str) -> Option<Self> {
+        Some(Self {
+            language: language.to_owned().into(),
+            parsed: RefCell::new(Parsed {
+                highlighter: SyntectHighlighter::new(language)?,
+                pending: Vec::new(),
+            }),
+            folds: RefCell::default(),
+        })
+    }
+
+    fn edited(&mut self, edit: Option<InputEdit>, text: &Rope, folding: bool) {
+        self.parsed.get_mut().edited(edit, text);
+        if folding {
+            self.folds.get_mut().edited(edit, text);
+        } else {
+            *self.folds.get_mut() = Folds::default();
+        }
+    }
+
+    fn folds(&self) -> Vec<FoldRange> {
+        self.folds.borrow_mut().ranges()
+    }
+}
+
+impl Parsed {
+    fn edited(&mut self, edit: Option<InputEdit>, text: &Rope) {
+        // Without an edit everything is parsed again, whatever came before.
+        let whole = edit.is_none()
+            || self.pending.len() >= MOST_INCREMENTAL_EDITS
+            || matches!(self.pending.as_slice(), [(None, _)]);
+        if whole {
+            self.pending.clear();
+        }
+        self.pending
+            .push((edit.filter(|_| !whole), text.clone()));
+    }
+
+    fn highlighter(&mut self) -> &SyntectHighlighter {
+        for (edit, text) in std::mem::take(&mut self.pending) {
+            self.highlighter.update_text(edit, &text, false);
+        }
+        &self.highlighter
+    }
+}
+
+impl InputHighlighter for LazyHighlighter {
+    fn language(&self) -> SharedString {
+        self.language.clone()
+    }
+
+    fn update(
+        &mut self,
+        edit: Option<InputEdit>,
+        text: &Rope,
+        folding: bool,
+        _window: &mut Window,
+        _cx: &mut Context<EditorState>,
+    ) {
+        self.edited(edit, text, folding);
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        self.parsed
+            .borrow_mut()
+            .highlighter()
+            .styles(range, resolver)
+    }
+
+    fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
+        self.folds()
+    }
+
+    fn fold_ranges_for_edit(&self, _: Range<usize>, _: &Rope) -> Vec<FoldRange> {
+        self.folds()
+    }
+}
+
 /// Turn the highlights overlapping `range` into gap-free style runs.
 ///
 /// `highlights` is ordered and non-overlapping, and [`SyntectHighlighter::styles`]
@@ -446,31 +599,44 @@ fn brace_fold_ranges<I>(lines: impl Iterator<Item = I>) -> Vec<FoldRange>
 where
     I: Iterator<Item = char>,
 {
+    match_braces(lines.map(line_braces))
+}
+
+/// The braces of one line outside strings and `//` comments, true for an opening one.
+fn line_braces(line: impl Iterator<Item = char>) -> Vec<bool> {
+    let mut braces = Vec::new();
+    let mut chars = line.peekable();
+    let mut quoted = false;
+    let mut escaped = false;
+    while let Some(character) = chars.next() {
+        if !quoted && character == '/' && chars.peek() == Some(&'/') {
+            break;
+        }
+        if character == '"' && !escaped {
+            quoted = !quoted;
+        } else if !quoted && matches!(character, '{' | '}') {
+            braces.push(character == '{');
+        }
+        escaped = quoted && character == '\\' && !escaped;
+        if character != '\\' {
+            escaped = false;
+        }
+    }
+    braces
+}
+
+/// Pairs the braces of all lines, over more than one line each.
+fn match_braces(lines: impl Iterator<Item = impl IntoIterator<Item = bool>>) -> Vec<FoldRange> {
     let mut starts = Vec::new();
     let mut ranges = Vec::new();
-
     for (line_number, line) in lines.enumerate() {
-        let mut chars = line.peekable();
-        let mut quoted = false;
-        let mut escaped = false;
-        while let Some(character) = chars.next() {
-            if !quoted && character == '/' && chars.peek() == Some(&'/') {
-                break;
-            }
-            if character == '"' && !escaped {
-                quoted = !quoted;
-            } else if !quoted && character == '{' {
+        for opening in line {
+            if opening {
                 starts.push(line_number);
-            } else if !quoted && character == '}' {
-                if let Some(start_line) = starts.pop() {
-                    if start_line < line_number {
-                        ranges.push(FoldRange::new(start_line, line_number));
-                    }
-                }
-            }
-            escaped = quoted && character == '\\' && !escaped;
-            if character != '\\' {
-                escaped = false;
+            } else if let Some(start_line) = starts.pop()
+                && start_line < line_number
+            {
+                ranges.push(FoldRange::new(start_line, line_number));
             }
         }
     }
@@ -1012,6 +1178,45 @@ mod tests {
                 },
             ],
         );
+    }
+
+    #[test]
+    fn collected_edits_match_a_full_reparse() {
+        // Few edits are parsed one by one, many at once, and None in between starts over.
+        for (language, line) in [
+            ("js", "const a = 1; // é\n"),
+            ("markdown", "# a *b* `c`\n"),
+        ] {
+            for (count, none_at) in [(1, 0), (30, 0), (30, 12), (100, 0), (101, 0), (250, 249)] {
+                let mut text = Rope::from(line.repeat(60).as_str());
+                let mut lazy = LazyHighlighter::new(language).unwrap();
+                lazy.edited(None, &text, true);
+                lazy.parsed.get_mut().highlighter();
+                let mut random = 7usize;
+                for ix in 1..=count {
+                    random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345) % (1 << 31);
+                    let start = text.line_start_offset(random % text.lines_len());
+                    let end = (start + random % 3).min(text.len());
+                    let insert = ["/*", "}", "`", "{\n", "", "x\ny"][random / 7 % 6];
+                    let change = edit(&mut text, start, end, insert);
+                    lazy.edited((ix != none_at).then_some(change), &text, true);
+                    // Asked after every edit, as undo does, and only at the end.
+                    if count == 30 {
+                        let lines = text.iter_lines().map(|line| line.chars());
+                        assert!(lazy.folds() == brace_fold_ranges(lines), "edit {ix}");
+                    }
+                }
+                assert!(lazy.parsed.get_mut().pending.len() <= MOST_INCREMENTAL_EDITS);
+                let mut fresh = SyntectHighlighter::new(language).unwrap();
+                fresh.update_text(None, &text, true);
+                assert_eq!(
+                    document_highlights(lazy.parsed.get_mut().highlighter()),
+                    document_highlights(&fresh),
+                    "{language}, {count} edits"
+                );
+                assert!(lazy.folds() == fresh.fold_ranges);
+            }
+        }
     }
 
     #[test]
