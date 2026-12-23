@@ -59,10 +59,55 @@ export default class Tabs extends View {
     }
     this.pressed = null;
     this.scroll = ScrollHandle.new();
-    this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.swipe = { acc: 0, dir: 0, steps: 0, stepped: false, at: 0, last: 0, axis: null, dx: 0, dy: 0, py: 0 };
+    this.followActive = true;
+    this.lastScrollAt = -Infinity;
+    this.pills = { left: [], right: [] };
     this.shown = [];
     this.widths = new Map();
     this.edges = { left: [], right: [] };
+  }
+
+  reveal(index) {
+    this.scroll.scroll_to_item(index);
+    this.revealing = { index, tries: 0 };
+  }
+
+  isVisible(index, view = this.scroll.viewport_size().width) {
+    if (index < 0 || index >= this.shown.length || view <= 0) return false;
+    const off = this.scroll.offset().x;
+    let x = 0;
+    for (let i = 0; i <= index; i++) {
+      const w = this.widths.get(this.shown[i].id);
+      if (w === undefined) return false;
+      if (i === index) return w > view ? Math.abs(x - off) <= 1 : x >= off - 1 && x + w <= off + view + 1;
+      x += w;
+    }
+    return false;
+  }
+
+  canReveal(active) {
+    return this.followActive && active >= 0 && Date.now() - this.lastScrollAt >= 250;
+  }
+
+  // Sideways scrolling hands the strip to the person; pure vertical wheel motion
+  // on an un-locked scroll area defers auto-reveal until the stream stops.
+  noteScroll(now, horizontal, cx) {
+    this.lastScrollAt = now;
+    this.revealing = null;
+    this.revealTimer?.cancel();
+    this.revealTimer = null;
+    if (horizontal) { this.followActive = false; return; }
+    if (!this.followActive || !cx) return;
+    this.revealTimer = cx.timer.after(250, cx => {
+      this.revealTimer = null;
+      const active = this.shown.findIndex(tab => tab.active);
+      if (this.followActive && active >= 0 && !this.isVisible(active)) {
+        this.reveal(active);
+        cx.notify();
+        this.measure(cx);
+      }
+    });
   }
 
   // The scroll position only settles after layout: look once things have moved.
@@ -73,23 +118,86 @@ export default class Tabs extends View {
       // Size observers schedule a fresh measurement when the strip gets space.
       const next = this.hidden(), key = e => `${e.left}|${e.right}`;
       if (key(next) !== key(this.edges)) { this.edges = next; cx.notify(); }
+      if (this.revealing) {
+        const view = this.scroll.viewport_size().width;
+        if (view <= 0 || this.isVisible(this.revealing.index, view) || ++this.revealing.tries >= 8) {
+          this.revealing = null;
+        } else {
+          this.measure(cx);
+        }
+      }
     });
   }
 
   // Tabs at least partly scrolled out of view on each side, nearest first.
   hidden() {
     const off = this.scroll.offset().x, view = this.scroll.viewport_size().width;
-    const left = [], right = [];
-    if (view <= 0) return { left, right };
-    let x = 0;
+    const hasStrip = Number.isFinite(this.stripWidth);
+    if (hasStrip ? this.stripWidth <= 0 : view <= 0) return { left: [], right: [] };
+    const slots = [];
+    let total = 0;
     for (const { id } of this.shown) {
       const w = this.widths.get(id);
       if (w === undefined) return this.edges;
-      if (x < off - 1) left.unshift(id);
-      else if (x + w > off + view + 1) right.push(id);
-      x += w;
+      slots.push({ id, x: total, w });
+      total += w;
     }
-    return { left, right };
+    const ids = new Set(slots.map(s => s.id));
+    const prevL = new Set(this.edges.left.filter(id => ids.has(id)));
+    const prevR = new Set(this.edges.right.filter(id => ids.has(id)));
+    const sides = (o, v, max, enter, exit) => {
+      const left = [], right = [];
+      if (max !== null && max <= 0.5 && o <= 0.5) return { left, right };
+      for (const { id, x, w } of slots) {
+        if (o > 0.5 && x < o - (prevL.has(id) ? exit : enter)) left.unshift(id);
+        else if ((max === null || o < max - 0.5) && x + w > o + v + (prevR.has(id) ? exit : enter)) right.push(id);
+      }
+      return { left, right };
+    };
+    if (!hasStrip) return sides(off, view, null, 1, 1);
+
+    const content = this.scroll.content_size?.().width ?? 0;
+    const extent = content > view + 0.01 ? content : total;
+    const hadL = prevL.size > 0, hadR = prevR.size > 0;
+    if (extent <= this.stripWidth + (hadL || hadR ? 1 : 2)) return { left: [], right: [] };
+
+    const pill = (side, count = 1) => {
+      const d = Math.max(1, String(count).length), own = this.pills[side], opp = this.pills[side === "left" ? "right" : "left"];
+      const diff = side === "left" ? -6 : 6;
+      if (own[d]) return own[d];
+      if (opp[d]) return opp[d] + diff;
+      const b = own.findIndex(Boolean);
+      if (b > 0) return own[b] + (d - b) * 7;
+      const ob = opp.findIndex(Boolean);
+      return ob > 0 ? opp[ob] + diff + (d - ob) * 7 : (side === "left" ? 29 : 35) + d * 7;
+    };
+    const check = (wantL, wantR) => {
+      let pL = wantL ? pill("left", prevL.size || 1) : 0, pR = wantR ? pill("right", prevR.size || 1) : 0, res;
+      for (let pass = 0; pass < 2; pass++) {
+        const v = Math.max(0, this.stripWidth - pL - pR), max = Math.max(0, extent - v);
+        res = sides(Math.max(0, Math.min(off, max)), v, max, 2, 1);
+        if (wantL !== (res.left.length > 0) || wantR !== (res.right.length > 0)) break;
+        const nL = wantL ? pill("left", res.left.length) : 0, nR = wantR ? pill("right", res.right.length) : 0;
+        if (nL === pL && nR === pR) return res;
+        pL = nL; pR = nR;
+      }
+      return wantL === (res.left.length > 0) && wantR === (res.right.length > 0) ? res : null;
+    };
+    const curMax = Math.max(0, extent - view);
+    const order = [
+      [hadL, hadR],
+      ...(off >= curMax - 0.5 ? [[true, false]] : off <= 0.5 ? [[false, true]] : []),
+      [hadL, !hadR], [!hadL, hadR], [false, true], [true, false], [true, true],
+    ];
+    let seen = 0;
+    for (const [wantL, wantR] of order) {
+      const bit = 1 << ((wantL ? 2 : 0) + (wantR ? 1 : 0));
+      if (seen & bit) continue;
+      seen |= bit;
+      const res = check(wantL, wantR);
+      if (res) return res;
+    }
+    return sides(Math.max(0, Math.min(off, curMax)), view, curMax, 2, 1);
   }
 
   savePanel(space, value) {
@@ -142,23 +250,58 @@ export default class Tabs extends View {
   // small events per gesture: a short swipe or one smoothed notch (about
   // 25 px) switches one tab, a longer swipe keeps going a tab per 60 px, at
   // most one every 100 ms so each shows.
-  wheel(e) {
+  wheel(e, cx) {
+    const now = Date.now();
     if (e.delta_lines) {
-      if (e.delta_lines.y) run(e.delta_lines.y > 0 ? "tab.prev" : "tab.next");
+      const dx = e.delta_lines.x ?? 0, dy = e.delta_lines.y ?? 0;
+      if (dx && Math.abs(dx) >= Math.abs(dy)) { this.noteScroll(now, true); return; }
+      if (dy) { this.noteScroll(now, false, cx); run(dy > 0 ? "tab.prev" : "tab.next"); }
       return;
     }
-    const s = this.swipe, now = Date.now();
+    const s = this.swipe;
     // Phases often arrive only as moves (a macOS touchpad included): a pause
-    // or a turn starts a new gesture.
-    if (e.touch_phase === "started" || now - s.at > 250 || e.delta.y * s.acc < 0) Object.assign(s, { acc: 0, steps: 0 });
+    // or a new touch starts a new gesture.
+    if (e.touch_phase === "started" || now - s.at > 250) {
+      Object.assign(s, { acc: 0, dir: 0, steps: 0, stepped: false, axis: null, dx: 0, dy: 0, py: 0 });
+    }
+    const dx = e.delta.x ?? 0, dy = e.delta.y ?? 0;
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+    if (e.touch_phase === "ended" || e.touch_phase === "cancelled") {
+      if (dx || dy) this.noteScroll(now, s.axis === "x", cx);
+      return;
+    }
+    if (!dx && !dy) return;
     s.at = now;
-    s.acc += e.delta.y;
+    if (s.axis === "x") { this.noteScroll(now, true); return; }
+    if (s.axis === "y" && dy * (s.acc || s.dir) < 0) Object.assign(s, { acc: 0, dir: 0, steps: 0 });
+    if (!s.axis && dy * s.py < 0) s.py = 0;
+    s.dx += ax;
+    s.dy += ay;
+    if (!s.axis) {
+      s.py += dy;
+      if (Math.max(s.dx, s.dy) < 6) { this.noteScroll(now, false, cx); return; }
+      s.axis = s.dx > s.dy ? "x" : "y";
+      if (s.axis === "y") { s.acc = s.py; s.py = 0; }
+    } else if (!s.stepped && ((ax >= 6 && ax >= ay * 1.9) || s.dx > s.dy)) {
+      s.axis = "x";
+    } else {
+      s.acc += dy;
+    }
+    if (s.axis === "x") {
+      Object.assign(s, { acc: 0, dir: 0, steps: 0, py: 0 });
+      this.noteScroll(now, true);
+      return;
+    }
+    this.noteScroll(now, false, cx);
     const need = s.steps ? 60 : 20;
     if (Math.abs(s.acc) < need || now - s.last < 100) return;
-    s.acc -= Math.sign(s.acc) * need;
+    const dir = Math.sign(s.acc);
+    s.dir = dir;
+    s.acc -= dir * need;
     s.steps++;
+    s.stepped = true;
     s.last = now;
-    run(e.delta.y > 0 ? "tab.prev" : "tab.next");
+    run(dir > 0 ? "tab.prev" : "tab.next");
   }
 
   // The first space follows the saved layout clicks. Only a space switch
@@ -235,10 +378,18 @@ export default class Tabs extends View {
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(0, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 0;
-    if (selected !== this.selected || active !== this.selectedIndex) {
+    const spaceId = space?.id;
+    if (spaceId !== this.selectedSpace || selected !== this.selected || active !== this.selectedIndex) {
+      if (spaceId !== this.selectedSpace) this.edges = { left: [], right: [] };
+      this.selectedSpace = spaceId;
       this.selected = selected;
       this.selectedIndex = active;
-      if (active >= 0) this.scroll.scroll_to_item(active);
+      this.followActive = true;
+      this.lastScrollAt = -Infinity;
+      this.revealTimer?.cancel();
+      this.revealTimer = null;
+      if (active >= 0) this.reveal(active);
+      else this.revealing = null;
     }
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
     const windows = w?.platform === "windows";
@@ -282,10 +433,17 @@ export default class Tabs extends View {
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
         .text_color(ink)
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
-        .on_mouse_up("left", () => {
+        .on_mouse_up("left", (_e, cx) => {
           const from = this.pressed; this.pressed = null;
           if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
-          else run("tab.select", { id: c.id });
+          else {
+            this.followActive = true;
+            this.lastScrollAt = -Infinity;
+            this.revealTimer?.cancel();
+            this.revealTimer = null;
+            if (c.id === selected) { this.reveal(i); cx.notify(); this.measure(cx); }
+            run("tab.select", { id: c.id });
+          }
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
@@ -301,8 +459,9 @@ export default class Tabs extends View {
         .when(c.active && !compact, el => el.px(9))
         // A rename or status dot on this or an earlier tab can push the active one out.
         .on_size_change((size, cx) => {
+          const follow = i <= active && this.canReveal(active);
           this.widths.set(c.id, size.width / settings().zoom);
-          if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
+          if (follow) { this.reveal(active); cx.notify(); }
           this.measure(cx);
         })
         .child(tab)
@@ -315,19 +474,35 @@ export default class Tabs extends View {
     if (!shown.length) {
       this.measuring?.cancel();
       this.measuring = null;
+      this.revealTimer?.cancel();
+      this.revealTimer = null;
+      this.revealing = null;
       this.edges = { left: [], right: [] };
     }
     const shape = `${[...ids]}|${selected}|${this.rowWidth}`;
     if (shape !== this.shape) { this.shape = shape; this.measure(cx); }
     const hiddenLeft = this.edges.left.filter(id => ids.has(id)), hiddenRight = this.edges.right.filter(id => ids.has(id));
+    const cfg = settings(), uiFont = `${cfg.ui_font_family ?? ""}|${cfg.ui_font_size ?? ""}`;
+    if (uiFont !== this.uiFont) { this.uiFont = uiFont; this.pills = { left: [], right: [] }; }
     // How many tabs are off that side; a click lists them.
-    const more = (side, hidden) => div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center().when(side === "left", el => el.mr(4)).when(side === "right", el => el.ml(4).mr(6))
-      .child(h_flex().id(`more-${side}`).h(22).px(7).items_center().rounded(11).text_size(11.5).font_medium()
-        .bg(t.raised).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .accessibility_label(`${hidden.length} more tabs`).tooltip(`${hidden.length} more`)
-        .on_mouse_down("left", stop).on_click(() => openOverlay({ mod: "sheet-tabs", kind: "popup", width: 220,
-          height: Math.min(310, hidden.length * 31 + 10), props: { hidden } }))
-        .child(side === "left" ? `‹ ${hidden.length}` : `${hidden.length} ›`));
+    const more = (side, hidden) => {
+      const digits = Math.max(1, String(hidden.length).length), minW = this.pills[side][digits];
+      return div().id(`more-${side}-slot`).h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
+        .when(minW > 0, el => el.min_w(minW))
+        .when(side === "left", el => el.pr(4)).when(side === "right", el => el.pl(4).pr(6))
+        .on_size_change(({ width }, cx) => {
+          const w = Math.floor((width / settings().zoom) * 100) / 100;
+          if (w <= (this.pills[side][digits] ?? 0) + 0.5) return;
+          this.pills[side][digits] = w;
+          this.measure(cx);
+        })
+        .child(h_flex().id(`more-${side}`).h(22).px(7).items_center().rounded(11).text_size(11.5).font_medium()
+          .bg(t.raised).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .accessibility_label(`${hidden.length} more tabs`).tooltip(`${hidden.length} more`)
+          .on_mouse_down("left", stop).on_click(() => openOverlay({ mod: "sheet-tabs", kind: "popup", width: 220,
+            height: Math.min(310, hidden.length * 31 + 10), props: { hidden } }))
+          .child(side === "left" ? `‹ ${hidden.length}` : `${hidden.length} ›`));
+    };
     const rect = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
     const fade = side => div().absolute().top(0).h_full().w(36).when(side === "left", el => el.left(0)).when(side === "right", el => el.right(0))
       .child(globalThis.window.paint_path(rect, Background.linear_gradient(side === "left" ? 270 : 90, `${t.chrome}00`, t.chrome)).absolute().top(0).left(0).size_full());
@@ -351,20 +526,30 @@ export default class Tabs extends View {
       })
       .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })
       .on_mouse_up("left", () => { this.pressed = null; })
-      .on_scroll_wheel((e, cx) => { this.wheel(e); this.measure(cx); })
+      .on_scroll_wheel((e, cx) => { this.wheel(e, cx); this.measure(cx); })
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
           .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.bg(t.selected))
           .accessibility_label("Show sidebar").tooltip("Show sidebar").on_mouse_down("left", stop)
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
-      .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft)))
-      .child(div().relative().flex_initial().min_w(0).h_full()
-        .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
-          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.measure(cx); })
-          .children(shown.map(item)))
-        .when(hiddenLeft.length > 0, el => el.child(fade("left")))
-        .when(hiddenRight.length > 0, el => el.child(fade("right"))))
-      .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight)))
+      .child(h_flex().id("tab-strip").flex_initial().min_w(0).h_full()
+        .on_size_change(({ width }, cx) => {
+          const next = width / settings().zoom;
+          if (next === this.stripWidth) return;
+          this.stripWidth = next;
+          this.measure(cx);
+        })
+        .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft)))
+        .child(div().relative().flex_initial().min_w(0).h_full()
+          .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
+            .on_size_change((_size, cx) => {
+              if (this.canReveal(active)) { this.reveal(active); cx.notify(); }
+              this.measure(cx);
+            })
+            .children(shown.map(item)))
+          .when(hiddenLeft.length > 0, el => el.child(fade("left")))
+          .when(hiddenRight.length > 0, el => el.child(fade("right"))))
+        .when(hiddenRight.length > 0, el => el.child(more("right", hiddenRight))))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())
