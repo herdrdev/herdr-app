@@ -506,7 +506,7 @@ export function notify(n: {
   action?: { name: string; args?: Record<string, unknown> };
 }): string;
 
-/** A Ctrl/Cmd-click on a terminal link, passed to the mod's link.js. */
+/** A Ctrl/Cmd-click on a terminal link or picture, passed to the mod's link.js. */
 export interface LinkClick {
   link:
     | { kind: "url"; raw: string; url: string }
@@ -518,6 +518,15 @@ export interface LinkClick {
         line?: number;
         /** 1-based column from a plain path suffix, if present and valid and the line is valid. */
         column?: number;
+      }
+    | {
+        /** A picture a program drew in the terminal (Kitty graphics). */
+        kind: "picture";
+        raw: string;
+        /** A PNG of the pixels the terminal has, under the app's home. Kept for a day. */
+        path: string;
+        /** The text on the four rows above the picture, where programs label it; blank rows left out. */
+        above: string;
       };
   source: {
     terminal: string;
@@ -540,10 +549,11 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
-/** Reads a value every mod can see (persisted). */
+/** Reads a value every mod can see (persisted). Live: a copy that read a key
+ *  (in render, a callback or a child) re-renders when that key changes. */
 export function shared(key: string): unknown;
 
-/** Sets a shared value; every mod re-renders so it can react. */
+/** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
 
 /**
