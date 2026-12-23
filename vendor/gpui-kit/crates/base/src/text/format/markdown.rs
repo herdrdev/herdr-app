@@ -16,6 +16,11 @@ use crate::text::{
     },
 };
 
+/// HERDR: how deep Markdown, and the HTML in it, may nest. Parsing and drawing recurse into
+/// both, and parsing runs on a background thread, with a 512 KB stack on macOS: a list 100
+/// deep overflowed that, which ends the app. At this limit it needs up to 320 KB.
+pub(super) const MAX_DEPTH: usize = 48;
+
 /// Run the `markdown` parser, catching a panic inside it.
 ///
 /// `markdown` 1.0.0 panics on some inputs (wooorm/markdown-rs#275), and the
@@ -24,10 +29,67 @@ use crate::text::{
 /// `None` when the parser panicked.
 fn to_mdast(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedString>> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        markdown::to_mdast(source, options)
+        let mut root = markdown::to_mdast(source, options)?;
+        limit_depth(&mut root, source, 0);
+        Ok(root)
     }))
     .ok()
-    .map(|result| result.map_err(|e| SharedString::from(e.to_string())))
+    .map(|result: Result<_, markdown::message::Message>| {
+        result.map_err(|e| SharedString::from(e.to_string()))
+    })
+}
+
+/// HERDR: show what `node`, itself `depth` deep, holds beyond `MAX_DEPTH` as its source.
+fn limit_depth(node: &mut Node, source: &str, depth: usize) {
+    // Their children only make sense inside them, so the cut comes a level further in.
+    let holds_rows = matches!(node, Node::List(_) | Node::Table(_) | Node::TableRow(_));
+    let holds_blocks = matches!(
+        node,
+        Node::Root(_) | Node::Blockquote(_) | Node::ListItem(_) | Node::FootnoteDefinition(_)
+    );
+    let Some(children) = node.children_mut() else {
+        return;
+    };
+    if depth >= MAX_DEPTH
+        && !holds_rows
+        && children.iter().any(|child| child.children().is_some())
+        && let (Some(first), Some(last)) = (
+            children.first().and_then(Node::position),
+            children.last().and_then(Node::position),
+        )
+        && let start = before_escape(&first.start, source)
+        && let Some(rest) = source.get(start.offset..last.end.offset)
+        && let Node::Root(mut plain) = plain_text_root(rest)
+    {
+        for child in &mut plain.children {
+            shift_positions(child, &start);
+        }
+        if !holds_blocks && let Some(Node::Paragraph(text)) = plain.children.pop() {
+            plain.children = text.children;
+        }
+        // Dropping a deep tree recurses as well.
+        let mut dropped = std::mem::replace(children, plain.children);
+        while let Some(mut node) = dropped.pop() {
+            if let Some(children) = node.children_mut() {
+                dropped.append(children);
+            }
+        }
+        return;
+    }
+
+    for child in children {
+        limit_depth(child, source, depth + 1);
+    }
+}
+
+/// `start`, or the backslash before it: the text node of an escaped character starts after that.
+fn before_escape(start: &Point, source: &str) -> Point {
+    let mut start = start.clone();
+    if start.offset > 0 && source.as_bytes().get(start.offset - 1) == Some(&b'\\') {
+        start.offset -= 1;
+        start.column -= 1;
+    }
+    start
 }
 
 /// A tree that shows `source` as plain text, one paragraph keeping its line
@@ -35,6 +97,7 @@ fn to_mdast(source: &str, options: &ParseOptions) -> Option<Result<Node, SharedS
 fn plain_text_root(source: &str) -> Node {
     let mut children = Vec::new();
     let mut offset = 0;
+    let mut end = 0;
     for (index, line) in source.split('\n').enumerate() {
         let row = index + 1;
         if index > 0 {
@@ -42,14 +105,16 @@ fn plain_text_root(source: &str) -> Node {
                 position: Some(markdown::unist::Position::new(
                     row - 1,
                     0,
-                    offset - 1,
+                    end,
                     row,
                     1,
                     offset,
                 )),
             }));
         }
-        let end = offset + line.len();
+        let next = offset + line.len() + 1;
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        end = offset + line.len();
         if !line.is_empty() {
             children.push(Node::Text(mdast::Text {
                 value: line.to_string(),
@@ -63,7 +128,7 @@ fn plain_text_root(source: &str) -> Node {
                 )),
             }));
         }
-        offset = end + 1;
+        offset = next;
     }
     let position = markdown::unist::Position::new(1, 1, 0, 1, 1, source.len());
     Node::Root(mdast::Root {
@@ -86,6 +151,8 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     prose.constructs.math_text = false;
     prose.constructs.math_flow = false;
     flatten_unclaimed_math(&mut root, source, &prose, cx);
+    // HERDR: what it moved up may nest with what was around it.
+    limit_depth(&mut root, source, 0);
     Ok(ast_to_document(source, root, cx))
 }
 
@@ -197,7 +264,10 @@ enum InlineGroup<'a> {
 /// text. Pair the formatting tags this renderer knows with their closing tag
 /// among the siblings and treat what lies between as a marked run, the same
 /// way `**x**` is handled.
-fn inline_groups(children: &[Node], render_html: bool) -> Vec<InlineGroup<'_>> {
+fn inline_groups<'a>(children: &'a [Node], cx: &NodeContext) -> Vec<InlineGroup<'a>> {
+    // HERDR: tags nested deeper are left out. They come on top of what `limit_depth` allows,
+    // hence half of it.
+    let render_html = cx.markdown_extensions.renders_raw_html() && cx.inline_depth < MAX_DEPTH / 2;
     let mut groups = Vec::with_capacity(children.len());
     let mut ix = 0;
     while ix < children.len() {
@@ -320,7 +390,7 @@ fn parse_inline_children(
     // HERDR: keep markdown whitespace unfolded (matching 1ccf011) instead of
     // running upstream #3949/#3962 inline-boundary whitespace trimming.
     let mut text = String::new();
-    for group in inline_groups(children, cx.markdown_extensions.renders_raw_html()) {
+    for group in inline_groups(children, cx) {
         match group {
             InlineGroup::Node(child) => {
                 text.push_str(&parse_paragraph(source, paragraph, child, cx));
@@ -533,12 +603,13 @@ fn merge_children_with_mark(
     mark: TextMark,
     cx: &mut NodeContext,
 ) -> String {
+    cx.inline_depth += 1;
     let mut text = String::new();
     let mut merged_text = String::new();
     let mut merged_marks = Vec::new();
     let mut merged_source_segments = Vec::new();
 
-    for group in inline_groups(children, cx.markdown_extensions.renders_raw_html()) {
+    for group in inline_groups(children, cx) {
         let mut child_paragraph = Paragraph::default();
         let child_text = match group {
             InlineGroup::Node(child) => parse_paragraph(source, &mut child_paragraph, child, cx),
@@ -607,6 +678,7 @@ fn merge_children_with_mark(
         merged_source_segments,
         mark,
     );
+    cx.inline_depth -= 1;
     text
 }
 
@@ -626,8 +698,8 @@ fn source_segments(
         return Vec::new();
     };
 
-    // HERDR: literal HTML nodes are not entity- or escape-decoded.
-    let decode_markdown = !matches!(node, Node::Html(_));
+    // HERDR: literal HTML nodes are not entity- or escape-decoded, nor is text shown as its source.
+    let decode_markdown = raw != rendered && !matches!(node, Node::Html(_));
     let mut segments =
         aligned_source_segments(raw, rendered, span.start, decode_markdown, decode_markdown);
 
@@ -2168,6 +2240,18 @@ mod tests {
     }
 
     #[test]
+    fn selected_source_range_maps_text_shown_as_its_source() {
+        let source = format!("{}&amp; *a*", "> ".repeat(50));
+        assert_eq!(selected_rendered_range(&source, 4..5), Some(100..101));
+        assert_eq!(selected_rendered_range(&source, 5..8), Some(101..104));
+
+        let quotes = "> ".repeat(50);
+        let source = format!("{quotes}&amp;\r\n{quotes}x");
+        assert_eq!(selected_rendered_range(&source, 4..5), Some(100..101));
+        assert_eq!(selected_rendered_range(&source, 9..10), Some(105..107));
+    }
+
+    #[test]
     fn selected_source_range_maps_the_whole_markdown_escape() {
         assert_eq!(selected_rendered_range(r"\*", 0..1), Some(0..2));
     }
@@ -2983,6 +3067,16 @@ mod tests {
                 .iter()
                 .all(|child| child.image.is_none())
         );
+    }
+
+    #[test]
+    fn marks_side_by_side_do_not_use_up_the_depth_for_tags() {
+        let source = format!("{}<b>tail</b>", "*x* ".repeat(60));
+        let document = parse(&source, &mut NodeContext::default()).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(bold_runs(paragraph), ["tail"]);
     }
 
     #[test]

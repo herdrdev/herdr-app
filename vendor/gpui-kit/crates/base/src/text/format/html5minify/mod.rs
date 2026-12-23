@@ -181,6 +181,7 @@ where
         let dom = parse_document(RcDom::default(), ParseOpts::default())
             .from_utf8()
             .read_from(&mut r)?;
+        super::html::limit_depth(&dom.document);
 
         if !self.omit_doctype {
             self.w.write_all(b"<!doctype html>")?;
@@ -673,7 +674,7 @@ fn is_whitespace(s: &RefCell<Tendril<UTF8>>) -> bool {
     s.borrow().as_bytes().iter().all(u8::is_ascii_whitespace)
 }
 
-fn is_block_element_name(name: &str) -> bool {
+pub(super) fn is_block_element_name(name: &str) -> bool {
     matches!(
         name,
         "address"
