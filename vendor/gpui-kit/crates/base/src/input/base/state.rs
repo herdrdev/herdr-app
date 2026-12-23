@@ -3840,6 +3840,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         (*self.selections.active()).into()
     }
 
+    /// HERDR: every selection's range in UTF-8 byte offsets, the active one first.
+    pub fn selected_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        self.selections.iter().map(|selection| (*selection).into()).collect()
+    }
+
     /// Whether the active selection's caret is at the start of its range.
     ///
     /// Collapsed selections are not reversed. Use this with [`Self::selected_range`]
@@ -11617,6 +11622,22 @@ mod tests {
         cx.simulate_keystrokes("x");
         view.input.read_with(&cx, |state, _| {
             assert_eq!(state.text.to_string(), "x bar x")
+        });
+    }
+
+    /// HERDR: the active selection comes first, wherever it is in the text.
+    #[gpui::test]
+    fn selected_ranges_lists_the_active_selection_first(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("foo bar foo", window, cx);
+                state.set_selected_range(8..11, cx);
+                assert_eq!(state.selected_ranges(), vec![8..11]);
+                state.add_selection(0..3, cx);
+                assert_eq!(state.selected_ranges(), vec![8..11, 0..3]);
+            });
         });
     }
 
