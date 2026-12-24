@@ -229,6 +229,8 @@ pub struct TerminalView {
     shown_in: Cell<u64>,
     /// When the person last typed or sent an active pointer event here.
     typed_at: Cell<Option<Instant>>,
+    /// Typed while no channel was attached, and since when.
+    early_input: RefCell<Option<(Instant, Vec<u8>)>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
     scrolled: Point<f32>,
     /// Search UI and query belong to this terminal view, not the window. Each
@@ -393,6 +395,9 @@ fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: GhosttyMouseAction
     true
 }
 
+/// Typing older than this when a terminal attaches is dropped: a late Enter could run something.
+const EARLY_INPUT_LIMIT: Duration = Duration::from_secs(3);
+
 impl TerminalView {
     #[cfg(test)]
     fn attach(core: Arc<Core>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
@@ -454,6 +459,7 @@ impl TerminalView {
             pending_focus: false,
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
+            early_input: RefCell::default(),
             scrolled: point(0.0, 0.0),
             search_open: false,
             search_keys: false,
@@ -475,7 +481,10 @@ impl TerminalView {
         if matches!(self.ended.as_deref(), Some("exited" | "killed" | "finished")) {
             return;
         }
-        self.ended = None;
+        if self.ended.take().is_some() {
+            // A restarted program must not get what was typed for the last one.
+            self.early_input.take();
+        }
         self.lost = false;
         self.connect(core, true, cx);
         cx.notify();
@@ -597,6 +606,11 @@ impl TerminalView {
                     g.core.focus(attached.channel, true);
                 }
                 drop(g);
+                if let Some((since, bytes)) = self.early_input.take()
+                    && cx.background_executor().now() - since < EARLY_INPUT_LIMIT
+                {
+                    self.send(&bytes);
+                }
                 if let Some(t) = attached.terminal.get("title").and_then(|t| t.as_str()).filter(|t| !t.is_empty()) {
                     self.set_title(t, cx);
                 }
@@ -852,6 +866,21 @@ impl TerminalView {
         {
             g.vt.scroll_to_bottom();
             g.core.input(ch, bytes);
+        }
+    }
+
+    /// Sends typing, or holds it briefly while the terminal attaches. Pastes aren't
+    /// held: bracketed paste is unknown until the replay, so their lines could run.
+    fn send_typed(&self, bytes: &[u8], cx: &App) {
+        if self.ended.is_some() || self.grid.borrow().channel.is_some() {
+            return self.send(bytes);
+        }
+        self.typed_at.set(Some(Instant::now()));
+        let now = cx.background_executor().now();
+        let mut early = self.early_input.borrow_mut();
+        let (since, held) = early.get_or_insert_with(|| (now, Vec::new()));
+        if now - *since < EARLY_INPUT_LIMIT {
+            held.extend(bytes);
         }
     }
 
@@ -1250,7 +1279,7 @@ impl TerminalView {
         }
         let bytes = key_bytes_with_alt_override(&mut self.grid.borrow_mut().vt, ev, force_alt);
         if let Some(bytes) = bytes {
-            self.send(&bytes);
+            self.send_typed(&bytes, cx);
             return true;
         }
         false
@@ -3248,7 +3277,7 @@ impl EntityInputHandler for TerminalView {
         // be a way around that (see `key_down`); with the terminal focused,
         // input methods type into the program as usual.
         if !self.find_field_focused(window, cx) {
-            self.send(text.as_bytes());
+            self.send_typed(text.as_bytes(), cx);
         }
         cx.notify();
     }
@@ -3882,6 +3911,81 @@ mod tests {
             assert!(terminal.lost, "the fitted pane must attempt to attach");
             assert_eq!(terminal.dimensions(), (114, 30));
         });
+    }
+
+    /// Types `last` and returns everything that arrived up to it.
+    fn typed_through(terminal: &gpui::Entity<super::TerminalView>, input: &std::sync::mpsc::Receiver<Vec<u8>>, last: &str, cx: &mut gpui::VisualTestContext) -> String {
+        use super::*;
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        terminal.update_in(cx, |terminal, window, cx| {
+            assert!(terminal.grid.borrow().channel.is_some(), "attached");
+            terminal.replace_text_in_range(None, last, window, cx);
+        });
+        let mut typed = String::new();
+        while !typed.ends_with(last) {
+            typed += std::str::from_utf8(&input.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+        }
+        typed
+    }
+
+    #[gpui::test]
+    fn typing_before_the_first_attach_arrives_in_order(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        cx.update(gpui_base::init);
+        let (core, input) = crate::hc::with_test_input();
+        let cx = cx.add_empty_window();
+        let terminal = cx.new(|cx| TerminalView::attach(core, "t1".into(), (120, 40), cx));
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.replace_text_in_range(None, "가나", window, cx);
+            let enter = KeyDownEvent { keystroke: Keystroke::parse("enter").unwrap(), is_held: false, prefer_character_input: false };
+            terminal.key_down(&enter, window, cx);
+        });
+        assert_eq!(typed_through(&terminal, &input, "다", cx), "가나\r다");
+    }
+
+    #[gpui::test]
+    fn typing_during_a_short_reconnect_arrives_but_old_typing_does_not(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        cx.update(gpui_base::init);
+        let (core, input) = crate::hc::with_test_input();
+        let cx = cx.add_empty_window();
+        let terminal = cx.new(|cx| TerminalView::attach(core.clone(), "t1".into(), (120, 40), cx));
+        assert_eq!(typed_through(&terminal, &input, "가", cx), "가");
+
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.ingest([Stream::Lost], cx);
+            terminal.replace_text_in_range(None, "나", window, cx);
+            terminal.reattach(core.clone(), cx);
+            terminal.replace_text_in_range(None, "다", window, cx);
+        });
+        assert_eq!(typed_through(&terminal, &input, "라", cx), "나다라");
+
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.ingest([Stream::Lost], cx);
+            terminal.replace_text_in_range(None, "old\r", window, cx);
+        });
+        cx.executor().advance_clock(EARLY_INPUT_LIMIT);
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.replace_text_in_range(None, "tail\r", window, cx);
+            terminal.reattach(core.clone(), cx);
+        });
+        assert_eq!(typed_through(&terminal, &input, "마", cx), "마");
+    }
+
+    #[gpui::test]
+    fn a_restarted_program_does_not_get_earlier_typing(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        cx.update(gpui_base::init);
+        let (core, input) = crate::hc::with_test_input();
+        let cx = cx.add_empty_window();
+        let terminal = cx.new(|cx| TerminalView::attach(core.clone(), "t1".into(), (120, 40), cx));
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.replace_text_in_range(None, "old\r", window, cx);
+            terminal.ended = Some("lost".into());
+            terminal.reattach(core.clone(), cx);
+        });
+        assert_eq!(typed_through(&terminal, &input, "가", cx), "가");
     }
 
     #[gpui::test]

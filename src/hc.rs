@@ -679,6 +679,27 @@ fn test_core(closed: bool) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
     (core, frames)
 }
 
+/// Every attach succeeds as channel 7, and what is typed into it comes out of the receiver.
+#[cfg(test)]
+pub fn with_test_input() -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
+    let (core, frames) = test_core(false);
+    let routes = core.routes.clone();
+    let (typed, input) = mpsc::channel();
+    std::thread::spawn(move || {
+        for frame in frames {
+            if frame[..5] == [7, 0, 0, 0, DATA] {
+                let _ = typed.send(frame[HEADER..].to_vec());
+            } else if frame[..5] == [0, 0, 0, 0, DATA] {
+                let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+                if let Some(reply) = routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()) {
+                    let _ = reply.send(Ok(json!({"channel": 7, "terminal": {}})));
+                }
+            }
+        }
+    });
+    (core, input)
+}
+
 #[cfg(test)]
 pub fn with_test_rpc(mut rpc: impl FnMut(Value) -> Option<std::result::Result<Value, Value>> + Send + 'static) -> Arc<Core> {
     let (core, frames) = test_core(false);
