@@ -154,6 +154,74 @@ fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<TabFrame<
     Some(size)
 }
 
+/// First non-hidden context block covered by another child of a stack, with the path
+/// from the outermost covering stack down to that context block.
+pub(super) fn covered_context_path(root: &Node) -> Option<Vec<&Node>> {
+    fn walk<'a>(node: &'a Node, path: &mut Vec<&'a Node>, covered_from: Option<usize>) -> Option<(usize, Vec<&'a Node>)> {
+        if node.hidden {
+            return None;
+        }
+        let idx = path.len();
+        path.push(node);
+        let found = match &node.kind {
+            Kind::Block { content: Content::Context { .. } } => covered_from.map(|start| (start, path.clone())),
+            Kind::Block { .. } => None,
+            Kind::Row { children } | Kind::Column { children } => {
+                children.iter().find_map(|c| walk(c, path, covered_from))
+            }
+            Kind::Stack { .. } => {
+                let active = node.active_child();
+                node.children().iter().find_map(|c| {
+                    let is_active = active.is_some_and(|a| a.id == c.id);
+                    let next_covered = covered_from.or_else(|| (!is_active).then_some(idx));
+                    walk(c, path, next_covered)
+                })
+            }
+        };
+        path.pop();
+        found
+    }
+    let (start, path) = walk(root, &mut Vec::new(), None)?;
+    Some(path[start..].to_vec())
+}
+
+/// Padding-box size of a covered context block from its outermost covering stack's
+/// padding-box bounds (border already excluded, padding not yet excluded).
+fn covered_context_size(path: &[&Node], anchor_size: Size<Pixels>, zoom: f32) -> Option<Size<Pixels>> {
+    let mut size = anchor_size;
+    for (i, &node) in path.iter().enumerate() {
+        if i > 0 {
+            // Covered stack children are unfocused, so use their resting border.
+            let border = node_border(node, false).map_or(0.0, |line| line.width) * zoom;
+            size = inset(size, 2.0 * border, 2.0 * border);
+        }
+        if i + 1 == path.len() {
+            return (size.width > px(0.0) && size.height > px(0.0)).then_some(size);
+        }
+        let (y, x) = padding(node);
+        size = inset(size, 2.0 * x * zoom, 2.0 * y * zoom);
+        let next = path[i + 1];
+        match &node.kind {
+            Kind::Stack { header, .. } => {
+                let height = header.as_ref().map_or(0.0, header_height) * zoom;
+                size = inset(size, 0.0, height);
+            }
+            Kind::Row { children } | Kind::Column { children } => {
+                let row = node.axis() == Some(Axis::Row);
+                let shown: Vec<_> = children.iter().filter(|c| !c.hidden).collect();
+                let pos = shown.iter().position(|c| c.id == next.id)?;
+                let separator = separator_width(node, gap(node, None)) * zoom;
+                let available = f32::from(if row { size.width } else { size.height })
+                    - separator * shown.len().saturating_sub(1) as f32;
+                let span = shares(&shown, available, zoom)[pos];
+                size = if row { gpui::size(px(span), size.height) } else { gpui::size(size.width, px(span)) };
+            }
+            Kind::Block { .. } => return None,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::{TabFrame, pane_size};
@@ -219,6 +287,56 @@ mod tests {
         assert_eq!(frame.border(true).unwrap().color, "accent");
         assert_eq!(inner(tab.shown(), frame), gpui::size(px(94.), px(74.)));
     }
+
+    #[test]
+    fn covered_context_area_accounts_for_stack_header_border_and_row_wrapper() {
+        let layout: Node = serde_json::from_value(json!({
+            "id": "root",
+            "type": "stack",
+            "active": "page",
+            "padding": 6,
+            "border": { "width": 5, "color": "border" },
+            "header": { "height": 20, "content": "tabs" },
+            "children": [
+                {
+                    "id": "wrap",
+                    "type": "row",
+                    "gap": 10,
+                    "children": [
+                        {
+                            "id": "main",
+                            "type": "block",
+                            "border": { "width": 2, "color": "border" },
+                            "padding": 4,
+                            "content": { "tab": "active" }
+                        },
+                        { "id": "other", "type": "block", "content": { "mod": "side" } }
+                    ]
+                },
+                { "id": "page", "type": "block", "content": { "mod": "page" } }
+            ]
+        })).unwrap();
+        let path = super::covered_context_path(&layout).unwrap();
+        assert_eq!(path.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec!["root", "wrap", "main"]);
+        // Anchor is root padding box (root border excluded): 212x132 -> minus pad(6*2)=200x120 -> minus header(20)=200x100
+        // -> row gap(10) gives 95x100 for main -> minus main border(2*2)=91x96.
+        let size = super::covered_context_size(&path, gpui::size(px(212.), px(132.)), 1.).unwrap();
+        assert_eq!(size, gpui::size(px(91.), px(96.)));
+    }
+
+    #[test]
+    fn hidden_context_inside_stack_is_ignored() {
+        let layout: Node = serde_json::from_value(json!({
+            "id": "root",
+            "type": "stack",
+            "active": "page",
+            "children": [
+                { "id": "main", "type": "block", "hidden": true, "content": { "tab": "active" } },
+                { "id": "page", "type": "block", "content": { "mod": "page" } }
+            ]
+        })).unwrap();
+        assert!(super::covered_context_path(&layout).is_none());
+    }
 }
 
 /// The tab area and the cell size.
@@ -248,7 +366,7 @@ impl AppWindow {
 
     /// `shown`: the tree on screen; `panes`: how many the tab has (its frame needs more than one, or `lone`).
     fn displayed_size(&self, shown: &Node, panes: usize, pane: &str, focused: &HashSet<String>, window: &Window) -> Option<(u16, u16)> {
-        let (context, area) = self.context_area()?;
+        let (context, area, _) = self.displayed_context_area()?;
         let frame = match context.content() {
             Some(Content::Context { pane: Some(frame), .. }) => TabFrame::new(frame, panes, shown),
             _ => None,
@@ -286,12 +404,25 @@ impl AppWindow {
         (size.width > px(0.0) && size.height > px(0.0)).then_some((context, size))
     }
 
+    /// The tab block, its padding-box area, and whether it is currently drawn.
+    /// When another child of a stack covers it, derive its area from that stack's live bounds.
+    fn displayed_context_area(&self) -> Option<(&Node, Size<Pixels>, bool)> {
+        let root = self.shown_chrome();
+        if root.visible_blocks().into_iter().any(|n| matches!(n.content(), Some(Content::Context { .. }))) {
+            return self.context_area().map(|(context, size)| (context, size, true));
+        }
+        let path = covered_context_path(root)?;
+        let anchor_size = self.bounds.borrow().get(&path[0].id)?.size;
+        let size = covered_context_size(&path, anchor_size, settings::zoom())?;
+        Some((*path.last()?, size, false))
+    }
+
     /// Terminals in hidden tabs keep the size they last had on screen, so a tab shown
     /// after the window changed size draws its old screens, then jumps once the programs
     /// redraw. Once the window settles (the same at two ticks), they are sized as their
     /// panes would be, so the programs redraw out of sight.
     pub(super) fn fit_hidden_tabs(&mut self, window: &Window, cx: &App) {
-        let Some((_, area)) = self.context_area() else { return };
+        let Some((_, area, visible)) = self.displayed_context_area() else { return };
         let cell = crate::terminal::cell_size(window);
         let now = (area, cell);
         match self.hidden_fit {
@@ -303,7 +434,7 @@ impl AppWindow {
             }
         }
         let scale = window.scale_factor();
-        let active = self.model.active_tab().map(|t| t.id.clone());
+        let active = visible.then(|| self.model.active_tab()).flatten().map(|t| t.id.clone());
         for tab in self.model.tabs().filter(|t| Some(&t.id) != active.as_ref()) {
             for pane in tab.shown().panes() {
                 if let Some(t) = self.terms.get(&pane.id)
