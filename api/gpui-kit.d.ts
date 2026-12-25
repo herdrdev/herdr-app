@@ -816,6 +816,15 @@ declare module "gpui-kit" {
      * The payload keeps its source machine, and an ordinary click still works.
      */
     drag_paths<Self extends Element>(this: Self, paths: string[], options?: { on?: string | null }): Self;
+    /**
+     * Marks a place to drop a pane dragged by its grip: the pane gets a tab of
+     * its own, with its terminal still running. `space` is the space that tab
+     * goes to; omitted/null means the pane's own space, as a tab bar wants.
+     * The host owns the drag: it highlights this element while a pane is over
+     * it, moves the pane on release, and offers no place it would refuse (a
+     * space on another machine). Use on div, h_flex, or v_flex.
+     */
+    pane_drop<Self extends Element>(this: Self, target?: { space?: string | null }): Self;
     /** Files dropped from outside the app, as absolute paths. Use on a plain layout element. */
     on_drop<Self extends Element>(this: Self, handler: (event: { paths: string[] }, cx: Context) => void): Self;
     /**
