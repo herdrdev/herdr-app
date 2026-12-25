@@ -656,6 +656,29 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+/// The pane menu offers to mute an agent's alerts, and to unmute a muted
+/// terminal. A plain shell and a sub-agent never alert, so they get neither.
+#[gpui::test]
+fn the_pane_menu_mutes_and_unmutes_an_agent(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut menu = |change: &dyn Fn(&mut Value)| {
+        let mut values = fixture(true, json!({"tab":"pane","target":{"pane":"p1","terminal":"t1"}}), updates("current", "current"));
+        change(&mut values.get_mut("terminals").unwrap()[0]);
+        describe_with_values(cx, &staged, "mods/menu", values, None).unwrap()
+    };
+    let agent = menu(&|_| {});
+    assert!(agent.contains("Mute alerts") && !agent.contains("Unmute alerts"), "{agent}");
+    let muted = menu(&|t| t["labels"]["herdr.mute"] = json!("1"));
+    assert!(muted.contains("Unmute alerts"), "{muted}");
+    let shell = menu(&|t| t["status"] = Value::Null);
+    assert!(!shell.contains("ute alerts"), "{shell}");
+    let muted_shell = menu(&|t| { t["status"] = Value::Null; t["labels"]["herdr.mute"] = json!("1"); });
+    assert!(muted_shell.contains("Unmute alerts"), "a muted terminal can always be unmuted: {muted_shell}");
+    let sub_agent = menu(&|t| t["parent"] = json!("t2"));
+    assert!(!sub_agent.contains("ute alerts"), "{sub_agent}");
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]
