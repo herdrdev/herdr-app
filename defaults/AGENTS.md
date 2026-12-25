@@ -963,7 +963,8 @@ What's about the user, never a look:
 - `notification_position`: the corner of the window those toasts stack in:
   `"bottom_right"` (default), `"bottom_left"`, `"top_right"` or `"top_left"`.
   At the top the stack starts where the shown tab does, so a tab bar above it
-  stays clear. System notifications go where the OS puts them.
+  stays clear. Change this live in Settings > Alerts. System notifications go
+  where the OS puts them.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
