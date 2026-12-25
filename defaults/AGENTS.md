@@ -89,7 +89,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `frame/` | the app's own screens (welcome, ...) | rewritten by Herdr on every start: don't edit, it won't stick |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Herdr |
 | `shared.json`, `data/`, `seen.json`, `installed.json`, `window.json`, `windows.json` | mod state, bookkeeping, where the window was (size, maximized), mods' windows (spots, kept ones) | written by Herdr |
-| `openshell/<sandbox>/` | an OpenShell sandbox's `policy.yaml`, `ssh_config` and `connect` script (see `openshell` below) | written by the `openshell` mod |
+| `openshell/<sandbox>/` | an OpenShell sandbox's `policy.yaml` (as made), `network-policy.yaml` (the last network change sent), `ssh_config` and `connect` script (see `openshell` below) | written by the `openshell` mod |
 
 Shared state is saved atomically in the background, with the latest change winning.
 If `shared.json` is invalid, Herdr logs a warning and keeps it as
@@ -1170,10 +1170,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   default sidebar nests worktree spaces under their repo's and shows each
   space's repo, branch, ahead/behind and uncommitted changes), and `openshell`
   (NVIDIA OpenShell sandboxes as machines, opened by the palette's OpenShell
-  sandboxes and Add machine's last row: `mod.open {name: "openshell"}`.
-  Create makes a sandbox from a role (`openshell sandbox create --detach`,
+  entry and Add machine's last row: `mod.open {name: "openshell"}`.
+  Create makes a sandbox from a role and a network rule (`openshell sandbox create --detach`,
   labels `herdr-app=true` and `herdr-app-role=<role>`, the policy written to
-  `openshell/<sandbox>/policy.yaml`, always with `/dev/pts` writable or nothing
+  `openshell/<sandbox>/policy.yaml`: the role's folders and Landlock, the rule's
+  hosts, always with `/dev/pts` writable or nothing
   gets a terminal), adds it as a machine of the same name through
   `openshell/<sandbox>/connect` (`hc machine add --install --via 'sh …/connect'`:
   OpenShell's ssh entry, after making sure the core there has the ssh session's
@@ -1184,17 +1185,24 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   space in `/sandbox` running the role's agent if the image has it, else a
   shell. Closing the dialog before that leaves the sandbox without its machine
   or space: Connect, then Open. Each sandbox offers Open, Connect (no machine
-  yet), Apply network rules (the role's current rules on a running sandbox through `openshell
-  policy set --wait`; folders and Landlock apply to new sandboxes only), Stop,
+  yet), Apply network rules (lists the network rules with the sandbox's own marked;
+  applying one to a running sandbox reads OpenShell's current policy with
+  `openshell policy get --base`, replaces only `network_policies`, keeping folders,
+  Landlock, process settings and the rules providers add, loads it with `openshell
+  policy set --wait`, then checks the loaded revision; the sandbox is never
+  recreated or restarted; folders and Landlock apply to new sandboxes only), Stop,
   Start (the machine reconnects; what ran there has ended) and Delete (asks,
   then closes its spaces and removes the sandbox, the machine and its files).
-  Roles are in shared state `openshell.roles` (presets OpenCode, Claude Code
-  and Any agent): name, agent (a programs.json key; empty opens a shell),
+  Roles are in shared state `openshell.roles` (presets OpenCode, Claude Code,
+  Codex and Any agent): name, agent (a programs.json key; empty opens a shell),
   image, OpenShell providers (credentials: never put secrets in the
-  environment), environment, more read-only and writable folders, Landlock
-  required or best effort, and network rules (host, port, access, the
-  programs allowed); `openshell.sandboxes` keeps each sandbox's role as it
-  was made). Shipped mods
+  environment), environment, more read-only and writable folders, and Landlock
+  required or best effort. Network rules are in `openshell.networks`, edited
+  in the Network rules tab: a name and hosts (host, port, access, the programs
+  allowed); "No network access" is always there and is the default.
+  `openshell.sandboxes` keeps each sandbox's role as it was made, and
+  `openshell.sandbox-networks` the network rule it has; network rules roles
+  carried before become network rules once, named after their role). Shipped mods
   are Herdr's; duplicate with `mod.clone` before editing.
 
 ### Terminal link handlers

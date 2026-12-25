@@ -1,8 +1,8 @@
 {
   "place": "none",
-  "title": "OpenShell sandboxes",
+  "title": "OpenShell",
   "overlay": { "kind": "dialog", "width": 680 },
   "palette": [
-    { "title": "OpenShell sandboxes", "command": "mod.open", "args": { "name": "openshell" }, "words": "nvidia sandbox agents policy security isolate" }
+    { "title": "OpenShell", "command": "mod.open", "args": { "name": "openshell" }, "words": "nvidia sandbox agents policy security isolate" }
   ]
 }
