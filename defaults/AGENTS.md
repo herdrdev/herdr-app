@@ -759,6 +759,8 @@ shortcuts must then be added by hand.
   has focus. Clicking the terminal puts typing, including Escape, back in the program;
   the bar and its matches stay.
   Each terminal keeps its own query, and reopening selects it so typing replaces it. Search covers the screen and scrollback without replacing text selection.
+- In Windows terminals requesting Win32 input without Kitty, Ctrl+J keeps its
+  own key identity for programs that use it to insert a newline.
 
 ## Commands
 
