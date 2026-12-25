@@ -960,6 +960,12 @@ What's about the user, never a look:
   including the Play buttons in Settings > Alerts.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.
+- `agent_notifications`: `{ "blocked": false, "done": false }` turns off the
+  notification for an agent that needs the person (`blocked`) or that finished
+  (`done`), as a toast or to the OS. Each is on unless `false`. The sound
+  (`sounds`) and the agent's status stay, and notifications that aren't about
+  an agent (errors, updates, `notify()`) always show. Change this live in
+  Settings > Alerts.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.

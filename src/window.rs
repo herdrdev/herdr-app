@@ -2664,8 +2664,8 @@ impl AppWindow {
         }
     }
 
-    /// Plays the attention sound and, unless the person is looking at that agent,
-    /// posts a notification they can click to go there.
+    /// Plays the attention sound and, unless the person is looking at that agent
+    /// or turned that kind of notification off, posts one they can click to go there.
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
         if settings::get().sounds.enabled {
             crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
@@ -2677,7 +2677,11 @@ impl AppWindow {
             self.save();
             self.publish(cx);
         }
-        if looking {
+        let wanted = match alert {
+            model::Alert::Blocked => self.person.agent_notifications.blocked,
+            model::Alert::Done => self.person.agent_notifications.done,
+        };
+        if looking || !wanted {
             return;
         }
         let rec = self.live.get(addr);
@@ -8476,6 +8480,60 @@ export default class extends View {
         cx.simulate_system_notification_response(click(&sent.tag));
         assert!(cx.dismissed_system_notifications().contains(&sent.tag));
         cx.update(|_, cx| assert!(view.read(cx).overlays.iter().any(|o| o.id == "settings")));
+    }
+
+    #[test]
+    fn agent_notifications_follow_their_switches() {
+        in_own_process_with("agent_notification_switches", &[("HERDR_APP_NO_SOUND", "1")]);
+    }
+
+    /// An agent alert whose notification the person turned off posts nothing,
+    /// as a toast or to the system. The other kind still posts.
+    #[gpui::test]
+    fn agent_notification_switches(cx: &mut gpui::TestAppContext) {
+        use crate::model::Alert;
+        use crate::settings::{AgentNotifications, NotificationDelivery};
+        if !running_alone("agent_notification_switches") {
+            return;
+        }
+        // The test platform records system notifications only for an app with an identity.
+        cx.update(|cx| cx.set_app_identity("dev.herdr.test", "Herdr"));
+        let (view, cx) = open_heavy(cx, 0);
+        let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let start = toasts(this);
+            this.alert("t1", Alert::Blocked, false, window, cx);
+            this.alert("t1", Alert::Done, false, window, cx);
+            assert_eq!(toasts(this), start + 2, "both are on unless turned off");
+            this.alert("t1", Alert::Blocked, true, window, cx);
+            assert_eq!(toasts(this), start + 2, "nothing for an agent the person is looking at");
+
+            this.person.agent_notifications = AgentNotifications { blocked: false, done: true };
+            this.alert("t1", Alert::Blocked, false, window, cx);
+            assert_eq!(toasts(this), start + 2, "needs-you is off");
+            this.alert("t1", Alert::Done, false, window, cx);
+            assert_eq!(toasts(this), start + 3, "finished is still on");
+
+            this.person.agent_notifications = AgentNotifications { blocked: true, done: false };
+            this.alert("t1", Alert::Done, false, window, cx);
+            assert_eq!(toasts(this), start + 3, "finished is off");
+            this.alert("t1", Alert::Blocked, false, window, cx);
+            assert_eq!(toasts(this), start + 4, "needs-you is back on");
+
+            // A notification that isn't about an agent has no switch.
+            this.person.agent_notifications = AgentNotifications { blocked: false, done: false };
+            this.error_notice("Terminal failed to start", "no shell", window, cx);
+            assert_eq!(toasts(this), start + 5);
+
+            // The system's notifications follow the same switches.
+            this.person.notifications = NotificationDelivery::System;
+            this.person.agent_notifications = AgentNotifications { blocked: true, done: false };
+            this.alert("t1", Alert::Done, false, window, cx);
+            this.alert("t1", Alert::Blocked, false, window, cx);
+            assert_eq!(toasts(this), start + 5, "system delivery opens no toast");
+        }));
+        let sent: Vec<String> = cx.shown_system_notifications().iter().map(|n| n.title.to_string()).collect();
+        assert_eq!(sent, ["An agent needs you"]);
     }
 
     #[test]
