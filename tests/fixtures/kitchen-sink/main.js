@@ -664,6 +664,7 @@ export default class KitchenSink extends View {
             this.events.push("mouse-move");
             cx.notify();
           })
+          .pane_drop({ space: "sp1" })
           .on_window_mouse_move((_ev, cx) => {
             if (!this.events.includes("win-mouse-move")) {
               this.events.push("win-mouse-move");
