@@ -76,6 +76,9 @@ hc label t7 herdr.mute=1                       # quiet from now on
 hc label t7 herdr.mute=                        # rings again
 ```
 
+In the desktop app, `terminal.mute {terminal, muted}` writes it, and the
+pane menu has it as Mute alerts.
+
 ## Adding more
 
 Labels suit small values that change at human speed. Use the `herdr.`

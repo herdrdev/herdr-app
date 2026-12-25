@@ -3902,18 +3902,20 @@ impl AppWindow {
                     })
                     .detach();
             }
-            "terminal.pin" => {
-                let Some(pinned) = a.get("pinned").and_then(Value::as_bool) else { return self.fail("terminal.pin pinned is true or false") };
+            // A yes or no kept on the terminal as a label, for every Herdr client.
+            "terminal.pin" | "terminal.mute" => {
+                let (arg, label) = if name == "terminal.pin" { ("pinned", "herdr.pinned") } else { ("muted", "herdr.mute") };
+                let Some(on) = a.get(arg).and_then(Value::as_bool) else { return self.fail(format!("{name} {arg} is true or false")) };
                 let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
                 if !self.live.contains_key(&t) {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
                 let core = self.core.clone();
-                let params = json!({ "terminal": t, "labels": { "herdr.pinned": if pinned { "1" } else { "" } } });
+                let params = json!({ "terminal": t, "labels": { label: if on { "1" } else { "" } } });
                 cx.background_executor()
                     .spawn(async move {
                         if let Err(e) = core.call("terminal.label", params) {
-                            tracing::warn!("pin label: {e:#}");
+                            tracing::warn!("{label} label: {e:#}");
                         }
                     })
                     .detach();
@@ -8485,6 +8487,47 @@ export default class extends View {
         cx.simulate_system_notification_response(click(&sent.tag));
         assert!(cx.dismissed_system_notifications().contains(&sent.tag));
         cx.update(|_, cx| assert!(view.read(cx).overlays.iter().any(|o| o.id == "settings")));
+    }
+
+    #[test]
+    fn pinning_and_muting_write_their_labels() {
+        in_own_process("pin_and_mute_labels");
+    }
+
+    #[gpui::test]
+    fn pin_and_mute_labels(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pin_and_mute_labels") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let (send, labels) = std::sync::mpsc::channel();
+        let core = crate::hc::with_test_rpc(move |request| {
+            if request["method"] == "terminal.label" {
+                send.send(request["params"].clone()).unwrap();
+            }
+            Some(Ok(json!({})))
+        });
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.core = core;
+            this.live.insert("t1".into(), json!({ "address": "t1" }));
+            for (name, args) in [
+                ("terminal.mute", json!({ "terminal": "t1", "muted": true })),
+                ("terminal.mute", json!({ "terminal": "t1", "muted": false })),
+                ("terminal.pin", json!({ "terminal": "t1", "pinned": true })),
+            ] {
+                let r = this.run_as(name, args, false, window, cx);
+                assert!(r.get("error").is_none(), "{name}: {r}");
+            }
+            let error = |r: serde_json::Value| r["error"].as_str().unwrap_or_default().to_owned();
+            assert_eq!(error(this.run_as("terminal.mute", json!({ "terminal": "t1", "muted": "yes" }), false, window, cx)), "terminal.mute muted is true or false");
+            assert_eq!(error(this.run_as("terminal.pin", json!({ "terminal": "t1", "pinned": 1 }), false, window, cx)), "terminal.pin pinned is true or false");
+            assert!(error(this.run_as("terminal.mute", json!({ "terminal": "nope", "muted": true }), false, window, cx)).contains("no running terminal"));
+        }));
+        cx.run_until_parked();
+        let mut sent: Vec<String> = labels.try_iter().filter(|p| p["terminal"] == "t1").map(|p| p["labels"].to_string()).collect();
+        sent.sort();
+        assert_eq!(sent, [r#"{"herdr.mute":""}"#, r#"{"herdr.mute":"1"}"#, r#"{"herdr.pinned":"1"}"#]);
     }
 
     #[test]
