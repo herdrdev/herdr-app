@@ -16,6 +16,31 @@ $ProgressPreference = "SilentlyContinue"
 # throw, not exit: under `irm | iex`, exit would close the person's window.
 function Fail($why) { throw "herdr: $why" }
 
+# Runs inside the folder: Windows' tar reads its arguments in the ANSI code
+# page, so an absolute path fails for a user name with letters outside it.
+function Expand-HerdrArchive($Folder) {
+    Push-Location -LiteralPath $Folder
+    try { & $tar -xzf app.tar.gz } finally { Pop-Location }
+}
+
+# Shell.Application, not WScript.Shell: that one has the same ANSI limit. It
+# only edits a shortcut that exists, and an empty file counts as one.
+function Set-HerdrShortcut($Path, $Exe) {
+    $new = -not (Test-Path -LiteralPath $Path)
+    if ($new) { [IO.File]::WriteAllBytes($Path, [byte[]]@()) }
+    try {
+        $folder = (New-Object -ComObject Shell.Application).NameSpace([string](Split-Path $Path))
+        $link = $folder.ParseName([string](Split-Path $Path -Leaf)).GetLink
+        $link.Path = [string]$Exe
+        $link.WorkingDirectory = $env:USERPROFILE
+        $link.Description = "Terminals and coding agents that keep running"
+        $link.Save()
+    } catch {
+        if ($new) { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
+        throw
+    }
+}
+
 $releases = if ($env:HERDR_RELEASES_URL) { $env:HERDR_RELEASES_URL.TrimEnd("/") } else { "https://releases.herdr.dev" }
 $dir = Join-Path $env:LOCALAPPDATA "Programs\herdr-app"
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
@@ -51,7 +76,7 @@ try {
     $stream = [IO.File]::OpenRead("$tmp\app.tar.gz")
     try { $got = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) } finally { $stream.Close() }
     if ($got -ne $t.sha256) { Fail "the download is damaged (checksum mismatch); try again" }
-    & $tar -xzf "$tmp\app.tar.gz" -C $tmp
+    Expand-HerdrArchive $tmp
     if ($LASTEXITCODE -or -not (Test-Path "$tmp\herdr-app\herdr-app.exe")) { Fail "the download holds no complete app" }
 
     # A running app's folder can be renamed, not deleted: the old one goes
@@ -64,11 +89,9 @@ try {
 
     $exe = Join-Path $dir "herdr-app.exe"
     $menu = Join-Path ([Environment]::GetFolderPath("Programs")) "Herdr.lnk"
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
-    $link.TargetPath = $exe
-    $link.WorkingDirectory = $env:USERPROFILE
-    $link.Description = "Terminals and coding agents that keep running"
-    $link.Save()
+    # Without a shortcut, the PATH entry and herdr-core are still worth having.
+    try { Set-HerdrShortcut $menu $exe }
+    catch { Write-Warning "Herdr was installed, but its Start menu shortcut could not be saved: $_" }
 
     # Older archives from release mirrors may not include an uninstaller.
     $uninstaller = Join-Path $dir "uninstall.ps1"
