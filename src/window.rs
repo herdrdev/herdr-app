@@ -6547,7 +6547,7 @@ impl Render for AppWindow {
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
-        let pane_drag = self.pane_drag_layer(cx);
+        let pane_drag = self.pane_drag_layer(window, cx);
         div()
             .id("herdr")
             .track_focus(&self.focus)

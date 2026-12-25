@@ -309,8 +309,10 @@ Properties any node can have:
   Unlike `resizable`, it inherits: the nearest explicit ancestor wins, through the
   tab tree and then the layout's tab block and its ancestors. Root `"movable": false`
   opts the layout out. Composition terminal blocks aren't tab panes and never drag.
-  Center drop swaps panes; an edge drop places beside it. Escape or dropping outside
-  another pane cancels. Zoomed tabs and one-pane tabs don't drag. The grip appears
+  Center drop swaps panes; an edge drop places beside it. Dropped on a place a mod
+  marked with `.pane_drop()` (a tab bar, a space's row) the pane gets a tab of its
+  own, as `pane.to_tab` does. Escape or dropping anywhere else cancels. Zoomed tabs
+  and one-pane tabs don't drag. The grip appears
   on top-edge hover, regardless of the header's position or presence. Only the grip
   starts dragging; header mods don't need drag handlers. `panes()` exposes `movable`.
 - `floating`: blocks over this node (below).
@@ -1370,6 +1372,14 @@ A terminal on the source machine receives quoted paths without Enter.
 Local files dropped onto a remote terminal are copied there like an OS file
 drop; local folders and remote paths dropped onto another machine are refused.
 Paths containing control characters are rejected, including clipboard files.
+`.pane_drop()` on a div, h_flex or v_flex marks a place to drop a pane dragged
+by its grip: the pane gets a tab of its own in its space, its terminal still
+running, and that tab is shown. A tab bar marks itself this way.
+`.pane_drop({ space: id })` sends the tab to that space instead, without
+leaving the shown one: a space's row marks itself with its own id. The app
+owns the whole drag. It highlights the marked element while a pane is over it
+and moves the pane on release (`pane.to_tab`), and it offers no place it would
+refuse, such as a space on another machine. The mod writes no handlers.
 `.on_hover((hovered, cx) => …)` reports pointer entry and exit on buttons
 and other interactive controls too.
 `.on_mouse_move` and `.on_mouse_up` fire only over the element. For a drag that
