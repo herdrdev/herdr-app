@@ -344,6 +344,26 @@ struct Term {
     _sub: Subscription,
 }
 
+/// Where a terminal lives, as the core is told (`write_where`).
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    /// `<space> / <tab>`, for people.
+    words: String,
+    /// The space's and tab's ids on their machine, for a terminal with a pane.
+    ids: Option<(String, String)>,
+}
+
+impl Place {
+    fn labels(&self) -> Value {
+        let mut labels = json!({ "where": self.words });
+        if let Some((space, tab)) = &self.ids {
+            labels["herdr.space"] = json!(space);
+            labels["herdr.tab"] = json!(tab);
+        }
+        labels
+    }
+}
+
 enum TerminalChange {
     Keep { space: String, tab: String, pane: String, name: String, target: Option<String>, axis: Axis },
     Park,
@@ -566,7 +586,7 @@ pub struct AppWindow {
     /// What the last command made or why it didn't (for callers that wait for it).
     reply: Option<Value>,
     /// The `where` label last written per terminal address.
-    written_where: HashMap<String, String>,
+    written_where: HashMap<String, Place>,
     /// `herdr.seen` turns written but not yet back from the core.
     written_seen: HashMap<String, u64>,
     /// Agents the person is looking at, and the turn they were shared as seen at.
@@ -2296,20 +2316,22 @@ impl AppWindow {
         self.write_where(cx);
     }
 
-    /// Tells the core where each terminal lives, in words: the `where` label,
-    /// `<space> / <tab>`, which hc shows in its picker and `ls`.
-    /// Sub-agents get their parent's. The ids (`herdr.space`,
-    /// `herdr.tab`) are what the app groups by; only this follows renames
-    /// and moves. Written only when it changes.
+    /// Tells the core where each terminal lives. In words: the `where` label,
+    /// `<space> / <tab>`, which hc shows in its picker and `ls`; sub-agents
+    /// get their parent's. And for a terminal with a pane, by id: `herdr.space`
+    /// and `herdr.tab`, which put it back there when it is adopted. Both follow
+    /// renames and moves (`pane.to_tab`). Written only when it changes.
     fn write_where(&mut self, cx: &mut Context<Self>) {
         let m = &self.model;
         let home = home();
-        let mut want: HashMap<String, String> = HashMap::new();
+        let mut want: HashMap<String, Place> = HashMap::new();
         for p in &m.spaces {
             let name = m.space_name(p, &home);
+            let on = p.machine.as_deref();
             for c in &p.tabs {
+                let ids = Some((crate::mirror::local(&p.id, on).to_owned(), crate::mirror::local(&c.id, on).to_owned()));
                 for a in model::addresses(&c.root) {
-                    want.insert(a, format!("{name} / {}", Model::tab_name(p, c)));
+                    want.insert(a, Place { words: format!("{name} / {}", Model::tab_name(p, c)), ids: ids.clone() });
                 }
             }
         }
@@ -2320,7 +2342,9 @@ impl AppWindow {
             let mut cur = addr.clone();
             for _ in 0..32 {
                 let Some(p) = self.live.get(&cur).and_then(|r| r.get("parent")).and_then(Value::as_str) else { break };
-                if let Some(place) = want.get(p).cloned() {
+                if let Some(place) = want.get(p) {
+                    // Its parent's words, not its ids: a sub-agent has no pane to come back to.
+                    let place = Place { words: place.words.clone(), ids: None };
                     want.insert(addr.clone(), place);
                     break;
                 }
@@ -2329,7 +2353,8 @@ impl AppWindow {
         }
         self.written_where.retain(|a, _| self.live.contains_key(a));
         for (addr, place) in want {
-            if self.written_where.get(&addr) == Some(&place) || !self.live.contains_key(&addr) {
+            // A terminal whose pane is being given or taken has its labels written by that change.
+            if self.written_where.get(&addr) == Some(&place) || !self.live.contains_key(&addr) || self.changing_terminals.contains(&addr) {
                 continue;
             }
             // Off the UI thread (a terminal on a slow machine answers late); a
@@ -2337,9 +2362,9 @@ impl AppWindow {
             self.written_where.insert(addr.clone(), place.clone());
             let core = self.core.clone();
             cx.spawn(async move |this, cx| {
-                let params = json!({ "terminal": addr, "labels": { "where": place } });
+                let params = json!({ "terminal": addr, "labels": place.labels() });
                 let Err(e) = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await else { return };
-                tracing::warn!("where label for {addr}: {e:#}");
+                tracing::warn!("where labels for {addr}: {e:#}");
                 let _ = this.update(cx, |this, _| {
                     if this.written_where.get(&addr) == Some(&place) {
                         this.written_where.remove(&addr);
@@ -3272,6 +3297,21 @@ impl AppWindow {
 
     /// Gives a running terminal without a pane (a sub-agent, say) one in the
     /// shown space and focuses it; already in a pane: focuses that.
+    /// Gives a pane a tab of its own, in its space or another on its machine.
+    /// The pane and its terminal stay as they are: only the model changes
+    /// here, and `write_where` tells the core the terminal's new place.
+    fn pane_to_tab(&mut self, pane: &str, space: Option<&str>, focus: bool) -> Result<Value, String> {
+        let from = self.model.space_of(pane).ok_or_else(|| format!("no pane {pane:?}"))?;
+        let (space, machine) = (space.unwrap_or(&from.id).to_owned(), from.machine.clone());
+        if self.model.address_of(pane).is_some_and(|addr| self.changing_terminals.contains(&addr)) {
+            return Err("This terminal already has a pane change in progress.".into());
+        }
+        self.require_document(machine.as_deref())?;
+        let tab = self.model.fresh_id_on("tb", machine.as_deref());
+        self.model.pane_to_tab(pane, &space, &tab, focus)?;
+        Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+    }
+
     fn keep_terminal(&mut self, addr: &str, place: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         if let Some(p) = self.model.pane_of(addr) {
             self.model.focus_pane(&p);
@@ -3545,7 +3585,7 @@ impl AppWindow {
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
+        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.to_tab" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
@@ -3716,6 +3756,12 @@ impl AppWindow {
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let Some(m) = Self::owned(a, "mod") else { return };
                 let r = self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus);
+                self.answer(r);
+            }
+            "pane.to_tab" => {
+                let Some(focus) = Self::focus(a) else { return self.fail("pane.to_tab focus is true or false") };
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to move") };
+                let r = self.pane_to_tab(&pane, Self::arg(a, "space"), focus);
                 self.answer(r);
             }
             "tab.close" => {
@@ -6153,7 +6199,7 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
 
 fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
-        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
+        "pane.split" | "pane.close" | "pane.to_tab" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,
@@ -8703,6 +8749,87 @@ export default class extends View {
     }
 
     #[test]
+    fn a_pane_gets_a_tab_of_its_own_and_the_core_is_told_where() {
+        in_own_process("pane_to_tab_command");
+    }
+
+    #[gpui::test]
+    fn pane_to_tab_command(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_to_tab_command") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        let (send, labels) = std::sync::mpsc::channel();
+        let core = crate::hc::with_test_rpc(move |request| {
+            if request["method"] == "terminal.label" {
+                send.send(request["params"].clone()).unwrap();
+            }
+            Some(Ok(json!({})))
+        });
+        // What the core was last told about t2's place.
+        let told = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            labels.try_iter().filter(|p| p["terminal"] == "t2").last().map(|p| p["labels"].clone())
+        };
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.core = core;
+            let mut tab = crate::model::Tab::new("tb1", "", "p1", "t1");
+            tab.root.split("p1", super::Axis::Row, crate::model::pane("p2", "t2"), "s1".into());
+            this.model.add_space("sp1", "one", "/tmp", tab);
+            this.model.add_space_unshown("sp2", "two", "/tmp", crate::model::Tab::new("tb2", "", "p3", "t3"));
+            for address in ["t1", "t2", "t3"] {
+                this.live.insert(address.into(), json!({ "address": address }));
+            }
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+        }));
+        assert_eq!(told(cx), Some(json!({ "where": "one / 1", "herdr.space": "sp1", "herdr.tab": "tb1" })));
+
+        // In its own space: shown, right after the tab it left, with the same pane and terminal.
+        let tab = cx.update(|window, cx| view.update(cx, |this, cx| {
+            let r = this.run_as("pane.to_tab", json!({ "pane": "p2" }), false, window, cx);
+            assert!(r.get("error").is_none(), "{r}");
+            assert_eq!((r["space"].as_str(), r["pane"].as_str()), (Some("sp1"), Some("p2")));
+            let tab = r["tab"].as_str().unwrap().to_owned();
+            let space = this.model.space("sp1").unwrap();
+            assert_eq!(space.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["tb1", tab.as_str()]);
+            assert_eq!(space.active.as_deref(), Some(tab.as_str()));
+            assert_eq!(this.model.address_of("p2").as_deref(), Some("t2"));
+            tab
+        }));
+        assert_eq!(told(cx), Some(json!({ "where": "one / 2", "herdr.space": "sp1", "herdr.tab": tab })));
+
+        // To another space without showing it: the window stays where it is.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let r = this.run_as("pane.to_tab", json!({ "pane": "p2", "space": "sp2", "focus": false }), false, window, cx);
+            assert!(r.get("error").is_none(), "{r}");
+            assert_eq!(this.model.active.as_deref(), Some("sp1"));
+            assert_eq!(this.model.space("sp2").unwrap().active.as_deref(), Some("tb2"));
+            assert_eq!(this.model.space_of("p2").map(|s| s.id.as_str()), Some("sp2"));
+        }));
+        let labels = told(cx).unwrap();
+        assert_eq!((labels["where"].as_str(), labels["herdr.space"].as_str()), (Some("two / 2"), Some("sp2")));
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let mut error = |this: &mut super::AppWindow, args: serde_json::Value| this.run_as("pane.to_tab", args, false, window, cx)["error"].as_str().unwrap_or_default().to_owned();
+            assert!(error(this, json!({ "pane": "nope" })).contains("no pane"));
+            assert!(error(this, json!({ "pane": "p1", "space": "nope" })).contains("no space"));
+            assert_eq!(error(this, json!({ "pane": "p1" })), "The pane already has its tab to itself.");
+            assert_eq!(error(this, json!({ "pane": "p1", "space": "sp2" })), "Moving its last pane would close the space.");
+            assert_eq!(error(this, json!({ "pane": "p3", "focus": "yes" })), "pane.to_tab focus is true or false");
+            this.changing_terminals.insert("t3".into());
+            assert_eq!(error(this, json!({ "pane": "p3", "space": "sp1" })), "This terminal already has a pane change in progress.");
+            this.changing_terminals.clear();
+            this.documents.entry(String::new()).or_default().available = false;
+            assert!(!error(this, json!({ "pane": "p3", "space": "sp1" })).is_empty(), "no layout to change");
+            assert_eq!(this.model.space("sp1").unwrap().tabs.len(), 1);
+        }));
+    }
+
+    #[test]
     fn panes_take_names() {
         in_own_process("pane_rename_names_and_clears");
     }
@@ -10434,11 +10561,11 @@ export default class Probe extends View { render() { return div().child("probe")
     #[test]
     fn composition_commands_never_default_to_a_source_pane() {
         use serde_json::json;
-        for name in ["pane.split", "pane.close", "pane.zoom", "pane.go", "pane.swap", "terminal.show"] {
+        for name in ["pane.split", "pane.close", "pane.to_tab", "pane.zoom", "pane.go", "pane.swap", "terminal.show"] {
             assert!(super::needs_model_pane(name, &json!({})), "{name}");
             assert!(super::needs_model_pane(name, &json!({"pane": null})), "{name}");
         }
-        for name in ["pane.split", "pane.close", "pane.zoom", "pane.swap", "terminal.show"] {
+        for name in ["pane.split", "pane.close", "pane.to_tab", "pane.zoom", "pane.swap", "terminal.show"] {
             assert!(!super::needs_model_pane(name, &json!({"pane": "explicit-pane"})), "{name}");
         }
         assert!(super::needs_model_pane("pane.go", &json!({"pane": "explicit-pane"})));

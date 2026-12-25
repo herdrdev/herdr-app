@@ -147,6 +147,7 @@ the highlighted line shows where it will land.
   `herdr.space=<id>` and `herdr.tab=<id>`. **A terminal with those
   labels shows up there**, even one you start yourself:
   `hc run --keep --label herdr.space=<id> --label herdr.tab=<id> -- claude`.
+  Herdr keeps them current when a pane moves to another tab or space (`pane.to_tab`).
   Labels use ids local to that machine; remote ids shown by the app have a
   `<machine>/` prefix (strip it when writing labels on that machine). Adoption
   also enables core keep; `terminal.park` removes the pane and disables keep.
@@ -801,6 +802,11 @@ The main ones:
   such tabs go last in their space, in the order made. `focus` is a boolean.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
+  `pane.to_tab {pane?, space?, focus?}` (the pane gets a tab of its own, its
+  terminal still running: in its space, right after the tab it leaves, or in
+  `space`, another space on the same machine; `focus: false` leaves what is
+  shown as it is; fails if the pane already has its tab to itself, or if the
+  move would close the space it leaves),
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
