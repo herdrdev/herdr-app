@@ -1,9 +1,9 @@
 # Shared state in labels
 
-Herdr clients (the desktop app, the phone app, a terminal UI) share two
+Herdr clients (the desktop app, the phone app, a terminal UI) share three
 things through herdr-core terminal labels: which agents a person has seen,
-and which are pinned. Look at an agent on one client and it stops being
-"done" on all of them; pin it on one and it's pinned everywhere.
+which are pinned, and which are muted. Look at an agent on one client and it
+stops being "done" on all of them; pin it on one and it's pinned everywhere.
 
 Labels live on the terminal, so this state ends with it. Every client
 already gets them: `events.subscribe` snapshots carry `labels` and `turn`,
@@ -59,6 +59,22 @@ client's usual order.
 
 In the desktop app, mods pin with `terminal.pin {terminal, pinned}` and
 read `pinned` from `agents()`; they never write the label themselves.
+
+## `herdr.mute=1`: no attention alerts
+
+Present and non-empty: muted. A muted terminal calls for nobody: no
+attention sound and no notification when its agent finishes or needs you.
+What shows stays as it is: its status, its place in the agent lists and
+its done dot. Unmute by writing it empty (`herdr.mute=`), which removes it.
+
+It is for an agent that another agent manages and reports on, so each
+finish reaches the person once:
+
+```sh
+hc run --keep --label herdr.mute=1 -- claude   # quiet from the start
+hc label t7 herdr.mute=1                       # quiet from now on
+hc label t7 herdr.mute=                        # rings again
+```
 
 ## Adding more
 
