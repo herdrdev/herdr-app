@@ -372,6 +372,9 @@ pub struct Person {
     pub sounds: Sounds,
     #[serde(skip_serializing_if = "NotificationDelivery::is_in_app")]
     pub notifications: NotificationDelivery,
+    /// The corner of the window in-app notifications stack in.
+    #[serde(skip_serializing_if = "NotificationPosition::is_bottom_right")]
+    pub notification_position: NotificationPosition,
     /// The herdr-core to use, when it isn't where Herdr looks (core_bin.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
@@ -489,6 +492,7 @@ impl Default for Person {
             zoom: 1.0,
             sounds: Sounds::default(),
             notifications: NotificationDelivery::default(),
+            notification_position: NotificationPosition::default(),
             core: None,
             wsl: None,
             font: None,
@@ -527,6 +531,30 @@ pub enum NotificationDelivery {
 impl NotificationDelivery {
     fn is_in_app(&self) -> bool {
         *self == Self::InApp
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationPosition {
+    #[default]
+    BottomRight,
+    BottomLeft,
+    TopRight,
+    TopLeft,
+}
+
+impl NotificationPosition {
+    fn is_bottom_right(&self) -> bool {
+        *self == Self::BottomRight
+    }
+
+    pub fn left(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::TopLeft)
+    }
+
+    pub fn top(self) -> bool {
+        matches!(self, Self::TopRight | Self::TopLeft)
     }
 }
 
@@ -1359,7 +1387,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, notification_position: NotificationPosition::TopLeft, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
@@ -1378,6 +1406,27 @@ mod tests {
         let system = parse_person(r#"{"notifications":"system"}"#).unwrap();
         assert_eq!(system.notifications, NotificationDelivery::System);
         assert_eq!(serde_json::to_value(system).unwrap()["notifications"], "system");
+    }
+
+    #[test]
+    fn notification_position_round_trips_and_defaults_to_bottom_right() {
+        let default = parse_person("{}").unwrap();
+        assert_eq!(default.notification_position, NotificationPosition::BottomRight);
+        assert_eq!(serde_json::to_value(default).unwrap().get("notification_position"), None);
+        let explicit = parse_person(r#"{"notification_position":"bottom_right"}"#).unwrap();
+        assert_eq!(serde_json::to_value(explicit).unwrap().get("notification_position"), None);
+
+        for (word, position, left, top) in [
+            ("bottom_left", NotificationPosition::BottomLeft, true, false),
+            ("top_right", NotificationPosition::TopRight, false, true),
+            ("top_left", NotificationPosition::TopLeft, true, true),
+        ] {
+            let person = parse_person(&format!(r#"{{"notification_position":"{word}"}}"#)).unwrap();
+            assert_eq!(person.notification_position, position);
+            assert_eq!((position.left(), position.top()), (left, top));
+            assert_eq!(serde_json::to_value(person).unwrap()["notification_position"], word);
+        }
+        assert!(parse_person(r#"{"notification_position":"middle"}"#).is_err());
     }
 
     #[test]

@@ -5690,6 +5690,12 @@ impl AppWindow {
         }
     }
 
+    /// How far down the window the shown tab starts: under a tab bar, if the layout has one above it.
+    fn tab_top(&self) -> Pixels {
+        let block = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })));
+        block.and_then(|n| self.bounds.borrow().get(&n.id).map(|b| b.origin.y)).unwrap_or_default()
+    }
+
     fn render_overlays(&self, viewport: Size<Pixels>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut windows = Vec::new();
         let mut overlays = Vec::new();
@@ -5796,23 +5802,30 @@ impl AppWindow {
         });
         let (update_error_slot, update_error) = update_error.map(|body| OverlaySlot::new(body, None)).unzip();
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
+        // The stack sits in the corner the person chose (`notification_position`).
+        // At the top it starts where the shown tab does, so a tab bar above it stays clear.
+        let corner = self.person.notification_position;
+        let top = if corner.top() { self.tab_top() } else { px(0.0) };
+        let side = |d: Div| if corner.left() { d.items_start() } else { d.items_end() };
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
-        windows.push(
-            div().absolute().right(inset).bottom(inset)
-                .max_h((viewport.height - inset * 2.0).max(px(0.0)))
-                .flex().flex_col().items_end().gap(gap)
-                .children(update_error_slot)
-                .when(!toasts.is_empty(), |layer| layer.child(
-                    div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
-                        .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .flex().flex_col().items_end().gap(gap)
-                        .children(toasts.into_iter().rev()),
-                ))
-                .children(update_pill_slot)
-                .into_any_element(),
-        );
+        let stack = (!toasts.is_empty()).then(|| {
+            side(div().p(shadow).m(-shadow).min_h_0().flex().flex_col().gap(gap))
+                .id(TOAST_STACK_ID).debug_selector(|| TOAST_STACK_ID.into())
+                .overflow_y_scroll().track_scroll(&self.toast_scroll)
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .children(toasts.into_iter().rev())
+        });
+        let layer = side(div().absolute().flex().flex_col().gap(gap))
+            .map(|d| if corner.left() { d.left(inset) } else { d.right(inset) })
+            .map(|d| if corner.top() { d.top(top + inset) } else { d.bottom(inset) })
+            .max_h((viewport.height - top - inset * 2.0).max(px(0.0)));
+        // The update pill stays nearest the corner, whichever corner it is.
+        windows.push(if corner.top() {
+            layer.children(update_pill_slot).children(stack).children(update_error_slot)
+        } else {
+            layer.children(update_error_slot).children(stack).children(update_pill_slot)
+        }.into_any_element());
         windows.extend(overlays);
         windows.extend(update_error);
         windows.extend(update_pill);
@@ -10317,6 +10330,51 @@ export default class Probe extends View { render() { return div().child("probe")
             this.sync(window, cx);
         });
         check_handlers(cx);
+    }
+
+    #[test]
+    fn notifications_stack_in_the_corner_the_person_chose() {
+        in_own_process("notification_corner");
+    }
+
+    #[gpui::test]
+    fn notification_corner(cx: &mut gpui::TestAppContext) {
+        use crate::settings::NotificationPosition;
+        use gpui::{px, size};
+        use serde_json::json;
+        if !running_alone("notification_corner") {
+            return;
+        }
+        let card = "import { View, div } from \"gpui-kit\";\nexport default class Card extends View { render() { return div().w(200).h(60); } }";
+        // A 40px bar above the tab, as a tab bar sits.
+        let (view, cx) = open_window(cx, "card-toast", card, json!({ "id": "root", "type": "column", "titlebar": "none", "toast": "card-toast", "children": [
+            { "id": "bar", "type": "block", "size": { "px": 40 }, "content": { "mod": "card-toast" } },
+            { "id": "context", "type": "block", "content": { "tab": "active" } }
+        ] }));
+        cx.simulate_resize(size(px(800.0), px(600.0)));
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            let note = json!({ "kind": "toast", "notification": { "title": "Done", "body": "", "level": "info" } });
+            this.open_overlay(crate::mods::new_overlay_id(), note, window, cx);
+        });
+        let mut stack = |corner| {
+            view.update(cx, |this, cx| { this.person.notification_position = corner; cx.notify(); });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let card = cx.debug_bounds(super::TOAST_STACK_ID).expect("the stack is laid out");
+            // Without the room the stack keeps around its cards for their shadows.
+            card.inset(px(16.0))
+        };
+        let inset = px(16.0);
+        let (right, bottom) = (px(800.0) - inset, px(600.0) - inset);
+        let at = stack(NotificationPosition::BottomRight);
+        assert_eq!((at.right(), at.bottom()), (right, bottom), "the default corner is where it always was");
+        let at = stack(NotificationPosition::BottomLeft);
+        assert_eq!((at.left(), at.bottom()), (inset, bottom));
+        let at = stack(NotificationPosition::TopRight);
+        assert_eq!((at.right(), at.top()), (right, px(40.0) + inset), "under the bar above the tab, not over it");
+        let at = stack(NotificationPosition::TopLeft);
+        assert_eq!((at.left(), at.top()), (inset, px(40.0) + inset));
     }
 
     #[test]
