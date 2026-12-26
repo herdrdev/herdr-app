@@ -1206,7 +1206,9 @@ the picture, where programs label it (`"\\[Image #\\d+\\]"`; `""` takes every
 picture). The mod gets a `"file"` link whose `path` is a PNG of the pixels the
 terminal has, under the app's home and kept for a day. `link.above` is the text
 the pattern saw; other links don't have it. Programs often shrink a picture
-before drawing it, so look up the original by its label when you can.
+before drawing it, so look up the original by its label when you can. `link.path`
+is absolute and `image()` wants a path from the app's home:
+`image(link.path.slice(appHome().length + 1))`, with `appHome` from `"herdr"`.
 
 Export `handleLink(click)` from `link.js` (it can be async). It receives
 `{link, source}` and can import the usual functions from `"herdr"`. The source
