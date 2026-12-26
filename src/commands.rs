@@ -90,6 +90,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("layout.reset", &[opt("name")], "Reset a shipped layout and its clicks (the old file is kept aside)."),
     cmd("mod.open", &[req("name")], "Toggle a mod as the overlay its mod.json describes; calling again closes it."),
     cmd("overlay.close", &[opt("id")], "Close an overlay (default: the top dialog or popup)."),
+    cmd("notification.show", &[req("title"), opt("body"), opt("level"), opt("icon"), opt("timeout"), opt("action")],
+        "Post a notification, as a mod's notify() does: its level (info, success, warning or error), an icon (an image path), how long it stays in milliseconds (default 5000, or 8000 for a warning or error) and the command a click runs (action: {name, args?}). It is delivered as Settings > Alerts says."),
     // The app.
     cmd("app.help", &[], "Toggle the keys dialog."),
     cmd("app.welcome", &[], "Show the welcome again."),
