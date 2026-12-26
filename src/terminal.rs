@@ -201,6 +201,8 @@ pub struct TerminalView {
     selecting: bool,
     /// That drag began with Shift+click on a selection: it moves the selection's end.
     extending: bool,
+    /// The drag's last pointer event held the block-selection modifiers ([`rectangle_mods`]).
+    rectangle: bool,
     published_selection: Option<vt::SelectionPositions>,
     /// A scroll thumb drag is: the px into the thumb it was grabbed at.
     scrollbar_grab: Option<f32>,
@@ -409,6 +411,7 @@ impl TerminalView {
             lost: false,
             selecting: false,
             extending: false,
+            rectangle: false,
             published_selection: None,
             scrollbar_grab: None,
             selection_pointer: Point::default(),
@@ -1543,7 +1546,7 @@ impl TerminalView {
                     if lines != 0 {
                         g.vt.scroll_viewport(lines);
                         drop(g);
-                        this.select(Select::Drag, this.selection_pointer, cx);
+                        this.select(Select::Drag { rectangle: this.rectangle }, this.selection_pointer, cx);
                         this.publish_scroll_if_changed(cx);
                     }
                     true
@@ -1863,6 +1866,11 @@ fn mouse_mods(m: Modifiers) -> GhosttyMods {
 fn link_mods(m: &Modifiers) -> bool {
     let key = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
     key && !m.alt && !m.shift
+}
+
+/// Whether a drag with these modifiers selects a block (`block_select_modifiers`).
+fn rectangle_mods(m: &Modifiers) -> bool {
+    crate::settings::get().block_select_modifiers.held(m)
 }
 
 fn local(g: &Grid, p: Point<Pixels>) -> (f32, f32) {
@@ -3409,6 +3417,7 @@ impl Render for TerminalView {
                     // The program took the click: Herdr's old selection ends, so a copy can't repeat it.
                     this.clear_selection(cx);
                 } else {
+                    this.rectangle = rectangle_mods(&ev.modifiers);
                     this.start_selection(ev.position, ev.modifiers.shift && ev.click_count <= 1, cx);
                 }
             }))
@@ -3500,8 +3509,9 @@ impl Render for TerminalView {
                                     }
                                     if this.selecting {
                                         this.selection_pointer = ev.position;
+                                        this.rectangle = rectangle_mods(&ev.modifiers);
                                         if ev.pressed_button == Some(MouseButton::Left) {
-                                            this.select(Select::Drag, ev.position, cx);
+                                            this.select(Select::Drag { rectangle: this.rectangle }, ev.position, cx);
                                         } else {
                                             this.selection_scroll = None;
                                             this.finish_selection(Some(ev.position), cx);
@@ -5277,7 +5287,7 @@ mod tests {
                     #[cfg(target_os = "linux")]
                     let primary = cx.read_from_primary().and_then(|item| item.text());
                     terminal.select(super::Select::Press, point(px(1.), px(1.)), cx);
-                    terminal.select(super::Select::Drag, point(px(16.), px(1.)), cx);
+                    terminal.select(super::Select::Drag { rectangle: false }, point(px(16.), px(1.)), cx);
                     #[cfg(target_os = "linux")]
                     assert_eq!(cx.read_from_primary().and_then(|item| item.text()), primary);
                     terminal.select(super::Select::Release, point(px(31.), px(1.)), cx);
@@ -5353,7 +5363,7 @@ mod tests {
             // The program tracks the mouse, and a Shift+drag selected some text.
             g.vt.write(b"\x1b[?1000hold text");
             g.vt.select(super::Select::Press, 0, 0, 0., 5., 10., 60.);
-            g.vt.select(super::Select::Drag, 2, 0, 25., 5., 10., 60.);
+            g.vt.select(super::Select::Drag { rectangle: false }, 2, 0, 25., 5., 10., 60.);
             g.vt.select(super::Select::Release, 2, 0, 25., 5., 10., 60.);
             assert!(g.vt.mouse_tracking());
             assert!(g.vt.selection_text().is_some());
@@ -5373,7 +5383,7 @@ mod tests {
         let mut vt = Vt::new(30, 2);
         vt.write(b"a=>b");
         vt.select(Select::Press, 2, 0, 25., 5., 10., 60.);
-        vt.select(Select::Drag, 3, 0, 30., 5., 10., 60.);
+        vt.select(Select::Drag { rectangle: false }, 3, 0, 30., 5., 10., 60.);
         vt.select(Select::Release, 3, 0, 30., 5., 10., 60.);
         assert_eq!(vt.selection_text().as_deref(), Some(">"));
         let window = cx.add_window(|_, _| Empty);
@@ -6564,7 +6574,7 @@ mod tests {
         let mut vt = crate::vt::Vt::new(30, 1);
         vt.write("SEL: אבגדה וזחטי כלמנס".as_bytes());
         let row = vt.viewport_row(0).unwrap();
-        for (step, x) in [(super::Select::Press, 208.0), (super::Select::Drag, 182.0)] {
+        for (step, x) in [(super::Select::Press, 208.0), (super::Select::Drag { rectangle: false }, 182.0)] {
             let x = super::bidi_shift_x(&row, x, 10.0, true);
             vt.select(step, (x / 10.0) as u16, 0, x, 5.0, 10.0, 10.0);
         }

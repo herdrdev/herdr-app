@@ -1382,7 +1382,7 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
+fn keyboard_settings_show_block_selection_everywhere_and_option_key_on_macos(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for platform in ["linux", "windows", "macos"] {
@@ -1394,7 +1394,10 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
         for value in ["auto", "on", "off", "left", "right"] {
             assert_eq!(tree.contains(&format!("st-option-{value}")), platform == "macos", "{platform}: {tree}");
         }
-        assert_eq!(tree.contains("st-s-keyboard"), platform == "macos", "{platform}: {tree}");
+        assert!(tree.contains("st-s-keyboard"), "{platform}: {tree}");
+        for key in ["ctrl", "alt", "platform"] {
+            assert!(tree.contains(&format!("st-block-{key}")), "{platform}: {tree}");
+        }
     }
 }
 

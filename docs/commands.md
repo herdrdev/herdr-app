@@ -548,7 +548,7 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings. Sections are look, keyboard, machines, alerts, updates and privacy.
 
 | Argument | Required |
 |---|---|
