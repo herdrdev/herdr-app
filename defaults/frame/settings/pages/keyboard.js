@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 
 export const keyboardPage = {
   keyboard(t) {
@@ -28,6 +28,8 @@ export const keyboardPage = {
         .child(div().text_size(13.5).font_medium().text_color(t.foreground).child(label));
     });
     if (this.settingsErrors?.option) rows.push(div().px(16).py(8).child(this.notice(t, this.settingsErrors.option)));
-    return this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters.");
+    return v_flex().w_full().gap(26)
+      .child(this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters."))
+      .child(this.group(t, "Quick terminal", [this.row(t, "Show and hide", this.quickKeyAbout(t), this.shortcut(t, this.person.quick_terminal ?? null), "quick:key")]));
   },
 };

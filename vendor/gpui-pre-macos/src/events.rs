@@ -619,6 +619,15 @@ fn text_modifiers(shift: bool, alt: bool, caps_lock: bool) -> u32 {
     mods
 }
 
+/// HERDR: the key that types `ch` on the current keyboard layout, and
+/// whether it takes shift; None when no key types it alone or with shift.
+pub fn key_code_for(ch: &str) -> Option<(u16, bool)> {
+    let ch = ch.to_lowercase();
+    [(0, false), (SHIFT_MOD, true)].into_iter().find_map(|(modifiers, shifted)| {
+        (0..0x80).find(|&code| translate_key(code, modifiers, false).to_lowercase() == ch).map(|code| (code, shifted))
+    })
+}
+
 fn chars_for_modified_key(code: CGKeyCode, modifiers: u32) -> String {
     translate_key(code, modifiers, true)
 }

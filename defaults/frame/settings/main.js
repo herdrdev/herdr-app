@@ -5,6 +5,7 @@ import { MONO, palette, ui } from "./ui.js";
 import { store } from "./store.js";
 import { lookPage } from "./pages/look.js";
 import { keyboardPage } from "./pages/keyboard.js";
+import { quickPage } from "./pages/quick.js";
 import { herdEnabled, herdPage } from "./pages/herd.js";
 import { alertsPage } from "./pages/alerts.js";
 import { updatesPage } from "./pages/updates.js";
@@ -12,7 +13,12 @@ import { privacyPage } from "./pages/privacy.js";
 
 const sections = () => [
   { id: "look", title: "Look", icon: "palette" },
-  ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
+  ...(window()?.platform === "macos"
+    ? [
+        { id: "keyboard", title: "Keyboard", icon: "keyboard" },
+        { id: "quick", title: "Quick terminal", icon: "quick" },
+      ]
+    : []),
   { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
@@ -26,6 +32,8 @@ export default class Settings extends View {
     this.section = null;
     this.handle = cx.focus_handle();
     this.picking = null;
+    this.recording = false; // the next key press is the quick terminal's key
+    this.keyError = null;
     this.initLook();
     this.initHerd();
     this.selectSection(props()?.section ?? "look", cx);
@@ -54,6 +62,8 @@ export default class Settings extends View {
     const section = sections().some((option) => option.id === asked) ? asked : "look";
     const previous = this.section;
     this.picking = null;
+    this.recording = false;
+    this.keyError = null;
     this.stack.length = 0;
     this.cancelHerdEdit();
     if (previous !== section) {
@@ -178,7 +188,21 @@ export default class Settings extends View {
     const scrollId = detail ? "st-detail-body" : "st-body";
     return h_flex().id("settings").track_focus(this.handle).w_full().bg(t.canvas)
       .h(Math.max(1, Math.min(740, height * 0.86 / zoom) - 2))
+      .on_modifiers_changed((e, cx) => {
+        const key = this.recording ? this.tapped(e.modifiers) : null;
+        if (!key) return;
+        this.recording = false;
+        this.keyError = null;
+        this.change((p) => { p.quick_terminal = { ...(p.quick_terminal ?? {}), key }; }, cx, "quick:key");
+        cx.notify();
+      })
       .on_key_down((e, cx) => {
+        if (this.recording) {
+          this.record(e, cx);
+          cx.stop_propagation();
+          cx.notify();
+          return;
+        }
         if (e.key !== "escape") return;
         this.dismiss(cx);
         cx.stop_propagation();
@@ -202,4 +226,4 @@ export default class Settings extends View {
   }
 }
 
-Object.assign(Settings.prototype, ui, store, lookPage, keyboardPage, herdPage, alertsPage, updatesPage, privacyPage);
+Object.assign(Settings.prototype, ui, store, lookPage, keyboardPage, quickPage, herdPage, alertsPage, updatesPage, privacyPage);
