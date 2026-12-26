@@ -10320,6 +10320,67 @@ export default class Probe extends View { render() { return div().child("probe")
     }
 
     #[test]
+    fn a_key_folds_the_shipped_sidebar_and_brings_it_back() {
+        in_own_process("sidebar_key");
+    }
+
+    #[test]
+    fn a_key_hides_the_shipped_sidebar_and_brings_it_back() {
+        in_own_process("sidebar_key_hides");
+    }
+
+    #[gpui::test]
+    fn sidebar_key(cx: &mut gpui::TestAppContext) {
+        if running_alone("sidebar_key") {
+            toggle_shipped_sidebar(cx, false);
+        }
+    }
+
+    #[gpui::test]
+    fn sidebar_key_hides(cx: &mut gpui::TestAppContext) {
+        if running_alone("sidebar_key_hides") {
+            toggle_shipped_sidebar(cx, true);
+        }
+    }
+
+    /// `sheet-tabs.toggle_sidebar` does what the sidebar's button does, in the
+    /// shipped layout with its own mods: to the rail and back to the width it
+    /// had, or hidden and back when the layout's Sidebar button says hide.
+    fn toggle_shipped_sidebar(cx: &mut gpui::TestAppContext, hide: bool) {
+        use serde_json::json;
+        let mut main: serde_json::Value = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        if hide {
+            main["options"]["sidebar_button"]["default"] = json!("hide");
+        }
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", main);
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync_folders(window, cx);
+        });
+        cx.run_until_parked();
+        let mut width = |command: Option<&str>| {
+            if let Some(command) = command {
+                let reply = view.update_in(cx, |this, window, cx| this.run_as(command, json!({}), false, window, cx));
+                assert_eq!(reply, json!({ "ok": true }), "{command}");
+                cx.run_until_parked();
+            }
+            view.update(cx, |this, _| {
+                let sidebar = this.chrome.find("sidebar").expect("the shipped layout has a sidebar");
+                (sidebar.size.clone(), sidebar.hidden)
+            })
+        };
+        let px = |px: f32| Some(crate::layout::Size::Px { px });
+        let rail = if cfg!(target_os = "macos") { 76.0 } else { 44.0 };
+        assert_eq!(width(None), (px(268.0), false), "the sidebar starts open");
+        if hide {
+            assert_eq!(width(Some("sheet-tabs.toggle_sidebar")), (px(268.0), true), "hidden");
+        } else {
+            assert_eq!(width(Some("sheet-tabs.toggle_sidebar")), (px(rail), false), "folded to its rail");
+        }
+        assert_eq!(width(Some("sheet-tabs.toggle_sidebar")), (px(268.0), false), "back to the width it had");
+    }
+
+    #[test]
     fn toast_is_a_root_layout_choice_that_roundtrips() {
         let mut root = super::default_layout("main");
         assert_eq!(root.toast, None);
