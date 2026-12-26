@@ -2522,16 +2522,15 @@ fn bidi_visual_runs(map: &[usize], from: usize, to: usize) -> Vec<(usize, usize)
     runs
 }
 
-/// A cell holding only right-to-left letters (Hebrew, Arabic), which a shaper
-/// joins or places by their logical neighbours.
+/// A right-to-left letter, possibly with combining marks.
 fn is_rtl_letter(cell: &vt::Cell) -> bool {
     !cell.wide && !cell.text.is_empty() && cell.text.chars().next().is_some_and(|c| matches!(unicode_bidi::bidi_class(c), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL))
 }
 
 /// The order in which the cells `range` of a visual row go to the shaper. A
 /// stretch of right-to-left letters, which `map` shows in reverse, goes in
-/// logical order: Arabic letters take their joined form from the letters
-/// before and after them in reading order, and the shaper applies its own bidi.
+/// logical order. The shaper applies its own bidi. Joining words are
+/// handled separately before the remaining text is aligned to the grid.
 fn bidi_shaping_order(row: &[vt::Cell], range: std::ops::Range<usize>, map: Option<&[usize]>) -> Vec<usize> {
     let Some(map) = map else { return range.collect() };
     let mut order = Vec::with_capacity(range.len());
@@ -2553,12 +2552,88 @@ fn bidi_shaping_order(row: &[vt::Cell], range: std::ops::Range<usize>, map: Opti
     order
 }
 
+/// Arabic-script letters can join across cells. Keep numbers, punctuation and
+/// Hebrew on the grid. A cell can also hold marks or a join control.
+fn arabic_letter(cell: &vt::Cell) -> bool {
+    !cell.wide && cell.text.chars().next().is_some_and(|c| {
+        !c.is_ascii() && c.is_alphabetic() && unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::AL
+    })
+}
+
+/// Fit the word once. Fitting fallback letters separately loses their joining
+/// forms, and moving each glyph to a cell edge pulls the joins apart again.
+struct JoinedWord {
+    columns: std::ops::Range<usize>,
+    line: ShapedLine,
+    colors: Vec<(usize, Hsla)>,
+}
+
+impl JoinedWord {
+    fn shape(row: &[vt::Cell], columns: std::ops::Range<usize>, width: Pixels, font: Font, ts: &WindowTextSystem) -> Self {
+        let mut text = String::new();
+        // A color change must not split the word. Each glyph refers to a
+        // byte in the original text, even when two letters share one glyph.
+        let mut colors = Vec::new();
+        for cell in row[columns.clone()].iter().rev() {
+            let color = cell_color(cell);
+            if colors.last().is_none_or(|&(_, last)| last != color) {
+                colors.push((text.len(), color));
+            }
+            text.push_str(&cell.text);
+        }
+        let run = TextRun { len: text.len(), font, ..Default::default() };
+        let room = width * columns.len() as f32;
+        let size = px(crate::settings::font_size());
+        let mut line = ts.shape_line(text.into(), size, std::slice::from_ref(&run), None);
+        if line.width() > room {
+            let fitted = size * (room / line.width());
+            line = ts.shape_line(line.text.clone(), fitted, &[run], None);
+        }
+
+        // DirectWrite can return glyphs in reading order with increasing x.
+        // Mirror their advances only then. A line with decreasing byte indices
+        // (CoreText) or decreasing x (cosmic-text) is already positioned.
+        let glyphs = line.runs.iter().flat_map(|run| &run.glyphs);
+        if let (Some(first), Some(last)) = (glyphs.clone().next(), glyphs.clone().next_back())
+            && first.index < last.index && first.position.x < last.position.x
+            && glyphs.clone().map(|g| g.index).is_sorted()
+        {
+            let mut positions: Vec<_> = glyphs.map(|g| (g.index, g.position.x)).collect();
+            positions.dedup_by_key(|p| p.0);
+            let width = line.width();
+            let mut end = width;
+            for (_, x) in positions.iter_mut().rev() {
+                let start = *x;
+                *x = width - end;
+                end = start;
+            }
+            line = line.with_cell_positions(&positions, width);
+        }
+        Self { columns, line, colors }
+    }
+
+    fn paint(&self, origin: Point<Pixels>, metrics: CellMetrics, cursor: Option<Hsla>, window: &mut Window) {
+        let room = metrics.size.width * self.columns.len() as f32;
+        let baseline = origin + point((room - self.line.width()) / 2., metrics.baseline);
+        for run in &self.line.runs {
+            for glyph in &run.glyphs {
+                let color = cursor.unwrap_or_else(|| {
+                    let i = self.colors.partition_point(|&(byte, _)| byte <= glyph.index);
+                    self.colors[i - 1].1
+                });
+                let _ = window.paint_glyph(baseline + glyph.position, run.font_id, glyph.id, self.line.font_size, color);
+            }
+        }
+    }
+}
+
 /// One piece of a row's drawing, in cells from the row's start.
 enum RowOp {
     Bg { from: usize, to: usize, color: Hsla, selected: bool },
     Sprite { x: usize, text: String, color: Hsla },
     Icon { x: usize, offset: Point<Pixels>, font: FontId, glyph: GlyphId, size: Pixels, color: Hsla },
     Text { x: usize, line: ShapedLine },
+    Joined(JoinedWord),
     /// An underline in its style and color, a strikethrough in the text's color.
     Decoration { from: usize, to: usize, underline: Option<(vt::Underline, Hsla)>, strike: Option<Hsla> },
 }
@@ -2656,6 +2731,15 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             ops.push(RowOp::Icon { x: start, offset: point(px(left), px(baseline)), font, glyph: GlyphId(icon.id), size, color });
             continue;
         }
+        if let Some(visual) = &visual && visual.rtl[start] && arabic_letter(c) {
+            while x < row.len() && visual.map[x] + 1 == visual.map[x - 1]
+                && arabic_letter(&row[x]) && row[x].bold == c.bold && row[x].italic == c.italic
+            {
+                x += 1;
+            }
+            ops.push(RowOp::Joined(JoinedWord::shape(row, start..x, cell.width, text_font, window.text_system())));
+            continue;
+        }
         let fitted_size = fallback_size(c, &text_font, cell.width, window.text_system());
         let mut text = if c.text.is_empty() { " ".to_owned() } else { c.text.clone() };
         let mut positions = vec![(0, px(0.0))];
@@ -2671,6 +2755,9 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.faint == c.faint
                     && d.underline == c.underline
                     && d.strike == c.strike;
+                if visual.as_ref().is_some_and(|v| v.rtl[x] && arabic_letter(d)) {
+                    break;
+                }
                 // Bundled fallback icons are fitted separately from the text run.
                 if !same || cursor == Some(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, window.text_system()).is_some() {
                     break;
@@ -2680,8 +2767,8 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                 x += 1;
             }
         }
-        // Right-to-left letters are shaped in reading order (Arabic joining) and each
-        // glyph is placed in the cell where its letter shows.
+        // Shape the remaining right-to-left letters in reading order and
+        // place each glyph in its visual cell.
         if map.is_some() && x - start > 1 {
             let order = bidi_shaping_order(row, start..x, map);
             if order.iter().zip(start..x).any(|(a, b)| *a != b) {
@@ -3060,6 +3147,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                 RowOp::Icon { x, offset, font, glyph, size, color } => {
                     let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
                 }
+                RowOp::Joined(word) => word.paint(at(word.columns.start, y), metrics, None, window),
                 RowOp::Text { x, line } => {
                     paint_cell_text(line, at(*x, y), metrics, window, cx);
                 }
@@ -3112,10 +3200,6 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
         }
     }
-    {
-        let mut g = grid.borrow_mut();
-        (g.painted, g.painted_with) = (painted, with);
-    }
 
     for &(y, x0, x1) in &link_spans {
         let Some(row) = frame.rows.get(y as usize) else { continue };
@@ -3147,8 +3231,18 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         let p = at(x, y);
         match (focused, cur.shape) {
             (true, CursorShape::Block) => {
-                window.paint_quad(fill(snap_box(Bounds::new(p, size(w, cell.height))), color));
-                if let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
+                let bounds = snap_box(Bounds::new(p, size(w, cell.height)));
+                window.paint_quad(fill(bounds, color));
+                // Redraw the same joined shapes inside the cursor. An isolated
+                // letter here would break the word and can cover its neighbours.
+                if shown.is_some() && let Some(word) = painted[y].ops.iter().find_map(|op| match op {
+                    RowOp::Joined(word) if word.columns.contains(&x) => Some(word),
+                    _ => None,
+                }) {
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        word.paint(at(word.columns.start, y), metrics, Some(hsla(frame.bg)), window);
+                    });
+                } else if let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
                     let run = TextRun {
                         len: c.text.len(),
                         font: cell_font(c.bold, c.italic),
@@ -3168,6 +3262,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             )),
             _ => window.paint_quad(outline(snap_box(Bounds::new(p, size(w, cell.height))), color, BorderStyle::Solid)),
         }
+    }
+    {
+        let mut g = grid.borrow_mut();
+        (g.painted, g.painted_with) = (painted, with);
     }
     // What an input method is composing, at the cursor (hidden or not):
     // underlined, on the terminal's background so the cells under it don't
@@ -6695,6 +6793,104 @@ mod tests {
         // Logical 4..=7 ("שלום") shows reversed in one run; logical 3..=5 splits around it.
         assert_eq!(super::bidi_visual_runs(&map, 4, 7), vec![(7, 10)]);
         assert_eq!(super::bidi_visual_runs(&map, 3, 5), vec![(3, 3), (9, 10)]);
+    }
+
+    #[gpui::test]
+    fn bidi_arabic_keeps_word_spacing_across_the_cursor_and_selection(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.terminal_rtl = true;
+        settings.font_ligatures = true;
+        settings.font_size = 14.;
+        crate::settings::set(settings);
+        let mut row = bidi_cells("aسلامb");
+        row[2].selection_bg = Some(Rgb(1, 2, 3));
+        row[3].fg = Rgb(255, 0, 0);
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, window, _| {
+            let ops = row_ops(&row, size(px(12.), px(18.)), Some(2), window);
+            let runs: Vec<_> = ops.iter().filter_map(|op| match op {
+                RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
+                RowOp::Joined(word) => Some((word.columns.start, word.line.text.as_ref())),
+                _ => None,
+            }).collect();
+            assert_eq!(runs, [(0, "a"), (1, "سلام"), (5, "b")]);
+            let word = ops.iter().find_map(|op| match op {
+                RowOp::Joined(word) => Some(word),
+                _ => None,
+            }).unwrap();
+            assert_eq!(word.columns, 1..5);
+            assert_eq!(word.colors[1], ("سل".len(), cell_color(&row[3])));
+            // GPUI's test font advances by 0.6 em. Keep that spacing even
+            // when the cells are wider, in right-to-left order.
+            let glyphs = &word.line.runs[0].glyphs;
+            assert_eq!(glyphs.len(), 4);
+            for (i, glyph) in glyphs.iter().enumerate() {
+                let x = f32::from(glyph.position.x);
+                assert!((x - (3 - i) as f32 * 8.4).abs() < 0.01, "{x}");
+            }
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
+    #[gpui::test]
+    fn bidi_fits_arabic_words_with_marks_and_keeps_other_cells_on_the_grid(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.font_size = 16.;
+        let row: Vec<_> = ["بِ", "سْ", "م", " ", "پ", "ی", "ر", "،", "١", "٢", " ", "א", "ב"]
+            .iter().map(|text| bidi_cell(text)).collect();
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, window, _| {
+            for enabled in [false, true] {
+                settings.terminal_rtl = enabled;
+                crate::settings::set(settings.clone());
+                let ops = row_ops(&row, size(px(6.), px(18.)), None, window);
+                let mut words = Vec::new();
+                for op in &ops {
+                    if let RowOp::Joined(word) = op {
+                        assert_eq!(word.columns.len(), 3);
+                        assert!(word.line.font_size < px(16.));
+                        assert!((f32::from(word.line.width()) - 18.).abs() < 0.01);
+                        words.push(word.line.text.as_ref());
+                    }
+                }
+                if enabled {
+                    assert_eq!(words, ["پیر", "بِسْم"]);
+                } else {
+                    assert!(words.is_empty());
+                }
+            }
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bidi_arabic_fallback_keeps_joined_forms_and_natural_spacing() {
+        use super::*;
+        use std::borrow::Cow;
+
+        let system = Arc::new(TextSystem::new(Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT))));
+        system.add_fonts(vec![
+            Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
+            Cow::Borrowed(include_bytes!("../vendor/ghostty/src/font/res/KawkabMono-Regular.ttf")),
+        ]).unwrap();
+        let ts = WindowTextSystem::new(system);
+        let font = cell_font(false, false);
+        let row = bidi_cells("بب");
+        let word = JoinedWord::shape(&row, 0..2, px(16.), font.clone(), &ts);
+        let isolated = ts.shape_line("ب".into(), word.line.font_size, &[TextRun { len: "ب".len(), font, ..Default::default() }], None);
+        let mut glyphs: Vec<_> = word.line.runs.iter().flat_map(|run| &run.glyphs).collect();
+        glyphs.sort_by_key(|g| g.index);
+        assert_eq!(glyphs.len(), 2);
+        let single = isolated.runs[0].glyphs[0].id;
+        assert!(glyphs.iter().all(|g| g.id != single && g.id != GlyphId(0)));
+        let advance = glyphs[0].position.x - glyphs[1].position.x;
+        assert!(advance > px(0.) && advance < px(16.));
+        assert!((f32::from(advance * 2. - word.line.width())).abs() < 0.01);
     }
 
     #[test]
