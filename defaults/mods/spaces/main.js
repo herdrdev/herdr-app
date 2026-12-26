@@ -471,6 +471,8 @@ export default class Spaces extends View {
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
+      // A pane dragged here by its grip gets a tab of its own in this space.
+      .pane_drop({ space: w.id })
       .px(8)
       .h(rowHeight({ tree }))
       .flex_none()

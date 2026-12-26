@@ -656,6 +656,21 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+/// A pane dragged by its grip onto the tab bar gets a tab of its own there,
+/// and onto a space's row a tab in that space.
+#[gpui::test]
+fn the_tab_bar_and_each_space_row_take_a_dropped_pane(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let bar = describe_with_values(cx, &staged, "mods/sheet-tabs", fixture(true, json!({}), updates("current", "current")), None).unwrap();
+    assert!(bar.lines().next().unwrap().contains(r#":pane_drop[Str("{\"space\":null}")]"#), "{bar}");
+    let side = describe_with_values(cx, &staged, "mods/sheet-side", fixture(true, json!({"part":"spaces"}), updates("current", "current")), None).unwrap();
+    for space in ["s1", "s2"] {
+        let row = side.lines().find(|line| line.contains(&format!(r#":id[Str("space-{space}")]"#))).unwrap_or_default();
+        assert!(row.contains(&format!(r#":pane_drop[Str("{{\"space\":\"{space}\"}}")]"#)), "{side}");
+    }
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]

@@ -137,6 +137,8 @@ export default class TerminalsBar extends View {
       .size_full()
       .gap(8)
       .items_center()
+      // A pane dragged here by its grip gets a tab of its own.
+      .pane_drop()
       // macOS: the window buttons sit here (the layout's traffic_lights).
       .when(w.platform === "macos" && w.titlebar === "none" && !w.fullscreen, (el) => el.pl(72))
       .child(

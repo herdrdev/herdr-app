@@ -6657,6 +6657,17 @@ globalThis.__gpui = (() => {
     __apply(this.__id, "drag_paths", [JSON.stringify({paths, on})]);
     return this;
   };
+  methods.pane_drop = function (target = {}) {
+    if (target === null || typeof target !== "object" || Array.isArray(target)) {
+      throw new TypeError("pane_drop(target) expects an object: {} or { space }");
+    }
+    const space = target.space ?? null;
+    if (space !== null && (typeof space !== "string" || !space)) {
+      throw new TypeError("pane_drop target.space must be a space id or null");
+    }
+    __apply(this.__id, "pane_drop", [JSON.stringify({space})]);
+    return this;
+  };
   methods.drag_tab = function (group, index) {
     const api = "drag_tab(group, index)";
     __apply(this.__id, "drag_tab", [dockTarget(group, api), groupNode(group, api), wholeAt(index, api)]);
@@ -8581,6 +8592,7 @@ impl ShellRuntime {
             | "tab_stop"
             | "href"
             | "drag_paths"
+            | "pane_drop"
             | "id"
             | "overflow_scroll"
             | "overflow_x_scroll"
@@ -8675,6 +8687,7 @@ impl ShellRuntime {
                     "loop" => "loop",
                     "href" => "href",
                     "drag_paths" => "drag_paths",
+                    "pane_drop" => "pane_drop",
                     _ => "accessibility_label",
                 };
                 if name == "id"

@@ -185,3 +185,104 @@ fn divider_option_sizes(cx: &mut gpui::TestAppContext) {
     drag(cx, "panel");
     assert_eq!(super::read_state("test"), changed);
 }
+
+#[test]
+fn a_pane_dropped_on_a_marked_place_gets_a_tab_of_its_own() {
+    in_own_process("pane_drop_places");
+}
+
+#[gpui::test]
+fn pane_drop_places(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, size, Background, Bounds, Modifiers, MouseButton, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("pane_drop_places") { return; }
+
+    // A bar of three places, 100px each: the pane's own space, sp2, and sp3 on another machine.
+    let (view, cx) = open_window(cx, "drop-probe", r#"
+import { View, div } from "gpui-kit";
+import { h_flex } from "gpui-base";
+export default class extends View {
+  render() {
+    return h_flex().size_full()
+      .child(div().id("own").w(100).h_full().flex_none().pane_drop())
+      .child(div().id("other").w(100).h_full().flex_none().pane_drop({ space: "sp2" }))
+      .child(div().id("far").w(100).h_full().flex_none().pane_drop({ space: "sp3" }));
+  }
+}"#, json!({ "id": "root", "type": "column", "titlebar": "none", "children": [
+        { "id": "bar", "type": "block", "size": { "px": 30 }, "content": { "mod": "drop-probe" } },
+        { "id": "context", "type": "block", "content": { "tab": "active" } }
+    ] }));
+    cx.simulate_resize(size(px(600.0), px(400.0)));
+    view.update_in(cx, |this, window, cx| {
+        let mut tab = super::Tab::new("tb1", "", "p1", "t1");
+        tab.root.split("p1", super::Axis::Row, crate::model::pane("p2", "t2"), "s1".into());
+        tab.root.split("p2", super::Axis::Row, crate::model::pane("p3", "t3"), "s2".into());
+        this.model.add_space("sp1", "one", "/tmp", tab);
+        this.model.add_space_unshown("sp2", "two", "/tmp", super::Tab::new("tb2", "", "p4", "t4"));
+        this.model.add_space_unshown("sp3", "far", "/tmp", super::Tab::new("tb3", "", "p5", "t5"));
+        this.model.space_mut("sp3").unwrap().machine = Some("vps".into());
+        this.documents.entry(String::new()).or_default().available = true;
+        this.sync(window, cx);
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    // Where the drop highlight is drawn, if anywhere.
+    let lit = |cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.update(|window, _| {
+            let (scale, fill) = (window.scale_factor(), Background::from(super::c("accent").opacity(0.18)));
+            window.painted_quads().iter().find(|quad| quad.background == fill)
+                .map(|quad| quad.bounds.map(|v| v.as_f32() / scale))
+        })
+    };
+    let place = |x: f32| Bounds::new(point(x, 0.), size(100., 30.));
+    let (own, other, far, nowhere) = (point(px(50.), px(15.)), point(px(150.), px(15.)), point(px(250.), px(15.)), point(px(450.), px(15.)));
+    let none = Modifiers::default();
+    let grab = |pane: &'static str, cx: &mut VisualTestContext| {
+        draw(cx);
+        view.update_in(cx, |this, _, cx| this.pane_press(pane, nowhere, cx));
+        assert!(view.read_with(cx, |this, _| this.pane_drag.is_some()), "{pane} can be dragged");
+    };
+    let tabs = |space: &str, cx: &mut VisualTestContext| view.read_with(cx, |this, _| {
+        let space = this.model.space(space).unwrap();
+        (space.tabs.iter().map(|t| crate::model::addresses(&t.root)).collect::<Vec<_>>(), space.active.clone())
+    });
+
+    // Another machine's space is no place for it: nothing lights up and nothing moves.
+    grab("p3", cx);
+    cx.simulate_mouse_move(far, MouseButton::Left, none);
+    assert_eq!(lit(cx), None);
+    cx.simulate_mouse_up(far, MouseButton::Left, none);
+    // Released away from the place it last was over: nothing moves either.
+    grab("p3", cx);
+    cx.simulate_mouse_move(own, MouseButton::Left, none);
+    assert_eq!(lit(cx), Some(place(0.)));
+    cx.simulate_mouse_move(nowhere, MouseButton::Left, none);
+    assert_eq!(lit(cx), None, "the highlight leaves with the pointer");
+    cx.simulate_mouse_move(own, MouseButton::Left, none);
+    cx.simulate_mouse_up(nowhere, MouseButton::Left, none);
+    assert_eq!(lit(cx), None);
+    assert_eq!(tabs("sp1", cx), (vec![vec!["t1".to_owned(), "t2".into(), "t3".into()]], Some("tb1".into())));
+
+    // Onto another space: a tab of its own there, and the window stays here.
+    grab("p3", cx);
+    cx.simulate_mouse_move(other, MouseButton::Left, none);
+    assert_eq!(lit(cx), Some(place(100.)));
+    cx.simulate_mouse_up(other, MouseButton::Left, none);
+    assert_eq!(lit(cx), None);
+    assert_eq!(tabs("sp1", cx), (vec![vec!["t1".to_owned(), "t2".into()]], Some("tb1".into())));
+    assert_eq!(tabs("sp2", cx), (vec![vec!["t4".to_owned()], vec!["t3".into()]], Some("tb2".into())));
+    assert_eq!(view.read_with(cx, |this, _| this.model.active.clone()).as_deref(), Some("sp1"));
+
+    // Onto its own space, as a tab bar marks itself: the new tab is shown.
+    grab("p2", cx);
+    cx.simulate_mouse_move(own, MouseButton::Left, none);
+    assert_eq!(lit(cx), Some(place(0.)));
+    cx.simulate_mouse_up(own, MouseButton::Left, none);
+    let (shown, active) = tabs("sp1", cx);
+    assert_eq!(shown, [["t1"], ["t2"]]);
+    assert_eq!(active, view.read_with(cx, |this, _| this.model.tab_of("p2").map(|t| t.id.clone())));
+    assert!(view.read_with(cx, |this, _| this.overlays.is_empty()), "no failure toast");
+}

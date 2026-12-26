@@ -90,6 +90,16 @@ herdr-app do pane.split '{"direction":"right","pane":"p12"}'
 section, it selects that page. Escape backs out of the current picker, edit,
 or device page before it closes Settings.
 
+`pane.to_tab {pane?, space?, focus?}` gives `pane` (default: the focused one)
+a tab of its own without restarting its terminal: in its own space, right
+after the tab it leaves, or in `space`, another space on the same machine.
+`focus: false` leaves what is shown as it is. It fails if the pane already has
+its tab to itself, or if the move would close the space it leaves:
+
+```sh
+herdr-app do pane.to_tab '{"pane":"p12","space":"sp3"}'
+```
+
 `pane.swap {pane?, direction | target}` trades the places of `pane` (default:
 the focused one) and its neighbor in a direction, or `target`, another pane of
 the same tab. Give `direction` or `target`, not both. Focus stays with the same pane:
