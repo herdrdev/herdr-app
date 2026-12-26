@@ -48,11 +48,15 @@ even when the tab bar shows the program or its session title.
 ```sh
 herdr-app do space.new --name api --folder /path/to/api
 herdr-app do tab.new --name "fix login" --argv '["claude"]' --task "Look at the login bug"
+herdr-app do tab.select_or_create --index 2
 herdr-app do pane.split --direction right --pane p12
 herdr-app do agent.focus --terminal t7
 herdr-app do agent.select --index 3
 ```
 
+`tab.select_or_create` uses 1-based positions from 1 to 9 (skipping settled tabs)
+in the focused space, creating only missing tabs with `tab.new` defaults. In
+`keys.json`, `tab.select_or_create:2` selects or creates the second tab.
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.
 

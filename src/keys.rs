@@ -491,6 +491,11 @@ mod tests {
             assert_eq!(crate::commands::shorthand(crate::commands::find(name).unwrap(), payload), json!({"name":value}));
         }
         assert_eq!(crate::commands::shorthand(crate::commands::find("tab.select").unwrap(), "3"), json!({"index":3}));
+        assert_eq!(crate::commands::shorthand(crate::commands::find("tab.select_or_create").unwrap(), "2"), json!({"index":2}));
+        let bindings = cx.read(|cx| super::parse(r#"{"global":{"ctrl-2":"tab.select_or_create:2"}}"#, cx)).unwrap();
+        assert_eq!(bindings.len(), 1);
+        let bound = bindings[0].action().as_any().downcast_ref::<herdr_shell::action::ShellAction>().unwrap();
+        assert_eq!(bound.id(), "tab.select_or_create:2");
     }
 
     #[gpui::test]
