@@ -1,6 +1,7 @@
 //! Builds libghostty-vt from vendor/ghostty with Zig and generates bindings from its headers.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // Zig builds for the machine it runs on unless told otherwise: its CPU's
@@ -17,6 +18,22 @@ fn zig_target(target: &str) -> &'static str {
     }
 }
 
+// Backport ghostty-org/ghostty@1b8b3f55b until we move to Zig 0.17.
+// Patch a private copy: debug and release builds can run concurrently and
+// neither may change the submodule. Leave Zig's package cache between builds.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    } else {
+        fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let src = manifest
@@ -26,14 +43,31 @@ fn main() {
     // Windows' canonical form is `\\?\C:\...`, which clang can't resolve includes against.
     let src = PathBuf::from(src.to_string_lossy().trim_start_matches(r"\\?\").to_owned());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    for path in ["src", "build.zig", "build.zig.zon", "include"] {
+    let staged = out.join("ghostty");
+    fs::create_dir_all(&staged).unwrap();
+    for path in ["src", "build.zig", "build.zig.zon", "include", "pkg", "vendor"] {
         println!("cargo:rerun-if-changed={}", src.join(path).display());
+        let dest = staged.join(path);
+        if dest.is_dir() {
+            fs::remove_dir_all(&dest).unwrap();
+        }
+        copy_tree(&src.join(path), &dest).unwrap();
     }
+    println!("cargo:rerun-if-changed=resize-pins.patch");
+    let patched = Command::new("git")
+        .current_dir(&staged)
+        // Otherwise git can discover the enclosing repo and silently skip the patch.
+        .env("GIT_CEILING_DIRECTORIES", &out)
+        .args(["apply", "--ignore-space-change"])
+        .arg(manifest.join("resize-pins.patch"))
+        .status()
+        .expect("git is required to apply the Ghostty resize fix");
+    assert!(patched.success(), "failed to patch Ghostty's resize pin handling");
     println!("cargo:rerun-if-env-changed=ZIG");
 
     let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
     let status = Command::new(&zig)
-        .current_dir(&src)
+        .current_dir(&staged)
         // Only the static library is linked. Ghostty builds the xcframework whenever it finds
         // xcodebuild, and with only the Command Line Tools /usr/bin/xcodebuild exists but fails.
         .args(["build", "-Demit-lib-vt", "-Demit-xcframework=false", "-Doptimize=ReleaseFast"])

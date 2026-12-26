@@ -2618,6 +2618,22 @@ mod tests {
     }
 
     #[test]
+    fn widening_without_wrap_preserves_cursor_before_a_style_heavy_row() {
+        // At this width row 199 starts a page. Widening backfills it into the
+        // preceding page, but row 200 needs more styles than that page holds.
+        let mut vt = Vt::new(240, 200);
+        vt.write(b"\x1b[?7l\x1b[200;1H");
+        for blue in 0..160 {
+            vt.write(format!("\x1b[38;2;1;2;{blue}mg").as_bytes());
+        }
+        vt.write(b"\x1b[0m\x1b[199;1HX");
+        vt.resize(250, 200, 9, 18);
+        assert_eq!(vt.cursor_position(), CellPosition { row: 198, col: 1 });
+        vt.write(b"Y");
+        assert_eq!(vt.cursor_position(), CellPosition { row: 198, col: 2 });
+    }
+
+    #[test]
     fn resize_queues_a_report_only_when_the_program_requested_it() {
         let mut vt = Vt::new(20, 4);
         vt.resize(30, 5, 9, 18);
