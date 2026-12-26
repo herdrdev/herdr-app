@@ -428,6 +428,9 @@ pub struct Person {
     pub theme: Option<crate::layout::ThemeChoice>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, String>,
+    /// Layouts left out of `layout.switch`'s cycle and the layout lists; `layout.switch {name}` still shows them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_layouts: Vec<String>,
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub layouts: serde_json::Value,
 }
@@ -511,6 +514,7 @@ impl Default for Person {
             updates: UpdateMode::Auto,
             theme: None,
             colors: BTreeMap::new(),
+            hidden_layouts: Vec::new(),
             layouts: serde_json::Value::Null,
         }
     }
@@ -575,6 +579,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wsl: Option<String>,
     pub sounds: Sounds,
+    /// The person's `hidden_layouts`.
+    pub hidden_layouts: Vec<String>,
 }
 
 /// Attention sounds: when an agent needs you, and when one finished while you
@@ -625,6 +631,7 @@ impl Default for Settings {
             option_as_alt: OptionAsAlt::Auto,
             wsl: crate::wsl::active().map(str::to_owned),
             sounds: Sounds::default(),
+            hidden_layouts: Vec::new(),
         }
     }
 }
@@ -670,6 +677,7 @@ impl Settings {
             copy_on_select: person.copy_on_select,
             minimum_contrast: person.minimum_contrast,
             option_as_alt: person.option_as_alt,
+            hidden_layouts: person.hidden_layouts.clone(),
             wsl: d.wsl,
         }
     }
@@ -1359,7 +1367,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), hidden_layouts: vec![String::new()], layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();

@@ -183,8 +183,10 @@ the highlighted line shows where it will land.
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. The default is `main` ("Herdr"). Its active tab joins
-the terminal surface, with Files and Changes beside the panes when open.
+shown one's name. settings.json's `hidden_layouts` leaves layouts out of
+the cycle and the lists without deleting them. The default is `main`
+("Herdr"). Its active tab joins the terminal surface, with Files and
+Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. The welcome sets which panels are available in
@@ -995,6 +997,10 @@ What's about the user, never a look:
   precedence as fonts.
 - `appearance`: `"light"` or `"dark"` always; absent, the system's. A layout
   with a light and a dark theme shows the matching one.
+- `hidden_layouts`: layout names (`["win98", "terminals"]`) that
+  `layout.switch` skips and that Settings, the palette and `layouts()`
+  leave out. The files stay, shipped ones are still updated, and
+  `layout.switch {name}` still shows them. Hiding every layout hides none.
 - `updates`: `"auto"` (default) checks hourly, downloads and stages app updates,
   and installs them on quit, on Restart to update, or on the next launch after
   a crash. The first launch after the swap updates herdr-core within the same
