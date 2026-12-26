@@ -3,7 +3,9 @@
 
 mod drag_paths;
 
+use crate::application_scroll::ApplicationScroll;
 use crate::hc::{Core, Stream};
+use crate::smooth_scroll::{SmoothScroll, ScrollOwner, scroll_owner};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
 use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
@@ -181,6 +183,11 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
+    application_scroll: ApplicationScroll<ApplicationRow>,
+    application_rows: Vec<ApplicationRow>,
+    application_epoch: Instant,
+    history_scroll: Option<HistoryScroll>,
+    scroll_offset: f32,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -291,7 +298,193 @@ pub fn initial_display(window: &Window) -> serde_json::Value {
     display_update(&mut None, &vt::theme(), device_cell(cell_size(window), window.scale_factor())).unwrap()
 }
 
+#[derive(Clone)]
+struct ApplicationRow(Rc<Vec<vt::Cell>>);
+
+fn blank_application_cell(c: &vt::Cell) -> bool {
+    c.underline.is_none() && !c.strike && c.text.chars().all(char::is_whitespace)
+}
+
+fn same_application_cell(a: &vt::Cell, b: &vt::Cell) -> bool {
+    a.painted_bg() == b.painted_bg() && ((blank_application_cell(a) && blank_application_cell(b)) || a == b)
+}
+
+impl PartialEq for ApplicationRow {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || (self.0.len() == other.0.len()
+            && self.0.iter().zip(other.0.iter()).all(|(a, b)| same_application_cell(a, b)))
+    }
+}
+
+fn application_overlay_row(base: &ApplicationRow, current: &ApplicationRow) -> bool {
+    base.0.len() == current.0.len() && base.0.iter().zip(current.0.iter())
+        .all(|(old, new)| same_application_cell(old, new) || (new.bg.is_some() && new.bg != old.bg))
+}
+
+/// When `covered` can be `text` under a small overlay, return `row` with the
+/// overlay's cells blank, and whether the text around it proves the match.
+fn uncover_application_row(covered: &ApplicationRow, text: &ApplicationRow, row: &ApplicationRow) -> Option<(ApplicationRow, bool)> {
+    let (covered, text) = (&covered.0, &text.0);
+    if covered.len() != text.len() || covered.len() != row.0.len() { return None; }
+    let over: Vec<usize> = (0..covered.len()).filter(|&x| !same_application_cell(&covered[x], &text[x])).collect();
+    if over.is_empty() || over.len() * 2 > covered.len() { return None; }
+    let sure = if over.iter().all(|&x| covered[x].bg.is_some() && covered[x].bg != text[x].bg) {
+        text.iter().any(|c| !blank_application_cell(c))
+    } else {
+        // Without a background, accept one label-sized span and ask for more text.
+        if over.len() < 5 || over.windows(2).any(|w| w[1] - w[0] > OVERLAY_GAP + 1) { return None; }
+        let span = over[0]..=over[over.len() - 1];
+        (0..text.len()).filter(|x| !span.contains(x) && text[*x].text.chars().any(char::is_alphanumeric)).count() >= 3
+    };
+    let mut cells = (*row.0).clone();
+    for x in over {
+        if cells[x].bg.is_some() && cells[x].bg != text[x].bg || cells[x] == covered[x] {
+            cells[x] = vt::Cell { bg: text[x].bg, ..Default::default() };
+        }
+    }
+    Some((ApplicationRow(Rc::new(cells)), sure))
+}
+
+/// Blank cells allowed between the words of one overlay.
+const OVERLAY_GAP: usize = 2;
+
+/// Columns that stay put beside scrolling text must not decide which rows moved.
+/// Blank them in the rows used to follow the text; painting draws them fixed.
+fn hide_fixed_columns(rows: &mut [ApplicationRow]) {
+    hide_application_side_panel(rows);
+    hide_application_scrollbar(rows);
+}
+
+/// A side panel on the right has its own background from the same column to
+/// the edge in every row of the screen.
+fn hide_application_side_panel(rows: &mut [ApplicationRow]) {
+    const MIN_COLUMNS: usize = 10;
+    let start = |row: &ApplicationRow| {
+        let bg = row.0.last()?.bg?;
+        let start = row.0.iter().rposition(|c| c.bg != Some(bg))? + 1;
+        Some((start, row.0.len(), bg))
+    };
+    let Some(panel) = rows.first().and_then(start) else { return };
+    let (from, columns, bg) = panel;
+    if columns - from < MIN_COLUMNS || (columns - from) * 5 > columns * 2
+        || rows.iter().any(|row| start(row) != Some(panel)) { return; }
+    for row in rows {
+        if row.0[from..].iter().all(blank_application_cell) { continue; }
+        let mut cells = (*row.0).clone();
+        cells[from..].fill(vt::Cell { bg: Some(bg), ..Default::default() });
+        row.0 = Rc::new(cells);
+    }
+}
+
+/// A scrollbar in the last column stays put while the text beside it moves.
+/// Blank it in the rows used to follow the text; painting then draws it fixed.
+/// A plain border has one style; a scrollbar has a track and a thumb.
+fn hide_application_scrollbar(rows: &mut [ApplicationRow]) {
+    const MIN_ROWS: usize = 5;
+    let bar = |row: &ApplicationRow| row.0.last()
+        .filter(|c| matches!(c.text.as_str(), "│" | "┃" | "║" | "█" | "▐" | "▌" | "▕" | "▏" | "┆" | "┊" | "░" | "▒" | "▓" | "╻" | "╹" | "╽" | "╿")).cloned();
+    let mut start = 0;
+    while start < rows.len() {
+        let Some(first) = bar(&rows[start]) else { start += 1; continue };
+        let mut end = start + 1;
+        let mut styles = false;
+        while let Some(cell) = rows.get(end).and_then(bar) {
+            styles |= cell != first;
+            end += 1;
+        }
+        if styles && end - start >= MIN_ROWS {
+            for row in &mut rows[start..end] {
+                let mut cells = (*row.0).clone();
+                if let Some(last) = cells.last_mut() { *last = vt::Cell { bg: last.bg, ..Default::default() }; }
+                row.0 = Rc::new(cells);
+            }
+        }
+        start = end;
+    }
+}
+
+fn application_row_anchor(row: &ApplicationRow) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let row = &row.0;
+    if !row.iter().any(|c| c.text.chars().any(|ch| !ch.is_whitespace())) { return None; }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for cell in row.iter() {
+        if blank_application_cell(cell) { "".hash(&mut hasher); } else { cell.text.hash(&mut hasher); }
+    }
+    Some(hasher.finish())
+}
+
+struct HistoryScroll {
+    controller: SmoothScroll,
+    epoch: Instant,
+    metrics: (u32, u32),
+}
+
 impl Grid {
+    fn cancel_smooth_scroll(&mut self) {
+        self.history_scroll = None;
+        self.origin.y -= px(self.scroll_offset);
+        self.scroll_offset = 0.0;
+    }
+
+    /// Follow Ghostty's real viewport when output, keys or other actions move
+    /// it. While reading history, output moves the live bottom, not the text
+    /// under the reader. No child input or terminal resize is involved.
+    fn sync_smooth_scroll(&mut self) -> bool {
+        if !crate::settings::get().smooth_scrolling
+            || scroll_owner(self.vt.mouse_tracking(), self.vt.alt_screen()) != ScrollOwner::NativeHistory
+            || self.vt.render_held() || self.vt.has_image_placements() {
+            self.cancel_smooth_scroll();
+            return false;
+        }
+        let metrics = self.vt.scroll_metrics();
+        if let Some(history) = &mut self.history_scroll {
+            if history.metrics != metrics {
+                if metrics.0 >= history.metrics.0 && metrics.1 >= history.metrics.1 {
+                    history.controller.output_appended(metrics.0, metrics.1 - history.metrics.1);
+                } else {
+                    history.controller.set_extent(metrics.0);
+                    history.controller.jump_to(metrics.1 as f64);
+                }
+                history.metrics = metrics;
+            }
+        } else {
+            let mut controller = SmoothScroll::new(metrics.0, true);
+            controller.jump_to(metrics.1 as f64);
+            self.history_scroll = Some(HistoryScroll { controller, epoch: Instant::now(), metrics });
+        }
+        true
+    }
+
+    fn stop_scroll_animation(&mut self) {
+        let Some(history) = &mut self.history_scroll else { return };
+        let metrics = self.vt.scroll_metrics();
+        let shown = metrics.1 as f64 + self.scroll_offset as f64 / f32::from(self.cell.height) as f64;
+        history.controller.jump_to(shown);
+        history.metrics = metrics;
+    }
+
+    // Advance before publishing scroll state and resolving hovered links.
+    fn advance_history(&mut self, window: &Window, cx: &App) {
+        if self.history_scroll.is_none() || !self.sync_smooth_scroll() { return; }
+        let history = self.history_scroll.as_mut().unwrap();
+        history.controller.set_animate_wheel(!cx.reduce_motion());
+        let active = history.controller.advance(history.epoch.elapsed());
+        if active { window.request_animation_frame(); }
+        let Some(p) = history.controller.presentation(f32::from(self.cell.height) as f64) else { return };
+        if p.anchor_rows_above_bottom != history.metrics.1 {
+            self.vt.scroll_to_position(p.anchor_rows_above_bottom);
+            history.metrics = self.vt.scroll_metrics();
+        }
+        if !active && !p.needs_bottom_guard_row {
+            self.cancel_smooth_scroll();
+            return;
+        }
+        self.origin.y -= px(self.scroll_offset);
+        self.scroll_offset = p.translate_y_px as f32;
+        self.origin.y += px(self.scroll_offset);
+    }
+
     fn ready_to_attach(&mut self) {
         self.attach_ready = true;
         if let Some(ready) = self.fit_ready.take() {
@@ -338,6 +531,8 @@ impl Grid {
         self.ready_to_attach();
         if self.size_control {
             if dev != self.vt_cell {
+                self.cancel_smooth_scroll();
+                self.application_scroll.reset();
                 self.vt.set_cell_size(dev.0, dev.1);
                 self.vt_cell = dev;
             }
@@ -355,6 +550,8 @@ impl Grid {
             return false;
         }
         self.vt_cell = dev;
+        self.cancel_smooth_scroll();
+        self.application_scroll.reset();
         self.vt.resize(cols, rows, dev.0, dev.1);
         true
     }
@@ -443,6 +640,11 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
+                application_scroll: ApplicationScroll::default(),
+                application_rows: Vec::new(),
+                application_epoch: Instant::now(),
+                history_scroll: None,
+                scroll_offset: 0.0,
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -497,6 +699,8 @@ impl TerminalView {
             let (cols, rows) = g.fitted;
             // The core repaints the whole screen (and history) on attach.
             let cell = device_cell(g.cell, g.scale);
+            g.cancel_smooth_scroll();
+            g.application_scroll.reset();
             g.vt = Vt::new(cols, rows);
             g.vt.resize(cols, rows, cell.0, cell.1);
             if self.search_open {
@@ -850,6 +1054,8 @@ impl TerminalView {
         if let Some(ch) = g.channel
             && !bytes.is_empty()
         {
+            g.cancel_smooth_scroll();
+            g.application_scroll.finish();
             g.vt.scroll_to_bottom();
             g.core.input(ch, bytes);
         }
@@ -1032,6 +1238,7 @@ impl TerminalView {
     /// Returns whether anything was copied. Does not clear the selection: mouse
     /// copy-on-select uses this and keeps the highlight.
     pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.grid.borrow_mut().application_scroll.finish() { cx.notify(); }
         let Some(text) = self.grid.borrow().vt.selection_text() else {
             return false;
         };
@@ -1062,6 +1269,8 @@ impl TerminalView {
 
     pub fn selection_command(&mut self, name: &str, args: &serde_json::Value, cx: &mut Context<Self>) -> Result<(), String> {
         let mut grid = self.grid.borrow_mut();
+        grid.cancel_smooth_scroll();
+        grid.application_scroll.finish();
         match name {
             "terminal.select" => {
                 let at = match args.get("at") {
@@ -1103,6 +1312,7 @@ impl TerminalView {
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.grid.borrow_mut().application_scroll.finish();
         self.grid.borrow_mut().vt.clear_selection();
         self.selection_changed(cx);
         cx.notify();
@@ -1111,6 +1321,8 @@ impl TerminalView {
     /// Opens the find bar inside this terminal view. Keeping the input entity
     /// here means its query and selection survive tab switches independently.
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid.borrow_mut().cancel_smooth_scroll();
+        self.grid.borrow_mut().application_scroll.finish();
         let reopening = !self.search_open;
         let input = if let Some(input) = self.search_input.clone() {
             input
@@ -1171,6 +1383,8 @@ impl TerminalView {
         }
         if self.grid.borrow().vt.search_progress().complete {
             self.pending_search_nav = None;
+            self.grid.borrow_mut().cancel_smooth_scroll();
+            self.grid.borrow_mut().application_scroll.finish();
             if self.grid.borrow_mut().vt.search_navigate(previous) {
                 self.publish_scroll_if_changed(cx);
                 cx.notify();
@@ -1202,6 +1416,8 @@ impl TerminalView {
                 if grid.vt.search_progress().complete
                     && let Some(previous) = this.pending_search_nav.take()
                 {
+                    grid.cancel_smooth_scroll();
+                    grid.application_scroll.finish();
                     changed |= grid.vt.search_navigate(previous);
                 }
                 let busy = !grid.vt.search_progress().complete || this.pending_search_nav.is_some();
@@ -1243,6 +1459,7 @@ impl TerminalView {
     }
 
     fn send_key_event(&mut self, ev: &KeyDownEvent, force_alt: bool, cx: &mut Context<Self>) -> bool {
+        if self.grid.borrow_mut().application_scroll.finish() { cx.notify(); }
         let k = &ev.keystroke;
         // Typing clears a selection, as in Herdr.
         if !k.key.starts_with("shift") && !k.key.starts_with("control") && !k.key.starts_with("alt") {
@@ -1259,12 +1476,40 @@ impl TerminalView {
     fn scroll(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let mut g = self.grid.borrow_mut();
+        if g.sync_smooth_scroll() {
+            let height = f32::from(g.cell.height) as f64;
+            let speed = crate::settings::get().terminal_scroll_speed as f64;
+            // X11 reports high-resolution valuators as fractional Lines too.
+            // Preserve that distance instead of quantizing it through scroll_steps.
+            let wheel = match ev.delta {
+                ScrollDelta::Lines(p) if cfg!(target_os = "macos") && speed == 1.0 => macos_wheel_steps(p.y) as f64,
+                ScrollDelta::Lines(p) if cfg!(target_os = "macos") => macos_wheel_rows(p.y) as f64,
+                ScrollDelta::Lines(p) if ev.touch_phase == TouchPhase::Moved => p.y as f64,
+                _ => 0.0,
+            };
+            let history = g.history_scroll.as_mut().unwrap();
+            history.controller.set_animate_wheel(!cx.reduce_motion());
+            match (ev.delta, ev.touch_phase) {
+                (ScrollDelta::Pixels(p), TouchPhase::Moved) => history.controller.touchpad_pixels(f32::from(p.y) as f64 * speed, height),
+                (ScrollDelta::Pixels(_), TouchPhase::Started) => history.controller.touchpad_pixels(0.0, height),
+                (ScrollDelta::Lines(_), _) => history.controller.wheel_rows(wheel * speed, history.epoch.elapsed()),
+                _ => {},
+            }
+            drop(g);
+            cx.notify();
+            return;
+        }
         let steps = scroll_delta_steps(&mut self.scrolled, ev.delta, ev.touch_phase, g.cell, g.vt.cols, g.vt.rows, crate::settings::get().terminal_scroll_speed);
         let n = steps.y.unsigned_abs() as usize;
         if steps.x == 0 && n == 0 {
             return;
         }
         let up = steps.y > 0;
+        if crate::settings::get().smooth_scrolling && !cx.reduce_motion() && !self.selecting
+            && (g.vt.mouse_tracking() || g.vt.alt_screen()) && !g.vt.has_image_placements() {
+            let now = g.application_epoch.elapsed();
+            g.application_scroll.wheel(steps.y, now);
+        }
         if g.vt.mouse_tracking() {
             let ((x, y), size) = mouse_at(&g, ev.position);
             let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
@@ -1288,6 +1533,8 @@ impl TerminalView {
 
     pub fn scroll_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
         let mut g = self.grid.borrow_mut();
+        g.cancel_smooth_scroll();
+        g.application_scroll.finish();
         let rows = g.vt.rows;
 
         match target {
@@ -1475,6 +1722,9 @@ impl TerminalView {
     fn link_at_with(&self, pos: Point<Pixels>, mut resolve: impl FnMut(&str) -> Option<links::Resolved>) -> Option<(LinkTarget, vt::Spans)> {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
+        if g.scroll_offset != 0.0 && !(0.0..f32::from(g.cell.height) * f32::from(g.vt.rows)).contains(&(y + g.scroll_offset)) {
+            return None;
+        }
         let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
         // The link is in logical columns, the pointer in visual ones.
         if crate::settings::get().terminal_rtl
@@ -1520,6 +1770,8 @@ impl TerminalView {
     /// Starts a mouse selection. With `extend` (a single Shift+click) and a selection on
     /// screen, the press moves that selection's end instead, as in Terminal.app.
     fn start_selection(&mut self, pos: Point<Pixels>, extend: bool, cx: &mut Context<Self>) {
+        self.grid.borrow_mut().stop_scroll_animation();
+        self.grid.borrow_mut().application_scroll.finish();
         self.selecting = true;
         self.selection_pointer = pos;
         self.extending = extend && self.selection().is_some();
@@ -1538,9 +1790,10 @@ impl TerminalView {
                         return false;
                     }
                     let mut g = this.grid.borrow_mut();
-                    let y = f32::from(this.selection_pointer.y - g.origin.y);
+                    let y = f32::from(this.selection_pointer.y - g.origin.y) + g.scroll_offset;
                     let lines = selection_scroll_lines(y, f32::from(g.cell.height), g.vt.rows);
                     if lines != 0 {
+                        g.cancel_smooth_scroll();
                         g.vt.scroll_viewport(lines);
                         drop(g);
                         this.select(Select::Drag, this.selection_pointer, cx);
@@ -1575,13 +1828,17 @@ impl TerminalView {
         let mut g = self.grid.borrow_mut();
         let (x, y) = local(&g, pos);
         let (cw, ch) = (f32::from(g.cell.width), f32::from(g.cell.height));
-        let row = (y / ch) as u16;
-        let height = ch * g.vt.rows as f32;
+        let row = g.history_scroll.as_ref()
+            .and_then(|h| h.controller.presentation(ch as f64))
+            .and_then(|p| p.displayed_row_at((y + g.scroll_offset) as f64, ch as f64))
+            .map_or((y / ch) as u16, |r| r.min(u16::MAX as u32) as u16);
+        let height = ch * (g.vt.rows as f32 + if g.scroll_offset != 0.0 { 1.0 } else { 0.0 });
+
         // A right-to-left row shows its cells reordered: the pointer is over a visual
         // column, the selection wants the logical cell shown there. The row is read
         // from the screen now, as the autoscroll tick has just moved it.
         let x = if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1)))
+            && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1) + u16::from(g.scroll_offset != 0.0)))
         {
             bidi_shift_x(&cells, x, cw, true)
         } else {
@@ -1664,12 +1921,16 @@ fn selection_scroll_lines(y: f32, cell_height: f32, rows: u16) -> isize {
 /// from its top. None when nothing scrolls; `min` keeps a huge scrollback
 /// grabbable. The proportions are Herdr's scrollbar's.
 fn scrollbar_thumb(total: u64, offset: u64, len: u64, track: f32, min: f32) -> Option<(f32, f32)> {
+    scrollbar_thumb_at(total, offset as f64, len, track, min)
+}
+
+fn scrollbar_thumb_at(total: u64, offset: f64, len: u64, track: f32, min: f32) -> Option<(f32, f32)> {
     if total <= len || len == 0 || track <= 0.0 {
         return None;
     }
     let thumb = (track * len as f32 / total as f32).clamp(min.min(track), track);
     let travel = track - thumb;
-    let top = if travel <= 0.0 { 0.0 } else { offset.min(total - len) as f32 / (total - len) as f32 * travel };
+    let top = if travel <= 0.0 { 0.0 } else { (offset.clamp(0.0, (total - len) as f64) / (total - len) as f64) as f32 * travel };
     Some((top, thumb))
 }
 
@@ -1876,7 +2137,7 @@ fn scroll_delta_steps(scrolled: &mut Point<f32>, delta: ScrollDelta, phase: Touc
             if speed == 1.0 {
                 return point(macos_wheel_steps(p.x) / 3, macos_wheel_steps(p.y));
             }
-            let y = if p.y == 0.0 { 0.0 } else { p.y.signum() * p.y.abs().max(1.0) * 3.0 * speed };
+            let y = macos_wheel_rows(p.y) * speed;
             return point(macos_wheel_steps(p.x) / 3, scroll_steps(&mut scrolled.y, phase, y, rows as f32));
         },
         ScrollDelta::Lines(p) => p,
@@ -1925,10 +2186,11 @@ fn scroll_steps(scrolled: &mut f32, phase: TouchPhase, lines: f32, rows: f32) ->
 /// fraction dropped.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn macos_wheel_steps(ticks: f32) -> i32 {
-    if ticks == 0.0 {
-        return 0;
-    }
-    (ticks.signum() * ticks.abs().max(1.0) * 3.0).trunc() as i32
+    macos_wheel_rows(ticks).trunc() as i32
+}
+
+fn macos_wheel_rows(ticks: f32) -> f32 {
+    if ticks == 0.0 { 0.0 } else { ticks.signum() * ticks.abs().max(1.0) * 3.0 }
 }
 
 /// A pointer position and the grid for mouse reports, in device pixels
@@ -2908,13 +3170,45 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     // Rows rarely fill the height exactly: split what's left above and below.
     let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
-    let frame = frame.unwrap_or_else(|| g.vt.frame());
+    let guard = g.scroll_offset != 0.0;
+    let frame = if guard { g.vt.frame_with_overscan(true) } else { frame.unwrap_or_else(|| g.vt.frame()) };
+    if guard && frame.rows.len() <= usize::from(g.vt.rows) { g.cancel_smooth_scroll(); }
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
-    let origin = point(snap(origin.x), snap(origin.y));
+    let base_origin = point(snap(origin.x), snap(origin.y));
+    let origin = base_origin + point(px(0.0), px(g.scroll_offset));
     g.origin = origin;
+    let mask = (g.scroll_offset != 0.0).then(|| ContentMask {
+        bounds: Bounds::new(base_origin, size(cell.width * f32::from(g.vt.cols), cell.height * f32::from(g.vt.rows))),
+    });
     let held = g.vt.render_hold_deadline().is_some();
+    let viewport_cols = g.vt.cols;
+    let now = g.application_epoch.elapsed();
+    let application_enabled = crate::settings::get().smooth_scrolling
+        && (g.vt.mouse_tracking() || g.vt.alt_screen()) && !cx.reduce_motion()
+        && !link_mods(&window.modifiers()) && g.marked.is_none() && !g.vt.has_image_placements()
+        && frame.search_spans.is_empty() && g.vt.selection_positions().is_none();
+    let mut application_layer = if application_enabled {
+        if !g.vt.render_held() {
+            let mut rows = std::mem::take(&mut g.application_rows);
+            rows.clear();
+            rows.extend(frame.rows.iter().cloned().map(ApplicationRow));
+            hide_fixed_columns(&mut rows);
+            g.application_scroll.update_covered(&rows, now, application_row_anchor, application_overlay_row, uncover_application_row);
+            g.application_rows = rows;
+        }
+        g.application_scroll.layer(now)
+    } else {
+        g.application_scroll.reset();
+        g.application_rows.clear();
+        None
+    };
+    if application_layer.as_ref().is_some_and(|layer| frame.cursor_cell.is_some_and(|(_, y)| layer.region.contains(&(y as usize)))) {
+        g.application_scroll.finish();
+        application_layer = None;
+    }
+    if application_layer.is_some() { window.request_animation_frame(); }
     let placements = g.vt.placements_for_paint().to_vec();
     let mut images = Vec::new();
     let mut keep = std::collections::HashSet::new();
@@ -2955,6 +3249,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
         Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
     };
+    // Clip only the shifted cells. The scrollbar lives in the unshifted pane padding.
+    window.with_content_mask(mask, |window| {
     let paint_images = |layer: ImageLayer, window: &mut Window| {
         for (image_layer, b, img) in &images {
             if *image_layer == layer {
@@ -3007,10 +3303,29 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     if grid.borrow().painted_with != with {
         last.clear();
     }
-    let painted = keep_rows(last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, window));
+    // Feed outgoing rows through the same cache so a row leaving the viewport
+    // keeps its shaped text, decorations and bidi order throughout the motion.
+    let mut extra = Vec::new();
+    let mut indices = Vec::new();
+    if let Some(layer) = &application_layer {
+        extra.extend_from_slice(&frame.rows);
+        for (i, row) in layer.rows.iter().enumerate() {
+            let y = (layer.first_row + i as isize) as usize;
+            if layer.region.contains(&y) && Rc::ptr_eq(&frame.rows[y], &row.0) {
+                indices.push(y);
+            } else {
+                indices.push(extra.len());
+                extra.push(row.0.clone());
+            }
+        }
+    }
+    let rows = if extra.is_empty() { &frame.rows } else { &extra };
+    let painted = keep_rows(last, rows, cursor, |row, column| row_ops(row, cell, column, window));
+    let fixed = |y: usize| !application_layer.as_ref().is_some_and(|layer| layer.region.contains(&y));
+    let stationary = || painted.iter().take(frame.rows.len()).enumerate().filter(|(y, _)| fixed(*y));
 
     let mut selection = Vec::new();
-    for (y, row) in painted.iter().enumerate() {
+    for (y, row) in stationary() {
         for op in row.ops.iter() {
             if let RowOp::Bg { from, to, color, selected } = op {
                 let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
@@ -3052,20 +3367,25 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             }
         }
     }
-    for (y, row) in painted.iter().enumerate() {
+    let paint_row = |row: &PaintedRow, pos: Point<Pixels>, background: bool, window: &mut Window, cx: &mut App| {
+        let at = |x: usize| pos + point(cell.width * x as f32, px(0.0));
         for op in row.ops.iter() {
             match op {
+                RowOp::Bg { from, to, color, .. } if background => {
+                    let b = Bounds::new(at(*from), size(cell.width * (to - from) as f32, cell.height));
+                    window.paint_quad(fill(snap_box(b), *color));
+                }
                 RowOp::Bg { .. } => {}
-                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
+                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x), cell), *color, window),
                 RowOp::Icon { x, offset, font, glyph, size, color } => {
-                    let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
+                    let _ = window.paint_glyph(at(*x) + *offset, *font, *glyph, *size, *color);
                 }
                 RowOp::Text { x, line } => {
-                    paint_cell_text(line, at(*x, y), metrics, window, cx);
+                    paint_cell_text(line, at(*x), metrics, window, cx);
                 }
                 RowOp::Decoration { from, to, underline, strike } => {
                     let width = cell.width * (to - from) as f32;
-                    let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
+                    let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from) + point(px(0.0), offset), size(width, thickness)));
                     let (top, thick) = (metrics.underline, metrics.underline_thickness);
                     match *underline {
                         None => {}
@@ -3080,7 +3400,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                             // GPUI's wave is three thicknesses tall, around its middle.
                             let offset = (top - thick).min(cell.height - thick * 3.0);
                             let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
-                            window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
+                            window.paint_underline(at(*from) + point(px(0.0), offset), width, &style);
                         }
                         Some((vt::Underline::Dotted, color)) => {
                             // Dots wider than the line and about a dot apart, at least one a cell, as Ghostty draws them.
@@ -3089,7 +3409,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                             let (step, dot) = (cell.width / count, px(2.0 * radius / scale));
                             let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
                             for i in 0..(to - from) * count as usize {
-                                let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
+                                let b = Bounds::new(at(*from) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
                                 window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
                             }
                         }
@@ -3099,7 +3419,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                             let dash = (width / 3.0).floor() + 1.0;
                             for x in *from..*to {
                                 for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
-                                    let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
+                                    let b = Bounds::new(at(x) + point(px(start / scale), top), size(px(len / scale), thick));
                                     window.paint_quad(fill(snap_box(b), color));
                                 }
                             }
@@ -3108,6 +3428,52 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                     if let Some(color) = *strike {
                         window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
                     }
+                }
+            }
+        }
+    };
+    for (y, row) in stationary() {
+        paint_row(row, at(0, y), false, window, cx);
+    }
+    if let Some(layer) = &application_layer {
+        let clip = Bounds::new(at(0, layer.region.start), size(cell.width * viewport_cols as f32, cell.height * layer.region.len() as f32));
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            for (i, &index) in indices.iter().enumerate() {
+                let shown = (layer.first_row + i as isize) as f32 + layer.offset_rows as f32;
+                if shown + 1.0 <= layer.region.start as f32 || shown >= layer.region.end as f32 { continue; }
+                paint_row(&painted[index], origin + point(px(0.0), cell.height * shown), true, window, cx);
+            }
+        });
+        // UI overlays such as a jump-to-bottom button can arrive one frame
+        // after the scroll itself. Draw only their changed cells without
+        // shifting the overlay or snapping the moving transcript.
+        for y in layer.region.clone() {
+            let base = &layer.rows[(y as isize - layer.first_row) as usize].0;
+            let row = &frame.rows[y];
+            if Rc::ptr_eq(base, row) { continue; }
+            let visual = visual_row(y);
+            let mut x = 0;
+            while x < row.len() {
+                if same_application_cell(&base[x], &row[x]) { x += 1; continue; }
+                let from = x;
+                while x < row.len() {
+                    if !same_application_cell(&base[x], &row[x]) { x += 1; continue; }
+                    // Keep moving text out of the spaces between an overlay's words.
+                    let next = (x + 1..row.len().min(x + 1 + OVERLAY_GAP)).find(|&n| !same_application_cell(&base[n], &row[n]));
+                    match next {
+                        Some(next) if row[x..next].iter().all(blank_application_cell) => x = next,
+                        _ => break,
+                    }
+                }
+                // Text can pass under an overlay that has no background of its own.
+                let opaque = settings.terminal_opacity == 1. && x < row.len() && row[from..x].iter().any(|c| c.bg.is_none());
+                let runs = visual.as_ref().map(|v| bidi_visual_runs(&v.map, from, x - 1));
+                for &(left, right) in runs.as_deref().unwrap_or(&[(from, x - 1)]) {
+                    let clip = Bounds::new(at(left, y), size(cell.width * (right + 1 - left) as f32, cell.height));
+                    if opaque { window.paint_quad(fill(snap_box(clip), hsla(frame.bg))); }
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        paint_row(&painted[y], at(0, y), true, window, cx);
+                    });
                 }
             }
         }
@@ -3192,6 +3558,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     {
         let mut g = grid.borrow_mut();
         g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(at(visual_column(x, y), y as usize), cell));
+    }
+    });
+    {
+        let mut g = grid.borrow_mut();
         // As in Herdr, hide on the alternate screen and below five columns.
         g.thumb = None;
         g.track = None;
@@ -3200,15 +3570,17 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         if crate::settings::get().pane_scrollbars
             && !g.vt.alt_screen()
             && g.vt.cols > 4
-            && let Some((top, len)) = scrollbar_thumb(sb.total, sb.offset, sb.len, track, f32::from(cell.height))
+            && let Some((top, len)) = scrollbar_thumb_at(sb.total,
+                sb.offset as f64 - g.scroll_offset as f64 / f32::from(cell.height) as f64,
+                sb.len, track, f32::from(cell.height))
         {
-            let lane = scrollbar_lane(bounds, origin, cell.width * f32::from(g.vt.cols), px(track));
+            let lane = scrollbar_lane(bounds, base_origin, cell.width * f32::from(g.vt.cols), px(track));
             let w = px(4.0);
             let x = lane.origin.x + lane.size.width - w - px(2.0);
             let color = crate::settings::color("muted");
-            let rail = Bounds::new(point(x + w / 2.0 - px(0.5), origin.y), size(px(1.0), px(track)));
+            let rail = Bounds::new(point(x + w / 2.0 - px(0.5), base_origin.y), size(px(1.0), px(track)));
             window.paint_quad(fill(snap_box(rail), color.opacity(0.35)));
-            let thumb = Bounds::new(point(x, origin.y + px(top)), size(w, px(len)));
+            let thumb = Bounds::new(point(x, base_origin.y + px(top)), size(w, px(len)));
             window.paint_quad(fill(snap_box(thumb), color).corner_radii(w / 2.0));
             g.thumb = Some(Bounds::new(point(lane.origin.x, thumb.origin.y), size(lane.size.width, thumb.size.height)));
             g.track = Some(lane);
@@ -3266,6 +3638,8 @@ impl EntityInputHandler for TerminalView {
         if self.find_field_focused(window, cx) {
             return;
         }
+        self.grid.borrow_mut().stop_scroll_animation();
+        self.grid.borrow_mut().application_scroll.finish();
         self.grid.borrow_mut().marked = (!text.is_empty()).then(|| text.to_owned());
         cx.notify();
     }
@@ -3283,6 +3657,7 @@ impl EntityInputHandler for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.grid.borrow_mut().advance_history(window, cx);
         self.publish_scroll_if_changed(cx);
         crate::bench::count(&crate::bench::TERMINAL);
         let terminal_focused = self.focus.is_focused(window);
@@ -3385,12 +3760,14 @@ impl Render for TerminalView {
                 this.focus.focus(window, cx);
                 this.grid.borrow().request_fit();
                 cx.notify();
+                this.grid.borrow_mut().application_scroll.finish();
                 if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
                 let mut g = this.grid.borrow_mut();
                 if let (Some(track), Some(thumb)) = (g.track, g.thumb)
                     && track.contains(&ev.position)
                 {
                     let grab = scrollbar_grab_at(f32::from(thumb.origin.y), f32::from(thumb.size.height), f32::from(ev.position.y));
+                    g.cancel_smooth_scroll();
                     this.scrollbar_grab = Some(grab);
                     if !thumb.contains(&ev.position) {
                         let sb = g.vt.scrollbar();
@@ -3416,6 +3793,7 @@ impl Render for TerminalView {
             // (agent TUIs do, and then a pane had no menu at all), unless the pane
             // sends right-clicks to its program.
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                if this.grid.borrow_mut().application_scroll.finish() { cx.notify(); }
                 cx.stop_propagation();
                 if this.right_click_to_program && this.takes_mouse(ev.modifiers) {
                     this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers);
@@ -3424,6 +3802,7 @@ impl Render for TerminalView {
                 }
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, _, _cx| {
+                if this.grid.borrow_mut().application_scroll.finish() { _cx.notify(); }
                 if !this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
                     // macOS has no PRIMARY selection, so an unclaimed middle-click does nothing.
                     #[cfg(target_os = "linux")]
@@ -3486,6 +3865,7 @@ impl Render for TerminalView {
                                             return;
                                         }
                                         let mut g = this.grid.borrow_mut();
+                                        g.cancel_smooth_scroll();
                                         let sb = g.vt.scrollbar();
                                         let (track, min) = (f32::from(g.cell.height) * f32::from(g.vt.rows), f32::from(g.cell.height));
                                         let top = f32::from(ev.position.y - g.origin.y) - this.scrollbar_grab.unwrap_or(0.0);
@@ -4730,6 +5110,294 @@ mod tests {
         assert!(!cache.request(Some(second)));
         assert!(cache.request(None));
         assert!(cache.resolved.is_none());
+    }
+
+    #[test]
+    fn application_scroll_compares_visible_cells_without_blank_foreground_noise() {
+        use super::*;
+        let cell = vt::Cell { text: String::new(), fg: vt::Rgb(255, 0, 0), bold: true, ..Default::default() };
+        let a = ApplicationRow(Rc::new(vec![cell.clone()]));
+        let b = ApplicationRow(Rc::new(vec![vt::Cell { text: " ".into(), fg: vt::Rgb(0, 0, 255), ..Default::default() }]));
+        assert!(a == b);
+        let background = ApplicationRow(Rc::new(vec![vt::Cell { bg: Some(vt::Rgb(50, 50, 50)), ..cell.clone() }]));
+        assert!(a != background);
+        let underline = ApplicationRow(Rc::new(vec![vt::Cell { text: " ".into(), underline: Some(vt::Underline::Single), ..cell.clone() }]));
+        assert!(a != underline);
+        let text = ApplicationRow(Rc::new(vec![vt::Cell { text: "x".into(), ..cell }]));
+        assert!(a != text);
+        let a = ApplicationRow(Rc::new(vec![text.0[0].clone(), a.0[0].clone()]));
+        let b = ApplicationRow(Rc::new(vec![text.0[0].clone(), b.0[0].clone()]));
+        assert!(a == b);
+        assert_eq!(application_row_anchor(&a), application_row_anchor(&b));
+    }
+
+    #[test]
+    fn application_overlay_requires_a_visible_background_for_changed_cells() {
+        use super::*;
+        let cell = vt::Cell { text: "a".into(), fg: vt::Rgb(200, 200, 200), ..Default::default() };
+        let base = ApplicationRow(Rc::new(vec![cell.clone()]));
+        let text = ApplicationRow(Rc::new(vec![vt::Cell { text: "b".into(), ..cell.clone() }]));
+        let button = ApplicationRow(Rc::new(vec![vt::Cell { text: "b".into(), bg: Some(vt::Rgb(50, 50, 50)), ..cell }]));
+        assert!(!application_overlay_row(&base, &text));
+        assert!(application_overlay_row(&base, &button));
+        // Editing text in an existing colored code block is content, not a HUD.
+        let colored = ApplicationRow(Rc::new(vec![vt::Cell { text: "a".into(), ..button.0[0].clone() }]));
+        assert!(!application_overlay_row(&colored, &button));
+    }
+
+    fn redraw_chat(vt: &mut super::vt::Vt, first: usize) {
+        let mut bytes = String::from("\x1b[?2026h\x1b[1;1Hheader\x1b[K");
+        for i in 0..12 { bytes.push_str(&format!("\x1b[{};1Hchat row {}\x1b[K", i+2, first+i)); }
+        bytes.push_str("\x1b[14;1Hseparator\x1b[K\x1b[15;1Hcomposer\x1b[K\x1b[16;1Hstatus\x1b[K\x1b[15;10H\x1b[?2026l");
+        vt.write(bytes.as_bytes());
+    }
+
+    #[test]
+    fn application_scroll_uses_real_ghostty_rows_and_preserves_mouse_encoding() {
+        use super::*;
+        let mut vt = Vt::new(60, 16);
+        vt.write(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l");
+        redraw_chat(&mut vt, 100);
+        let mut motion = ApplicationScroll::default();
+        motion.update(&vt.frame().rows.into_iter().map(ApplicationRow).collect::<Vec<_>>(), Duration::ZERO, application_row_anchor);
+        motion.wheel(3, Duration::from_millis(1));
+        let encoded = scroll_mouse_bytes(&mut vt, point(0, 3), Modifiers::default(), 15.0, 25.0, (60, 16, 10.0, 20.0));
+        assert_eq!(encoded, b"\x1b[<64;2;2M".repeat(3));
+        redraw_chat(&mut vt, 97);
+        let frame = vt.frame();
+        motion.update(&frame.rows.iter().cloned().map(ApplicationRow).collect::<Vec<_>>(), Duration::from_millis(2), application_row_anchor);
+        let layer = motion.layer(Duration::from_millis(2)).unwrap();
+        assert_eq!(layer.region, 1..13);
+        assert_eq!(layer.offset_rows, -3.0);
+        assert!(!layer.region.contains(&(frame.cursor_cell.unwrap().1 as usize)));
+        assert!(vt.mouse_tracking() && vt.alt_screen());
+    }
+
+    #[test]
+    fn uncovering_a_row_removes_only_a_small_background_overlay() {
+        use super::*;
+        let row = |s: &str| {
+            let mut vt = Vt::new(40, 1);
+            vt.write(s.as_bytes());
+            ApplicationRow(vt.frame().rows[0].clone())
+        };
+        let button = "\x1b[1;25H\x1b[44m Jump down \x1b[0m";
+        let covered = row(&format!("line 7{button}"));
+        assert!(uncover_application_row(&covered, &row("line 7"), &row(&format!("line 8{button}"))).unwrap().0 == row("line 8"));
+        assert!(uncover_application_row(&covered, &row("line 7"), &row("line 8")).unwrap().0 == row("line 8"));
+        assert!(uncover_application_row(&covered, &row("line 6"), &covered).is_none());
+        assert!(uncover_application_row(&row("line 7"), &row("line 7"), &covered).is_none());
+        assert!(uncover_application_row(&row("\x1b[44m\x1b[2K status"), &row(""), &covered).is_none());
+
+        // The same button without a background.
+        let button = "\x1b[1;25H\x1b[34mJump to end\x1b[0m";
+        let covered = row(&format!("line 7{button}"));
+        let (clean, sure) = uncover_application_row(&covered, &row("line 7"), &row(&format!("line 8{button}"))).unwrap();
+        assert!(sure && clean == row("line 8"));
+        assert!(uncover_application_row(&covered, &row("line 6"), &covered).is_none());
+        assert!(uncover_application_row(&row("line 7"), &row("line 6"), &covered).is_none());
+        assert!(!uncover_application_row(&row(button), &row(""), &covered).unwrap().1);
+    }
+
+    #[test]
+    fn only_a_full_height_side_panel_is_hidden() {
+        use super::*;
+        let rows = |from: usize, height: usize, title: &str| -> Vec<ApplicationRow> {
+            let mut vt = Vt::new(60, 8);
+            for y in 0..8 {
+                vt.write(format!("\x1b[{};1H\x1b[40mline {y}\x1b[K", y + 1).as_bytes());
+                if y < height { vt.write(format!("\x1b[{};{}H\x1b[44m{title}\x1b[K", y + 1, from + 1).as_bytes()); }
+            }
+            vt.frame().rows.into_iter().map(ApplicationRow).collect()
+        };
+        let hidden = |mut a: Vec<ApplicationRow>, mut b: Vec<ApplicationRow>| {
+            hide_fixed_columns(&mut a);
+            hide_fixed_columns(&mut b);
+            assert!(a[0].0[0].text == "l" && a[0].0[59].bg.is_some());
+            a.iter().zip(&b).all(|(a, b)| a == b)
+        };
+        assert!(hidden(rows(40, 8, "one"), rows(40, 8, "two")));
+        assert!(!hidden(rows(40, 7, "one"), rows(40, 7, "two")));
+        assert!(!hidden(rows(20, 8, "one"), rows(20, 8, "two")));
+        assert!(!hidden(rows(54, 8, "one"), rows(54, 8, "two")));
+    }
+
+    #[test]
+    fn only_a_scrollbar_is_hidden_from_the_last_column() {
+        use super::*;
+        let rows = |thumb: Option<usize>, height: usize| -> Vec<ApplicationRow> {
+            let mut vt = Vt::new(20, 8);
+            for y in 0..height {
+                vt.write(format!("\x1b[{};1Hline {y}\x1b[{};20H{}", y + 1, y + 1, if thumb == Some(y) { "┃" } else { "│" }).as_bytes());
+            }
+            vt.frame().rows.into_iter().map(ApplicationRow).collect()
+        };
+        let hidden = |mut r: Vec<ApplicationRow>| { hide_application_scrollbar(&mut r); r.iter().all(|r| r.0[19].text.is_empty()) };
+        assert!(hidden(rows(Some(2), 8)));
+        assert!(!hidden(rows(None, 8)));
+        assert!(!hidden(rows(Some(2), 4)));
+        let (mut a, mut b) = (rows(Some(2), 8), rows(Some(3), 8));
+        assert!(a[2] != b[2]);
+        hide_application_scrollbar(&mut a);
+        hide_application_scrollbar(&mut b);
+        assert!(a.iter().zip(&b).all(|(a, b)| a == b));
+    }
+
+    #[gpui::test]
+    fn application_motion_is_clipped_and_stops_on_input(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.smooth_scrolling = true;
+        crate::settings::set(settings);
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (60, 16), cx));
+        cx.run_until_parked();
+        terminal.update(cx, |t, cx| {
+            let mut g = t.grid.borrow_mut();
+            g.vt.write(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+            redraw_chat(&mut g.vt, 100);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let position = terminal.read_with(cx, |t, _| t.grid.borrow().origin + point(px(10.), px(40.)));
+        for first in [97, 94] {
+            cx.simulate_event(ScrollEvent {
+                position, delta: ScrollDelta::Lines(point(0., 1.)), touch_phase: TouchPhase::Moved, ..Default::default()
+            });
+            terminal.update(cx, |t, cx| {
+                redraw_chat(&mut t.grid.borrow_mut().vt, first);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            terminal.update(cx, |t, _| {
+                let mut g = t.grid.borrow_mut();
+                let layer = g.application_scroll.layer(Duration::ZERO).unwrap();
+                assert_eq!(layer.region, 1..13);
+                assert_eq!(layer.offset_rows, -3.);
+            });
+            cx.simulate_mouse_move(position + point(px(20.), px(0.)), None, Modifiers::default());
+            terminal.update(cx, |t, _| assert!(t.grid.borrow_mut().application_scroll.layer(Duration::ZERO).is_some()));
+            if first == 97 {
+                terminal.update(cx, |t, cx| { t.send_key_event(&synthetic_key("x").unwrap(), false, cx); });
+            } else {
+                cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+                cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+            }
+            terminal.update(cx, |t, _| assert!(t.grid.borrow_mut().application_scroll.layer(Duration::ZERO).is_none()));
+        }
+        crate::settings::set((*original).clone());
+    }
+
+    #[gpui::test]
+    fn smooth_scrolling_paints_subrow_input_and_yields_to_mouse_apps(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.smooth_scrolling = true;
+        settings.pane_scrollbars = true;
+        settings.terminal_scroll_speed = 0.5;
+        crate::settings::set(settings);
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        cx.run_until_parked();
+        terminal.update(cx, |terminal, cx| {
+            let mut g = terminal.grid.borrow_mut();
+            for n in 0..1000 { g.vt.write(format!("row {n}\r\n").as_bytes()); }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (position, height) = terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            (g.origin + point(px(10.), px(10.)), f32::from(g.cell.height))
+        });
+        let delta = height / 2.0;
+        cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(delta))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, ..Default::default() });
+        cx.run_until_parked();
+        terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            assert_eq!(g.vt.scroll_metrics().1, 1);
+            assert!((g.scroll_offset + height * 0.75).abs() < 0.001);
+            let (track, thumb) = (g.track.unwrap(), g.thumb.unwrap());
+            assert!((f32::from(track.origin.y + px(g.scroll_offset) - g.origin.y)).abs() < 0.001);
+            let sb = g.vt.scrollbar();
+            let travel = f32::from(track.size.height - thumb.size.height);
+            let expected = ((sb.total - sb.len) as f64 - 0.25) / (sb.total - sb.len) as f64 * travel as f64;
+            assert!((f32::from(thumb.origin.y - track.origin.y) as f64 - expected).abs() < 0.001);
+        });
+        if !cfg!(target_os = "macos") {
+            cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Lines(point(0.0, 0.5)), modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, ..Default::default() });
+            terminal.update(cx, |terminal, cx| {
+                let mut g = terminal.grid.borrow_mut();
+                let history = g.history_scroll.as_mut().unwrap();
+                history.controller.advance(history.epoch.elapsed() + Duration::from_millis(160));
+                let p = history.controller.presentation(height as f64).unwrap();
+                assert!((p.translate_y_px + height as f64 * 0.5).abs() < 0.001);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        terminal.update(cx, |terminal, cx| {
+            terminal.grid.borrow_mut().vt.write(b"\x1b[?1000h");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            assert!(g.history_scroll.is_none());
+            assert_eq!(g.scroll_offset, 0.0);
+        });
+        crate::settings::set((*original).clone());
+    }
+
+    #[gpui::test]
+    fn direct_history_actions_and_thumb_drag_cancel_smooth_motion(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.smooth_scrolling = true;
+        settings.pane_scrollbars = true;
+        crate::settings::set(settings);
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        terminal.update(cx, |terminal, cx| {
+            for n in 0..1000 { terminal.grid.borrow_mut().vt.write(format!("row {n}\r\n").as_bytes()); }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (position, height) = terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            (g.origin + point(px(10.), px(10.)), g.cell.height)
+        });
+        let fractional = ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), height / 4.0)), modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, ..Default::default() };
+        cx.simulate_event(fractional.clone());
+        cx.run_until_parked();
+        terminal.update(cx, |terminal, cx| terminal.scroll_history(ScrollTarget::Bottom, cx));
+        cx.run_until_parked();
+        terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            assert_eq!(g.vt.scroll_metrics().1, 0);
+            assert_eq!(g.scroll_offset, 0.0);
+        });
+
+        cx.simulate_event(fractional);
+        cx.run_until_parked();
+        let (thumb, track) = terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            (g.thumb.unwrap().center(), g.track.unwrap())
+        });
+        cx.simulate_mouse_down(thumb, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(thumb.x, track.top()), Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(point(thumb.x, track.top()), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            let (maximum, position) = g.vt.scroll_metrics();
+            assert_eq!(position, maximum);
+            assert_eq!(g.scroll_offset, 0.0);
+            assert!(terminal.scrollbar_grab.is_none());
+        });
+        crate::settings::set((*original).clone());
     }
 
     #[gpui::test]
