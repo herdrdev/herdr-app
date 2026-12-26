@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
-import { MONO } from "../ui.js";
+import { MONO, alpha } from "../ui.js";
 import { hc, exec, run, updates, settings, shared, openOverlay, window } from "herdr";
 
 async function herdCommand(args) {
@@ -400,7 +400,7 @@ export const herdPage = {
         .child(div().id("st-herd-cloud").text_size(12).text_color(t.accent).cursor_pointer()
           .hover(s => s.opacity(0.8)).on_click((_e, cx) => cx.open_url("https://cloud.herdr.dev"))
           .child("cloud.herdr.dev ↗")));
-    return v_flex().gap(5).rounded(11).border_1().border_color(paused ? t.working + "60" : t.subtleBorder)
+    return v_flex().gap(5).rounded(11).border_1().border_color(paused ? alpha(t.working, "60") : t.subtleBorder)
       .bg(t.card)
       .child(h_flex().w_full().px(16).py(14).gap(12).items_center().justify_between()
         .child(h_flex().gap(10).items_center().flex_1().min_w(0)

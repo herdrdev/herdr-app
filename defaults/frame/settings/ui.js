@@ -3,6 +3,13 @@ import { v_flex, h_flex } from "gpui-base";
 
 export const MONO = "JetBrains Mono";
 
+// A theme color (#rrggbb or #rrggbbaa) with its alpha scaled by `aa` (two hex digits).
+// The same in every shipped mod and frame that tints a theme color.
+export function alpha(color, aa) {
+  const own = parseInt(color.slice(7) || "ff", 16);
+  return color.slice(0, 7) + Math.round(own * parseInt(aa, 16) / 255).toString(16).padStart(2, "0");
+}
+
 function rgb(hex) {
   const value = hex.slice(1, 7);
   return [0, 2, 4].map(offset => parseInt(value.slice(offset, offset + 2), 16));
@@ -115,7 +122,7 @@ export const ui = {
 
   pill(t, label, tone = "muted") {
     const color = tone === "accent" ? t.accent : tone === "warn" ? t.working : t.muted;
-    const bg = tone === "warn" ? t.working + "1a" : tone === "accent" ? t.accent + "1a" : t.control;
+    const bg = tone === "warn" ? alpha(t.working, "1a") : tone === "accent" ? alpha(t.accent, "1a") : t.control;
     return div().flex_none().px(6).py(1).rounded(4).bg(bg)
       .text_size(10.5).font_medium().text_color(color).child(label);
   },
@@ -148,7 +155,7 @@ export const ui = {
       .when(kind === "secondary", el => el.border_1().border_color(t.border).bg(t.control).text_color(t.foreground))
       .when(Boolean(onClick), el => el.role("button").cursor_pointer()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .hover(s => primary || confirm ? s.opacity(0.88) : s.bg(danger ? t.blocked + "16" : t.controlHover))
+        .hover(s => primary || confirm ? s.opacity(0.88) : s.bg(danger ? alpha(t.blocked, "16") : t.controlHover))
         .on_click(onClick))
       .when(!onClick, el => el.opacity(0.6))
       .child(label);
