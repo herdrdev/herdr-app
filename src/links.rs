@@ -364,6 +364,11 @@ pub struct Click {
 }
 
 impl Resolved {
+    /// A path in a remote terminal: this machine can't tell whether it exists.
+    pub fn remote_path(&self) -> bool {
+        self.remote && self.native.is_none() && !has_scheme(&self.raw)
+    }
+
     pub fn click(self, active: &Handlers) -> Option<Click> {
         let Self { raw, spelling_end, remote, native, guest, guest_file } = self;
         let raw = raw.as_str();
