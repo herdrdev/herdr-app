@@ -1129,6 +1129,9 @@ impl AppWindow {
                 for node in tree.walk().into_iter().filter(|node| matches!(node.content(), Some(Content::Context { .. }))) {
                     bounds.remove(&node.id);
                 }
+                if let Some(path) = pane_size::covered_context_path(tree) {
+                    bounds.remove(&path[0].id);
+                }
             }
             self.hidden_fit = Default::default();
         }
