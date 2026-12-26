@@ -222,6 +222,10 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
         "keyword"
     } else if scope.starts_with("entity.name.function") || scope.starts_with("support.function") {
         "function"
+    } else if scope.starts_with("entity.name.tag") || scope.starts_with("support.class.component") {
+        "tag"
+    } else if scope.starts_with("entity.other.attribute-name") {
+        "attribute"
     } else if scope.starts_with("entity.name.type")
         || scope.starts_with("entity.name.class")
         || scope.starts_with("support.type")
@@ -332,7 +336,8 @@ pub(crate) struct SyntaxStyles(pub std::collections::HashMap<String, gpui::Hsla>
 impl HighlightStyleResolver for SyntaxStyles {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         let root = name.split('.').next()?;
-        let fallback = markup_fallback(root);
+        // A tag keeps the keyword color until a mod gives it its own; an attribute stays plain.
+        let fallback = markup_fallback(root).or_else(|| (root == "tag").then_some("keyword"));
         let color = self
             .0
             .get(name)
@@ -488,6 +493,28 @@ mod tests {
             assert!(names.contains(&expected), "{expected:?} not in {names:?}");
         }
         assert!(!names.iter().any(|(text, _)| text.contains("item with")));
+    }
+
+    #[test]
+    fn html_tags_and_attributes_have_their_own_names() {
+        let names = highlight_names("html", "<div class=\"x\">hi</div>\n");
+        assert!(names.contains(&("div", "tag")), "{names:?}");
+        assert!(names.contains(&("class", "attribute")), "{names:?}");
+        assert!(!names.iter().any(|(text, _)| *text == "hi"), "{names:?}");
+    }
+
+    #[test]
+    fn an_unset_tag_color_follows_keyword_and_attribute_stays_plain() {
+        let keyword = gpui::rgb(0x112233).into();
+        let styles = SyntaxStyles(HashMap::from([("keyword".into(), keyword)]));
+        let tag = styles.style("tag").unwrap();
+        assert_eq!(tag.color, Some(keyword));
+        assert_eq!(tag.font_weight, None);
+        assert!(styles.style("attribute").is_none());
+
+        let attribute = gpui::rgb(0x445566).into();
+        let styles = SyntaxStyles(HashMap::from([("attribute".into(), attribute)]));
+        assert_eq!(styles.style("attribute").unwrap().color, Some(attribute));
     }
 
     #[test]
