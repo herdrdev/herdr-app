@@ -912,7 +912,9 @@ The main ones:
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
-  Other unreachable machines don't offer this.
+  Other unreachable machines don't offer this. A failed pairing stays in the sidebar
+  as retryable until it connects or its × dismisses it; a reconnect whose machine
+  the core no longer knows goes by itself.
   Settings > Your herd keeps the section id "machines". It shows herd status,
   machines, and outbound-only members under Other devices. Those devices stay
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
