@@ -602,7 +602,7 @@ pub struct AppWindow {
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
-    blur_applied: bool,
+    blur_applied: crate::layout::WindowBlur,
     focused_pane: Option<String>,
     /// The mod block holding the keyboard for directional navigation.
     focused_block: Option<String>,
@@ -730,7 +730,7 @@ impl AppWindow {
             drag_from: None,
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
-            blur_applied: false,
+            blur_applied: crate::layout::WindowBlur::Off,
             focused_pane: None,
             focused_block: None,
             synced_model_pane: None,
@@ -1984,7 +1984,8 @@ impl AppWindow {
         for addr in looking {
             let Some(a) = self.model.agents.get(&addr) else { continue };
             let turn = a.turn;
-            if a.word.is_none() || !self.live.contains_key(&addr) || self.looked.get(&addr) == Some(&turn) {
+            // A background wait may finish on this same turn. Don't mark it seen early.
+            if a.word.is_none() || a.completion_deferred || !self.live.contains_key(&addr) || self.looked.get(&addr) == Some(&turn) {
                 continue;
             }
             self.looked.insert(addr.clone(), turn);
@@ -2631,12 +2632,14 @@ impl AppWindow {
             let word = rec.get("status").and_then(Value::as_str).map(str::to_owned);
             let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
-            let prev = self.model.agents.get(addr).and_then(|a| a.word.clone());
+            let bg_waiting = rec.pointer("/labels/wb.bg").and_then(Value::as_str) == Some("waiting");
+            let label_status = rec.pointer("/labels/status").and_then(Value::as_str);
             let child = rec.get("parent").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
-            if let Some(alert) = self.model.alert_for(addr, child, prev.as_deref(), word.as_deref(), looking) {
+            let (report_changed, alert) = self.model.report_agent(addr, child, word, app, bg_waiting, label_status, looking);
+            changed |= report_changed;
+            if let Some(alert) = alert {
                 alerts.push((addr.clone(), alert, looking));
             }
-            changed |= self.model.set_word(addr, word, app, looking);
             let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
             let label = rec.pointer("/labels/herdr.seen").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok());
             changed |= self.model.set_turn(addr, turn, label.max(self.written_seen.get(addr).copied()));
@@ -6493,7 +6496,7 @@ impl Render for AppWindow {
         let focused = self.focused_path(window, cx);
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
-        let scope = corners::Scope::root(self.chrome.window_blur, background);
+        let scope = corners::Scope::root(!self.shown_chrome().window_blur.is_off(), background);
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
@@ -7318,6 +7321,44 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn background_wait_skips_seen_write_until_native_working() {
+        in_own_process("background_wait_seen");
+    }
+
+    #[gpui::test]
+    fn background_wait_seen(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("background_wait_seen") { return; }
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", json!({
+            "id": "root", "type": "row", "children": [
+                {"id": "main", "type": "block", "content": {"tab": "active"}}
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "", "", crate::model::Tab::new("tab", "", "pane", "t1"));
+            let mut report = |this: &mut super::AppWindow, record| {
+                this.live.insert("t1".into(), record);
+                this.tend_terminals(false, window, cx);
+            };
+            this.window_active = false;
+            report(this, json!({"status": "working", "turn": 2, "labels": {"status": "working", "herdr.seen": "2"}}));
+            report(this, json!({"status": "done", "turn": 3, "labels": {"status": "idle", "wb.bg": "waiting", "herdr.seen": "2"}}));
+
+            // The window becomes active as the labels announce resumed work.
+            this.window_active = true;
+            assert!(this.visible_addresses().iter().any(|addr| addr == "t1"));
+            report(this, json!({"status": "done", "turn": 3, "labels": {"status": "working", "herdr.seen": "2"}}));
+            assert_eq!(this.model.status("t1"), Some("idle"));
+            assert_eq!(this.model.agents["t1"].seen_turn, Some(2));
+            assert!(!this.written_seen.contains_key("t1"));
+
+            report(this, json!({"status": "working", "turn": 3, "labels": {"status": "working", "herdr.seen": "2"}}));
+            assert_eq!(this.model.status("t1"), Some("working"));
+            assert_eq!(this.written_seen.get("t1"), Some(&3));
+        }));
     }
 
     #[test]
