@@ -3680,8 +3680,18 @@ impl AppWindow {
                     self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
+                let machine = p.machine.clone();
+                let was_active = self.model.active_space().is_some_and(|s| s.id == id);
                 let addrs = self.model.remove_space(&id);
                 self.close_terminals(addrs, cx);
+                // Its machine's last one: a fresh space there, so focus stays on the machine.
+                // Deferred past this command's sync, so the launch sees the settled view and keeps focus.
+                if was_active && !self.model.spaces.iter().any(|s| s.machine == machine) {
+                    cx.defer_in(window, move |this, window, cx| {
+                        let launch = this.prepare_space("", None, None, None, None, machine, true, window);
+                        this.start_launch(launch, "space.new", None, window, cx);
+                    });
+                }
             }
             "space.rename" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to rename") };
@@ -8553,6 +8563,61 @@ export default class extends View {
                     }
                 }
             }
+        }));
+    }
+
+    #[test]
+    fn closing_a_machines_last_space_opens_a_fresh_one_there() {
+        in_own_process("last_space_respawns");
+    }
+
+    #[gpui::test]
+    fn last_space_respawns(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("last_space_respawns") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        let ids = |this: &super::AppWindow| this.model.spaces.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("a", "", "/tmp", crate::model::Tab::new("ta", "", "pa", "t1"));
+            this.model.add_space("b", "", "/tmp", crate::model::Tab::new("tb", "", "pb", "t2"));
+            this.model.add_space("v", "", "/", crate::model::Tab::new("tv", "", "pv", "vps/t3"));
+            this.model.space_mut("v").unwrap().machine = Some("vps".into());
+            this.model.active = Some("b".into());
+            this.sync(window, cx);
+            // Not its machine's last, then not the focused one: nothing new.
+            this.dispatch("space.close", &json!({"id": "b", "confirmed": true}), true, window, cx);
+            assert_eq!(ids(this), ["a", "v"]);
+            assert_eq!(this.model.active.as_deref(), Some("a"));
+            this.model.add_space("x", "", "/", crate::model::Tab::new("tx", "", "px", "box/t4"));
+            this.model.space_mut("x").unwrap().machine = Some("box".into());
+            this.model.active = Some("a".into());
+            this.dispatch("space.close", &json!({"id": "x", "confirmed": true}), true, window, cx);
+            assert_eq!(ids(this), ["a", "v"]);
+            assert!(this.reply.take().is_none());
+        }));
+        cx.run_until_parked();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert!(this.pending_launches.is_empty());
+            // The focused machine's last, another machine still open: a fresh local space starts launching.
+            this.dispatch("space.close", &json!({"id": "a", "confirmed": true}), true, window, cx);
+            assert_eq!(ids(this), ["v"]);
+            // Deferred: nothing starts inside the command itself.
+            assert!(this.pending_launches.is_empty());
+        }));
+        // The deferral ran when that update ended; the offline core has not answered yet.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert_eq!(this.pending_launches.len(), 1, "{:?}", this.pending_launches);
+            assert!(!this.pending_launches.iter().any(|p| p.contains('/')), "{:?}", this.pending_launches);
+            // A remote machine's last: the fresh space starts on that machine.
+            this.model.active = Some("v".into());
+            this.dispatch("space.close", &json!({"id": "v", "confirmed": true}), true, window, cx);
+        }));
+        cx.update(|_, cx| view.update(cx, |this, _| {
+            assert!(this.pending_launches.iter().any(|p| p.starts_with("vps/")), "{:?}", this.pending_launches);
         }));
     }
 
