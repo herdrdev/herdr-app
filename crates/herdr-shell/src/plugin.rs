@@ -1271,6 +1271,7 @@ impl DescriptionSession {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self> {
+        runtime.use_description_budgets();
         let root = crate::runtime::resolve_app_root(root.as_ref(), "main.js")?;
         let view = load_view_with_policy(&runtime, &root, "main.js", Rc::new(policy), window, cx)?;
         Ok(Self { runtime, view, snapshot: None })
