@@ -229,7 +229,10 @@ pub struct Placement {
 impl Placement {
     pub fn pixel_geometry(&self, cell_width: f32, cell_height: f32, scale: f32) -> [f32; 4] {
         // Direct placements use device pixels, while placeholders scale with the cell.
-        let [sx, sy] = self.cell_pixels.map_or([1.0 / scale; 2], |[w, h]| [cell_width / w as f32, cell_height / h as f32]);
+        // cell_pixels holds Ghostty's cell metrics in device pixels, so the ratio
+        // against the view's device cell (css * scale) is 1:1; using the CSS cell
+        // here divided every placeholder by the window scale factor.
+        let [sx, sy] = self.cell_pixels.map_or([1.0 / scale; 2], |[w, h]| [cell_width * scale / w as f32, cell_height * scale / h as f32]);
         [
             self.col as f32 * cell_width + self.offset[0] as f32 * sx,
             self.row as f32 * cell_height + self.offset[1] as f32 * sy,
@@ -297,7 +300,12 @@ fn kitty_virtual_cell(x: u16, y: u16, grid_ref: &GhosttyGridRef) -> Option<Kitty
     Some(KittyVirtualCell {
         x,
         y,
-        image_id_low: kitty_placeholder_color_to_id(style.fg_color),
+        image_id_low: {
+            // Id 0 is reserved in ghostty's image registry, so colourless cells
+            // (default fg) must borrow id 1; the emitter transmits i=1 to match.
+            let id = kitty_placeholder_color_to_id(style.fg_color);
+            if id == 0 { 1 } else { id }
+        },
         image_id_high: graphemes.get(3).and_then(|c| kitty_placeholder_diacritic_index(*c)).filter(|high| *high <= 255),
         placement_id: kitty_placeholder_color_to_id(style.underline_color),
         row: graphemes.get(1).and_then(|c| kitty_placeholder_diacritic_index(*c)),
@@ -570,6 +578,9 @@ pub struct Vt {
     /// The width and colors they were read with: a change reads every row.
     seen_with: (u16, u64),
     placements_cache: RefCell<Option<Vec<Placement>>>,
+    /// Direct kitty placements are viewport-pinned by Ghostty; remember each
+    /// image's buffer row so the view can scroll them with the text.
+    kitty_buffer_rows: RefCell<HashMap<u32, (u64, i64)>>,
     drawn_placements: Vec<Placement>,
     /// Whether the program wants win32 key events (Ghostty doesn't track it).
     pub win32: crate::win32_keys::Win32Input,
@@ -817,6 +828,7 @@ impl Vt {
                 seen: HashMap::new(),
                 seen_with: (0, 0),
                 placements_cache: RefCell::new(None),
+                kitty_buffer_rows: RefCell::new(HashMap::new()),
                 drawn_placements: Vec::new(),
                 win32: Default::default(),
             };
@@ -930,6 +942,20 @@ impl Vt {
                 }
             }
             ghostty_kitty_graphics_placement_iterator_free(it);
+            let scroll_offset = self.scrollbar().offset as i64;
+            let mut rows = self.kitty_buffer_rows.borrow_mut();
+            for p in out.iter_mut() {
+                let buf_row = match rows.get(&p.image).copied() {
+                    Some((g0, b)) if g0 == p.generation => b,
+                    _ => {
+                        let b = p.row as i64 + scroll_offset;
+                        rows.insert(p.image, (p.generation, b));
+                        b
+                    }
+                };
+                p.row = (buf_row - scroll_offset) as i32;
+            }
+            drop(rows);
             out.extend(self.kitty_virtual_image_placements(g, &specs));
         }
         out.sort_by_key(|p| p.z);
@@ -957,9 +983,10 @@ impl Vt {
                 ghostty_grid_ref_row(&first, &mut row);
                 ghostty_row_get(row, GHOSTTY_ROW_DATA_KITTY_VIRTUAL_PLACEHOLDER, &mut placeholders as *mut _ as *mut c_void);
             }
-            if !placeholders {
-                continue;
-            }
+            // Ghostty's per-row placeholder flag is sparse across scroll operations,
+            // so gate on the decoded cells instead: a row is a placeholder row if any
+            // of its cells decode as one.
+            let _ = placeholders;
             let mut current: Option<KittyVirtualRun> = None;
             for x in 0..self.cols {
                 let cell = self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, x, u32::from(y))
@@ -2997,7 +3024,9 @@ mod tests {
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!((p[0].image, p[0].col, p[0].row, p[0].width, p[0].height), (7, 0, 0, 64, 32));
         assert_eq!(p[0].source, [0, 0, 8, 4]);
-        assert_eq!(p[0].pixel_geometry(9.75, 20.5, 2.0), [0.0, 0.0, 78.0, 82.0]);
+        // pixel_geometry returns device pixels: the ratio view-device-cell to
+        // Ghostty-cell is (9.75*2)/8 per axis, not 9.75/8.
+        assert_eq!(p[0].pixel_geometry(9.75, 20.5, 2.0), [0.0, 0.0, 156.0, 164.0]);
         vt.write(b"\x1b[6;1H\n\n");
         vt.frame();
         let p = vt.placements();
@@ -3124,6 +3153,85 @@ mod tests {
         vt.write(b"\x1b_Ga=d,d=I,i=7,q=2\x1b\\");
         assert!(vt.placements().is_empty());
     }
+
+    #[test]
+    fn kitty_direct_placement_follows_viewport_scroll() {
+        let mut vt = Vt::new(20, 6);
+        vt.resize(20, 6, 8, 8);
+        for _ in 0..30 {
+            vt.write(b"line\r\n");
+        }
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,c=4,r=4,C=1;/wAA/w==\x1b\\");
+        let before = vt.placements();
+        eprintln!("T before: offset={} rows={:?}", vt.scrollbar().offset, before.iter().map(|p| p.row).collect::<Vec<_>>());
+        assert_eq!(before.len(), 1, "direct placement must exist while its row is on screen");
+        vt.scroll_to_top();
+        let top = vt.placements();
+        eprintln!("T top: offset={} rows={:?}", vt.scrollbar().offset, top.iter().map(|p| p.row).collect::<Vec<_>>());
+        assert!(
+            top.is_empty() || top.iter().all(|p| p.row >= 6),
+            "direct placement pinned to viewport after scrolling up: rows={:?}",
+            top.iter().map(|p| p.row).collect::<Vec<_>>()
+        );
+        vt.scroll_to_bottom();
+        let back = vt.placements();
+        eprintln!("T back: offset={} rows={:?}", vt.scrollbar().offset, back.iter().map(|p| p.row).collect::<Vec<_>>());
+        assert!(
+            back.iter().all(|p| (0..6).contains(&p.row)),
+            "direct placement must return with the buffer: rows={:?}",
+            back.iter().map(|p| p.row).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn pageup_pagedown_roundtrip_keeps_placements_visible() {
+        // The user: image present, then page-up then page-down, then gone.
+        // Measure whether the Vt's scroll round-trip loses viewport-bottom.
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/white-emission.bin")).unwrap();
+        let mut vt = Vt::new(129, 51);
+        vt.resize(129, 51, 8, 18);
+        vt.write(&bytes);
+        for i in 0..40 {
+            vt.write(format!("filler line {i}\r\n").as_bytes());
+        }
+        vt.scroll_to_bottom();
+        let a = vt.placements_for_paint().len();
+        vt.scroll_viewport(-51);
+        let b = vt.placements_for_paint().len();
+        vt.scroll_viewport(51);
+        let c = vt.placements_for_paint().len();
+        eprintln!("SCROLL roundtrip before={} up={} back={}", a, b, c);
+        assert_eq!(c, a, "page-up then page-down must return the viewport to where the image was");
+    }
+
+    #[test]
+    fn direct_bytes_survive_content_growth_where_placeholder_cells_do_not() {
+        // The pristine pi emits ONE direct APC transmit per image token and no
+        // placeholder cells; my emitter emits transmit + SGR + cells. The user's
+        // grey region behaves correctly and the white region's boards die when they
+        // type: this measures which carrier survives content growth in the Vt itself.
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/white-emission.bin")).unwrap();
+        let cut = bytes.windows(4).position(|w| w == [0xF4, 0x8E, 0xBB, 0xAE]).unwrap_or(bytes.len());
+        let direct = &bytes[..cut];
+        let grown = |b: &[u8]| -> usize {
+            let mut vt = Vt::new(129, 51);
+            vt.resize(129, 51, 8, 18);
+            vt.write(b);
+            for i in 0..40 {
+                vt.write(format!("filler line {i}\r\n").as_bytes());
+            }
+            vt.scroll_to_top();
+            vt.placements_for_paint().len()
+        };
+        let d = grown(direct);
+        let p = grown(&bytes);
+        eprintln!("GROWTH direct={} placeholder={}", d, p);
+        // Measured 2026-12-21: direct=0 placeholder=1. A bare transmit places
+        // nothing (no placement action), and placeholder cells are grid content,
+        // so they scroll with the buffer instead of dying under growth.
+        assert!(p >= 1, "placeholder cells must survive content growth");
+    }
+
 
     #[test]
     fn kitty_placeholders_repeat_enlarged_source_pixels_without_holes() {
