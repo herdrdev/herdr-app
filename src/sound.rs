@@ -26,8 +26,14 @@ const PLAYERS: &[(&str, &[&str])] = &[
 #[cfg(not(windows))]
 const PLAYER_LIMIT: Duration = Duration::from_secs(15);
 
+/// How many sounds were asked for, for tests: they run with playback off.
+#[cfg(test)]
+pub static PLAYED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// `done`, `blocked`, or a file (absolute, or relative to ~/.config/herdr-app). Off the UI thread.
 pub fn play(sound: &str) {
+    #[cfg(test)]
+    PLAYED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if std::env::var_os("HERDR_APP_NO_SOUND").is_some() {
         return;
     }

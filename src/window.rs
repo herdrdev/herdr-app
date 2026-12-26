@@ -2665,9 +2665,12 @@ impl AppWindow {
     }
 
     /// Plays the attention sound and, unless the person is looking at that agent,
-    /// posts a notification they can click to go there.
+    /// posts a notification they can click to go there. A muted terminal
+    /// (`herdr.mute`) gets neither: its status and its place in the lists
+    /// say enough.
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if settings::get().sounds.enabled {
+        let muted = self.live.get(addr).is_some_and(muted);
+        if !muted && settings::get().sounds.enabled {
             crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
         }
         // Needing the person brings a settled tab back.
@@ -2677,7 +2680,7 @@ impl AppWindow {
             self.save();
             self.publish(cx);
         }
-        if looking {
+        if looking || muted {
             return;
         }
         let rec = self.live.get(addr);
@@ -3899,18 +3902,20 @@ impl AppWindow {
                     })
                     .detach();
             }
-            "terminal.pin" => {
-                let Some(pinned) = a.get("pinned").and_then(Value::as_bool) else { return self.fail("terminal.pin pinned is true or false") };
+            // A yes or no kept on the terminal as a label, for every Herdr client.
+            "terminal.pin" | "terminal.mute" => {
+                let (arg, label) = if name == "terminal.pin" { ("pinned", "herdr.pinned") } else { ("muted", "herdr.mute") };
+                let Some(on) = a.get(arg).and_then(Value::as_bool) else { return self.fail(format!("{name} {arg} is true or false")) };
                 let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
                 if !self.live.contains_key(&t) {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
                 let core = self.core.clone();
-                let params = json!({ "terminal": t, "labels": { "herdr.pinned": if pinned { "1" } else { "" } } });
+                let params = json!({ "terminal": t, "labels": { label: if on { "1" } else { "" } } });
                 cx.background_executor()
                     .spawn(async move {
                         if let Err(e) = core.call("terminal.label", params) {
-                            tracing::warn!("pin label: {e:#}");
+                            tracing::warn!("{label} label: {e:#}");
                         }
                     })
                     .detach();
@@ -6149,6 +6154,12 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
         (Some(dir @ ("left" | "right" | "up" | "down")), None) => Ok(SwapBy::Direction(dir)),
         (Some(dir), None) => Err(format!("pane.swap direction is left, right, up or down, not {dir:?}")),
     }
+}
+
+/// Whether a terminal's attention alerts are off: its `herdr.mute` label is
+/// there and not empty, as for `herdr.pinned`.
+fn muted(record: &Value) -> bool {
+    record.pointer("/labels/herdr.mute").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
 }
 
 fn needs_model_pane(name: &str, args: &Value) -> bool {
@@ -8476,6 +8487,94 @@ export default class extends View {
         cx.simulate_system_notification_response(click(&sent.tag));
         assert!(cx.dismissed_system_notifications().contains(&sent.tag));
         cx.update(|_, cx| assert!(view.read(cx).overlays.iter().any(|o| o.id == "settings")));
+    }
+
+    #[test]
+    fn pinning_and_muting_write_their_labels() {
+        in_own_process("pin_and_mute_labels");
+    }
+
+    #[gpui::test]
+    fn pin_and_mute_labels(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pin_and_mute_labels") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let (send, labels) = std::sync::mpsc::channel();
+        let core = crate::hc::with_test_rpc(move |request| {
+            if request["method"] == "terminal.label" {
+                send.send(request["params"].clone()).unwrap();
+            }
+            Some(Ok(json!({})))
+        });
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.core = core;
+            this.live.insert("t1".into(), json!({ "address": "t1" }));
+            for (name, args) in [
+                ("terminal.mute", json!({ "terminal": "t1", "muted": true })),
+                ("terminal.mute", json!({ "terminal": "t1", "muted": false })),
+                ("terminal.pin", json!({ "terminal": "t1", "pinned": true })),
+            ] {
+                let r = this.run_as(name, args, false, window, cx);
+                assert!(r.get("error").is_none(), "{name}: {r}");
+            }
+            let error = |r: serde_json::Value| r["error"].as_str().unwrap_or_default().to_owned();
+            assert_eq!(error(this.run_as("terminal.mute", json!({ "terminal": "t1", "muted": "yes" }), false, window, cx)), "terminal.mute muted is true or false");
+            assert_eq!(error(this.run_as("terminal.pin", json!({ "terminal": "t1", "pinned": 1 }), false, window, cx)), "terminal.pin pinned is true or false");
+            assert!(error(this.run_as("terminal.mute", json!({ "terminal": "nope", "muted": true }), false, window, cx)).contains("no running terminal"));
+        }));
+        cx.run_until_parked();
+        let mut sent: Vec<String> = labels.try_iter().filter(|p| p["terminal"] == "t1").map(|p| p["labels"].to_string()).collect();
+        sent.sort();
+        assert_eq!(sent, [r#"{"herdr.mute":""}"#, r#"{"herdr.mute":"1"}"#, r#"{"herdr.pinned":"1"}"#]);
+    }
+
+    #[test]
+    fn a_muted_terminal_alerts_nobody() {
+        in_own_process_with("muted_terminal_alerts", &[("HERDR_APP_NO_SOUND", "1")]);
+    }
+
+    /// `herdr.mute` on a terminal: no attention sound and no notification
+    /// from it, while a settled tab still comes back and others still ring.
+    #[gpui::test]
+    fn muted_terminal_alerts(cx: &mut gpui::TestAppContext) {
+        use crate::model::Alert;
+        use serde_json::json;
+        use std::sync::atomic::Ordering;
+        if !running_alone("muted_terminal_alerts") {
+            return;
+        }
+        let (view, cx) = open_heavy(cx, 0);
+        let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count();
+        let played = || crate::sound::PLAYED.load(Ordering::Relaxed);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let label = |this: &mut super::AppWindow, value: Option<&str>| {
+                let labels = value.map_or(json!({}), |v| json!({ "herdr.mute": v }));
+                this.live.insert("t1".into(), json!({ "address": "t1", "labels": labels }));
+            };
+            this.model.add_space("sp1", "one", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+            this.model.add_tab("sp1", crate::model::Tab::new("tb2", "", "p2", "t2"));
+            let (toasted, rang) = (toasts(this), played());
+            label(this, None);
+            this.alert("t1", Alert::Done, false, window, cx);
+            assert_eq!((toasts(this), played()), (toasted + 1, rang + 1), "unmuted: a sound and a notification");
+
+            label(this, Some("1"));
+            assert!(this.model.settle("tb1", 1));
+            this.alert("t1", Alert::Blocked, false, window, cx);
+            this.alert("t1", Alert::Done, false, window, cx);
+            assert_eq!((toasts(this), played()), (toasted + 1, rang + 1), "muted: neither");
+            assert_eq!(this.model.tab("tb1").unwrap().settled, None, "needing the person still brings its tab back");
+
+            // Written empty, the label is gone: `hc label t1 herdr.mute=`.
+            label(this, Some(""));
+            this.alert("t1", Alert::Blocked, false, window, cx);
+            assert_eq!((toasts(this), played()), (toasted + 2, rang + 2), "unmuted again");
+        }));
+        assert!(super::muted(&json!({ "labels": { "herdr.mute": "sound" } })), "any value mutes");
+        assert!(!super::muted(&json!({ "labels": { "herdr.pinned": "1" } })));
+        assert!(!super::muted(&json!({})));
     }
 
     #[test]

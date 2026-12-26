@@ -871,7 +871,12 @@ The main ones:
   Selection is null when absent or when no terminal view is attached.
   `terminal.pin {terminal, pinned}` (pins an agent to the top of the agent lists;
   kept on the terminal as `herdr.pinned`, so every Herdr client shows it, and
-  gone when the terminal ends; read it as `agents()` `pinned`). Copy, paste, paste-image and implicit
+  gone when the terminal ends; read it as `agents()` `pinned`).
+  `terminal.mute {terminal, muted}` turns one terminal's attention alerts off: no
+  sound and no notification when its agent finishes or needs you, while its status,
+  its place in the agent lists and its done dot stay. Kept on the terminal as
+  `herdr.mute`, so `hc run --label herdr.mute=1` starts one quiet; read it from
+  `terminals()` `labels`. The pane menu has it as Mute alerts. Copy, paste, paste-image and implicit
   right-click targeting follow keyboard focus, including peek and floating terminals;
   with no terminal holding keyboard focus, they use the focused pane or block.
   Dragging a text selection past the terminal's top or bottom scrolls while held;

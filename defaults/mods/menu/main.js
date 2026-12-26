@@ -32,6 +32,9 @@ function items(p, git) {
       const parent = term?.parent && all.find((t) => t.address === term.parent);
       // Once they go to the program, Shift+right-click still opens this menu.
       const toProgram = term?.labels?.["herdr.right-click"] === "program";
+      // Only a top agent alerts (a sub-agent reports to its parent), so only it can be muted.
+      const muted = Boolean(term?.labels?.["herdr.mute"]);
+      const canMute = term && !term.parent && (muted || Boolean(term.status));
       // A terminal shown outside a tab (a layout terminal block, a window) has
       // no pane to split, zoom or close: its pane is the block's id.
       const inTab = panes().some((pane) => pane.pane === tg.pane);
@@ -51,6 +54,7 @@ function items(p, git) {
                 : ["Send right-clicks to pane", "terminal.right_click", { terminal: term.address, to: "program" }],
             ]
           : []),
+        ...(canMute ? [[muted ? "Unmute alerts" : "Mute alerts", "terminal.mute", { terminal: term.address, muted: !muted }]] : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
