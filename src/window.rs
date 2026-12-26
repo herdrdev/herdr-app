@@ -4775,6 +4775,10 @@ impl AppWindow {
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
                 .collect();
             return json!({
+                "core": self.core.hello.get("core").map(|core| json!({
+                    "id": core["id"],
+                    "name": core["name"],
+                })),
                 "zoom": round(settings::zoom()),
                 "font_size": round(settings::font_size()),
                 "ui_font_size": round(settings::ui_font_size()),
@@ -8580,6 +8584,38 @@ export default class extends View {
             assert_eq!(prompts(this), 0, "a second press closes the prompt");
             this.run("tab.rename", json!({}), window, cx);
             assert_eq!(prompts(this), 1, "and a third opens it again");
+        }));
+    }
+
+    #[test]
+    fn status_reports_core_identity() {
+        in_own_process("status_core_identity");
+    }
+
+    #[gpui::test]
+    fn status_core_identity(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("status_core_identity") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block",
+            "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let status = this.control(json!({"status": true}), window, cx);
+            assert_eq!(status.get("core"), Some(&json!(null)));
+
+            let mut core = crate::hc::offline();
+            std::sync::Arc::get_mut(&mut core).unwrap().hello =
+                json!({"core": {"id": "test-core", "name": "test-machine"}});
+            this.core = core;
+
+            let status = this.control(json!({"status": true}), window, cx);
+            assert_eq!(status["core"], json!({
+                "id": "test-core",
+                "name": "test-machine"
+            }));
         }));
     }
 
