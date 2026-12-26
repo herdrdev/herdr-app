@@ -92,6 +92,8 @@ let otherLayouts: Record<string, { title?: string }> = {};
 const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
 let herdHc: ((args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) | undefined;
+// What the system file picker gives: paths, null (cancelled), or the failure it rejects with.
+let pickFiles: () => Promise<string[] | null> = async () => null;
 mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElement, image: makeElement, PathBuilder: {} }));
 mock.module("gpui-base", () => ({
   h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: makeElement },
@@ -100,7 +102,7 @@ mock.module("gpui-base", () => ({
 }));
 mock.module("herdr", () => ({
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
-  telemetry: () => ({}), playSound: () => {}, props: () => ({ overlay: "settings" }),
+  telemetry: () => ({}), playSound: () => {}, pickFiles: () => pickFiles(), props: () => ({ overlay: "settings" }),
   closeOverlay: (id: string) => overlayChanges.push(["close", id]),
   openOverlay: (spec: unknown) => overlayChanges.push(["open", spec]),
   nextCommand: () => new Promise(() => {}),
@@ -614,6 +616,97 @@ test("broken settings.json shows a warning with the current section", async () =
     record = false;
     Object.assign(globalThis, { window: previous });
   }
+});
+
+// A click in Settings > Alerts, awaited through every task it starts (the picker, then the save).
+async function alertsClick(view: InstanceType<typeof Settings>, id: string) {
+  const tasks: Promise<void>[] = [];
+  const cx: any = { notify() {}, spawn: (task: (cx: unknown) => Promise<void>) => { tasks.push(task(cx)); } };
+  alertsControl(view, id)!.click!(null, cx);
+  for (let i = 0; i < tasks.length; i++) await tasks[i];
+}
+
+function alertsTree(view: InstanceType<typeof Settings>) {
+  record = true;
+  try { return view.alerts({}) as Rendered; } finally { record = false; }
+}
+
+const alertsControl = (view: InstanceType<typeof Settings>, id: string) => control(alertsTree(view), id);
+const alertsText = (view: InstanceType<typeof Settings>) => [...renderedItems(alertsTree(view))].filter((item) => typeof item === "string");
+
+async function alertsView(raw: string | null) {
+  resetDisk(raw);
+  const view = new Settings();
+  await view.load();
+  return view;
+}
+
+test("Choose saves the picked MP3 for that sound and keeps the other sound settings", async () => {
+  const view = await alertsView('{"zoom":1,"sounds":{"enabled":false,"done":"sounds/old.mp3"}}');
+  expect(alertsControl(view, "st-reset-blocked")).toBeUndefined();
+  expect(alertsControl(view, "st-reset-done")?.click).toBeFunction();
+  pickFiles = async () => ["/music/Ping.MP3"];
+  await alertsClick(view, "st-choose-blocked");
+  expect(JSON.parse(disk.raw!)).toEqual({ zoom: 1, sounds: { enabled: false, done: "sounds/old.mp3", blocked: "/music/Ping.MP3" } });
+  expect(alertsText(view)).toEqual(expect.arrayContaining(["Ping.MP3", "old.mp3"]));
+  expect(alertsControl(view, "st-reset-blocked")?.click).toBeFunction();
+
+  const empty = await alertsView(null);
+  pickFiles = async () => ["C:\\Sounds\\done.mp3"];
+  await alertsClick(empty, "st-choose-done");
+  expect(JSON.parse(disk.raw!)).toEqual({ sounds: { done: "C:\\Sounds\\done.mp3" } });
+  expect(alertsText(empty)).toContain("done.mp3");
+});
+
+test("Reset goes back to Herdr's sound and keeps the other sound settings", async () => {
+  const view = await alertsView('{"sounds":{"enabled":false,"blocked":"/music/ping.mp3","done":"/music/done.mp3"}}');
+  await alertsClick(view, "st-reset-blocked");
+  expect(JSON.parse(disk.raw!)).toEqual({ sounds: { enabled: false, done: "/music/done.mp3" } });
+  expect(alertsControl(view, "st-reset-blocked")).toBeUndefined();
+  expect(alertsText(view)).toContain("Herdr's sound");
+  expect(alertsText(view)).not.toContain("ping.mp3");
+});
+
+test("a cancelled picker, a file that isn't an MP3 and a picker that fails leave settings.json alone", async () => {
+  const before = '{"sounds":{"blocked":"/music/ping.mp3"}}';
+  const view = await alertsView(before);
+  pickFiles = async () => null;
+  await alertsClick(view, "st-choose-blocked");
+  expect(view.settingsErrors?.["sounds.blocked"]).toBeUndefined();
+
+  pickFiles = async () => ["/music/ping.wav"];
+  await alertsClick(view, "st-choose-blocked");
+  expect(alertsText(view)).toContain("Choose an MP3 file.");
+  expect(view.settingsErrors["sounds.done"]).toBeUndefined();
+
+  pickFiles = async () => { throw new Error("no window to pick from"); };
+  await alertsClick(view, "st-choose-blocked");
+  expect(alertsText(view)).toContain("Cannot open the file picker. no window to pick from");
+  expect(alertsText(view)).not.toContain("Choose an MP3 file.");
+  expect(disk.raw).toBe(before);
+  expect(disk.writes).toBe(0);
+
+  // The next good pick clears what the row said.
+  pickFiles = async () => ["/music/new.mp3"];
+  await alertsClick(view, "st-choose-blocked");
+  expect(view.settingsErrors["sounds.blocked"]).toBeUndefined();
+  expect(JSON.parse(disk.raw!)).toEqual({ sounds: { blocked: "/music/new.mp3" } });
+});
+
+test("Choose can't open a second picker while one is open", async () => {
+  const view = await alertsView(null);
+  let pick!: (paths: string[] | null) => void;
+  let opened = 0;
+  pickFiles = () => new Promise((resolve) => { opened++; pick = resolve; });
+  const first = alertsClick(view, "st-choose-blocked");
+  expect(alertsControl(view, "st-choose-blocked")?.click).toBeUndefined();
+  expect(alertsControl(view, "st-choose-done")?.click).toBeUndefined();
+  expect(alertsControl(view, "st-play-done")?.click).toBeFunction();
+  pick(["/music/ping.mp3"]);
+  await first;
+  expect(opened).toBe(1);
+  expect(alertsControl(view, "st-choose-done")?.click).toBeFunction();
+  expect(JSON.parse(disk.raw!)).toEqual({ sounds: { blocked: "/music/ping.mp3" } });
 });
 
 test("Add a machine closes Settings before opening the settings hand-off", () => {
