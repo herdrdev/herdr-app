@@ -6,10 +6,11 @@ import { join } from "node:path";
 const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
 
-type Space = { id: string; name: string; folder: string; machine?: string | null; active?: boolean };
+type Space = { id: string; name: string; folder: string; tabs?: { id: string }[]; machine?: string | null; active?: boolean };
 function harness(replies: unknown[] = [], storage = new Map<string, string>(), snapshot: Space[] = [], execGit?: (...args: any[]) => Promise<unknown>, watch?: (repo: string) => Promise<string[]>) {
   const calls: string[][] = [];
   const tasks: Promise<unknown>[] = [];
+  const reads = { spaces: 0, panes: 0 };
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
   const handlers: Record<string, (...args: any[]) => void> = {};
@@ -35,7 +36,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
       return reply ?? { code: 0, stdout: "{}", stderr: "" };
     },
     { setItem(key: string, value: string) { storage.set(key, value); }, getItem(key: string) { return storage.get(key) ?? null; } },
-    () => snapshot, () => [],
+    () => { reads.spaces++; return snapshot; }, () => { reads.panes++; return []; },
     (name: string, args: { id: string; index: number }) => {
       expect(name).toBe("space.move");
       moves.push(args);
@@ -48,7 +49,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   view.folded = new Set(["cloud"]);
   view.refreshMachines = () => {};
   const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
-  return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, env, tracked, labels };
+  return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, env, tracked, labels, reads };
 }
 
 test("git grouping reads refs for normal, detached, unborn and bare worktrees", async () => {
@@ -211,7 +212,127 @@ test("closing 75 quiet repos cancels each watch, preserving a shown worktree and
   expect(h.view.watching.size).toBe(0);
 });
 
+function dueHarness(watch?: (repo: string) => Promise<string[]>) {
+  const h = harness([], new Map(), [], undefined, watch);
+  Object.assign(h.view, { git: {}, checked: {}, unsure: new Set(), watching: new Map(), at: {}, busy: {}, ready: {} });
+  return h;
+}
+
+test("git polling uses the first live cwd in pane order and rechecks an already-known destination", () => {
+  const { view } = dueHarness();
+  const sp = [
+    { id: "live", folder: "/original", tabs: [{ id: "first-tab" }, { id: "second-tab" }] },
+    { id: "saved", folder: "/saved", tabs: [{ id: "saved-tab" }] },
+    { id: "home", folder: "" },
+  ];
+  const ps = [
+    { tab: "unknown-tab", cwd: "/unrelated" },
+    { tab: "first-tab", cwd: null },
+    { tab: "second-tab", cwd: "" },
+    { tab: "second-tab", cwd: "/first-live" },
+    { tab: "first-tab", cwd: "/later-live" },
+    { tab: "second-tab", cwd: "/last-live" },
+    { tab: "saved-tab", cwd: "" },
+  ];
+  const live = JSON.stringify([null, "/first-live"]), saved = JSON.stringify([null, "/saved"]);
+  expect(view.due(100, sp, ps)).toEqual(new Set([live, saved]));
+  Object.assign(view.git, { [live]: null, [saved]: null });
+  expect(view.due(101, sp, ps).size).toBe(0);
+  ps[3].cwd = "/saved";
+  expect(view.due(102, sp, ps)).toEqual(new Set([saved]));
+  expect(view.at.live).toBe(saved);
+});
+
+test("git polling rechecks a ready machine and skips folded machines at the fallback interval", () => {
+  const { view, availability } = dueHarness();
+  const sp = [{ id: "local", folder: "/repo" }, { id: "remote", folder: "/repo", machine: "cloud" }];
+  const local = JSON.stringify([null, "/repo"]), remote = JSON.stringify(["cloud", "/repo"]);
+  const cloud = { name: "cloud", layout: "unavailable" };
+  availability.push(cloud);
+  view.git[local] = { repo: JSON.stringify([null, "/repo/.git"]) };
+  view.git[remote] = null;
+  view.unsure.add(remote);
+  Object.assign(view.checked, { [local]: 100, [remote]: 100 });
+  expect(view.due(100, sp, []).size).toBe(0);
+  cloud.layout = "ready";
+  expect(view.due(101, sp, [])).toEqual(new Set([remote]));
+  expect(view.due(60100, sp, []).size).toBe(0);
+  expect(view.due(60101, sp, [])).toEqual(new Set([local]));
+  view.folded.delete("cloud");
+  expect(view.due(60101, sp, [])).toEqual(new Set([local, remote]));
+});
+
+test("a terminal going idle rechecks the other spaces in its repo", () => {
+  const { view } = dueHarness();
+  const sp = [{ id: "main", folder: "/repo", tabs: [{ id: "tab" }] }, { id: "tree", folder: "/tree" }];
+  const repo = JSON.stringify([null, "/repo/.git"]);
+  const main = JSON.stringify([null, "/repo"]), tree = JSON.stringify([null, "/tree"]);
+  Object.assign(view.git, { [main]: { repo }, [tree]: { repo } });
+  const pane = { pane: "pane", tab: "tab", terminal: "terminal", status: "working", program: { agent: true } };
+  expect(view.due(100, sp, [pane]).size).toBe(0);
+  pane.status = "idle";
+  expect(view.due(101, sp, [pane])).toEqual(new Set([main, tree]));
+});
+
+test("steady git polling does not parse or stringify even with a live repo watch", async () => {
+  let finish!: (paths: string[]) => void;
+  const pending = Object.assign(new Promise<string[]>(resolve => { finish = resolve; }), { cancel() { finish([]); } });
+  const { view, cx, tasks } = dueHarness(() => pending);
+  const space = { id: "current", folder: "/repo" };
+  const key = JSON.stringify([null, space.folder]), repo = "/repo/.git";
+  view.git[key] = { repo: JSON.stringify([null, repo]) };
+  view.watch(repo, cx);
+  view.due(100, [space], []);
+  const parse = spyOn(JSON, "parse"), stringify = spyOn(JSON, "stringify");
+  let sizes: number[], parsed: number, stringified: number;
+  try {
+    sizes = [view.due(350, [{ ...space }], []).size, view.due(600, [{ ...space }], []).size];
+    parsed = parse.mock.calls.length;
+    stringified = stringify.mock.calls.length;
+  } finally {
+    parse.mockRestore();
+    stringify.mockRestore();
+    view.due(601, [], []);
+    await Promise.all(tasks);
+  }
+  expect(sizes).toEqual([0, 0]);
+  expect(parsed).toBe(0);
+  expect(stringified).toBe(0);
+});
+
 const machine = { name: "cloud", id: "old", target: "user@host", session: null, via: false };
+
+test("machine polling redraws only for a changed successful machine list", async () => {
+  const reply = (machines: unknown[], code = 0) => ({ code, stdout: JSON.stringify({ machines }) });
+  const temporary = { name: "scratch", temporary: true };
+  const changed = { ...machine, state: "connected" };
+  const { view, calls, tasks, cx } = harness([
+    reply([temporary]), reply([machine, temporary]), reply([machine, { ...temporary, name: "other" }]),
+    reply([changed], 1), new Error("offline"), reply([changed]),
+  ]);
+  delete view.refreshMachines;
+  view.machines = [];
+  const notify = spyOn(cx, "notify");
+  const refresh = async () => {
+    view.refreshMachines(cx);
+    await tasks.at(-1);
+  };
+  await refresh();
+  expect(notify).toHaveBeenCalledTimes(0);
+  await refresh();
+  expect(view.machines).toEqual([machine]);
+  expect(notify).toHaveBeenCalledTimes(1);
+  const previous = view.machines;
+  for (let i = 0; i < 3; i++) {
+    await refresh();
+    expect(view.machines).toBe(previous);
+    expect(notify).toHaveBeenCalledTimes(1);
+  }
+  await refresh();
+  expect(view.machines).toEqual([changed]);
+  expect(notify).toHaveBeenCalledTimes(2);
+  expect(calls).toEqual(Array.from({ length: 6 }, () => ["machine", "ls", "--json"]));
+});
 
 test("Connect removes then pairs the same SSH machine, ignoring repeat clicks", async () => {
   const { view, calls, tasks, cx } = harness();
@@ -308,6 +429,22 @@ function orderedHarness(ids: string[]) {
   const order = () => h.snapshot.map(s => s.id);
   return { ...h, git, flush, rows, order };
 }
+
+test("ordering finds git for unshown spaces from their first live pane", () => {
+  const h = orderedHarness(["main", "tree"]);
+  h.git("main", "repo", false);
+  h.view.shown.delete("tree");
+  h.snapshot[1].tabs = [{ id: "first-tab" }, { id: "second-tab" }];
+  const linked = { repo: "repo", linked: true };
+  h.view.git[JSON.stringify([null, "/live-tree"])] = linked;
+  let paneReads = 0;
+  const ps = [{ tab: "first-tab", cwd: "" }, { tab: "second-tab", cwd: "/live-tree" }, { tab: "first-tab", cwd: "/other" }]
+    .map(({ tab, cwd }) => ({ get tab() { paneReads++; return tab; }, cwd }));
+  const rows = h.view.ordered(h.snapshot, ps);
+  expect(rows.map((r: any) => [r.w.id, r.tree])).toEqual([["main", null], ["tree", "└─"]]);
+  expect(rows[1].g).toBe(linked);
+  expect(paneReads).toBe(ps.length);
+});
 
 test("the sidebar reconciles a full batch once, then the core echo is a no-op", () => {
   const h = orderedHarness(["other", "a", "main", "tail", "b"]);
@@ -483,6 +620,16 @@ function scrollHarness(spaces: Space[]) {
 const withHandle = (h: ReturnType<typeof harness>) => { h.view.scroll = { calls: [] as number[], scroll_to_item(i: number) { this.calls.push(i); } }; return h; };
 const spaceList = (ids: string[], active: string, remote: string[] = []): Space[] =>
   ids.map(id => ({ id, name: id, folder: "/" + id, active: id === active, ...(remote.includes(id) ? { machine: "cloud" } : {}) }));
+
+test("the rendered sidebar shares its space snapshot while drawing drag and loading rows", () => {
+  const h = withHandle(scrollHarness(spaceList(["a", "remote"], "a", ["remote"])));
+  h.view.machines = [machine];
+  h.view.shown.delete("remote");
+  h.view.pressed = "a";
+  h.view.render();
+  expect(h.labels).toContain("Loading…");
+  expect(h.reads).toEqual({ spaces: 1, panes: 1 });
+});
 
 test("the active space is brought into view once, and left alone while it stays put", () => {
   const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "c")));
