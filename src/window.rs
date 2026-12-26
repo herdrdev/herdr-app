@@ -497,6 +497,13 @@ struct LaunchView {
     block: Option<String>,
 }
 
+struct NotificationAction {
+    id: String,
+    action: Value,
+    // Only Herdr's own agent alerts expire with the agent's state.
+    agent: Option<(String, model::Alert)>,
+}
+
 pub struct AppWindow {
     core: Arc<Core>,
     runtime: Option<Rc<ShellRuntime>>,
@@ -562,7 +569,7 @@ pub struct AppWindow {
     written_view: String,
     person: settings::Person,
     notification_prefix: String,
-    notification_actions: VecDeque<(String, Value)>,
+    notification_actions: VecDeque<NotificationAction>,
     /// What the last command made or why it didn't (for callers that wait for it).
     reply: Option<Value>,
     /// The `where` label last written per terminal address.
@@ -2643,6 +2650,18 @@ impl AppWindow {
         }
         self.written_seen.retain(|a, _| self.live.contains_key(a));
         changed |= self.share_seen(cx);
+        // Withdraw obsolete alerts before posting a new one for the same agent.
+        // A visible pane in a background window hasn't been looked at yet.
+        self.notification_actions.retain(|note| {
+            let Some((addr, alert)) = &note.agent else { return true };
+            let current = matches!((alert, self.model.status(addr)),
+                (model::Alert::Blocked, Some("blocked")) | (model::Alert::Done, Some("done" | "idle")));
+            if current && self.live.contains_key(addr) && !(self.window_active && visible.contains(addr)) {
+                return true;
+            }
+            cx.dismiss_system_notification(&format!("{}{}", self.notification_prefix, note.id)).detach();
+            false
+        });
         // Changes already made before Herdr started aren't news.
         if self.listed_once {
             for (addr, alert, looking) in alerts {
@@ -2700,7 +2719,12 @@ impl AppWindow {
             "title": title, "body": place, "level": level,
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
         });
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        let id = mods::new_overlay_id();
+        if self.person.notifications == settings::NotificationDelivery::System {
+            self.post_system_notification(id, &notification, Some((addr.to_owned(), alert)), cx);
+        } else {
+            self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
+        }
     }
 
     /// Keeps the model true to core, on every listing: drops panes whose terminal
@@ -4505,22 +4529,7 @@ impl AppWindow {
             _ => OverlayKind::Dialog,
         };
         if kind == OverlayKind::Toast && self.person.notifications == settings::NotificationDelivery::System {
-            let note = &spec["notification"];
-            let tag = format!("{}{id}", self.notification_prefix);
-            self.take_notification_action(&id);
-            // The platform only reports clicks. Bound the history of alerts that can still run an action.
-            if self.notification_actions.len() == 256
-                && let Some((old_id, _)) = self.notification_actions.pop_front()
-            {
-                cx.dismiss_system_notification(&format!("{}{old_id}", self.notification_prefix)).detach();
-            }
-            self.notification_actions.push_back((id, note["action"].clone()));
-            cx.show_system_notification(gpui::SystemNotification {
-                tag: tag.into(),
-                title: note["title"].as_str().unwrap_or_default().to_owned().into(),
-                body: note["body"].as_str().unwrap_or_default().to_owned().into(),
-                actions: Vec::new(),
-            });
+            self.post_system_notification(id, &spec["notification"], None, cx);
             return;
         }
         let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
@@ -4654,9 +4663,27 @@ impl AppWindow {
         mods::set_shown_copies(shown.iter().filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect());
     }
 
+    fn post_system_notification(&mut self, id: String, note: &Value, agent: Option<(String, model::Alert)>, cx: &mut Context<Self>) {
+        let tag = format!("{}{id}", self.notification_prefix);
+        self.take_notification_action(&id);
+        // The platform only reports clicks. Bound the history of alerts that can still run an action.
+        if self.notification_actions.len() == 256
+            && let Some(old) = self.notification_actions.pop_front()
+        {
+            cx.dismiss_system_notification(&format!("{}{}", self.notification_prefix, old.id)).detach();
+        }
+        self.notification_actions.push_back(NotificationAction { id, action: note["action"].clone(), agent });
+        cx.show_system_notification(gpui::SystemNotification {
+            tag: tag.into(),
+            title: note["title"].as_str().unwrap_or_default().to_owned().into(),
+            body: note["body"].as_str().unwrap_or_default().to_owned().into(),
+            actions: Vec::new(),
+        });
+    }
+
     fn take_notification_action(&mut self, id: &str) -> Option<Value> {
-        let index = self.notification_actions.iter().position(|(key, _)| key == id)?;
-        self.notification_actions.remove(index).map(|(_, action)| action)
+        let index = self.notification_actions.iter().position(|note| note.id == id)?;
+        self.notification_actions.remove(index).map(|note| note.action)
     }
 
     /// Closes an overlay; a kept window stays closed on the next start too.
@@ -8391,6 +8418,68 @@ export default class TestSettings extends Settings {
         assert_eq!(popup(&view, cx), (true, true), "on the new VM the popup shows its mod again");
         assert!(view.update(cx, |this, _| !this.overlays.iter().any(|o| o.id == "note")), "a toast is not shown twice");
         assert_eq!(view.update(cx, |this, _| this.copies.values().filter(|c| c.root.is_some()).count()), 2, "the block and the popup");
+    }
+
+    #[test]
+    fn system_alerts_follow_the_agent_that_needs_attention() {
+        in_own_process_with("agent_notification_lifetime", &[("HERDR_APP_NO_SOUND", "1")]);
+    }
+
+    #[gpui::test]
+    fn agent_notification_lifetime(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("agent_notification_lifetime") { return; }
+        cx.update(|cx| cx.set_app_identity("dev.herdr.test", "Herdr"));
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.person.notifications = crate::settings::NotificationDelivery::System;
+            this.window_active = false;
+            this.model.add_space("s", "", "", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_tab("s", crate::model::Tab::new("b", "", "pb", "remote/t1"));
+            this.model.select_tab("a");
+            for (address, name) in [("t1", "Local"), ("remote/t1", "Remote")] {
+                this.live.insert(address.into(), json!({"address": address, "name": name, "status": "working"}));
+            }
+            this.tend_terminals(true, window, cx);
+            this.open_overlay("note".into(), json!({"kind": "toast", "notification": {
+                "title": "Mod", "action": {"name": "agent.focus", "args": {"terminal": "t1"}}
+            }}), window, cx);
+            for record in this.live.values_mut() {
+                record["status"] = json!("blocked");
+            }
+            this.tend_terminals(true, window, cx);
+        }));
+        let titles = |cx: &gpui::VisualTestContext| {
+            let mut titles = cx.delivered_system_notifications().iter().map(|n| n.title.to_string()).collect::<Vec<_>>();
+            titles.sort();
+            titles
+        };
+        assert_eq!(titles(cx), ["Local needs you", "Mod", "Remote needs you"]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.live.get_mut("remote/t1").unwrap()["status"] = json!("idle");
+            this.tend_terminals(true, window, cx);
+        }));
+        assert_eq!(titles(cx), ["Local needs you", "Mod", "Remote finished"]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.window_active = true;
+            this.tend_terminals(false, window, cx);
+        }));
+        assert_eq!(titles(cx), ["Mod", "Remote finished"]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.live.get_mut("remote/t1").unwrap()["status"] = json!("working");
+            this.tend_terminals(true, window, cx);
+        }));
+        assert_eq!(titles(cx), ["Mod"]);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.live.get_mut("remote/t1").unwrap()["status"] = json!("error");
+            this.tend_terminals(true, window, cx);
+            this.live.remove("remote/t1");
+            this.tend_terminals(true, window, cx);
+            assert_eq!(this.notification_actions.len(), 1, "only the mod's click action survives");
+        }));
+        assert_eq!(titles(cx), ["Mod"]);
     }
 
     #[test]

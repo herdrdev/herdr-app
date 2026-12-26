@@ -960,6 +960,8 @@ What's about the user, never a look:
   including the Play buttons in Settings > Alerts.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.
+  Herdr clears its system alert when you view the agent, it resumes work or
+  its terminal closes. A finish replaces an earlier request for input.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
