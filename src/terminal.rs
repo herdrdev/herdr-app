@@ -181,6 +181,9 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
+    /// The cursor bounds last reported to the platform IME while focused;
+    /// cleared on blur so refocusing re-reports the caret even if it did not move.
+    ime_cursor: Option<Bounds<Pixels>>,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -443,6 +446,7 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
+                ime_cursor: None,
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -3535,6 +3539,16 @@ impl Render for TerminalView {
                         // dead keys) type into this terminal.
                         if terminal_focused {
                             window.handle_input(&input_focus, ElementInputHandler::new(bounds, input_view), cx);
+                            let mut g = grid_paint.borrow_mut();
+                            let cursor_at = g.cursor_at;
+                            if g.ime_cursor != cursor_at {
+                                g.ime_cursor = cursor_at;
+                                if cursor_at.is_some() {
+                                    window.invalidate_character_coordinates();
+                                }
+                            }
+                        } else {
+                            grid_paint.borrow_mut().ime_cursor = None;
                         }
                     },
                 )
@@ -4607,6 +4621,60 @@ mod tests {
             let terminal = root.0.read(cx);
             assert!(terminal.search_open);
             assert!(terminal.typed_at.get().is_some(), "text did not reach the program once the terminal held the keys");
+        });
+    }
+
+    #[gpui::test]
+    fn focused_terminal_invalidates_ime_coordinates_when_cursor_moves(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+            super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)
+        })));
+        cx.run_until_parked();
+
+        cx.update(|window, app| {
+            let frame = |window: &mut Window, app: &mut App| {
+                window.draw(app).clear(app);
+                window.simulate_next_frame(app)
+            };
+            let terminal = root.read(app).0.clone();
+            let term_focus = terminal.read(app).focus.clone();
+            let other_focus = app.focus_handle();
+
+            // Unfocused: should not report IME coordinates.
+            let _ = frame(window, app);
+            assert_eq!(frame(window, app), 0, "unfocused terminal should not invalidate IME");
+
+            // Focusing reports the initial cursor cell once.
+            term_focus.focus(window, app);
+            assert_eq!(frame(window, app), 1, "focused terminal should report its cursor");
+            assert_eq!(frame(window, app), 0, "stationary cursor should not re-invalidate");
+
+            // Advancing the VT cursor invalidates IME coordinates again.
+            let first = terminal.read(app).grid.borrow().cursor_at.expect("cursor_at painted");
+            terminal.update(app, |t, cx| {
+                t.grid.borrow_mut().vt.write(b"hello\r\n");
+                cx.notify();
+            });
+            assert_eq!(frame(window, app), 1, "moved cursor should invalidate IME");
+            let second = terminal.read(app).grid.borrow().cursor_at.expect("cursor_at moved");
+            assert_ne!(first.origin, second.origin, "cursor should have moved to the next row");
+            assert_eq!(frame(window, app), 0, "stationary moved cursor should not re-invalidate");
+
+            // Blurring clears the cached IME cursor so refocusing re-reports it even without movement.
+            other_focus.focus(window, app);
+            assert_eq!(frame(window, app), 0, "blurred terminal should not invalidate IME");
+            term_focus.focus(window, app);
+            assert_eq!(frame(window, app), 1, "refocused terminal should re-report its cursor");
         });
     }
 
