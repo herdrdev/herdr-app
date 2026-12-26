@@ -32,6 +32,7 @@
     "licenses/inventory.json",
     "licenses/README.md",
     "crates/ghostty-sys/build.rs",
+    "crates/ghostty-sys/resize-pins.patch",
     "vendor/ghostty/build.zig.zon",
     "vendor/ghostty/src/build/GhosttyZig.zig",
     "vendor/ghostty/src/build/GhosttyLibVt.zig",
@@ -44,7 +45,7 @@
   "components": [
     {
       "name": "Ghostty (libghostty-vt)",
-      "source": "https://github.com/ghostty-org/ghostty/tree/291fd050b9e9c293c8adb6a140742649b7e42d3a",
+      "source": "https://github.com/ghostty-org/ghostty/tree/291fd050b9e9c293c8adb6a140742649b7e42d3a with resize fix from https://github.com/ghostty-org/ghostty/commit/1b8b3f55bcc93d2685f7771948516af1222dcc46",
       "files": [
         "vendor/ghostty/LICENSE"
       ]
