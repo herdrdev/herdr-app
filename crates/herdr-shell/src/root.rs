@@ -1117,7 +1117,7 @@ impl ToastRequest {
 }
 
 /// Binds root navigation and selected-text copy once per `App`.
-fn install_key_bindings(cx: &mut App) {
+pub(crate) fn install_key_bindings(cx: &mut App) {
     if cx.has_global::<KeyBindingsInstalled>() {
         return;
     }

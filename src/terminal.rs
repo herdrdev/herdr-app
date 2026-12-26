@@ -669,6 +669,17 @@ impl TerminalView {
             && self.search_input.as_ref().is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    fn edit_find(name: &str, window: &mut Window, cx: &mut App) -> bool {
+        let action: Box<dyn gpui::Action> = match name {
+            "terminal.copy" => Box::new(gpui_base::input::Copy),
+            "terminal.paste" => Box::new(gpui_base::input::Paste),
+            _ => return false,
+        };
+        window.dispatch_action(action, cx);
+        cx.stop_propagation();
+        true
+    }
+
     pub fn detach(&self) {
         let g = self.grid.borrow();
         if let Some(ch) = g.channel {
@@ -3347,18 +3358,19 @@ impl Render for TerminalView {
             .relative()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
             .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
+            .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, window, cx| {
+                if this.find_field_focused(window, cx)
+                    && let Ok((name, args)) = a.command()
+                    && args.as_object().is_some_and(|args| args.is_empty())
+                    && Self::edit_find(&name, window, cx)
+                {
+                    return;
+                }
+                cx.propagate();
+            }))
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
-                if this.find_field_focused(window, cx) {
-                    let action: Option<Box<dyn gpui::Action>> = match a.id() {
-                        "terminal.copy" => Some(Box::new(gpui_base::input::Copy)),
-                        "terminal.paste" => Some(Box::new(gpui_base::input::Paste)),
-                        _ => None,
-                    };
-                    if let Some(action) = action {
-                        window.dispatch_action(action, cx);
-                        cx.stop_propagation();
-                        return;
-                    }
+                if this.find_field_focused(window, cx) && Self::edit_find(a.id(), window, cx) {
+                    return;
                 }
                 // `send:<text>` bindings from keys.json type into this terminal.
                 match a.id().strip_prefix("send:") {
@@ -4430,26 +4442,29 @@ mod tests {
         } else {
             &[("ctrl-shift-v", "ctrl-shift-c"), ("shift-insert", "ctrl-insert")]
         };
-        for &(paste, copy) in aliases {
+        let custom = r#"{"terminal":{"f2":{"command":"terminal.paste"},"f3":{"command":"terminal.copy","args":{}}}}"#;
+        cx.update(|_, app| app.bind_keys(crate::keys::parse(custom, app).unwrap()));
+        for (paste, copy) in aliases.iter().copied().chain([("f2", "f3")]) {
+            let needle = format!("needle-{paste}");
             cx.update(|window, app| {
                 root.update(app, |root, app| {
                     root.0.update(app, |terminal, cx| terminal.open_search(window, cx));
                 });
-                app.write_to_clipboard(ClipboardItem::new_string("needle".into()));
+                app.write_to_clipboard(ClipboardItem::new_string(needle.clone()));
             });
             cx.run_until_parked();
             cx.simulate_keystrokes(paste);
             cx.run_until_parked();
             root.read_with(cx, |root, cx| {
                 let terminal = root.0.read(cx);
-                assert_eq!(terminal.search_query, "needle", "{paste}");
+                assert_eq!(terminal.search_query, needle, "{paste}");
                 assert!(terminal.typed_at.get().is_none(), "{paste} sent terminal input");
             });
             cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
             cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("unchanged".into())));
             cx.simulate_keystrokes(copy);
             cx.run_until_parked();
-            cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("needle"), "{copy}"));
+            cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some(needle.as_str()), "{copy}"));
             root.read_with(cx, |root, cx| assert!(root.0.read(cx).typed_at.get().is_none(), "{copy} sent terminal input"));
         }
     }
@@ -4558,6 +4573,12 @@ mod tests {
         assert_eq!(selected_row(cx), vec![0], "the second press up is the older match");
         click(cx, "find-down");
         assert_eq!(selected_row(cx), vec![2]);
+
+        let keys = r#"{"terminal":{"enter":"terminal.copy"}}"#;
+        cx.update(|_, app| app.bind_keys(crate::keys::parse(keys, app).unwrap()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(selected_row(cx), vec![0], "Enter still navigates matches in the field");
     }
 
     #[gpui::test]
