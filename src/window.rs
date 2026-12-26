@@ -17,7 +17,7 @@ use crate::model::{self, Tab, Model};
 use crate::mods::{self, Found, Instance, Request};
 use crate::settings;
 use crate::layout_sync;
-use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
+use crate::terminal::{TerminalEvent, TerminalView, scroll_target, wheel_lines};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use herdr_shell::action::ShellAction;
@@ -2098,6 +2098,18 @@ impl AppWindow {
         }
     }
 
+    fn wheel_terminal(&self, args: &Value, window: &Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let lines = wheel_lines(args)?;
+
+        let view = match Self::owned(args, "terminal") {
+            Some(address) => self.shown_terminal_view(&address, window, cx)?,
+            None => self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or("no focused terminal to scroll")?,
+        };
+
+        view.update(cx, |view, cx| view.wheel(lines, cx));
+        Ok(())
+    }
+
     fn scroll_terminal(&self, args: &Value, window: &Window, cx: &mut Context<Self>) -> Result<(), String> {
         let target = scroll_target(args)?;
 
@@ -4000,6 +4012,11 @@ impl AppWindow {
             }
             "terminal.scroll" => {
                 if let Err(error) = self.scroll_terminal(a, window, cx) {
+                    self.fail(error);
+                }
+            }
+            "terminal.wheel" => {
+                if let Err(error) = self.wheel_terminal(a, window, cx) {
                     self.fail(error);
                 }
             }

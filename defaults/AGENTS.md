@@ -853,6 +853,9 @@ The main ones:
   history, not the program: negative lines or pages go up, toward history; pages may be
   fractional, one page is the terminal's rows; on the alternate screen, such as vim or less,
   there is no history, so nothing moves),
+  `terminal.wheel {lines, terminal?}` (scrolls as the mouse wheel does: negative lines go up;
+  wheel events to a program that takes the mouse, arrow keys on the alternate screen,
+  otherwise Herdr's view of the history),
   `terminal.select {terminal?, at?: {row, col} | "cursor", to?: {row, col}, mode?: "cell" | "word" | "line"}`
   replaces the selection, starting at the program's cursor by default.
   With `to`, the view follows the exact moving end. Line mode with `to` covers whole screen
