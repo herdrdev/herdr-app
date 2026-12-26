@@ -1,5 +1,7 @@
 #!/bin/sh
 mode=${2:-find}
+# The app sends `-` for "no configured core": wsl.exe can reject empty arguments.
+[ "$1" = - ] && set -- "" "$mode"
 check() {
     for f do
         # WSL interop can run a Windows hc.exe; it is not a guest core.
