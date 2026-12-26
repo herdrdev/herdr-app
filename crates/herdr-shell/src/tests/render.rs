@@ -5696,6 +5696,169 @@ export default class Notes extends View {
     assert!(tree.contains("picked=6-11 after=15-15"), "{tree}");
 }
 
+// HERDR: an editor takes several selections, so a script can add the next occurrence.
+#[gpui::test]
+fn a_script_editor_selects_several_ranges(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { Editor, EditorState } from "gpui-base";
+const show = ranges => ranges.map(r => `${r.start}-${r.end}`).join(",");
+export default class Notes extends View {
+  init() {
+    this.code = EditorState.new({ value: "é foo foo\nfoo" });
+    this.code.set_selected_ranges([{ start: 2, end: 5 }, { start: 6, end: 9 }, { start: 10, end: 13 }]);
+    const all = show(this.code.selected_ranges());
+    let errors = 0;
+    for (const bad of [
+      [], [{ start: 0, end: 1 }, { start: 5, end: 99 }], [{ start: 3, end: 2 }],
+      [{ start: -1, end: 2 }], [{ start: 0.5, end: 2 }], [{ start: NaN, end: 2 }],
+    ]) {
+      try { this.code.set_selected_ranges(bad); } catch { errors++; }
+    }
+    const kept = show(this.code.selected_ranges());
+    this.code.replace("ü");
+    const text = this.code.value().replace("\n", "|"), after = show(this.code.selected_ranges());
+    this.code.set_selected_range({ start: 0, end: 1 });
+    const one = show(this.code.selected_ranges());
+    // Touching ranges merge, and the active one stays first.
+    this.code.set_value("a😀b foo");
+    this.code.set_selected_ranges([{ start: 5, end: 8 }, { start: 0, end: 1 }, { start: 1, end: 3 }]);
+    const merged = show(this.code.selected_ranges());
+    let split = "taken";
+    try { this.code.set_selected_ranges([{ start: 2, end: 3 }]); } catch { split = "refused"; }
+    // As many as an editor finds, not as many as a component's arguments may hold.
+    this.code.set_value("ab ".repeat(3000));
+    this.code.set_selected_ranges(Array.from({ length: 3000 }, (_, i) => ({ start: i * 3, end: i * 3 + 2 })));
+    const many = this.code.selected_ranges().length;
+    this.report = `many=${many} all=${all} errors=${errors} kept=${kept} text=${text} after=${after} one=${one} merged=${merged} split=${split}`;
+  }
+  render(cx) {
+    return div().child(Editor.new(this.code).h(120)).child(this.report);
+  }
+}
+"#;
+    let view_type = runtime.load_source("selections", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let tree = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("editor render");
+    assert!(tree.contains("all=2-5,6-9,10-13 errors=6 kept=2-5,6-9,10-13"), "{tree}");
+    assert!(tree.contains("text=é ü ü|ü after=3-3,5-5,7-7 one=0-1"), "{tree}");
+    assert!(tree.contains("many=3000"), "{tree}");
+    assert!(tree.contains("merged=5-8,0-3 split=refused"), "{tree}");
+}
+
+// HERDR: `selection` tells once per update that the ranges changed, and nothing else.
+#[gpui::test]
+fn a_script_editor_tells_when_its_selections_change(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { Editor, EditorState, InputState, TextareaState } from "gpui-base";
+export default class Notes extends View {
+  init() {
+    this.seen = [];
+    this.code = EditorState.new({ value: "foo foo" });
+    this.code.on("selection", () => {
+      this.seen.push(this.code.selected_ranges().map(r => `${r.start}-${r.end}`).join(","));
+    });
+    // The two other text states follow the editor's cursor, and tell as well.
+    this.fields = [InputState.new({ value: "abcdefghij" }), TextareaState.new({ value: "abcdefghij" })];
+    this.told = this.fields.map(() => []);
+    this.fields.forEach((field, i) => field.on("selection", () => {
+      const { start, end } = field.selected_range();
+      this.told[i].push(`${start}-${end}`);
+    }));
+    this.code.on("selection", () => {
+      const range = this.code.selected_range();
+      for (const field of this.fields) field.set_selected_range(range);
+    });
+  }
+  render(cx) {
+    return div().child(Editor.new(this.code).h(120)).child(`seen=[${this.seen.join(" ")}] told=${this.told.map(t => `[${t.join(" ")}]`).join("")}`);
+  }
+}
+"#;
+    let view_type = runtime.load_source("selection-event", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let editor = runtime.entities().first_editor().expect("editor");
+    type State = gpui_base::input::EditorState;
+    let mut seen = |change: &dyn Fn(&mut State, &mut gpui::Window, &mut gpui::Context<State>)| {
+        context.update(|window, cx| editor.update(cx, |state, cx| change(state, window, cx)));
+        context.run_until_parked();
+        context
+            .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+            .expect("editor render")
+    };
+    // Two ranges set in one update are one event.
+    let tree = seen(&|state, _, cx| {
+        state.set_selected_range(0..3, cx);
+        state.add_selection(4..7, cx);
+    });
+    assert!(tree.contains("seen=[0-3,4-7]"), "{tree}");
+    // A notify without a change says nothing.
+    let tree = seen(&|_, _, cx| cx.notify());
+    assert!(tree.contains("seen=[0-3,4-7]"), "{tree}");
+    let tree = seen(&|state, _, cx| state.set_selected_range(2..2, cx));
+    assert!(tree.contains("seen=[0-3,4-7 2-2]"), "{tree}");
+    // Text that goes in moves the cursor.
+    let tree = seen(&|state, window, cx| state.replace("xy", window, cx));
+    assert!(tree.contains("seen=[0-3,4-7 2-2 4-4]"), "{tree}");
+    assert!(tree.contains("told=[0-3 2-2 4-4][0-3 2-2 4-4]"), "{tree}");
+}
+
+// HERDR: a `selection` handler that sets the selection itself is told once more, then it ends.
+#[gpui::test]
+fn a_script_editor_settles_when_its_selection_handler_selects(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { Editor, EditorState } from "gpui-base";
+export default class Notes extends View {
+  init() {
+    this.calls = 0;
+    this.code = EditorState.new({ value: "foo foo" });
+    this.code.on("selection", () => {
+      this.calls++;
+      this.code.set_selected_ranges([{ start: 0, end: 1 }, { start: 4, end: 5 }]);
+    });
+  }
+  render(cx) {
+    const ranges = this.code.selected_ranges().map(r => `${r.start}-${r.end}`).join(",");
+    return div().child(Editor.new(this.code).h(120)).child(`calls=${this.calls} ranges=${ranges}`);
+  }
+}
+"#;
+    let view_type = runtime.load_source("selection-handler", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let editor = runtime.entities().first_editor().expect("editor");
+    context.update(|_, cx| editor.update(cx, |state, cx| state.set_selected_range(2..3, cx)));
+    context.run_until_parked();
+    let tree = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("editor render");
+    assert!(tree.contains("calls=2 ranges=0-1,4-5"), "{tree}");
+}
+
 // HERDR: a live editor switches wrapping both ways and keeps its text and selection.
 #[gpui::test]
 fn a_script_editor_toggles_soft_wrap_in_place(cx: &mut TestAppContext) {

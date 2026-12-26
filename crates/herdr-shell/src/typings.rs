@@ -3182,8 +3182,8 @@ const BASE: &str = r#"  /** A row. */
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
-    /** `change`, `submit`, `focus`, `blur`, or `paste_other`: a paste found no text (an image, say). */
-    on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
+    /** `change`, `submit`, `focus`, `blur`, `paste_other`: a paste found no text (an image, say), or `selection`: the cursor moved or the selection changed, by typing too. */
+    on(event: "change" | "submit" | "focus" | "blur" | "paste_other" | "selection", handler: (event: InputEvent, cx: Context) => void): boolean;
     /**
      * How much one step moves the value in a `NumberInput`. Default is 1;
      * `null` gives up stepping entirely.
@@ -3259,8 +3259,8 @@ const BASE: &str = r#"  /** A row. */
     value(): string;
     /** Plain text, or a content snapshot to restore its tokens as well. */
     set_value(next: string | InputContent): void;
-    /** `change`, `submit`, `focus`, `blur`, or `paste_other`: a paste found no text (an image, say). */
-    on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
+    /** `change`, `submit`, `focus`, `blur`, `paste_other`: a paste found no text (an image, say), or `selection`: the cursor moved or the selection changed, by typing too. */
+    on(event: "change" | "submit" | "focus" | "blur" | "paste_other" | "selection", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Shows this many rows. */
     set_rows(rows: number): void;
     /** Grows with the content, between the two row counts. */
@@ -3293,9 +3293,16 @@ const BASE: &str = r#"  /** A row. */
     /** The selection (UTF-16 offsets); start equals end at a plain cursor. */
     selected_range(): InputRange;
     set_selected_range(range: InputRange): void;
+    /** Every selection with several cursors (UTF-16 offsets), the active one first. */
+    selected_ranges(): InputRange[];
+    /** Selects several ranges at once (at least one), the first as the active one. Typing then
+     *  goes to all of them. Ranges that touch or overlap merge. Scrolls to the last one added. */
+    set_selected_ranges(ranges: InputRange[]): void;
     /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
-    on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
+    /** `selection`: the cursor moved or the selections changed, by typing too; read them from
+     *  the state. Several changes in one update arrive as one event. */
+    on(event: "change" | "submit" | "focus" | "blur" | "paste_other" | "selection", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Changes the indent once the file's style is known. `hard_tabs` defaults to false. */
     set_tab_size(tab_size: number, hard_tabs?: boolean): void;
     /** Moves the keyboard onto the editor. */

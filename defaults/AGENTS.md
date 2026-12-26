@@ -1401,6 +1401,10 @@ source, set `language: "markdown"` or `"md"`. The `syntax` keys are `heading`,
 dark-editor palette. Call
 `state.set_soft_wrap(wrap)` from a view callback to switch between wrapping
 long lines and scrolling sideways while keeping the editor's text and selection.
+`state.set_selected_ranges([{ start, end }, ...])` selects several places at once,
+the first as the active one, and typing goes to all of them; `selected_ranges()`
+reads them back, and `state.on("selection", ...)` tells when they changed or the
+cursor moved. Select-next-occurrence is a mod's to build with these.
 Tab indents by 2 spaces. Set `tab_size` (1 to 16) for the number of spaces per
 indent and the spacing of the indent guides. Set `hard_tabs: true` to insert
 literal tabs. The text renderer chooses the displayed width of tab characters.

@@ -1305,6 +1305,19 @@ fn subscribe_to_events<M: InputModeKind>(
     cx: &mut App,
     handler: impl Fn(&InputEvent, &mut Window, &mut App) + 'static,
 ) -> Subscription {
+    if event == InputEventName::Selection {
+        // HERDR: the input emits nothing when a cursor moves, but it always notifies. Other
+        // notifies (a blinking cursor) leave the ranges as they were and are not told.
+        let mut last = state.read(cx).selected_ranges();
+        return window.observe(state, cx, move |state, window, cx| {
+            let ranges = state.read(cx).selected_ranges();
+            if last != ranges {
+                last = ranges;
+                // Stands in for an event with no payload; the script reads the ranges itself.
+                handler(&InputEvent::Change, window, cx);
+            }
+        });
+    }
     window.subscribe(state, cx, move |_, emitted: &InputEvent, window, cx| {
         if event.matches(emitted) {
             handler(emitted, window, cx);
@@ -1326,6 +1339,8 @@ pub enum InputEventName {
     Blur,
     /// A paste with no text on the clipboard (an image): the script reads it.
     PasteOther,
+    /// The cursor moved, or the selections changed.
+    Selection,
 }
 
 impl InputEventName {
@@ -1336,11 +1351,12 @@ impl InputEventName {
             "focus" => Some(Self::Focus),
             "blur" => Some(Self::Blur),
             "paste_other" => Some(Self::PasteOther),
+            "selection" => Some(Self::Selection),
             _ => None,
         }
     }
 
-    pub const NAMES: &'static [&'static str] = &["change", "submit", "focus", "blur", "paste_other"];
+    pub const NAMES: &'static [&'static str] = &["change", "submit", "focus", "blur", "paste_other", "selection"];
 
     fn matches(self, event: &InputEvent) -> bool {
         matches!(
