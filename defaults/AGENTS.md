@@ -1497,6 +1497,10 @@ All of it is in `herdr.d.ts`. In short:
 - App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
+- Window attention: `requestAttention()` asks the OS to point at Herdr's window (the taskbar
+  button flashes on Windows, the window is marked urgent on X11, the Dock icon bounces once on
+  macOS). It does nothing while the window is active, and on Wayland. Call it when something
+  starts needing the person, not on every render.
 - System notifications: `systemNotify({ tag, title, body })` posts a native notification
   (Notification Center on macOS) as Herdr. A newer one from this mod with the same `tag`
   replaces the older one; other mods' tags never clash with yours. `withdrawSystemNotification(tag)`
