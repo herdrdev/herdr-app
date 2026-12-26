@@ -15,6 +15,7 @@ pub(crate) use option_sets::Projection;
 #[serde(untagged)]
 pub enum Content {
     Terminal { terminal: String },
+    Web { web: crate::web::Config },
     Mod {
         #[serde(rename = "mod")]
         name: String,
@@ -731,7 +732,7 @@ impl Node {
 
     /// A pane in a tab: a terminal, or a mod beside them (a viewer, a board).
     pub fn is_pane(&self) -> bool {
-        matches!(self.content(), Some(Content::Terminal { .. } | Content::Mod { .. }))
+        matches!(self.content(), Some(Content::Terminal { .. } | Content::Mod { .. } | Content::Web { .. }))
     }
 
     pub fn closable(&self) -> bool {
