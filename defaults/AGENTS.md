@@ -986,9 +986,11 @@ What's about the user, never a look:
   enable them in terminal fonts such as JetBrains Mono and Fira Code. The cursor
   and background changes (including selections) break ligatures so individual cells stay clear.
 - `terminal_rtl` reorders right-to-left text in terminal panes. Off by default.
+  Arabic and Persian words keep their joined letters within the space their
+  cells take. The cursor and selection still follow cells, so they may cover
+  part of a letter. A change of font or a line break can interrupt joining.
   Programs that already reorder RTL text, such as terminal Emacs, will show it
-  reversed. RTL columns separated by spaces can swap, and some Arabic letters
-  may stay disconnected.
+  reversed. RTL columns separated by spaces can swap.
 - `theme`: a theme name or `{light, dark}`; used where the layout sets none.
   The theme picker overrides any layout and stays on that layout.
 - `colors`: theme color overrides (`{"accent":"#ff8800"}`), with the same
