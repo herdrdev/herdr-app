@@ -42,13 +42,33 @@ function leadPanes(all) {
   return leads;
 }
 
-function title(tab, l) {
+function isGenericCommand(live, lead) {
+  if (!live || lead?.program?.key !== "antigravity") return false;
+  const lower = live.toLowerCase();
+  return lower === "agy" || lower.startsWith("agy ") || lower === "antigravity" || lower.startsWith("antigravity ");
+}
+
+function reportTitle(msg) {
+  if (typeof msg !== "string") return "";
+  const trimmed = msg.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return "";
+  return clean(trimmed);
+}
+
+function title(tab, l, reportMsg) {
   const prog = l?.program?.name;
+  const isTelling = (raw, cleaned) => Boolean(cleaned)
+    && cleaned !== (l?.terminal ?? l?.address)
+    && cleaned !== prog
+    // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
+    && !/^[~/]|^[A-Za-z]:\\/.test((raw ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""))
+    && !cleaned.includes("@")
+    && cleaned.toLowerCase() !== l?.program?.key
+    && !isGenericCommand(cleaned, l);
   const live = clean(l?.title);
-  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
-  const path = /^[~/]|^[A-Za-z]:\\/.test((l?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
-  return (tab.name === prog || !tab.named) && telling ? live : tab.name;
+  const fallback = l?.program?.key === "antigravity" ? reportTitle(reportMsg) : "";
+  const chosen = isTelling(l?.title, live) ? live : isTelling(reportMsg, fallback) ? fallback : "";
+  return (tab.name === prog || !tab.named) && chosen ? chosen : tab.name;
 }
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
@@ -285,12 +305,15 @@ export default class Agents extends View {
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
+    const reports = new Map(all.map(term => [term.address, term.report?.msg]));
     const leads = leadPanes(panes());
     const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
-      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || "")];
+      const lead = many ? a : leads.get(a.tab);
+      const reportMsg = reports.get(lead?.terminal ?? lead?.address);
+      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, lead, reportMsg) : (a.title || a.program?.name || "")];
     }));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
