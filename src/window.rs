@@ -2960,7 +2960,7 @@ impl AppWindow {
             .is_some_and(|id| self.pending_launches.contains(id))
     }
 
-    fn start_launch(&mut self, launch: TerminalLaunch, name: &str, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_launch(&mut self, launch: TerminalLaunch, name: &str, retry_root: bool, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
         self.track_launch_view();
         if launch.focus {
             self.navigation_revision += 1;
@@ -2980,7 +2980,7 @@ impl AppWindow {
                 "herdr.seen": "0",
                 "herdr.launch": launch.pane,
             });
-            let result = run_following_folder(launch.cwd.clone(), launch.follow, on, |cwd| {
+            let result = run_launch_folder(launch.cwd.clone(), launch.follow, on, retry_root, |cwd| {
                 let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone());
                 match run(argv.to_vec(), cwd.clone()) {
                     // A machine without sh may have PowerShell instead.
@@ -2999,7 +2999,7 @@ impl AppWindow {
             let (launch, result) = job.await;
             let result = this.update_in(cx, |this, window, cx| {
                 this.pending_launches.remove(&launch.pane);
-                let result = result.and_then(|(address, cwd)| {
+                let result = result.and_then(|(address, cwd, recovered)| {
                     let fresh = FreshLaunch { pane: launch.pane.clone(), address: &address, size: launch.size };
                     let committed = if generation != this.core_generation || this.draining {
                         Err("the core connection changed during launch".into())
@@ -3011,6 +3011,13 @@ impl AppWindow {
                         Ok(value) => {
                             this.sync_with_launch(Some(fresh), window, cx);
                             this.flush_documents(false, window, cx);
+                            if recovered {
+                                let spec = json!({"kind":"toast", "notification":{
+                                    "title":"Remote space opened in /", "level":"warning",
+                                    "body":"Permission was denied when starting the shell in the default folder."
+                                }});
+                                this.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                            }
                             Ok(value)
                         }
                         Err(error) => {
@@ -3562,7 +3569,8 @@ impl AppWindow {
                 if let Err(error) = self.require_document(launch.machine.as_deref()) {
                     return json!({"error": error});
                 }
-                self.start_launch(launch, name, reply.take(), window, cx);
+                let retry_root = remote_space_shell(name, &args, person);
+                self.start_launch(launch, name, retry_root, reply.take(), window, cx);
                 return json!({"ok": true});
             }
             Ok(None) => {}
@@ -6170,13 +6178,54 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
     }
 }
 
+// Use the original arguments: agent_argv can discard an empty command or task.
+fn remote_space_shell(name: &str, args: &Value, person: bool) -> bool {
+    person && name == "space.new" && AppWindow::focus(args) == Some(true)
+        && AppWindow::arg(args, "machine").is_some_and(|m| !m.is_empty())
+        && ["folder", "argv", "task"].iter().all(|key| args[*key].is_null())
+}
+
+/// Only the default cwd (also reached after an inherited folder fails) can fall back to /.
+fn run_launch_folder(folder: String, follow: bool, on: Option<&str>, retry_root: bool, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String, bool)> {
+    let mut recovered = false;
+    let retry_root = retry_root && follow && on.is_some();
+    let (address, folder) = run_following_folder(folder, follow, on, retry_root, |cwd| {
+        let default = cwd.is_none();
+        match run(cwd) {
+            Err(e) if retry_root && default && denied_default_folder(&e) => {
+                let address = run(Some("/".into())).map_err(|retry| retry.context(format!("{e:#}; retry in / failed")))?;
+                recovered = true;
+                Ok(address)
+            }
+            result => result,
+        }
+    })?;
+    Ok((address, if recovered { "/".into() } else { folder }, recovered))
+}
+
+fn denied_default_folder(error: &anyhow::Error) -> bool {
+    let Some(rpc) = error.downcast_ref::<crate::hc::RpcError>() else { return false };
+    if rpc.kind() != Some("spawn_failed") || !rpc.0["message"].as_str().is_some_and(|m| m.ends_with("Permission denied (os error 13)")) {
+        return false;
+    }
+    !launch_timed_out(error, true)
+}
+
+fn launch_timed_out(error: &anyhow::Error, retry_root: bool) -> bool {
+    let detail = format!("{error:#}");
+    // Preserve the existing holder-only check for other launches.
+    if !retry_root { return detail.contains("the holder did not answer"); }
+    let detail = detail.to_ascii_lowercase();
+    ["the holder did not answer", "timed out", "timeout"].iter().any(|s| detail.contains(*s))
+}
+
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
-fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
+fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, retry_root: bool, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
     let result = run(Some(folder.clone()).filter(|f| !f.is_empty()));
     let address = match result {
         // A missing folder and a missing program both report spawn_failed. The holder's
         // timeout may still create a terminal, so never retry that ambiguous outcome.
-        Err(e) if follow && !folder.is_empty() && crate::hc::error_kind(&e) == Some("spawn_failed") && !format!("{e:#}").contains("the holder did not answer") => {
+        Err(e) if follow && !folder.is_empty() && crate::hc::error_kind(&e) == Some("spawn_failed") && !launch_timed_out(&e, retry_root) => {
             folder = if on.is_some() { String::new() } else { home() };
             run(Some(folder.clone()).filter(|f| !f.is_empty()))?
         }
@@ -6742,33 +6791,105 @@ mod tests {
     }
 
     #[test]
+    fn remote_new_space_recovers_from_denied_default_folder() {
+        for initial in ["", "/inherited"] {
+            let mut folders = Vec::new();
+            let result = super::run_launch_folder(initial.into(), true, Some("remote"), true, |folder| {
+                folders.push(folder.clone());
+                if folder.as_deref() == Some("/") { return Ok("remote/t1".into()); }
+                let message = if folder.is_some() { "invalid directory" } else { "cannot start /bin/bash: Permission denied (os error 13)" };
+                Err(anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message":message,"data":{"kind":"spawn_failed","hint":"Check the working directory"}}))))
+            }).unwrap();
+            let mut expected = Vec::new();
+            if !initial.is_empty() { expected.push(Some(initial.to_owned())); }
+            expected.extend([None, Some("/".into())]);
+            assert_eq!(folders, expected);
+            assert_eq!(result, ("remote/t1".into(), "/".into(), true));
+        }
+    }
+
+    #[test]
+    fn only_a_persons_focused_remote_space_shell_can_retry_in_root() {
+        use serde_json::json;
+        let args = json!({"machine":"remote"});
+        assert!(super::remote_space_shell("space.new", &args, true));
+        assert!(!super::remote_space_shell("space.new", &args, false));
+        for name in ["tab.new", "terminal.open", "pane.split"] {
+            assert!(!super::remote_space_shell(name, &args, true));
+        }
+        for extra in [json!({"machine":""}), json!({"focus":false}), json!({"folder":""}), json!({"folder":"/chosen"}),
+                      json!({"argv":[]}), json!({"argv":["agent"]}), json!({"task":"work"})] {
+            let mut request = args.clone();
+            request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            assert!(!super::remote_space_shell("space.new", &request, true), "{request}");
+        }
+    }
+
+    #[test]
+    fn remote_space_inherited_timeout_does_not_retry_in_home() {
+        for message in ["spawn timed out", "Timeout starting shell", "the holder did not answer"] {
+            let mut folders = Vec::new();
+            let result = super::run_launch_folder("/inherited".into(), true, Some("remote"), true, |folder| {
+                folders.push(folder);
+                Err(anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message":message,"data":{"kind":"spawn_failed"}}))))
+            });
+            assert!(result.is_err());
+            assert_eq!(folders, [Some("/inherited".to_owned())], "{message}");
+        }
+    }
+
+    #[test]
+    fn remote_space_root_retry_is_definite_and_final() {
+        let denied = "cannot start /bin/bash: Permission denied (os error 13)";
+        let failed = |kind: &str, message: &str| anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message":message,"data":{"kind":kind}})));
+        for error in [anyhow::anyhow!("lost the core"), failed("transport", denied), failed("spawn_failed", "Access is denied (os error 5)"),
+                      failed("spawn_failed", &format!("the holder did not answer: {denied}")), failed("spawn_failed", &format!("timeout: {denied}"))] {
+            let mut calls = 0;
+            let mut error = Some(error);
+            assert!(super::run_launch_folder(String::new(), true, Some("remote"), true, |_| {
+                calls += 1;
+                Err(error.take().unwrap())
+            }).is_err());
+            assert_eq!(calls, 1);
+        }
+        let mut calls = 0;
+        let error = super::run_launch_folder(String::new(), true, Some("remote"), true, |cwd| {
+            calls += 1;
+            Err(failed("spawn_failed", if cwd.is_none() { denied } else { "root unavailable" }))
+        }).unwrap_err();
+        assert_eq!(calls, 2);
+        let detail = format!("{error:#}");
+        assert!(detail.contains(denied) && detail.contains("root unavailable"));
+    }
+
+    #[test]
     fn terminal_folders_retry_only_definite_spawn_failures_in_home() {
         let failed = |message| anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message": message, "data": {"kind": "spawn_failed"}})));
         let mut folders = Vec::new();
-        let result = super::run_following_folder("deleted".into(), true, None, |folder| {
+        let result = super::run_following_folder("deleted".into(), true, None, false, |folder| {
             folders.push(folder.clone());
             if folder.as_deref() == Some("deleted") { Err(failed("invalid directory")) } else { Ok("t2".into()) }
         }).unwrap();
         assert_eq!(folders, vec![Some("deleted".into()), Some(super::home())]);
         assert_eq!(result, ("t2".into(), super::home()));
-        let result = super::run_following_folder("/remote/deleted".into(), true, Some("remote"), |folder| {
+        let result = super::run_following_folder("/remote/deleted".into(), true, Some("remote"), false, |folder| {
             if folder.is_some() { Err(failed("invalid directory")) } else { Ok("remote/t2".into()) }
         }).unwrap();
         assert_eq!(result, ("remote/t2".into(), String::new()));
         for (follow, folder, message) in [(false, "explicit", "invalid directory"), (true, "", "invalid directory"), (true, "inherited", "the holder did not answer")] {
             let mut calls = 0;
-            assert!(super::run_following_folder(folder.into(), follow, None, |_| { calls += 1; Err(failed(message)) }).is_err());
+            assert!(super::run_following_folder(folder.into(), follow, None, false, |_| { calls += 1; Err(failed(message)) }).is_err());
             assert_eq!(calls, 1);
         }
         let mut calls = 0;
-        assert!(super::run_following_folder("inherited".into(), true, None, |_| { calls += 1; Err(anyhow::anyhow!("lost the core")) }).is_err());
+        assert!(super::run_following_folder("inherited".into(), true, None, false, |_| { calls += 1; Err(anyhow::anyhow!("lost the core")) }).is_err());
         assert_eq!(calls, 1);
         let mut calls = 0;
-        let result = super::run_following_folder("existing".into(), true, None, |_| { calls += 1; Ok("t1".into()) }).unwrap();
+        let result = super::run_following_folder("existing".into(), true, None, false, |_| { calls += 1; Ok("t1".into()) }).unwrap();
         assert_eq!(calls, 1);
         assert_eq!(result, ("t1".into(), "existing".into()));
         let mut calls = 0;
-        let error = super::run_following_folder("deleted".into(), true, None, |_| { calls += 1; Err(failed(if calls == 1 { "first" } else { "second" })) }).unwrap_err();
+        let error = super::run_following_folder("deleted".into(), true, None, false, |_| { calls += 1; Err(failed(if calls == 1 { "first" } else { "second" })) }).unwrap_err();
         assert_eq!(calls, 2);
         assert!(error.to_string().contains("second"));
     }
@@ -8843,7 +8964,7 @@ export default class extends View {
             let mut launch = this.prepare_space("one", None, None, None, None, None, true, window);
             launch.size = Some((93, 27));
             let pane = launch.pane.clone();
-            this.start_launch(launch, "space.new", None, window, cx);
+            this.start_launch(launch, "space.new", false, None, window, cx);
             pane
         });
         cx.run_until_parked();
@@ -8868,7 +8989,7 @@ export default class extends View {
             this.live.insert("t1".into(), json!({"labels":{"herdr.launch":pane},"cols":85,"rows":25}));
             let mut launch = this.prepare_tab(None, "two", None, None, None, false, window).unwrap();
             launch.size = Some((93, 27));
-            this.start_launch(launch, "tab.new", None, window, cx);
+            this.start_launch(launch, "tab.new", false, None, window, cx);
         });
         cx.run_until_parked();
         cx.executor().advance_clock(std::time::Duration::from_millis(100));
