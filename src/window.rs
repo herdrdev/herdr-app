@@ -3270,8 +3270,7 @@ impl AppWindow {
         born.get(addr).is_some_and(|t| t.elapsed() < Duration::from_secs(5))
     }
 
-    /// Gives a running terminal without a pane (a sub-agent, say) one in the
-    /// shown space and focuses it; already in a pane: focuses that.
+    /// Gives a running terminal a pane and focuses it, or focuses its existing pane.
     fn keep_terminal(&mut self, addr: &str, place: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         if let Some(p) = self.model.pane_of(addr) {
             self.model.focus_pane(&p);
@@ -3279,7 +3278,7 @@ impl AppWindow {
         }
         if !self.live.contains_key(addr) { return Err(format!("no running terminal {addr:?}")); }
         if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
-        let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no space to keep it in")?;
+        let space = keep_space(&self.model, &self.live, addr, place).ok_or("no space to keep it in")?.id.clone();
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
@@ -3549,7 +3548,7 @@ impl AppWindow {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
-                else if name == "terminal.park" { Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m)) }
+                else if matches!(name, "terminal.keep" | "terminal.park") { Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m)) }
                 else { target.and_then(|s| s.machine.as_deref()) };
             if let Err(error) = self.require_document(machine) { return json!({"error":error}); }
         }
@@ -6310,6 +6309,27 @@ fn legacy_terminal_core(address: &str, hello: &Value, documents: &BTreeMap<Strin
     }
 }
 
+/// A new tab follows the nearest ancestor with a pane on this terminal's
+/// machine. Splits still target the focused pane.
+fn keep_space<'a>(model: &'a Model, live: &HashMap<String, Value>, addr: &str, place: &str) -> Option<&'a model::Space> {
+    if place == "tab" {
+        let machine = addr.split_once('/').map(|(m, _)| m);
+        let mut seen = HashSet::new();
+        let mut current = addr;
+        while let Some(parent) = live.get(current).and_then(|r| r["parent"].as_str()) {
+            if !seen.insert(parent) { break; }
+            if let Some(pane) = model.pane_of(parent)
+                && let Some(space) = model.space_of(&pane)
+                && space.machine.as_deref() == machine
+            {
+                return Some(space);
+            }
+            current = parent;
+        }
+    }
+    model.active_space()
+}
+
 fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, Value>, walk: impl Fn(&str) -> bool) -> Vec<String> {
     let mut i = 0;
     while i < doomed.len() {
@@ -6650,6 +6670,48 @@ mod tests {
 
     use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
     use gpui::prelude::*;
+
+    #[test]
+    fn keep_tab_follows_the_nearest_placed_ancestor_but_splits_stay_here() {
+        use super::{Model, Tab, keep_space};
+        use serde_json::json;
+
+        let mut model = Model::default();
+        model.add_space("a", "", "", Tab::new("ta", "", "pa", "parent"));
+        model.add_space("b", "", "", Tab::new("tb", "", "pb", "root"));
+        let live = [
+            ("parent", json!({"parent": "root"})),
+            ("child", json!({"parent": "parent"})),
+            ("nested", json!({"parent": "child"})),
+            ("orphan", json!({"parent": "gone"})),
+            ("loop", json!({"parent": "loop"})),
+        ].into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        let destination = |addr, place| keep_space(&model, &live, addr, place).unwrap().id.as_str();
+        assert_eq!(destination("child", "tab"), "a");
+        assert_eq!(destination("nested", "tab"), "a");
+        for place in ["right", "down"] {
+            assert_eq!(destination("child", place), "b");
+        }
+        for addr in ["root", "orphan", "loop"] {
+            assert_eq!(destination(addr, "tab"), "b");
+        }
+    }
+
+    #[test]
+    fn keep_tab_skips_ancestors_on_other_machines() {
+        use super::{Model, Tab, keep_space};
+        use serde_json::json;
+
+        let mut model = Model::default();
+        model.add_space("remote", "", "", Tab::new("ta", "", "pa", "lab/t1"));
+        model.spaces[0].machine = Some("lab".into());
+        model.add_space("local", "", "", Tab::new("tb", "", "pb", "t1"));
+        let live = [
+            ("lab/t2".to_owned(), json!({"parent": "t1"})),
+            ("t1".to_owned(), json!({"parent": "lab/t1"})),
+        ].into_iter().collect();
+        assert_eq!(keep_space(&model, &live, "lab/t2", "tab").unwrap().id, "remote");
+    }
 
     #[test]
     fn close_only_walks_hidden_children_on_older_cores() {
