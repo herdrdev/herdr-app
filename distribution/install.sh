@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the Herdr app, and herdr-core if there's none yet:
 #
-#   curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+#   curl -fsSL --proto '=https' https://releases.herdr.dev/app/install.sh | sh
 #
 # Linux: the app into ~/.local/share/herdr-app, `herdr-app` in ~/.local/bin,
 # a launcher entry and icon. macOS: Herdr.app into ~/Applications, keeping
@@ -45,10 +45,19 @@ sha256() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
+fetch() {
+  set -- --url "$1" -o "$2"
+  # Keep HTTPS releases on HTTPS, including mirror URLs and redirects.
+  case $releases in
+    [Hh][Tt][Tt][Pp][Ss]://*) set -- --proto '=https' "$@" ;;
+  esac
+  curl -fsSL "$@"
+}
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-curl -fsSL "$releases/app/latest.json" -o "$tmp/latest.json" || fail "cannot reach $releases"
+fetch "$releases/app/latest.json" "$tmp/latest.json" || fail "cannot reach $releases"
 # Read without jq: the manifest is flat enough for sed once spaces are gone.
 entry=$(tr -d '\n ' < "$tmp/latest.json" | sed -n "s/.*\"$target\":{\([^}]*\)}.*/\1/p")
 url=$(printf '%s' "$entry" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
@@ -71,7 +80,7 @@ case $url in
 esac
 
 say "Installing Herdr ${version:-} for $target..."
-curl -fsSL "$download" -o "$tmp/app.tar.gz" || fail "download failed"
+fetch "$download" "$tmp/app.tar.gz" || fail "download failed"
 [ "$(sha256 "$tmp/app.tar.gz")" = "$want" ] || fail "download is damaged (checksum mismatch); try again"
 tar -xzf "$tmp/app.tar.gz" -C "$tmp"
 mkdir -p "$bin"
@@ -137,7 +146,10 @@ fi
 # The core: installed only if there's none yet. One that's already there
 # (yours, or from a package manager) is left alone; the app updates it.
 if [ ! -e "$bin/herdr-core" ] && ! command -v herdr-core >/dev/null 2>&1; then
-  curl -fsSL "$releases/core/install.sh" | HC_INSTALL_DIR="$bin" HERDR_RELEASES_URL="$releases" sh || say "herdr-core didn't install; Herdr will offer it when it opens."
+  if ! fetch "$releases/core/install.sh" "$tmp/core-install.sh" ||
+     ! HC_INSTALL_DIR="$bin" HERDR_RELEASES_URL="$releases" sh "$tmp/core-install.sh"; then
+    say "herdr-core didn't install; Herdr will offer it when it opens."
+  fi
 fi
 
 say "Herdr is installed. Open it from your apps, or run: herdr-app"
