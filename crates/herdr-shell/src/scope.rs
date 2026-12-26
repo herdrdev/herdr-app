@@ -29,7 +29,10 @@ use std::{
 use gpui::{App, Entity, Window};
 
 use crate::{
-    engine::ShellRuntime, policy::Policy, runtime::ApplicationGeneration, view::ScriptView,
+    engine::{ShellRuntime, ViewObject},
+    policy::Policy,
+    runtime::ApplicationGeneration,
+    view::ScriptView,
 };
 
 /// What the current host call is allowed to do.
@@ -69,6 +72,9 @@ struct Frame {
     /// An earlier call this frame also answers for, if any. See [`adopt`].
     adopted: Option<u64>,
     view: Option<Entity<ScriptView>>,
+    /// GPUI holds the view mutably while it renders. Keep its script identity
+    /// on this frame so a task can check its owner without reading the entity.
+    rendering: Option<ViewObject>,
     /// Whose authority this code runs under.
     ///
     /// On the frame rather than on the thread or the runtime, because that is
@@ -245,6 +251,7 @@ pub(crate) fn enter_application(
             generation,
             adopted: None,
             view: None,
+            rendering: None,
             policy: frame.3,
             application: Some(application),
             runtime: frame.4,
@@ -276,6 +283,7 @@ fn enter_with_runtime_opt(
             generation,
             adopted: None,
             view,
+            rendering: None,
             policy,
             application,
             runtime: runtime.map_or_else(Weak::new, Rc::downgrade),
@@ -370,6 +378,18 @@ pub fn policy() -> Rc<Policy> {
 /// The view the innermost scope belongs to, if any.
 pub fn current_view() -> Option<Entity<ScriptView>> {
     STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.view.clone()))
+}
+
+pub(crate) fn set_rendering_object(object: &ViewObject) {
+    STACK.with_borrow_mut(|stack| {
+        let frame = stack.last_mut().expect("render scope");
+        debug_assert_eq!(frame.phase, ScopePhase::Render);
+        frame.rendering = Some(object.clone());
+    });
+}
+
+pub(crate) fn rendering_object() -> Option<ViewObject> {
+    STACK.with_borrow(|stack| stack.last().and_then(|frame| frame.rendering.clone()))
 }
 
 /// The evaluated application incarnation the innermost call belongs to.

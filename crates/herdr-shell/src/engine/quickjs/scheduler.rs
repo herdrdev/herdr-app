@@ -1659,7 +1659,10 @@ fn owner_from_options<'js>(
 
     let is_current = current
         .as_ref()
-        .and_then(|view| scope::with_current_app(|app| view.read(app).object().clone()))
+        .and_then(|view| {
+            scope::rendering_object()
+                .or_else(|| scope::with_current_app(|app| view.read(app).object().clone()))
+        })
         .and_then(|object| object.restore(ctx).ok())
         .is_some_and(|object| &object == owner);
     // A reload runs the new build's `init` while the view still holds the old

@@ -3312,6 +3312,7 @@ impl ShellRuntime {
                     policy.clone(),
                     object.application_generation(),
                 );
+                scope::set_rendering_object(object);
                 (self.call_render(object, generation), policy)
             })
         };
