@@ -314,6 +314,8 @@ pub(crate) enum Component {
     AvatarFallback,
     /// A full-color image, loaded from the application's own directory.
     Image(String),
+    /// The newest frame of a `LiveImage` feed, by its id.
+    LiveImage(String),
     /// A native GPUI path. Its geometry is retained in method operations and
     /// resolved against final element bounds during prepaint.
     Path {
@@ -692,6 +694,7 @@ impl Component {
             Component::OtpInput(_) => "OtpInput",
             Component::Svg(_) => "svg",
             Component::Image(_) => "image",
+            Component::LiveImage(_) => "live_image",
             Component::Accordion(_) => "Accordion",
             Component::AccordionItem => "AccordionItem",
             Component::AccordionHeader => "AccordionHeader",
@@ -1338,6 +1341,7 @@ impl SpecArena {
             | Component::Switch(value)
             | Component::Svg(value)
             | Component::Image(value)
+            | Component::LiveImage(value)
             | Component::Tabs(value)
             | Component::Tab(value)
             | Component::Progress(value)
