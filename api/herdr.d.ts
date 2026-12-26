@@ -540,10 +540,11 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
-/** Reads a value every mod can see (persisted). */
+/** Reads a value every mod can see (persisted). Live: a copy that read a key
+ *  (in render, a callback or a child) re-renders when that key changes. */
 export function shared(key: string): unknown;
 
-/** Sets a shared value; every mod re-renders so it can react. */
+/** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
 
 /**
@@ -575,4 +576,16 @@ export function watchFolder(path: string): FolderWatch;
 export interface FolderWatch extends Promise<string[]> {
   /** Resolves with [] and releases this call's watch. Safe to call again or after settlement. */
   cancel(): void;
+}
+
+export namespace remote {
+  /** Tests an SSH or Docker remote by running `hc --version`. Returns version on success. */
+  export function testConnection(entry: { kind?: "ssh"; name: string; host: string; port: number; user: string; key: string } | { kind: "docker"; name: string; container: string; user?: string | null }, options?: { timeoutMs?: number }): Promise<{ ok: true; version: string } | { ok: false; error: string }>;
+  export function saveRemote(entry: { kind?: "ssh"; name: string; host: string; port: number; user: string; key: string } | { kind: "docker"; name: string; container: string; user?: string | null }, originalName?: string | null, options?: { createOnly?: boolean }): Promise<{ error?: string }>;
+  export function removeRemote(name: string): Promise<null>;
+  export function setActiveRemote(name: string | null): Promise<null>;
+  export function load(): { remotes: { name: string; host: string; port: number; user: string; key: string }[]; docker_remotes: { kind: "docker"; name: string; container: string; user?: string }[]; entries: ({ kind: "ssh"; name: string; host: string; port: number; user: string; key: string } | { kind: "docker"; name: string; container: string; user?: string })[]; active_remote: string | null; remote_errors: { raw_name: string | null; detail: string }[]; active_remote_error?: { detail: string } };
+  /** Lists running Docker containers from the local desktop host (`docker ps`). */
+  export function listDockerContainers(): Promise<{ id: string; name: string; image: string; status: string }[]>;
+  export function reconnectNow(): null;
 }
