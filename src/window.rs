@@ -3545,7 +3545,7 @@ impl AppWindow {
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
+        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.edge" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
@@ -3851,6 +3851,23 @@ impl AppWindow {
                 };
                 if let Err(e) = self.resize_pane(&pane, &dir, amount) {
                     return self.fail(e);
+                }
+                self.save();
+            }
+            "pane.edge" => {
+                use crate::layout::Edge;
+                let edge = match Self::arg(a, "edge") {
+                    Some("left") => Edge::Left,
+                    Some("right") => Edge::Right,
+                    Some("top") => Edge::Top,
+                    Some("bottom") => Edge::Bottom,
+                    _ => return self.fail("pane.edge edge is left, right, top or bottom"),
+                };
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
+                    return self.fail("no pane to move");
+                };
+                if !self.model.edge_pane(&pane, edge) {
+                    return self.fail(format!("pane.edge needs a pane in a tab with more than one, not {pane:?}"));
                 }
                 self.save();
             }
@@ -6153,7 +6170,7 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
 
 fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
-        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
+        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.edge" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,
