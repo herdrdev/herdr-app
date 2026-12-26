@@ -1469,6 +1469,52 @@ impl TerminalView {
         }
     }
 
+    /// The picture at a window position that a mod opens: its image, the text on the
+    /// rows just above it (a program's label for it) and the mods.
+    fn picture_at(&self, pos: Point<Pixels>) -> Option<(u32, u64, String, Vec<String>)> {
+        // Rows above a picture that can hold its label.
+        const LABEL_ROWS: i32 = 4;
+        let active = self.link_handlers.borrow();
+        if active.is_empty() {
+            return None;
+        }
+        let g = self.grid.borrow();
+        let (x, y) = local(&g, pos);
+        let (cw, ch) = (f32::from(g.cell.width), f32::from(g.cell.height));
+        let hit = g.vt.placements().into_iter().rev().find(|p| {
+            let [left, top, width, height] = p.pixel_geometry(cw, ch, g.scale);
+            (left..left + width).contains(&x) && (top..top + height).contains(&y)
+        })?;
+        let above = ((hit.row - LABEL_ROWS).max(0)..hit.row)
+            .filter_map(|row| g.vt.viewport_row(row as u16))
+            .map(|cells| cells.iter().map(|c| if c.text.is_empty() { " " } else { c.text.as_str() }).collect::<String>().trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let handlers = links::picture_handlers(&above, &active);
+        (!handlers.is_empty()).then_some((hit.image, hit.generation, above, handlers))
+    }
+
+    /// Hands a clicked picture to the mods that open pictures, as a file under the app's home.
+    fn click_picture(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some((image, generation, above, handlers)) = self.picture_at(pos) else { return false };
+        let Some((width, height, mut pixels)) = self.grid.borrow().vt.image_bgra(image, [0, 0, u32::MAX, u32::MAX]) else { return false };
+        let name = format!("{}-{image}-{generation}.png", self.address.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+        let saved = cx.background_executor().spawn(async move {
+            for p in pixels.chunks_exact_mut(4) {
+                p.swap(0, 2);
+            }
+            save_picture(&crate::mods::app_dir().join("data").join("terminal-pictures"), &name, width, height, pixels)
+        });
+        cx.spawn(async move |this, cx| match saved.await {
+            Ok(path) => {
+                let _ = this.update(cx, |_, cx| cx.emit(TerminalEvent::Link(links::picture_click(handlers, &above, &path))));
+            }
+            Err(e) => tracing::warn!("terminal picture: {e:#}"),
+        }).detach();
+        true
+    }
+
     /// The link at a window position, and where it shows. A `None` from
     /// `resolve` means the candidate has not been checked yet; a resolved
     /// candidate without a native opener may still have a mod handler.
@@ -1858,6 +1904,22 @@ fn mouse_mods(m: Modifiers) -> GhosttyMods {
         mods |= GHOSTTY_MODS_CTRL as GhosttyMods;
     }
     mods
+}
+
+/// Writes a terminal's picture for a mod to show, and drops those from other days.
+fn save_picture(dir: &std::path::Path, name: &str, width: u32, height: u32, rgba: Vec<u8>) -> anyhow::Result<PathBuf> {
+    const KEEP: Duration = Duration::from_secs(24 * 3600);
+    std::fs::create_dir_all(dir)?;
+    for old in std::fs::read_dir(dir)?.flatten() {
+        if old.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > KEEP) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    let path = dir.join(name);
+    image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| anyhow::anyhow!("a {width}x{height} picture without its pixels"))?
+        .save(&path)?;
+    Ok(path)
 }
 
 fn link_mods(m: &Modifiers) -> bool {
@@ -3317,6 +3379,8 @@ impl Render for TerminalView {
         };
         let (link, spans) = found.unzip();
         self.link = link;
+        let over_picture = self.link.is_none()
+            && hover.is_some_and(|pos| link_mods(&window.modifiers()) && self.picture_at(pos).is_some());
         self.grid.borrow_mut().link_spans = spans.unwrap_or_default();
         let grid = self.grid.clone();
         let grid_paint = self.grid.clone();
@@ -3371,7 +3435,7 @@ impl Render for TerminalView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths.paths().to_vec(), cx)))
             .on_drop(cx.listener(Self::dropped_from_mod))
             .on_scroll(cx.listener(Self::scroll))
-            .when(self.link.is_some(), |d| d.cursor_pointer())
+            .when(self.link.is_some() || over_picture, |d| d.cursor_pointer())
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
                     this.grid.borrow_mut().hover = None;
@@ -3385,7 +3449,7 @@ impl Render for TerminalView {
                 this.focus.focus(window, cx);
                 this.grid.borrow().request_fit();
                 cx.notify();
-                if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
+                if link_mods(&ev.modifiers) && (this.click_link(ev.position, cx) || this.click_picture(ev.position, cx)) { return; }
                 let mut g = this.grid.borrow_mut();
                 if let (Some(track), Some(thumb)) = (g.track, g.thumb)
                     && track.contains(&ev.position)
@@ -5330,6 +5394,81 @@ mod tests {
             assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some(selected.as_str()));
         });
         crate::settings::set((*original).clone());
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_picture_goes_to_the_mods_that_open_pictures(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).h(px(200.)).child(self.0.clone())
+            }
+        }
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 8), cx)))
+        });
+        cx.run_until_parked();
+        let terminal = root.read_with(cx, |root, _| root.0.clone());
+        terminal.update(cx, |t, cx| {
+            use base64::Engine as _;
+            // A 2x1 picture, red then blue, over 4x2 placeholder cells below its label.
+            let pixels = base64::engine::general_purpose::STANDARD.encode([255u8, 0, 0, 0, 0, 255]);
+            let mut g = t.grid.borrow_mut();
+            g.vt.write(format!("\x1b_Ga=T,U=1,f=24,i=7,s=2,v=1,c=4,r=2,q=2;{pixels}\x1b\\[Image #3]\r\n\r\n").as_bytes());
+            for row in ['\u{305}', '\u{30d}'] {
+                g.vt.write(b"\x1b[38;5;7m");
+                for col in ['\u{305}', '\u{30d}', '\u{30e}', '\u{310}'] {
+                    g.vt.write(format!("\u{10eeee}{row}{col}").as_bytes());
+                }
+                g.vt.write(b"\x1b[0m\r\n");
+            }
+            drop(g);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let clicks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = clicks.clone();
+        let _sub = cx.update(|_, app| app.subscribe(&terminal, move |_, event: &super::TerminalEvent, _| {
+            if let super::TerminalEvent::Link(click) = event { seen.borrow_mut().push(click.clone()); }
+        }));
+        let at = |cx: &mut gpui::VisualTestContext, col: f32, row: f32| terminal.read_with(cx, |t, _| {
+            let g = t.grid.borrow();
+            g.origin + point(g.cell.width * col, g.cell.height * row)
+        });
+        let press = |cx: &mut gpui::VisualTestContext, pos: Point<Pixels>, modifiers: Modifiers| {
+            cx.simulate_mouse_move(pos, None, modifiers);
+            cx.simulate_mouse_down(pos, MouseButton::Left, modifiers);
+            cx.simulate_mouse_up(pos, MouseButton::Left, modifiers);
+            cx.run_until_parked();
+        };
+        let (picture, beside) = (at(cx, 2., 3.), at(cx, 10., 3.));
+        let key = if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() };
+
+        press(cx, picture, key);
+        assert!(clicks.borrow().is_empty(), "no mod opens pictures");
+
+        let rules = |kind: &str| serde_json::from_value::<Vec<crate::links::Rule>>(serde_json::json!([{"kind": kind, "pattern": ""}])).unwrap();
+        terminal.update(cx, |t, _| *t.link_handlers.borrow_mut() = vec![
+            ("files".into(), rules("file").into()),
+            ("viewer".into(), rules("picture").into()),
+        ]);
+        press(cx, beside, key);
+        press(cx, picture, Modifiers::default());
+        assert!(clicks.borrow().is_empty(), "only the picture itself, and only with the link key");
+
+        press(cx, picture, key);
+        let click = clicks.borrow_mut().pop().expect("the picture was handed over");
+        assert_eq!(click.native, None);
+        assert_eq!(click.handlers.len(), 1);
+        let (name, link) = &click.handlers[0];
+        assert_eq!((name.as_str(), &link["kind"], &link["above"]), ("viewer", &"file".into(), &"[Image #3]".into()));
+        let path = std::path::PathBuf::from(link["path"].as_str().unwrap());
+        let saved = image::open(&path).unwrap().to_rgba8();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(saved.into_raw(), [255, 0, 0, 255, 0, 0, 255, 255], "every pixel, in the right order");
     }
 
     #[gpui::test]

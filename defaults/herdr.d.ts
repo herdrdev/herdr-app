@@ -506,7 +506,7 @@ export function notify(n: {
   action?: { name: string; args?: Record<string, unknown> };
 }): string;
 
-/** A Ctrl/Cmd-click on a terminal link, passed to the mod's link.js. */
+/** A Ctrl/Cmd-click on a terminal link or picture, passed to the mod's link.js. */
 export interface LinkClick {
   link:
     | { kind: "url"; raw: string; url: string }
@@ -518,6 +518,10 @@ export interface LinkClick {
         line?: number;
         /** 1-based column from a plain path suffix, if present and valid and the line is valid. */
         column?: number;
+        /** Only for a `picture` rule: the text on the four rows above the picture, where programs
+         *  label it, blank rows left out. `path` is then a PNG of the pixels the terminal has,
+         *  under the app's home and kept for a day. */
+        above?: string;
       };
   source: {
     terminal: string;
