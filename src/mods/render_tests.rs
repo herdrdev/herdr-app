@@ -1177,6 +1177,29 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
     assert!(tile.contains(":tooltip[Str(\"Catppuccin Macchiato\")]"), "the tooltip should show the full title-cased theme name: {tile}");
 }
 
+/// Settings > Alerts offers the four corners for in-app notifications and
+/// marks the one in settings.json, the bottom right when it names none.
+#[gpui::test]
+fn settings_offer_the_corner_notifications_stack_in(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut chosen = |position: Option<&str>| {
+        let mut p = props();
+        p["section"] = json!("alerts");
+        // What the page read from settings.json.
+        let read = position.map(|position| format!("this.person.notification_position = '{position}';"));
+        let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), read.as_deref()).unwrap();
+        let corners: Vec<&str> = tree.lines().filter(|l| l.contains("st-notification-position-")).collect();
+        assert_eq!(corners.len(), 4, "{tree}");
+        // Only the chosen corner gets the selected look.
+        corners.iter().filter(|l| l.contains(" .border_1 ")).map(|l| l.to_string()).collect::<Vec<_>>()
+    };
+    let default = chosen(None);
+    assert!(default.len() == 1 && default[0].contains("st-notification-position-Bottom right"), "{default:?}");
+    let top_left = chosen(Some("top_left"));
+    assert!(top_left.len() == 1 && top_left[0].contains("st-notification-position-Top left"), "{top_left:?}");
+}
+
 #[gpui::test]
 fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
