@@ -20,6 +20,7 @@ struct Palette {
     background: u32,
     foreground: u32,
     selection: u32,
+    selection_foreground: Option<u32>,
     cursor: Option<u32>,
     ansi: [u32; 16],
     /// working, blocked, done: the presets pick their own; theme files take
@@ -33,6 +34,7 @@ const GRAPHITE: Palette = Palette {
     background: 0x17191d,
     foreground: 0xd2d4d9,
     selection: 0x394454,
+    selection_foreground: None,
     cursor: None,
     status: DARK_STATUS,
     ansi: [
@@ -44,6 +46,7 @@ const INK: Palette = Palette {
     background: 0x111720,
     foreground: 0xcdd6e4,
     selection: 0x344861,
+    selection_foreground: None,
     cursor: None,
     status: DARK_STATUS,
     ansi: [
@@ -55,6 +58,7 @@ const MOSS: Palette = Palette {
     background: 0x151c19,
     foreground: 0xcdd7ce,
     selection: 0x354a40,
+    selection_foreground: None,
     cursor: None,
     status: DARK_STATUS,
     ansi: [
@@ -69,6 +73,7 @@ const PAPER: Palette = Palette {
     background: 0xffffff,
     foreground: 0x25272c,
     selection: 0xcfdcf5,
+    selection_foreground: None,
     cursor: Some(0x25272c),
     status: Some([0x9a6700, 0xc93c2c, 0x2f6fe4]),
     ansi: [
@@ -107,6 +112,7 @@ struct ThemeFile {
     background: String,
     foreground: String,
     selection: String,
+    selection_foreground: Option<String>,
     cursor: Option<String>,
     ansi: [String; 16],
     #[serde(default)]
@@ -203,10 +209,12 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
         }
     }
     let cursor = f.cursor.as_deref().map(|v| c("cursor", v)).transpose()?;
+    let selection_foreground = f.selection_foreground.as_deref().map(|v| c("selection_foreground", v)).transpose()?;
     let p = Palette {
         background: c("background", &f.background)?,
         foreground: c("foreground", &f.foreground)?,
         selection: c("selection", &f.selection)?,
+        selection_foreground,
         cursor,
         ansi,
         status: None,
@@ -265,6 +273,20 @@ pub fn theme_is_light(name: &str) -> bool {
 fn is_light(c: u32) -> bool {
     let ch = |s: u32| ((c >> s) & 255) as f32 / 255.0;
     0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0) > 0.5
+}
+
+#[test]
+fn selection_foreground_is_optional_in_theme_files_and_overrides() {
+    let text = r##"{
+  "background": "#010203", "foreground": "#abb2bf", "selection": "#323844",
+  "selection_foreground": "#ff00aa",
+  "ansi": ["#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203", "#010203"]
+}"##;
+    let (palette, overrides) = parse_theme_file("selection-foreground-test", text).unwrap();
+    assert_eq!(resolve(&palette, &overrides)["selection_foreground"], "#ff00aa");
+    let overrides = BTreeMap::from([("selection_foreground".into(), "#112233".into())]);
+    assert_eq!(resolve(&palette, &overrides)["selection_foreground"], "#112233");
+    assert!(!resolve(&PAPER, &BTreeMap::new()).contains_key("selection_foreground"));
 }
 
 /// Every theme that can be shown, presets first, each with its colors
@@ -356,6 +378,9 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     .collect();
     for (i, c) in p.ansi.iter().enumerate() {
         t.insert(format!("ansi{i}"), hex(*c));
+    }
+    if let Some(selection_foreground) = p.selection_foreground {
+        t.insert("selection_foreground".into(), hex(selection_foreground));
     }
     for (k, v) in overrides {
         t.insert(k.clone(), v.clone());
