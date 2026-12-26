@@ -1,6 +1,7 @@
 // Workspace spaces adapted from Herdr's shipped spaces mod. Worktrees sit under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
+// its first terminal is in now, only where unusual: branch, ahead/behind. At the end, its most
+// urgent agent status: "!" when one needs you, else a dot when one is done, else a spinner while one works. Click to
 // switch, right-click for its menu, drag to reorder.
 
 import { div, svg } from "gpui-kit";
@@ -89,13 +90,14 @@ const colorFill = (t, color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.t
 // selector, modifier or joiner can signal that we matched only part of a glyph.
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
 
-// A space speaks up only when something in it needs you.
-function glyph(status) {
-  return status === "blocked" || status === "done" ? "●" : "·";
-}
-
-function tone(t, status) {
-  return t[status] ?? t.unknown;
+// A space's most urgent agent status (blocked, then done, then working), drawn as in the agents
+// list: "!", a dot, a spinner; null while they are idle. small: the rail's corner badge.
+function statusMark(t, status, small = false) {
+  if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(small ? 9 : 12).flex_none().text_color(t.working).spin(900);
+  if (status === "done") return div().size(small ? 6 : 7).flex_none().rounded_full().bg(t.done);
+  if (status !== "blocked") return null;
+  return h_flex().h(small ? 11 : 16).px(small ? 2 : 4).flex_none().items_center().justify_center().rounded(small ? 3 : 4)
+    .bg(`${t.blocked}26`).text_color(t.blocked).text_size(small ? 8.5 : 10.5).font_bold().child("!");
 }
 
 export async function coreMachines() {
@@ -499,7 +501,7 @@ export class SpaceList {
   // branch goes when the name already says it (a worktree is named after its branch),
   // and master/main go: nearly every space is on one. When the row is full, it
   // and the name both start from their text's width and give way in proportion.
-  gitTail(g, tree, name, t) {
+  gitTail(g, tree, name, t, mark) {
     const raw = g.branch ?? "detached";
     const fullName = name.toLowerCase();
     const emoji = EMOJI.exec(name)?.[0];
@@ -521,11 +523,13 @@ export class SpaceList {
       .text_color(t.dim)
       .when(Boolean(where), (el) => el.child(div().min_w(0).max_w(110).truncate().tooltip(where).child(where)))
       .when(g.ahead > 0, (el) => el.child(div().flex_none().child(`\u2191${g.ahead}`)))
-      .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
+      .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)))
+      .when(Boolean(mark), (el) => el.child(h_flex().w(14).flex_none().justify_center().child(mark)));
   }
 
   row({ w, i, g, tree }, t, fill, fromIndex, sp) {
     const on = w.active;
+    const mark = statusMark(t, w.status);
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
     return v_flex()
@@ -578,11 +582,13 @@ export class SpaceList {
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, tree, w.name, t, mark) : div().flex_1())
+          .when(!g && Boolean(mark), (el) => el.child(h_flex().w(14).flex_none().justify_center().child(mark))),
       );
   }
 
   compact({ w }, t, fill) {
+    const badge = statusMark(t, w.status, true);
     const emoji = EMOJI.exec(w.name)?.[0];
     return railCell(h_flex()
       .id(`space-${w.id}`)
@@ -601,7 +607,8 @@ export class SpaceList {
       .child(lettersOn() ? letterMark(w.name, fill, 18, 10.5)
         : emoji ? div().text_size(14).child(emoji)
         : div().size(12).rounded(4).bg(fill).opacity(w.active ? 1 : 0.75))
-      .child(div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))));
+      // A corner badge, as on an app icon: the cell is too narrow for a slot beside the mark.
+      .when(Boolean(badge), (el) => el.child(div().absolute().top(1).right(1).child(badge))));
   }
 
   rows(t, collapsed, sp) {

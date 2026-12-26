@@ -554,6 +554,26 @@ test("the list reveals the active space again when a machine header shifts its p
   expect(h.view.scroll.calls).toEqual([1, 2]);
 });
 
+for (const file of ["spaces/main.js", "sheet-side/spaces.js"]) test(`${file}: a space's mark follows its status, and idle draws nothing`, async () => {
+  const code = await readFile(new URL(`../defaults/mods/${file}`, import.meta.url), "utf8");
+  const statusMark = code.match(/^function statusMark[\s\S]*?^}/m)![0];
+  const calls: [string, unknown][] = [];
+  const element: any = new Proxy({}, { get: (_, method) => (...args: unknown[]) => { calls.push([String(method), args[0]]); return element; } });
+  const make = (kind: string) => (arg: unknown) => { calls.push([kind, arg]); return element; };
+  const draw = new Function("div", "svg", "h_flex", `${statusMark}; return statusMark;`)(make("div"), make("svg"), make("h_flex"));
+  const t = { working: "#111111", done: "#222222", blocked: "#333333" };
+  for (const small of [false, true]) {
+    const drawn = (status: string | null) => { calls.length = 0; return draw(t, status, small) && [...calls]; };
+    expect(drawn("working")).toContainEqual(["spin", 900]);
+    expect(drawn("working")).toContainEqual(["text_color", t.working]);
+    expect(drawn("done")).toContainEqual(["bg", t.done]);
+    expect(drawn("blocked")).toContainEqual(["child", "!"]);
+    expect(drawn("blocked")).toContainEqual(["text_color", t.blocked]);
+    expect(drawn("idle")).toBeNull();
+    expect(drawn(null)).toBeNull();
+  }
+});
+
 test("space avatars keep complete emoji sequences", () => {
   const spaceAvatar = new Function("View", `${source}; return spaceAvatar;`)(class {});
   const england = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";

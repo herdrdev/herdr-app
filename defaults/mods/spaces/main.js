@@ -1,6 +1,7 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
+// its first terminal is in now, only where unusual: branch, ahead/behind. At the end, its most
+// urgent agent status: "!" when one needs you, else a dot when one is done, else a spinner while one works. Click to
 // switch, right-click for its menu, drag to reorder.
 
 import { View, div, svg } from "gpui-kit";
@@ -68,9 +69,19 @@ function spaceAvatar(name) {
   return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
 }
 
-// A space speaks up only when something in it needs you.
+// Kept for mods that import them: a text mark and color for a status.
 export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
+}
+
+// A space's most urgent agent status (blocked, then done, then working), drawn as in the agents
+// list: "!", a dot, a spinner; null while they are idle. small: the rail's corner badge.
+function statusMark(t, status, small = false) {
+  if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(small ? 9 : 12).flex_none().text_color(t.working).spin(900);
+  if (status === "done") return div().size(small ? 6 : 7).flex_none().rounded_full().bg(t.done);
+  if (status !== "blocked") return null;
+  return h_flex().h(small ? 11 : 16).px(small ? 2 : 4).flex_none().items_center().justify_center().rounded(small ? 3 : 4)
+    .bg(`${t.blocked}26`).text_color(t.blocked).text_size(small ? 8.5 : 10.5).font_bold().child("!");
 }
 
 export function tone(t, status) {
@@ -437,7 +448,7 @@ export default class Spaces extends View {
   // branch goes when the name already says it (a worktree is named after its branch),
   // and master/main go: nearly every space is on one. When the row is full, it
   // and the name both start from their text's width and give way in proportion.
-  gitTail(g, tree, name, t) {
+  gitTail(g, tree, name, t, mark) {
     const raw = g.branch ?? "detached";
     const fullName = name.toLowerCase();
     const emoji = EMOJI.exec(name)?.[0];
@@ -459,11 +470,13 @@ export default class Spaces extends View {
       .text_color(t.dim)
       .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
       .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
-      .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
+      .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)))
+      .when(Boolean(mark), (el) => el.child(h_flex().w(14).flex_none().justify_center().child(mark)));
   }
 
   row({ w, i, g, tree }, t) {
     const on = w.active;
+    const mark = statusMark(t, w.status);
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
@@ -515,11 +528,13 @@ export default class Spaces extends View {
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, tree, w.name, t, mark) : div().flex_1())
+          .when(!g && Boolean(mark), (el) => el.child(h_flex().w(14).flex_none().justify_center().child(mark))),
       );
   }
 
   compact({ w, i }, t) {
+    const badge = statusMark(t, w.status, true);
     return railCell(h_flex()
       .id(`space-${w.id}`)
       .relative()
@@ -532,7 +547,8 @@ export default class Spaces extends View {
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
-      .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
+      // A corner badge, as on an app icon: the cell is too narrow for a slot beside the mark.
+      .when(Boolean(badge), (el) => el.child(div().absolute().top(1).right(1).child(badge))));
   }
 
   render() {
