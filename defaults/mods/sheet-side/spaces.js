@@ -1,7 +1,7 @@
 // Workspace spaces adapted from Herdr's shipped spaces mod. Worktrees sit under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. At the end, its agents at a glance:
-// a spinner while one works, a dot once one is done, "!" when one needs you (as in the agents list). Click to
+// its first terminal is in now, only where unusual: branch, ahead/behind. At the end, its most
+// urgent agent status: "!" when one needs you, else a dot when one is done, else a spinner while one works. Click to
 // switch, right-click for its menu, drag to reorder.
 
 import { div, svg } from "gpui-kit";
@@ -90,9 +90,8 @@ const colorFill = (t, color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.t
 // selector, modifier or joiner can signal that we matched only part of a glyph.
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
 
-// A space speaks up only when something in it needs you.
-// Its agents at a glance, drawn as in the agents list: a spinner while one works, a dot once
-// one is done, a "!" when one needs you; null while they are idle. small: the rail's corner badge.
+// A space's most urgent agent status (blocked, then done, then working), drawn as in the agents
+// list: "!", a dot, a spinner; null while they are idle. small: the rail's corner badge.
 function statusMark(t, status, small = false) {
   if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(small ? 9 : 12).flex_none().text_color(t.working).spin(900);
   if (status === "done") return div().size(small ? 6 : 7).flex_none().rounded_full().bg(t.done);
@@ -100,7 +99,6 @@ function statusMark(t, status, small = false) {
   return h_flex().h(small ? 11 : 16).px(small ? 2 : 4).flex_none().items_center().justify_center().rounded(small ? 3 : 4)
     .bg(`${t.blocked}26`).text_color(t.blocked).text_size(small ? 8.5 : 10.5).font_bold().child("!");
 }
-
 
 export async function coreMachines() {
   const result = await hc(["machine", "ls", "--json"]);
