@@ -3983,6 +3983,9 @@ declare module "os" {
 }
 declare module "fs/promises" {
   export interface Dirent { name: string; isDirectory(): boolean; }
+  /** What `stat` reports: the size in bytes, the last change in milliseconds since 1970
+   *  (`null` where the filesystem keeps none), and whether the path is a file or a folder. */
+  export interface Stats { size: number; mtimeMs: number | null; isFile(): boolean; isDirectory(): boolean; }
   export interface MakeDirectoryOptions { recursive?: boolean; }
   export function readFile(path: string): Promise<Uint8Array>;
   export function readFile(path: string, encoding: "utf8" | { encoding: "utf8" }): Promise<string>;
@@ -3990,6 +3993,9 @@ declare module "fs/promises" {
   export function readdir(path: string): Promise<string[]>;
   export function readdir(path: string, options: { withFileTypes: true }): Promise<Dirent[]>;
   export function exists(path: string): Promise<boolean>;
+  /** A path's size and last change without reading it (a link is followed). `null` when
+   *  nothing is there; a path outside the granted folders still rejects. */
+  export function stat(path: string): Promise<Stats | null>;
   export function unlink(path: string): Promise<void>;
   export function rmdir(path: string): Promise<void>;
   export function mkdir(path: string, options?: MakeDirectoryOptions): Promise<void>;
@@ -4721,6 +4727,8 @@ mod tests {
                 .contains("writeFile(path: string, contents: string | Uint8Array): Promise<void>;")
         );
         assert!(declarations.contains("export interface Dirent"));
+        assert!(declarations.contains("export interface Stats"));
+        assert!(declarations.contains("stat(path: string): Promise<Stats | null>;"));
         assert!(declarations.contains("isDirectory(): boolean;"));
         assert!(declarations.contains("readdir(path: string): Promise<string[]>;"));
         assert!(declarations.contains(
