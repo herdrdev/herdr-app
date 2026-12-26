@@ -632,3 +632,49 @@ test("Add a machine closes Settings before opening the settings hand-off", () =>
     ]);
   } finally { Object.assign(globalThis, { window: previous }); }
 });
+
+test("the agent notification switches write only what is off, and turn back on", async () => {
+  resetDisk('{"zoom":1,"notifications":"system"}');
+  const view = new Settings();
+  await view.load();
+  const switches = () => {
+    const seen: Record<string, { on: boolean; click: (event: unknown, cx: unknown) => void }> = {};
+    const toggle = view.toggle;
+    view.toggle = (_t: unknown, id: string, on: boolean, click: (event: unknown, cx: unknown) => void) => {
+      seen[id] = { on, click };
+      return element;
+    };
+    try { view.alerts({}); } finally { view.toggle = toggle; }
+    return seen;
+  };
+  const flip = (id: string) => settled((cx) => switches()[id].click(null, cx));
+  expect(switches()["st-notify-blocked"].on).toBe(true);
+  expect(switches()["st-notify-done"].on).toBe(true);
+
+  await flip("st-notify-done");
+  expect(JSON.parse(disk.raw!)).toEqual({ zoom: 1, notifications: "system", agent_notifications: { done: false } });
+  expect(switches()["st-notify-done"].on).toBe(false);
+  expect(switches()["st-notify-blocked"].on).toBe(true);
+
+  await flip("st-notify-blocked");
+  expect(JSON.parse(disk.raw!).agent_notifications).toEqual({ done: false, blocked: false });
+
+  await flip("st-notify-done");
+  await flip("st-notify-blocked");
+  expect(JSON.parse(disk.raw!)).toEqual({ zoom: 1, notifications: "system" });
+  expect(switches()["st-notify-blocked"].on).toBe(true);
+});
+
+test("two clicks on an agent notification switch before a reload flip the saved value twice", async () => {
+  resetDisk('{"agent_notifications":{"blocked":false}}');
+  const view = new Settings();
+  await view.load();
+  let click!: (event: unknown, cx: unknown) => void;
+  view.toggle = (_t: unknown, id: string, _on: boolean, action: typeof click) => {
+    if (id === "st-notify-done") click = action;
+    return element;
+  };
+  view.alerts({});
+  await Promise.all([settled((cx) => click(null, cx)), settled((cx) => click(null, cx))]);
+  expect(JSON.parse(disk.raw!)).toEqual({ agent_notifications: { blocked: false } });
+});

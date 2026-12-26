@@ -372,6 +372,8 @@ pub struct Person {
     pub sounds: Sounds,
     #[serde(skip_serializing_if = "NotificationDelivery::is_in_app")]
     pub notifications: NotificationDelivery,
+    #[serde(skip_serializing_if = "AgentNotifications::is_default")]
+    pub agent_notifications: AgentNotifications,
     /// The herdr-core to use, when it isn't where Herdr looks (core_bin.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
@@ -489,6 +491,7 @@ impl Default for Person {
             zoom: 1.0,
             sounds: Sounds::default(),
             notifications: NotificationDelivery::default(),
+            agent_notifications: AgentNotifications::default(),
             core: None,
             wsl: None,
             font: None,
@@ -527,6 +530,31 @@ pub enum NotificationDelivery {
 impl NotificationDelivery {
     fn is_in_app(&self) -> bool {
         *self == Self::InApp
+    }
+}
+
+/// Which agent alerts post a notification, wherever `notifications` sends
+/// it: when an agent needs you (`blocked`), and when one finished while you
+/// weren't looking (`done`). The sound has its own switch (`sounds`), and
+/// notifications that aren't about an agent always show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentNotifications {
+    #[serde(skip_serializing_if = "is_true")]
+    pub blocked: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub done: bool,
+}
+
+impl Default for AgentNotifications {
+    fn default() -> Self {
+        AgentNotifications { blocked: true, done: true }
+    }
+}
+
+impl AgentNotifications {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -1359,12 +1387,26 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, agent_notifications: AgentNotifications { blocked: false, done: true }, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn agent_notifications_default_on_and_only_the_ones_turned_off_are_written() {
+        let default = parse_person("{}").unwrap();
+        assert_eq!(default.agent_notifications, AgentNotifications { blocked: true, done: true });
+        assert_eq!(serde_json::to_value(default).unwrap().get("agent_notifications"), None);
+
+        let quiet_done = parse_person(r#"{"agent_notifications":{"done":false}}"#).unwrap();
+        assert_eq!(quiet_done.agent_notifications, AgentNotifications { blocked: true, done: false });
+        assert_eq!(serde_json::to_value(quiet_done).unwrap()["agent_notifications"], serde_json::json!({"done": false}));
+
+        let all_on = parse_person(r#"{"agent_notifications":{"blocked":true,"done":true}}"#).unwrap();
+        assert_eq!(serde_json::to_value(all_on).unwrap().get("agent_notifications"), None);
     }
 
     #[test]
