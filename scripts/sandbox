@@ -41,7 +41,8 @@ export HERDR_APP_NO_SOUND=1
 # The private X display, once started (Weston picks the number).
 if [[ -f $root/display ]]; then export DISPLAY=$(cat "$root/display"); fi
 
-ours() { { tr '\0' '\n' <"/proc/$1/environ"; } 2>/dev/null | grep -qx "HERDR_APP_HOME=$HERDR_APP_HOME"; }
+# Not grep -q: it can quit before tr is done, and pipefail turns tr's SIGPIPE into a no.
+ours() { { tr '\0' '\n' <"/proc/$1/environ"; } 2>/dev/null | grep -x "HERDR_APP_HOME=$HERDR_APP_HOME" >/dev/null; }
 
 start_display() {
   mkdir -p "$root"
