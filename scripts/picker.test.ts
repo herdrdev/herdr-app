@@ -23,11 +23,12 @@ const source = await readFile(new URL("../defaults/mods/picker/main.js", import.
 const element = () => new Element();
 const commands: unknown[][] = [];
 let testSpaces: any[] = [];
+let testPanes: any[] = [];
 let closed = 0;
 const values: Record<string, any> = {
   View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
   Input: { new: element }, InputState: { new: () => ({ handlers: {} as Record<string, any>, on(name: string, handler: any) { this.handlers[name] = handler; }, focus() {} }) },
-  agents: () => [], spaces: () => testSpaces, terminals: () => [], theme: () => ({ hover: "hover" }),
+  agents: () => [], panes: () => testPanes, spaces: () => testSpaces, terminals: () => [], theme: () => ({ hover: "hover" }),
   settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: () => ({}),
   setShared() {}, closeOverlay() { closed++; }, openOverlay() {}, run(...args: unknown[]) { commands.push(args); }, hc() {},
 };
@@ -35,6 +36,7 @@ const Picker = new Function(...Object.keys(values), source.replace(/^import .*;\
 const cx = { notify() {}, stop_propagation() {}, timer: { after() {} }, focus_handle() {}, spawn() {} };
 function picker(machines = 12) {
   testSpaces = [];
+  testPanes = [];
   closed = 0;
   const view = new Picker();
   view.init({}, cx);
@@ -215,4 +217,32 @@ test("picker heads use the complete emoji in the colored avatar and keep the spa
   const plain = head("plain")!;
   expect(plain.nodes[0].nodes).toEqual(["P"]);
   expect(plain.nodes[0].calls.bg).toBeDefined();
+});
+
+test("picker rows show and match the label the tab bar shows", () => {
+  const view = picker(0);
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  testSpaces = [{ id: "api", name: "api", status: "working", tabs: [
+    { id: "agent-tab", name: "1", named: false },
+    { id: "shell-tab", name: "2", named: false },
+    { id: "mine-tab", name: "fix login", named: true },
+  ] }];
+  testPanes = [
+    { pane: "p1", terminal: "t1", tab: "agent-tab", title: "✳ Herdr session names", program: claude },
+    { pane: "p2", terminal: "t2", tab: "shell-tab", title: "~/src/api", program: { key: "zsh", name: "zsh" } },
+    { pane: "p3", terminal: "t3", tab: "mine-tab", title: "Other task", program: claude },
+  ];
+  commands.length = 0;
+  let tree = view.render();
+  expect(find(tree, "pk-agent-tab").nodes[1].nodes).toEqual(["Herdr session names"]);
+  expect(find(tree, "pk-shell-tab").nodes[1].nodes).toEqual(["zsh"]);
+  expect(find(tree, "pk-mine-tab").nodes[1].nodes).toEqual(["fix login"]);
+  view.input.value = () => "session";
+  view.input.handlers.change({}, cx);
+  tree = view.render();
+  expect(find(tree, "pk-agent-tab")).toBeDefined();
+  expect(find(tree, "pk-shell-tab")).toBeUndefined();
+  expect(find(tree, "pk-mine-tab")).toBeUndefined();
+  view.input.handlers.submit({}, cx);
+  expect(commands).toEqual([["tab.select", { id: "agent-tab" }]]);
 });
