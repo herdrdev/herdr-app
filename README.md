@@ -25,11 +25,23 @@ brew install --cask herdr-app
 
 ### Windows
 
-Run in PowerShell on x64 Windows with curl and tar installed (Windows 10 1803 or newer):
+Run in PowerShell on Windows with curl and tar installed (Windows 10 1803 or newer):
 
 ```powershell
 irm https://releases.herdr.dev/app/install.ps1 | iex
 ```
+
+The installer picks the build for your architecture: `x64` gets `windows-x86_64`, and Arm gets
+`windows-aarch64` as soon as a release carries one. Until then, Arm runs the release installer only
+with an archive you built yourself:
+
+```powershell
+$env:HERDR_APP_ARCHIVE = "C:\path\to\herdr-app-windows-aarch64.tar.gz"
+irm https://releases.herdr.dev/app/install.ps1 | iex
+```
+
+[Build from source](#build-from-source) produces that archive: `scripts/package aarch64-pc-windows-msvc`
+writes `dist/herdr-app-windows-aarch64.tar.gz`.
 
 Herdr appears in the Start menu. The installer adds `%LOCALAPPDATA%\Programs\herdr-app` to your user PATH. Open a new terminal to pick it up.
 
