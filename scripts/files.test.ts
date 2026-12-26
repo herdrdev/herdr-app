@@ -166,3 +166,46 @@ test("Files uses guest shell only for WSL or remote folders on Windows", async (
     }
   }
 });
+
+test("Files finds where a clicked line starts, past the end at the last line", () => {
+  const lineStart = new Function(`${source.slice(source.indexOf("function lineStart(")).split("\nexport default class")[0]}; return lineStart;`)();
+  expect(lineStart("a\nbb\nccc", 1)).toBe(0);
+  expect(lineStart("a\nbb\nccc", 3)).toBe(5);
+  expect(lineStart("a\nbb\nccc", 9)).toBe(5);
+  expect(lineStart("日本\n語", 2)).toBe(3);
+});
+
+const linkSource = await readFile(new URL("../defaults/mods/files/link.js", import.meta.url), "utf8");
+const handler = (texts: Record<string, string | null>) => {
+  const runs: unknown[][] = [], reads: unknown[][] = [];
+  const handleLink = new Function("run", "readTextFile", `${linkSource.replace(/^import .*;$/gm, "").replace("export async function", "async function")}; return handleLink;`)(
+    (...args: unknown[]) => { runs.push(args); },
+    async (path: string, options: unknown) => { reads.push([path, options]); return texts[path] ?? null; },
+  );
+  return { handleLink, runs, reads };
+};
+const source_ = (machine: string | null, cwd: string | null) => ({ terminal: "t1", machine, cwd, pane: "p1", tab: "tab1", space: "s1" });
+
+test("Files opens a clicked local text file in a tab at its line", async () => {
+  const { handleLink, runs } = handler({ "/repo/src/app.rs": "fn main() {}\n" });
+  const link = { kind: "file", raw: "src/app.rs:42", path: "/repo/src/app.rs", line: 42 };
+  expect(await handleLink({ link, source: source_(null, "/repo") })).toBe("handled");
+  expect(runs).toEqual([["tab.new", { mod: "files", space: "s1", props: { file: "/repo/src/app.rs", line: 42, on: null } }]]);
+});
+
+test("Files opens a remote file relative to the terminal's folder there", async () => {
+  const { handleLink, runs, reads } = handler({ "/home/u/p/src/a.rs": "x" });
+  const link = { kind: "file", raw: "./src/a.rs:7:3", path: null, line: 7, column: 3 };
+  expect(await handleLink({ link, source: source_("dev", "/home/u/p/") })).toBe("handled");
+  expect(reads).toEqual([["/home/u/p/src/a.rs", { on: "dev" }]]);
+  expect((runs[0][1] as { props: unknown }).props).toEqual({ file: "/home/u/p/src/a.rs", line: 7, on: "dev" });
+});
+
+test("Files leaves binary, unreadable and unresolved files to the next handler", async () => {
+  const { handleLink, runs } = handler({ "/repo/a.png": "\u0089PNG\0" });
+  expect(await handleLink({ link: { kind: "file", raw: "a.png", path: "/repo/a.png" }, source: source_(null, "/repo") })).toBe("pass");
+  expect(await handleLink({ link: { kind: "file", raw: "gone.txt", path: "/repo/gone.txt" }, source: source_(null, "/repo") })).toBe("pass");
+  expect(await handleLink({ link: { kind: "file", raw: "missing.txt", path: null }, source: source_(null, "/repo") })).toBe("pass");
+  expect(await handleLink({ link: { kind: "url", raw: "https://a.io", url: "https://a.io" }, source: source_(null, "/repo") })).toBe("pass");
+  expect(runs).toEqual([]);
+});
