@@ -2277,6 +2277,14 @@ impl ShellRuntime {
         self.retire_templates(application);
     }
 
+    /// Frees unreachable script objects now. A retired generation's async
+    /// functions can await each other in a cycle that reference counting never
+    /// frees, so what they hold, like an open socket, would stay open until
+    /// QuickJS next collected on its own.
+    pub(crate) fn collect_garbage(&self) {
+        self.js_runtime.run_gc();
+    }
+
     /// The `Drop`-path counterpart of [`Self::release_application_generation`].
     ///
     /// Application effects are deliberately left to the release subscription
