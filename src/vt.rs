@@ -87,6 +87,8 @@ pub struct Theme {
     pub selection_bg: Rgb,
     pub palette16: [Rgb; 16],
     pub minimum_contrast: f32,
+    pub cursor_style: crate::settings::CursorStyle,
+    pub cursor_blink: bool,
 }
 
 /// The terminal colors from settings.json's theme.
@@ -98,7 +100,8 @@ pub fn theme() -> Theme {
     for (i, c) in palette16.iter_mut().enumerate() {
         *c = get(&format!("ansi{i}"));
     }
-    Theme { fg: get("terminal_foreground"), bg: get("background"), cursor: get("cursor"), selection_bg: get("selection"), palette16, minimum_contrast: crate::settings::get().minimum_contrast }
+    let s = crate::settings::get();
+    Theme { fg: get("terminal_foreground"), bg: get("background"), cursor: get("cursor"), selection_bg: get("selection"), palette16, minimum_contrast: s.minimum_contrast, cursor_style: s.cursor_style, cursor_blink: s.cursor_blink }
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -148,6 +151,8 @@ pub struct Cursor {
     pub y: u16,
     pub shape: CursorShape,
     pub color: Rgb,
+    /// The program's or the setting's blink (DEC mode 12).
+    pub blinking: bool,
 }
 
 pub struct Frame {
@@ -848,6 +853,16 @@ impl Vt {
             ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg as *const _ as *const c_void);
             ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cur as *const _ as *const c_void);
             ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, &palette as *const _ as *const c_void);
+            // Defaults only: a program's own DECSCUSR still wins, as in Ghostty.
+            use crate::settings::CursorStyle;
+            let style = match t.cursor_style {
+                CursorStyle::Block => GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK,
+                CursorStyle::Bar => GHOSTTY_TERMINAL_CURSOR_STYLE_BAR,
+                CursorStyle::Underline => GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE,
+                CursorStyle::BlockHollow => GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW,
+            };
+            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &style as *const _ as *const c_void);
+            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &t.cursor_blink as *const _ as *const c_void);
         }
     }
 
@@ -1932,6 +1947,7 @@ impl Vt {
                     _ => CursorShape::Block,
                 },
                 color: if colors.cursor_has_value { colors.cursor.into() } else { fg_default },
+                blinking: cur.blinking,
             });
 
             let mut drawn = self.drawable();
@@ -2664,6 +2680,20 @@ mod tests {
         for (i, fg) in expected.iter().enumerate() {
             assert_eq!(restored.rows[i][1].fg, *fg);
         }
+    }
+
+    #[test]
+    fn cursor_settings_are_defaults_a_program_can_override() {
+        use crate::settings::CursorStyle;
+        let mut vt = Vt::new(8, 2);
+        let cursor = |vt: &mut Vt| vt.frame().cursor.map(|c| (c.shape, c.blinking));
+        assert!(cursor(&mut vt) == Some((CursorShape::Block, false)));
+        vt.set_theme(Theme { cursor_style: CursorStyle::Bar, cursor_blink: true, ..theme() });
+        assert!(cursor(&mut vt) == Some((CursorShape::Bar, true)));
+        vt.write(b"\x1b[2 q"); // the program asks for a steady block
+        assert!(cursor(&mut vt) == Some((CursorShape::Block, false)));
+        vt.write(b"\x1b[0 q"); // and resets to the setting
+        assert!(cursor(&mut vt) == Some((CursorShape::Bar, true)));
     }
 
     #[test]
