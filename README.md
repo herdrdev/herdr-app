@@ -46,6 +46,7 @@ A **space** holds work on one machine, usually in one repo. Each space has **tab
 
 An unnamed space follows its first terminal's folder. Name a space or tab when you want a label that stays.
 New tabs start in the focused terminal's folder.
+Right-click a terminal or a space to open its folder in Explorer, Finder or your file manager.
 
 The agents sidebar brings agents from your spaces into one list, including workers started by another agent.
 Agents that report status show as:

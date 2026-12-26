@@ -1722,9 +1722,37 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         if patch["tab"] == "pane" {
             let at = |label: &str| tree.find(label).unwrap_or_else(|| panic!("{label} missing: {tree}"));
             assert!(at("Rename") < at("Split right"), "Rename leads the pane menu: {tree}");
+            assert!(at("Zoom") < at("Open folder") && at("Open folder") < at("Send right-clicks"), "{tree}");
+        }
+        if patch["tab"] == "space" {
+            // s1 is on this computer, with a terminal in a folder.
+            assert!(tree.contains("Open folder"), "{tree}");
         }
     }
     eprintln!("18 local-state/overlay cases, each twice: {:?}", start.elapsed());
+}
+
+#[gpui::test]
+fn menus_open_folders_on_this_computer_only(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let menu = |cx: &mut TestAppContext, platform: &str, tab: &str, target: Value| {
+        let mut p = props();
+        p.as_object_mut().unwrap().extend(json!({"tab": tab, "target": target}).as_object().unwrap().clone());
+        let mut values = fixture(true, p, updates("current", "current"));
+        values.insert("window".into(), json!({"platform": platform}));
+        let terminals = values.get_mut("terminals").unwrap().as_array_mut().unwrap();
+        terminals.push(json!({"address":"remote/t7","name":"Far","title":"Far","argv":["sh"],"parent":null,"labels":{},"state":"running","status":null,"cwd":"/srv"}));
+        describe_with_values(cx, &staged, "mods/menu", values, None).unwrap()
+    };
+    let local = json!({"pane": "p1", "terminal": "t1"});
+    assert!(menu(cx, "windows", "pane", local.clone()).contains("Open in Explorer"));
+    assert!(menu(cx, "macos", "pane", local).contains("Open in Finder"));
+    // Another machine's folder isn't here: neither its terminal nor its space offers it.
+    let tree = menu(cx, "linux", "pane", json!({"pane": "p9", "terminal": "remote/t7"}));
+    assert!(tree.contains("Send right-clicks") && !tree.contains("Open folder"), "{tree}");
+    let tree = menu(cx, "linux", "space", json!({"id": "s2"}));
+    assert!(tree.contains("Rename") && !tree.contains("Open folder"), "{tree}");
 }
 
 #[gpui::test]
