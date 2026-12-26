@@ -1,5 +1,7 @@
 #!/bin/sh
 mode=${2:-find}
+# wsl.exe cannot carry an empty argument; "-" means no configured path.
+[ "$1" = "-" ] && set -- "" "$2"
 check() {
     for f do
         # WSL interop can run a Windows hc.exe; it is not a guest core.

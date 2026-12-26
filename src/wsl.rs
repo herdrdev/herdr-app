@@ -300,9 +300,14 @@ fn require_success(out: &Output, context: &str) -> Result<(), String> {
     if out.status.success() {
         return Ok(());
     }
-    let detail = decode_output(&out.stderr);
+    let mut detail = decode_output(&out.stderr);
+    if detail.trim().is_empty() {
+        // wsl.exe prints some failures on stdout and leaves stderr empty.
+        detail = decode_output(&out.stdout);
+    }
+    let code = out.status.code().map_or_else(|| "no exit code".to_string(), |c| format!("exit code {c}"));
     Err(format!(
-        "{context}: {}",
+        "{context}: {} ({code})",
         if detail.trim().is_empty() {
             "WSL command failed"
         } else {
@@ -497,6 +502,9 @@ pub fn find_core(configured: Option<&str>) -> Result<Option<PathBuf>, String> {
 
 fn probe_core(candidate: &OsStr, mode: &str) -> Result<Option<String>, String> {
     environment()?;
+    // wsl.exe rejects an empty argv entry (Wsl/Service/E_INVALIDARG), so an
+    // unset candidate travels as "-", which find-core.sh treats as no path.
+    let candidate = if candidate.is_empty() { OsStr::new("-") } else { candidate };
     let mut cmd = command("sh", None);
     cmd.args(["-c", find_core_script(), "sh"]).arg(candidate).arg(mode);
     let out = run_wsl_timed(cmd, WSL_TIMEOUT)?;
@@ -968,6 +976,24 @@ mod tests {
         assert_eq!(decode_output(&utf16), "Ubuntu\n日本語\n");
     }
 
+    #[test]
+    fn require_success_reports_stdout_and_the_exit_code() {
+        #[cfg(windows)]
+        let out = Command::new("cmd")
+            .args(["/C", "echo Wsl/Service/E_INVALIDARG & exit /b 7"])
+            .output()
+            .unwrap();
+        #[cfg(unix)]
+        let out = Command::new("sh")
+            .args(["-c", "echo Wsl/Service/E_INVALIDARG; exit 7"])
+            .output()
+            .unwrap();
+        assert!(out.stderr.is_empty());
+        let error = require_success(&out, "Cannot reach WSL (Ubuntu)").unwrap_err();
+        assert!(error.contains("Wsl/Service/E_INVALIDARG"), "{error}");
+        assert!(error.contains("exit code 7"), "{error}");
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "requires a Windows host with an installed WSL distribution"]
@@ -1016,7 +1042,7 @@ mod tests {
                 .output()
                 .unwrap()
         };
-        for configured in [core.to_str().unwrap(), "~/.local/bin/hc", ""] {
+        for configured in [core.to_str().unwrap(), "~/.local/bin/hc", "", "-"] {
             let out = probe(configured, Path::new("/bin/false"));
             assert!(
                 out.status.success(),
