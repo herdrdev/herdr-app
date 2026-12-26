@@ -9,6 +9,7 @@ mod control;
 mod core_bin;
 mod files;
 mod hc;
+mod identity;
 mod keys;
 mod layout;
 mod layout_sync;
@@ -65,6 +66,9 @@ window closes. `hc --help`: start, read, wait on and talk to terminals and
 agents. The app shows them and arranges them in spaces and tabs.
 
 Home: ~/.config/herdr-app (HERDR_APP_HOME picks another).
+Beside another Herdr: HERDR_APP_ID gives it its own taskbar button,
+HERDR_APP_NAME names it in notifications and HERDR_APP_ICON gives it its own
+icon (Windows, an .ico).
 ";
 
 /// The folder tests put their scratch data in: `HERDR_TEST_TMPDIR` if set, else /var/tmp.
@@ -207,7 +211,7 @@ fn main() {
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
         .with_assets(herdr_shell::AppAssets::new(mods::app_dir()).following_links())
         .run(move |cx| {
-            cx.set_app_identity("dev.herdr.app", "Herdr");
+            identity::init(cx);
             let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
             if let Err(e) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");
@@ -280,10 +284,13 @@ pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiv
                 // it to 20x20; turning it on later (a "system" layout) is fine.
                 window_decorations: Some(WindowDecorations::Client),
                 // Herdr Dev and other side-by-side builds get their own dock icon.
-                app_id: Some(std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into())),
+                app_id: Some(identity::app_id()),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
-                .expect("cannot open the Herdr window");
+            cx.open_window(options, |window, cx| {
+                identity::dress(window);
+                cx.new(|cx| window::AppWindow::new(core, requests, window, cx))
+            })
+            .expect("cannot open the Herdr window");
             cx.activate(true);
 }
