@@ -1353,6 +1353,10 @@ definite height from their container: a `flex_1()` chain with no explicit
 `h(n)` anywhere lays out at zero and draws nothing. `track_scroll` works on a
 plain scroll area and the virtual-list pair; `list` and `uniform_list` keep
 their own position, so pair a `Scrollbar` of the same id instead.
+An item renderer cannot register handlers (rows are rebuilt every frame); put
+`on_item_click((key, cx) => …)`, `on_item_secondary_click((key, event, cx) => …)`
+or `on_item_link_click((key, url, cx) => …)` on the list. The last receives every
+link followed in a row's `TextView`, relative ones as written.
 `.on_drop((event, cx) => …)` on a plain layout element receives external files as
 `event.paths` (absolute paths). The feedback form accepts dropped images with
 the same limits, previews and removal as picked images.

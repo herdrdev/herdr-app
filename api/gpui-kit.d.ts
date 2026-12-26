@@ -915,6 +915,22 @@ declare module "gpui-kit" {
       handler: (key: string, event: MouseButtonEvent, cx: Context) => void,
     ): Self;
     /**
+     * `handler(key, url, cx)` when a link is followed in a `TextView` inside a
+     * row of a virtual list: `key` is the row's, from `get_key(index)`, and
+     * `url` the link's target as the Markdown wrote it, so a relative path
+     * arrives relative.
+     *
+     * The row's own `on_link_click` would be refused, for the reason
+     * `on_item_click` gives. With this on the list, every link in its rows
+     * comes here, http(s) ones included, just as a text view's own
+     * `on_link_click` replaces the default of opening http(s) links in the
+     * browser. A text view in a row that registers nothing, in a list without
+     * this, keeps that default.
+     */
+    on_item_link_click<Self extends Element>(this: Self,
+      handler: (key: string, url: string, cx: Context) => void,
+    ): Self;
+    /**
      * `handler(value, cx)`, on a toggle. The script owns the new value.
      *
      * A `Radio` only ever reports `true`. It cannot deselect itself, so an

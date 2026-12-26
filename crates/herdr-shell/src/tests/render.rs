@@ -11419,3 +11419,78 @@ fn a_list_reports_which_item_was_clicked(cx: &mut TestAppContext) {
     // covers 60..80.
     assert_a_click_reports_the_row_key(cx, measured_list_source(), 70.);
 }
+
+/// Forty-pixel rows, each a Markdown text view whose first words are a link.
+/// `handler` is what the list registers for links, if anything.
+fn linked_rows_source(target: &str, handler: &str) -> String {
+    format!(
+        r#"
+import {{ div, View, list }} from "gpui-kit";
+import {{ v_flex, TextView }} from "gpui-base";
+
+export default class Rows extends View {{
+  init() {{
+    this.got = "nothing";
+  }}
+
+  render(cx) {{
+    return v_flex()
+      .w(300)
+      .h(400)
+      .child(
+        v_flex()
+          .h(200)
+          .child(
+            list("rows", 50, (index) => `row-${{index}}`, (index) =>
+              div().h(40).child(TextView.markdown(`text-${{index}}`, `[follow this link](${{"{target}".replace("N", String(index))}}) and more`)),
+            ){handler},
+          ),
+      )
+      .child(`got ${{this.got}}`);
+  }}
+}}
+"#
+    )
+}
+
+#[gpui::test]
+fn a_list_reports_a_link_followed_in_a_row_with_its_key(cx: &mut TestAppContext) {
+    let source = linked_rows_source(
+        "notes/row-N.md",
+        r#".on_item_link_click((key, url, cx) => {
+              this.got = `${key} ${url}`;
+              cx.notify();
+            })"#,
+    );
+    let (_runtime, _window, view, mut context) = mount_list_source(cx, &source);
+    redraw_and_read(&mut context, &view);
+
+    // Row 2 covers 80..120; its link starts at the left edge.
+    context.simulate_click(point(px(20.), px(90.)), Modifiers::default());
+    context.run_until_parked();
+    let tree = redraw_and_read(&mut context, &view);
+    assert!(
+        tree.contains("got row-2 notes/row-2.md"),
+        "the link must arrive with its row's key and its target as written: {tree}"
+    );
+    assert_eq!(
+        context.opened_url(),
+        None,
+        "the list's handler replaces the default"
+    );
+}
+
+#[gpui::test]
+fn a_list_without_a_link_handler_keeps_the_default_for_its_rows(cx: &mut TestAppContext) {
+    let source = linked_rows_source("https://example.com/N", "");
+    let (_runtime, _window, view, mut context) = mount_list_source(cx, &source);
+    redraw_and_read(&mut context, &view);
+
+    context.simulate_click(point(px(20.), px(90.)), Modifiers::default());
+    context.run_until_parked();
+    assert_eq!(
+        context.opened_url().as_deref(),
+        Some("https://example.com/2"),
+        "a row's http(s) link still opens in the browser"
+    );
+}
