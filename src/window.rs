@@ -4191,6 +4191,33 @@ impl AppWindow {
                 }
                 return;
             }
+            "notification.show" => {
+                // What a mod's notify() takes, written by a script: checked here, where a mod's is typed.
+                let given = |k: &str| a.get(k).filter(|v| !v.is_null());
+                if given("level").is_some_and(|v| !matches!(v.as_str(), Some("info" | "success" | "warning" | "error"))) {
+                    return self.fail("level must be info, success, warning or error");
+                }
+                if given("timeout").is_some_and(|v| !v.as_f64().is_some_and(|ms| ms >= 1.0)) {
+                    return self.fail("timeout must be a number of milliseconds");
+                }
+                if given("action").is_some_and(|v| !v["name"].is_string()) {
+                    return self.fail("action must be {name, args?}");
+                }
+                if given("icon").is_some_and(|v| !v.is_string()) {
+                    return self.fail("icon must be an image path");
+                }
+                let mut n = a.clone();
+                // `herdr-app do --body 3` reads a number: show it as written.
+                for k in ["title", "body"] {
+                    if let Some(v) = given(k).filter(|v| !v.is_string()) {
+                        n[k] = json!(v.to_string());
+                    }
+                }
+                let id = mods::new_overlay_id();
+                self.open_overlay(id.clone(), json!({ "kind": "toast", "notification": n }), window, cx);
+                self.answer(Ok(json!({ "notification": id })));
+                return;
+            }
             // ---- the app
             "app.welcome" => {
                 self.open_welcome(window, cx);
@@ -9959,6 +9986,49 @@ export default class SystemToast extends View {
         let (id, name) = notify(cx);
         assert_eq!(name, "toast");
         assert!(shown(&id, cx), "an unknown mod falls back to the shipped toast, which stays");
+    }
+
+    #[test]
+    fn a_command_posts_a_notification() {
+        in_own_process("notification_command");
+    }
+
+    /// `notification.show` is a mod's `notify()` for scripts: the same toast, with a payload that is checked.
+    #[gpui::test]
+    fn notification_command(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("notification_command") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", json!({ "id": "root", "type": "row", "children": [] }));
+        let run = |args: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+            let reply = view.update_in(cx, |this, window, cx| this.run_as("notification.show", args, false, window, cx));
+            cx.run_until_parked();
+            reply
+        };
+        let posted = |title: &str, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.copies.values().any(|c| c.inst.props["title"] == title));
+
+        let action = json!({ "name": "tab.select", "args": { "index": 2 } });
+        let reply = run(json!({ "title": "Review ready", "body": 3, "level": "success", "timeout": 60000, "action": action }), cx);
+        let id = reply["notification"].as_str().expect("the reply names the notification").to_owned();
+        let props = view.update(cx, |this, _| this.copies[&format!("overlay:{id}")].inst.props.clone());
+        assert_eq!(
+            (&props["title"], &props["body"], &props["level"], &props["action"]),
+            (&json!("Review ready"), &json!("3"), &json!("success"), &action),
+            "the toast mod gets what the script posted"
+        );
+
+        for (args, error) in [
+            (json!({ "body": "refused" }), "notification.show needs title"),
+            (json!({ "title": "refused", "level": "loud" }), "level must be info, success, warning or error"),
+            (json!({ "title": "refused", "timeout": "soon" }), "timeout must be a number of milliseconds"),
+            (json!({ "title": "refused", "action": "tab.select" }), "action must be {name, args?}"),
+            (json!({ "title": "refused", "icon": 3 }), "icon must be an image path"),
+        ] {
+            assert_eq!(run(args, cx), json!({ "error": error }));
+        }
+        assert!(!posted("refused", cx), "a refused notification is not shown");
+        assert!(posted("Review ready", cx));
     }
 
     #[test]

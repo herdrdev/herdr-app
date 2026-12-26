@@ -513,6 +513,19 @@ Close an overlay (default: the top dialog or popup).
 |---|---|
 | `id` | no |
 
+## `notification.show`
+
+Post a notification, as a mod's notify() does: its level (info, success, warning or error), an icon (an image path), how long it stays in milliseconds (default 5000, or 8000 for a warning or error) and the command a click runs (action: {name, args?}). It is delivered as Settings > Alerts says.
+
+| Argument | Required |
+|---|---|
+| `title` | yes |
+| `body` | no |
+| `level` | no |
+| `icon` | no |
+| `timeout` | no |
+| `action` | no |
+
 ## `app.help`
 
 Toggle the keys dialog.
