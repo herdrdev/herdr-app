@@ -7817,6 +7817,58 @@ export default class Probe extends View {
     }
 
     #[test]
+    fn settings_option_pickers_line_up() {
+        in_own_process("settings_option_pickers");
+    }
+
+    #[gpui::test]
+    fn settings_option_pickers(cx: &mut gpui::TestAppContext) {
+        if !running_alone("settings_option_pickers") {
+            return;
+        }
+        let probe = r#"
+import { View, div } from "gpui-kit";
+export default class Probe extends View { render() { return div(); } }
+"#;
+        let source = r#"{"id":"probe","type":"block","content":{"mod":"probe"},"options":{
+            "detail":{"kind":"choice","label":"Details","default":"full",
+                "choices":[{"value":"short","label":"Short"},{"value":"full","label":"Full"}]},
+            "level":{"kind":"choice","label":"Level","default":"2",
+                "choices":[{"value":"1","label":"1"},{"value":"2","label":"2"},{"value":"3","label":"3"},{"value":"custom","label":"Custom"}]}
+        }}"#;
+        let (view, cx) = open_window(cx, "probe", probe, serde_json::from_str(source).unwrap());
+        let frame = crate::mods::app_dir().join("frame/settings");
+        std::fs::rename(frame.join("main.js"), frame.join("settings.js")).unwrap();
+        std::fs::write(frame.join("main.js"), r#"
+import Settings from "./settings.js";
+export default class TestSettings extends Settings {
+  async load() {}
+  loadPreviews(names) { this.previewsOf = names.join("\\n"); }
+}
+"#).unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.run("app.settings", serde_json::json!({}), window, cx);
+        }));
+        cx.run_until_parked();
+        let tree = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.read(cx).copies["overlay:settings"].root.as_ref().unwrap()
+                .read(cx).content().clone().downcast::<herdr_shell::ScriptView>().unwrap()
+                .read(cx).snapshot().unwrap().debug_tree()
+        });
+        let stop = |id: &str| tree.lines().find(|line| line.contains(&format!("\"{id}\""))).unwrap_or_else(|| panic!("no {id} in\n{tree}")).to_string();
+        // Every stop shares its picker's width, so two- and four-stop pickers line up.
+        for id in ["st-opt-detail-0", "st-opt-detail-1", "st-opt-level-0", "st-opt-level-3"] {
+            assert!(stop(id).contains(".flex_1"), "{id}: {}", stop(id));
+        }
+        // Only the selected stop draws its outline.
+        let outlined = |id: &str| stop(id).contains("transparent") || stop(id).contains("#00000000");
+        assert!(!outlined("st-opt-detail-1"), "selected: {}", stop("st-opt-detail-1"));
+        assert!(outlined("st-opt-detail-0"), "unselected: {}", stop("st-opt-detail-0"));
+        assert!(!outlined("st-opt-level-1") && outlined("st-opt-level-3"));
+    }
+
+    #[test]
     fn changing_options_keeps_the_mod_copy() {
         in_own_process("layout_option_changes");
     }

@@ -185,8 +185,10 @@ export const lookPage = {
   },
 
   layoutOptionPicker(t, id, choices, selected, choose, blocked) {
+    // One width for every picker, so they line up down the page. Its stops share
+    // that width evenly and wrap only when one would get too narrow to read.
     return h_flex()
-      .max_w(256)
+      .w(256)
       .flex_wrap()
       .p(2)
       .gap(2)
@@ -197,21 +199,26 @@ export const lookPage = {
       .children(
         choices.map(({ value, label }, index) => {
           const enabled = !Object.hasOwn(blocked, value);
+          const on = selected === value;
           return div()
             .id(`${id}-${index}`)
-            .max_w(240)
-            .truncate()
-            .tooltip(label)
-            .px(12)
-            .py(4)
+            .flex_1()
+            .min_w(56)
+            .h(26)
+            .px(6)
+            .flex()
+            .items_center()
+            .justify_center()
             .rounded(6)
+            .border_1()
             .text_size(13)
-            .when(selected === value, (el) => el.bg(t.control).text_color(t.foreground).border_1().border_color(t.border))
-            .when(selected !== value, (el) => el.text_color(enabled ? t.muted : t.dim))
+            .tooltip(label)
+            .when(on, (el) => el.bg(t.control).border_color(t.accent).text_color(t.foreground).font_medium())
+            .when(!on, (el) => el.border_color("#00000000").text_color(enabled ? t.muted : t.dim))
             .when(enabled, (el) => el.cursor_pointer()
-              .hover((s) => s.bg(t.controlHover).text_color(t.foreground))
+              .when(!on, (el) => el.hover((s) => s.bg(t.controlHover).text_color(t.foreground)))
               .on_click((_e, cx) => choose(value, cx)))
-            .child(label);
+            .child(div().min_w(0).truncate().child(label));
         }),
       );
   },
