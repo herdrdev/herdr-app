@@ -610,9 +610,10 @@ The tab block says how each pane of the shown tab is wrapped:
 
 A floating block sits over its node, `edge` (`top`, `right`, `bottom`,
 `left`) and `align` along it (`start`, `center`, `end`), 12 px in. It sizes
-to its content (render nothing to hide it). People drag it anywhere; on
-release it springs to the nearest edge and third, and Herdr saves the new
-spot. Clicks and hovers on it never reach what's underneath.
+to its content (render nothing to hide it). Drag it anywhere except on
+selectable text and inputs. Let those handle their own drags by letting
+mouse-down propagate. On release the block springs to the nearest edge
+and third, and Herdr saves the new spot. Clicks and hovers on it never reach what's underneath.
 
 `peek` (side edges only) makes it a drawer: only that many px next to the
 edge show until it's hovered, then the rest slides out; it slides back a
@@ -1452,8 +1453,9 @@ All of it is in `herdr.d.ts`. In short:
   `notify({ title, body, level, icon, timeout })` posts a notification using the
   delivery selected in Settings > Alerts. In-app delivery uses the layout's toast mod.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
-  under dialogs; a press the mod doesn't stop drags it (stop it on your
-  controls, like a title bar's buttons), it stays where dropped, and the one
+  under dialogs. Drag a window to move it. Selectable text and inputs handle
+  their own drags, so let mouse-down propagate there. Stop it on controls
+  like title bar buttons. The window stays where dropped, and the one
   pressed last is on top. Sized by content unless `width`/`height`; at `at`
   or centered. `key: "name"` remembers its spot (opening that key again
   replaces it); `keep: true` with a key reopens it on the next start. A

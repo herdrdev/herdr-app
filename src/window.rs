@@ -516,6 +516,7 @@ pub struct AppWindow {
     /// looked at in place of its parent. Not saved; the pane keeps its own.
     swapped: HashMap<String, String>,
     float_drag: Option<floats::FloatDrag>,
+    float_select: Option<floats::FloatSelection>,
     pane_drag: Option<pane_drag::PaneDrag>,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
@@ -663,6 +664,7 @@ impl AppWindow {
             agent_focused: None,
             swapped: HashMap::new(),
             float_drag: None,
+            float_select: None,
             pane_drag: None,
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
@@ -1338,6 +1340,7 @@ impl AppWindow {
         };
         self.save();
         self.float_drag = None;
+        self.float_select = None;
         self.pane_drag = None;
         self.float_anims.clear();
         self.float_reveal.clear();

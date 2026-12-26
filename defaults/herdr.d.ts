@@ -466,8 +466,9 @@ export interface OverlaySpec {
   layout?: unknown;
   /** dialog: centered, dims the window. popup: at `at` (default: the pointer).
    *  window: stays open until closed (no dimming, a click beside it doesn't close it, Esc goes to
-   *  the mod); dragged by any press the mod doesn't stop (`cx.stop_propagation()` on its controls'
-   *  mouse down) and stays where dropped; the one pressed last is on top; at `at` (its top left),
+   *  the mod). Selectable text and inputs keep their own drags, so let mouse down propagate there.
+   *  Other presses drag the window unless stopped with `cx.stop_propagation()` on mouse down.
+   *  It stays where dropped; the one pressed last is on top; at `at` (its top left),
    *  else centered; as big as its content unless width/height. It doesn't take the keyboard
    *  when it opens (a mod may focus itself). A layout switch closes windows. */
   kind?: "dialog" | "popup" | "window";

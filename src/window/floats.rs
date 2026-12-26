@@ -50,6 +50,11 @@ impl Reveal {
     }
 }
 
+pub(super) struct FloatSelection {
+    id: String,
+    refocus: bool,
+}
+
 pub struct FloatDrag {
     id: String,
     owner: String,
@@ -103,7 +108,7 @@ impl AppWindow {
             for f in &n.floating {
                 let drag = self.float_drag.as_ref().filter(|d| d.id == f.id && d.moving);
                 let (edge, align) = drag.map_or((f.edge, f.align), |d| d.target);
-                let hovered = drag.is_some() || self.float_hover.contains(&f.id);
+                let hovered = drag.is_some() || self.float_held_open(&f.id);
                 out.insert(f.id.clone(), json!({ "edge": edge, "align": align, "vertical": edge.vertical(), "dragging": drag.is_some(), "hovered": hovered }));
             }
         }
@@ -208,7 +213,18 @@ impl AppWindow {
             })
             .occlude()
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.float_hovered(&hover_id, *hovered, window, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)))
+            .capture_any_mouse_down(movable::prepare_drag)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if movable::claim_drag(ev.position, window, cx) {
+                    this.float_press(&id, &owner_id, ev.position);
+                } else {
+                    this.float_select = Some(FloatSelection {
+                        id: id.clone(),
+                        refocus: !gpui_base::GlobalState::is_text_selection_suppressed(cx),
+                    });
+                    cx.notify();
+                }
+            }))
             .child(inner);
         if let Some(a) = self.float_anims.get(&f.id) {
             let left = 1.0 - spring(a.start.elapsed().as_secs_f32() * 1000.0 / SNAP_MS);
@@ -276,9 +292,25 @@ impl AppWindow {
         cx.notify();
     }
 
+    fn finish_float_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(selection) = self.float_select.take() else { return };
+        if mods::publish_floats(self.float_placements()) {
+            self.refresh_mods(cx);
+        }
+        cx.notify();
+        if selection.refocus {
+            cx.defer_in(window, |this, window, cx| {
+                if gpui_base::TextSelection::selected_text(window, cx).trim().is_empty() {
+                    this.refocus(window, cx);
+                }
+            });
+        }
+    }
+
     /// Ends a press. A drag drops and springs into place (returns true so the
     /// release doesn't also click what's under it); a plain press was a click.
     pub(super) fn float_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.finish_float_selection(window, cx);
         let Some(d) = self.float_drag.take() else { return false };
         cx.defer_in(window, |this, window, cx| this.refocus(window, cx));
         if !d.moving {
@@ -323,15 +355,19 @@ impl AppWindow {
         }
     }
 
+    fn float_held_open(&self, id: &str) -> bool {
+        self.float_select.as_ref().is_some_and(|s| s.id == id) || self.float_hover.contains(id)
+    }
+
     /// Starts easing any floating block whose content changed size, drops
     /// finished springs, and asks for frames while anything moves.
     pub(super) fn tick_floats(&mut self, window: &mut Window) {
         let ids: Vec<String> = self.chrome.walk().iter().flat_map(|n| &n.floating).map(|f| f.id.clone()).collect();
         self.float_reveal.retain(|id, _| ids.contains(id));
         for id in ids {
-            // Open while hovered or carried.
+            // Keep the drawer open while dragging it or selecting its text.
             let dragged = self.float_drag.as_ref().is_some_and(|d| d.id == id && d.moving);
-            let want = if dragged || self.float_hover.contains(&id) { 1.0 } else { 0.0 };
+            let want = if dragged || self.float_held_open(&id) { 1.0 } else { 0.0 };
             let now = self.float_reveal.get(&id).map_or(0.0, Reveal::now);
             if self.float_reveal.get(&id).is_none_or(|r| r.to != want) {
                 self.float_reveal.insert(id, Reveal { from: now, to: want, start: Instant::now() });
@@ -372,16 +408,24 @@ impl AppWindow {
 
     /// While a floating block is pressed, follows the pointer anywhere in the window.
     pub(super) fn float_tracker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.float_drag.as_ref()?;
+        if self.float_drag.is_none() && self.float_select.is_none() {
+            return None;
+        }
         let this = cx.entity().downgrade();
         Some(
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
                     let t = this.clone();
-                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
-                            let _ = t.update(cx, |this, cx| this.float_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx));
+                            let _ = t.update(cx, |this, cx| {
+                                let pressed = ev.pressed_button == Some(MouseButton::Left);
+                                if !pressed {
+                                    this.finish_float_selection(window, cx);
+                                }
+                                this.float_move(ev.position, pressed, cx);
+                            });
                         }
                     });
                     let t = this.clone();

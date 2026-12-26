@@ -7,6 +7,26 @@
 
 use super::*;
 
+// A surface without mods has no selection layer to reset the last input's press.
+// Capture here because the floating surface occludes the app root.
+pub(super) fn prepare_drag(ev: &MouseDownEvent, _: &mut Window, cx: &mut App) {
+    if ev.button == MouseButton::Left {
+        gpui_base::GlobalState::reset_text_selection_suppression(cx);
+    }
+}
+
+pub(super) fn claim_drag(at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+    // Inputs handle selection themselves and suppress the shared selection layer.
+    if gpui_base::GlobalState::is_text_selection_suppressed(cx) || gpui_base::TextSelection::is_selectable_at(at, window, cx) {
+        return false;
+    }
+    // The layer tracks blank presses too. Moving a header over text must not select it.
+    gpui_base::TextSelection::end(window, cx);
+    // A layer behind a floating block may still receive this press during bubbling.
+    gpui_base::GlobalState::suppress_text_selection(cx);
+    true
+}
+
 /// How far the pointer moves before a press becomes a drag.
 const DRAG_START: f32 = 4.0;
 /// How much of a window stays on screen however far it's dragged, px.
@@ -115,13 +135,16 @@ impl AppWindow {
         let body = body
             .relative()
             .child(measure)
+            .capture_any_mouse_down(prepare_drag)
             // Pressed anywhere, even on the mod's own controls: to the front.
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.raise_window(&raise, cx)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.window_press(&press, ev.position, cx);
+                    if claim_drag(ev.position, window, cx) {
+                        this.window_press(&press, ev.position, cx);
+                    }
                 }),
             );
         div().absolute().left(x).top(y).when(measured.is_none(), |d| d.opacity(0.0)).child(body).into_any_element()
