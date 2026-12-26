@@ -171,6 +171,10 @@ fn drain_runtime_job_batch(
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) -> bool {
+    if runtime.oom_observed() {
+        runtime.js_runtime.run_gc();
+        return true;
+    }
     for _ in 0..MAX_JOBS_PER_DRAIN {
         let pending_checkpoint = runtime.pending_nested.borrow().len();
         match runtime.js_runtime.execute_pending_job() {
@@ -181,6 +185,10 @@ fn drain_runtime_job_batch(
                         return true;
                     }
                 }
+                if runtime.oom_observed() {
+                    runtime.js_runtime.run_gc();
+                    return true;
+                }
             }
             Ok(false) => return true,
             Err(exception) => {
@@ -188,11 +196,21 @@ fn drain_runtime_job_batch(
                     .pending_nested
                     .borrow_mut()
                     .truncate(pending_checkpoint);
-                let message = exception.0.with(|ctx| {
+                let (message, oom) = exception.0.with(|ctx| {
                     let thrown = ctx.catch();
-                    describe_value(&ctx, &thrown)
+                    let oom = runtime.observe_oom_value(&thrown);
+                    let message = if oom && thrown.is_null() {
+                        "out of memory".to_owned()
+                    } else {
+                        describe_value(&ctx, &thrown)
+                    };
+                    (message, oom)
                 });
                 tracing::error!("error in a promise continuation: {message}");
+                if oom || runtime.oom_observed() {
+                    runtime.js_runtime.run_gc();
+                    return true;
+                }
             }
         }
     }
@@ -227,6 +245,17 @@ fn drain_job_batch(runtime: &JsRuntime) -> bool {
 /// cannot loop until quiescence: an interrupted job can leave a successor in
 /// QuickJS's opaque queue forever. Stop at a hard total-job limit and quarantine
 /// the whole runtime because QuickJS offers no selective pending-job removal.
+fn finish_transactional_oom(runtime: &ShellRuntime) -> anyhow::Error {
+    runtime.js_runtime.run_gc();
+    if runtime.js_runtime.is_job_pending() {
+        runtime.fail_job_queue_with(
+            "out of memory: QuickJS job queue stopped with pending jobs; script runtime disabled",
+        )
+    } else {
+        anyhow::anyhow!("out of memory")
+    }
+}
+
 pub(crate) fn drain_jobs_transactionally(
     runtime: &Rc<ShellRuntime>,
     window: &mut gpui::Window,
@@ -234,6 +263,9 @@ pub(crate) fn drain_jobs_transactionally(
 ) -> anyhow::Result<()> {
     if let Some(error) = runtime.job_queue_error() {
         return Err(error);
+    }
+    if runtime.oom_observed() {
+        return Err(finish_transactional_oom(runtime));
     }
     for _ in 0..MAX_TRANSACTIONAL_JOBS {
         let pending_checkpoint = runtime.pending_nested.borrow().len();
@@ -245,6 +277,9 @@ pub(crate) fn drain_jobs_transactionally(
                     }
                     tracing::error!("error applying a nested view operation: {error}");
                 }
+                if runtime.oom_observed() {
+                    return Err(finish_transactional_oom(runtime));
+                }
             }
             Ok(false) => return Ok(()),
             Err(exception) => {
@@ -252,11 +287,20 @@ pub(crate) fn drain_jobs_transactionally(
                     .pending_nested
                     .borrow_mut()
                     .truncate(pending_checkpoint);
-                let message = exception.0.with(|ctx| {
+                let (message, oom) = exception.0.with(|ctx| {
                     let thrown = ctx.catch();
-                    describe_value(&ctx, &thrown)
+                    let oom = runtime.observe_oom_value(&thrown);
+                    let message = if oom && thrown.is_null() {
+                        "out of memory".to_owned()
+                    } else {
+                        describe_value(&ctx, &thrown)
+                    };
+                    (message, oom)
                 });
                 tracing::error!("error in a transactional promise continuation: {message}");
+                if oom || runtime.oom_observed() {
+                    return Err(finish_transactional_oom(runtime));
+                }
             }
         }
     }
@@ -294,7 +338,10 @@ pub fn drain_after_render(
     // A quarantined runtime deliberately keeps its opaque unfinished queue
     // untouched until drop. Do not register a fresh scheduler task merely
     // because that terminal queue is still observably non-empty.
-    if runtime.job_queue_error().is_some() || !runtime.js_runtime.is_job_pending() {
+    if runtime.job_queue_error().is_some()
+        || runtime.oom_observed()
+        || !runtime.js_runtime.is_job_pending()
+    {
         return;
     }
 
@@ -704,9 +751,13 @@ fn schedule<'js>(
                     // its `cx` is the async flavor: a handler that awaits keeps
                     // a usable context instead of having to reach for `with_cx`.
                     |ctx, _generation| {
-                        callback
+                        let returned: Value = callback
                             .restore(ctx)?
-                            .call::<_, ()>((context_object(ctx, binding.clone())?,))
+                            .call((context_object(ctx, binding.clone())?,))?;
+                        if let Some(promise) = returned.into_promise() {
+                            observe_timer_promise(&promise, &ticking, api)?;
+                        }
+                        Ok(())
                     },
                 );
 
@@ -731,6 +782,18 @@ fn handle_object<'js>(ctx: &Ctx<'js>, id: TaskId) -> JsResult<Object<'js>> {
     Ok(handle)
 }
 
+fn format_rejection(failure: ScriptFailure, runtime: Option<&ShellRuntime>) -> String {
+    let mut message = failure.message;
+    if let Some(runtime) = runtime {
+        if failure.is_oom {
+            runtime.note_oom();
+        } else if failure.is_null && runtime.oom_observed() {
+            message = "out of memory".to_owned();
+        }
+    }
+    message
+}
+
 /// Attaches the reporting handlers to a spawned task's promise.
 fn adopt<'js>(promise: &Promise<'js>, task: &Rc<TaskState>) -> JsResult<()> {
     let settled = task.clone();
@@ -742,12 +805,44 @@ fn adopt<'js>(promise: &Promise<'js>, task: &Rc<TaskState>) -> JsResult<()> {
         This(promise.clone()),
         Func::from(move || finish(&settled)),
         Func::from(move |failure: ScriptFailure| {
+            let message = format_rejection(failure, failed.runtime.upgrade().as_deref());
             if !failed.cancelled.get() {
-                tracing::error!("unhandled rejection in gpui.spawn: {}", failure.0);
+                tracing::error!("unhandled rejection in gpui.spawn: {message}");
             }
             finish(&failed);
         }),
     ))
+}
+
+/// Observes rejections (including OOM after an `await`) on a promise returned
+/// by an async timer callback without finishing a repeating timer task.
+fn observe_timer_promise<'js>(
+    promise: &Promise<'js>,
+    task: &Rc<TaskState>,
+    api: &'static str,
+) -> JsResult<()> {
+    let ctx = promise.ctx();
+    let runtime = task.runtime.upgrade();
+    if let Some(runtime) = &runtime
+        && runtime.is_timer_promise_observed(ctx, promise)?
+    {
+        return Ok(());
+    }
+    let failed = task.clone();
+    promise.then()?.call::<_, ()>((
+        This(promise.clone()),
+        Value::new_undefined(ctx.clone()),
+        Func::from(move |failure: ScriptFailure| {
+            let message = format_rejection(failure, failed.runtime.upgrade().as_deref());
+            if !failed.cancelled.get() {
+                tracing::error!("unhandled rejection in {api}: {message}");
+            }
+        }),
+    ))?;
+    if let Some(runtime) = &runtime {
+        runtime.mark_timer_promise_observed(ctx, promise)?;
+    }
+    Ok(())
 }
 
 /// A rejection value, already rendered as a message.
@@ -757,11 +852,30 @@ fn adopt<'js>(promise: &Promise<'js>, task: &Rc<TaskState>) -> JsResult<()> {
 /// separate parameters as far as inference is concerned. Inside `from_js` they
 /// are one lifetime again. `Arguments` in the parent module exists for the same
 /// reason.
-struct ScriptFailure(String);
+struct ScriptFailure {
+    message: String,
+    is_null: bool,
+    is_oom: bool,
+}
 
 impl<'js> FromJs<'js> for ScriptFailure {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
-        Ok(Self(describe_value(ctx, &value)))
+        let runtime = scope::current_runtime();
+        let is_oom = match runtime.as_deref() {
+            Some(runtime) => runtime.observe_oom_value(&value),
+            None => super::is_oom_value(&value, false),
+        };
+        let is_null = value.is_null();
+        let message = if is_oom && is_null {
+            "out of memory".to_owned()
+        } else {
+            describe_value(ctx, &value)
+        };
+        Ok(Self {
+            message,
+            is_null,
+            is_oom,
+        })
     }
 }
 
@@ -1590,6 +1704,7 @@ fn register_unchecked(task: TaskState) -> Rc<TaskState> {
 fn finish(task: &Rc<TaskState>) {
     task.done.set(true);
     task.callback.replace(None);
+    task.rejection.replace(None);
     task.cancellation.replace(None);
     task.policy.replace(None);
     TASKS.with_borrow_mut(|tasks| tasks.remove(&task.id));
@@ -2131,6 +2246,250 @@ mod tests {
         // `Persistent`, test teardown order is not ours to choose, and a
         // `Persistent` released after its runtime aborts the process.
         std::mem::forget(runtime);
+    }
+
+    #[test]
+    fn finish_clears_rejection_so_runtime_drops_cleanly() {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let (resolve, reject) = runtime
+            .context
+            .with(|ctx| {
+                let (_, resolve, reject) = ctx.promise()?;
+                Ok::<_, rquickjs::Error>((
+                    Persistent::save(&ctx, resolve),
+                    Persistent::save(&ctx, reject),
+                ))
+            })
+            .expect("promise");
+        let task = register_unchecked(
+            TaskState::new("test", None, Some(resolve))
+                .with_rejection(reject)
+                .with_runtime(&runtime),
+        );
+
+        finish(&task);
+        assert!(task.callback.borrow().is_none());
+        assert!(task.rejection.borrow().is_none());
+
+        drop(runtime);
+        drop(task);
+    }
+
+    #[gpui::test]
+    fn high_watermark_throw_null_keeps_original_semantics(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let window = cx.add_window(|_, _| Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+
+        runtime
+            .with_js(|ctx| {
+                ctx.eval::<(), _>("globalThis.__fill = []; globalThis.__ran_after_null = false;")
+            })
+            .expect("init");
+        for i in 0..250 {
+            if runtime.memory_share() >= 0.91 {
+                break;
+            }
+            runtime
+                .with_js(|ctx| {
+                    ctx.eval::<(), _>(format!("globalThis.__fill.push('{i}-'.padEnd(1 << 20, 'x'));"))
+                })
+                .expect("allocate 1 MiB chunk");
+        }
+        assert!(runtime.memory_share() >= 0.90, "share={}", runtime.memory_share());
+
+        let err = runtime
+            .with_js(|ctx| ctx.eval::<(), _>("throw null;"))
+            .expect_err("throw null must fail");
+        assert!(!err.to_string().contains("out of memory"), "{err}");
+        assert!(!runtime.oom_observed(), "explicit throw null at >=0.90 heap must not mark oom_observed");
+
+        context.update(|window, cx| {
+            let (_guard, _) = scope::enter_runtime(&runtime, window, cx, ScopePhase::Task, None);
+            runtime
+                .with_js(|ctx| {
+                    ctx.eval::<(), _>(
+                        "__spawn(async () => { throw null; });\n\
+                         Promise.resolve().then(() => { globalThis.__ran_after_null = true; });",
+                    )
+                })
+                .expect("queue jobs");
+            drain_runtime_jobs(&runtime, window, cx);
+        });
+        assert!(!runtime.oom_observed());
+        let ran = runtime
+            .with_js(|ctx| ctx.globals().get::<_, bool>("__ran_after_null"))
+            .expect("read flag");
+        assert!(ran, "explicit null rejection must not stop unrelated pending jobs");
+    }
+
+    #[gpui::test]
+    fn real_oom_marks_observed_and_stops_pending_jobs(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let window = cx.add_window(|_, _| Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+
+        context.update(|window, cx| {
+            let (_guard, _) = scope::enter_runtime(&runtime, window, cx, ScopePhase::Task, None);
+            runtime
+                .with_js(|ctx| {
+                    ctx.eval::<(), _>(
+                        "globalThis.__ran_after_oom = false;\n\
+                         __spawn(async () => {\n\
+                           const kept = [];\n\
+                           for (let i = 0; i < 300; i++) kept.push(`${i}-`.padEnd(1 << 20, 'x'));\n\
+                         });\n\
+                         Promise.resolve().then(() => { globalThis.__ran_after_oom = true; });",
+                    )
+                })
+                .expect("queue oom job");
+            drain_runtime_jobs(&runtime, window, cx);
+        });
+        assert!(runtime.oom_observed(), "real allocation failure must mark oom_observed");
+        let ran = runtime
+            .with_js(|ctx| ctx.globals().get::<_, bool>("__ran_after_oom"))
+            .expect("read flag");
+        assert!(!ran, "pending jobs queued after real OOM must stop draining");
+
+        let null_err = runtime
+            .with_js(|ctx| ctx.eval::<(), _>("throw null;"))
+            .expect_err("throw null after observed OOM must fail");
+        assert!(
+            null_err.to_string().contains("out of memory"),
+            "degraded null exception after OOM must report out of memory: {null_err}"
+        );
+    }
+
+    #[gpui::test]
+    fn transactional_oom_quarantines_stranded_pending_jobs(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let window = cx.add_window(|_, _| Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+
+        let result = context.update(|window, cx| {
+            let (_guard, _) = scope::enter_runtime(&runtime, window, cx, ScopePhase::Task, None);
+            runtime
+                .with_js(|ctx| {
+                    ctx.eval::<(), _>(
+                        "globalThis.__stranded_ran = false;\n\
+                         __spawn(async () => {\n\
+                           const kept = [];\n\
+                           for (let i = 0; i < 300; i++) kept.push(`${i}-`.padEnd(1 << 20, 'x'));\n\
+                         });\n\
+                         Promise.resolve().then(() => { globalThis.__stranded_ran = true; });",
+                    )
+                })
+                .expect("queue jobs");
+            drain_jobs_transactionally(&runtime, window, cx)
+        });
+        let err = result.expect_err("transactional drain must fail on OOM");
+        assert!(err.to_string().contains("out of memory"), "{err}");
+        assert!(runtime.oom_observed());
+        assert!(
+            runtime.job_queue_error().is_some(),
+            "transactional OOM with pending jobs must quarantine the runtime"
+        );
+
+        // Subsequent entry points under another scope must not run stranded jobs.
+        context.update(|window, cx| {
+            let (_guard, _) = scope::enter_runtime(&runtime, window, cx, ScopePhase::Event, None);
+            drain_runtime_jobs(&runtime, window, cx);
+        });
+        assert!(
+            runtime.with_js(|ctx| ctx.eval::<(), _>("1")).is_err(),
+            "quarantined runtime must refuse further JS entry"
+        );
+        let stranded_ran = runtime
+            .context
+            .with(|ctx| ctx.globals().get::<_, bool>("__stranded_ran"))
+            .expect("read flag");
+        assert!(!stranded_ran, "stranded pending job must never execute");
+    }
+
+    #[gpui::test]
+    fn async_timer_oom_after_await_marks_observed(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let window = cx.add_window(|_, _| Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+
+        context.update(|window, cx| {
+            let (_guard, _) = scope::enter_runtime(&runtime, window, cx, ScopePhase::Task, None);
+            runtime
+                .with_js(|ctx| {
+                    ctx.eval::<(), _>(
+                        "__timer_after(10, async () => {\n\
+                           await Promise.resolve();\n\
+                           const kept = [];\n\
+                           for (let i = 0; i < 300; i++) kept.push(`${i}-`.padEnd(1 << 20, 'x'));\n\
+                         });",
+                    )
+                })
+                .expect("schedule async timer");
+        });
+
+        context.executor().advance_clock(Duration::from_millis(50));
+        context.run_until_parked();
+        assert!(
+            runtime.oom_observed(),
+            "async timer OOM after await must mark oom_observed"
+        );
+    }
+
+    #[gpui::test]
+    fn repeating_timer_returning_same_pending_promise_attaches_once(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let window = cx.add_window(|_, _| Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+
+        context.update(|window, cx| {
+            let (_guard, _) = scope::enter_runtime(&runtime, window, cx, ScopePhase::Task, None);
+            runtime
+                .with_js(|ctx| {
+                    ctx.eval::<(), _>(
+                        "globalThis.__ticks = 0;\n\
+                         globalThis.__then_attempts = 0;\n\
+                         globalThis.__then_attached = 0;\n\
+                         const pending = new Promise(() => {});\n\
+                         const origThen = Promise.prototype.then;\n\
+                         Object.defineProperty(pending, 'then', {\n\
+                           value(...args) {\n\
+                             globalThis.__then_attempts++;\n\
+                             if (globalThis.__then_attempts === 1) throw new Error('transient attach failure');\n\
+                             globalThis.__then_attached++;\n\
+                             return origThen.apply(this, args);\n\
+                           },\n\
+                         });\n\
+                         globalThis.__handle = __timer_every(10, () => {\n\
+                           globalThis.__ticks++;\n\
+                           return pending;\n\
+                         });",
+                    )
+                })
+                .expect("schedule repeating timer");
+        });
+
+        for _ in 0..5 {
+            context.executor().advance_clock(Duration::from_millis(15));
+            context.run_until_parked();
+        }
+        let (ticks, attempts, attached) = runtime
+            .with_js(|ctx| {
+                Ok((
+                    ctx.globals().get::<_, usize>("__ticks")?,
+                    ctx.globals().get::<_, usize>("__then_attempts")?,
+                    ctx.globals().get::<_, usize>("__then_attached")?,
+                ))
+            })
+            .expect("read counters");
+        assert!(ticks >= 5, "repeating timer must keep ticking: {ticks}");
+        assert_eq!(attempts, 2, "failed first attach must retry once then deduplicate");
+        assert_eq!(
+            attached, 1,
+            "same pending Promise returned across ticks must attach only one rejection observer"
+        );
+        runtime
+            .with_js(|ctx| ctx.eval::<(), _>("globalThis.__handle.cancel();"))
+            .expect("cancel timer");
     }
 }
 
