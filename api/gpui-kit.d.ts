@@ -1090,6 +1090,20 @@ declare module "gpui-kit" {
      */
     with_item_to_measure_index<Self extends Element>(this: Self, index: number): Self;
     /**
+     * Whether a `list` measures every item when it is first laid out, and again
+     * whenever its item count changes, rather than only the items it draws.
+     * Off by default.
+     *
+     * A `list` learns an item's height by drawing it, and counts an item it has
+     * not drawn as zero high, so on its own its scrollbar is sized by the rows
+     * seen so far and shrinks as more scroll into view. Measuring everything
+     * sizes it by the whole collection from the start, at the price of one
+     * render per item each time: right for a document of a few hundred blocks,
+     * wrong for a feed of thousands. Ignored on the other lists, which size
+     * themselves without measuring.
+     */
+    measure_all<Self extends Element>(this: Self, value?: boolean): Self;
+    /**
      * The handle a `Select` or `Combobox` moves the keyboard to when it opens,
      * and away from when Escape closes it.
      *
@@ -20374,6 +20388,10 @@ declare module "gpui-kit" {
    *     (index) => this.panel(this.panels[index])))
    *   .child(Scrollbar.vertical("panels").absolute().inset_0());
    * ```
+   *
+   * That bar is sized by the items measured so far, and an item is measured
+   * when it is drawn, so it starts long and shrinks as more scroll into view;
+   * `.measure_all()` measures every item up front instead.
    *
    * The measuring is what it costs: the host is entered once per visible item
    * per frame, where `v_virtual_list` and `uniform_list` are entered once per

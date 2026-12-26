@@ -11419,3 +11419,89 @@ fn a_list_reports_which_item_was_clicked(cx: &mut TestAppContext) {
     // covers 60..80.
     assert_a_click_reports_the_row_key(cx, measured_list_source(), 70.);
 }
+
+/// The measured list again, measuring every item up front, with a click that
+/// grows the collection by a hundred items.
+fn measure_all_list_source() -> &'static str {
+    r#"
+import { div, View, list } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Rows extends View {
+  init() {
+    this.count = 500;
+    this.lo = -1;
+    this.hi = -1;
+    this.shown = [-1, -1];
+  }
+
+  render(cx) {
+    this.shown = [this.lo, this.hi];
+    this.lo = -1;
+    this.hi = -1;
+    return v_flex()
+      .w(300)
+      .h(400)
+      .child(
+        v_flex()
+          .h(200)
+          .child(
+            list("rows", this.count, (index) => String(index), (index) => {
+              if (this.lo < 0 || index < this.lo) this.lo = index;
+              if (index > this.hi) this.hi = index;
+              return div().h(index % 2 === 0 ? 20 : 40).child(`row ${index}`);
+            })
+              .measure_all()
+              .on_item_click((_key, cx) => {
+                this.count += 100;
+                cx.notify();
+              }),
+          ),
+      )
+      .child(`range ${this.shown[0]}..${this.shown[1] + 1}`);
+  }
+}
+"#
+}
+
+#[gpui::test]
+fn a_list_that_measures_all_draws_every_item_once_up_front(cx: &mut TestAppContext) {
+    let (_runtime, _window, view, mut context) = mount_list_source(cx, measure_all_list_source());
+
+    // The first layout measures all five hundred, by drawing each; a list
+    // without `measure_all` draws about ten here (see above), and so counts
+    // the rest as zero high and sizes its scrollbar by those ten.
+    let (start, end) = reported_range(&redraw_and_read(&mut context, &view));
+    assert_eq!(
+        (start, end),
+        (0, 500),
+        "measure_all must draw every item on the first layout"
+    );
+
+    // After that, only what is on screen.
+    let (_, end) = reported_range(&redraw_and_read(&mut context, &view));
+    assert!(
+        end <= 13,
+        "once measured, the list draws only the visible window, not up to {end}"
+    );
+}
+
+#[gpui::test]
+fn a_list_that_measures_all_measures_again_when_its_count_changes(cx: &mut TestAppContext) {
+    let (_runtime, _window, view, mut context) = mount_list_source(cx, measure_all_list_source());
+    redraw_and_read(&mut context, &view);
+    redraw_and_read(&mut context, &view);
+
+    // The click grows the collection to six hundred. Every item is new to
+    // GPUI after the splice, and without a remeasure it would believe it had
+    // already measured them all and draw only the visible ones.
+    context.simulate_click(point(px(150.), px(70.)), Modifiers::default());
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let (start, end) = reported_range(&redraw_and_read(&mut context, &view));
+    assert_eq!(
+        (start, end),
+        (0, 600),
+        "a changed count must be measured in full again"
+    );
+}

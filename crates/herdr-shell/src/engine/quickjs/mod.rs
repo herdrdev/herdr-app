@@ -7550,6 +7550,7 @@ impl ShellRuntime {
                 "default_open",
                 "overlay_closable",
                 "with_item_to_measure_index",
+                "measure_all",
             ]
             .into_iter()
             .enumerate()
@@ -8573,6 +8574,7 @@ impl ShellRuntime {
             | "track_focus"
             | "track_scroll"
             | "with_item_to_measure_index"
+            | "measure_all"
             | "content_focus_handle"
             | "key_context"
             | "aria_level"
@@ -8632,6 +8634,7 @@ impl ShellRuntime {
                     "track_focus" => "track_focus",
                     "track_scroll" => "track_scroll",
                     "with_item_to_measure_index" => "with_item_to_measure_index",
+                    "measure_all" => "measure_all",
                     "content_focus_handle" => "content_focus_handle",
                     "key_context" => "key_context",
                     "aria_level" => "aria_level",
