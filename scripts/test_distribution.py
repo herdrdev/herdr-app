@@ -5,6 +5,7 @@ Run: uv run --no-project python -m unittest discover -s scripts -p test_distribu
 
 import hashlib
 import os
+import plistlib
 import shutil
 import tarfile
 from pathlib import Path
@@ -239,7 +240,7 @@ printf 'dev PATH added' >> "$3"''')
         checkout = self.bin / "checkout"
         for path in [
             "Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/package",
-            "assets/icons/herdr-ui-icon-clean.svg", "assets/icons/Herdr.icns",
+            "assets/icons/herdr-ui-icon-clean.svg", "assets/icons/Herdr.icns", "assets/icons/Assets.car",
             "distribution/uninstall.ps1",
         ]:
             destination = checkout / path
@@ -272,6 +273,15 @@ printf 'dev PATH added' >> "$3"''')
                             archive.extractfile(f"{prefix}/uninstall.ps1").read(),
                             (ROOT / "distribution/uninstall.ps1").read_bytes(),
                         )
+                    if target == "macos-aarch64":
+                        # macOS 26 and later take the light, dark and tinted icon from Assets.car.
+                        self.assertEqual(
+                            archive.extractfile(f"{prefix}/Assets.car").read(),
+                            (ROOT / "assets/icons/Assets.car").read_bytes(),
+                        )
+                        plist = plistlib.loads(archive.extractfile("Herdr.app/Contents/Info.plist").read())
+                        self.assertEqual(plist["CFBundleIconName"], "Herdr")
+                        self.assertEqual(plist["CFBundleIconFile"], "Herdr")
         self.stub("cargo", 'echo "unexpected build" >&2; exit 97')
         for name in ("LICENSE", "THIRD-PARTY-NOTICES"):
             notice = checkout / name
