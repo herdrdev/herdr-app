@@ -79,6 +79,7 @@ pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(620.0), px(460.0)), cx))),
         titlebar: Some(TitlebarOptions { title: Some("Herdr".into()), ..Default::default() }),
         app_id: Some("herdr-app".into()),
+        use_display_p3: cfg!(target_os = "macos") && settings::load_person().is_ok_and(|p| p.window_colorspace.use_display_p3()),
         ..Default::default()
     };
     let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));
