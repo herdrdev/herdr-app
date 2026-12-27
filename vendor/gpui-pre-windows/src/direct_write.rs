@@ -606,6 +606,7 @@ impl DirectWriteState {
                 runs: &mut runs,
                 layout: &text_layout,
                 width: 0.0,
+                reordered: false,
             };
             text_layout.Draw(
                 Some((&raw mut renderer_context).cast::<c_void>().cast_const()),
@@ -614,6 +615,9 @@ impl DirectWriteState {
                 0.0,
             )?;
             let width = px(renderer_context.width);
+            if renderer_context.reordered {
+                runs.sort_by_key(|run| run.glyphs.first().map(|glyph| glyph.position.x));
+            }
 
             Ok(LineLayout {
                 font_size,
@@ -1219,6 +1223,8 @@ struct RendererContext<'t, 'a, 'b> {
     runs: &'b mut Vec<ShapedRun>,
     layout: &'b IDWriteTextLayout,
     width: f32,
+    /// Some run is right-to-left, so text order is not the order on screen.
+    reordered: bool,
 }
 
 #[derive(Debug)]
@@ -1317,7 +1323,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
     fn DrawGlyphRun(
         &self,
         clientdrawingcontext: *const ::core::ffi::c_void,
-        _baselineoriginx: f32,
+        baselineoriginx: f32,
         _baselineoriginy: f32,
         _measuringmode: DWRITE_MEASURING_MODE,
         glyphrun: *const DWRITE_GLYPH_RUN,
@@ -1451,6 +1457,12 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             let mut utf16_idx = desc.textPosition as usize;
             let mut glyph_idx = 0;
             let mut glyphs = Vec::with_capacity(glyph_count);
+            // HERDR: runs come in text order, each with the place it shows at. In a
+            // right-to-left run that is the right edge, and advances and offsets
+            // (where marks sit) go to the left.
+            let rtl = glyphrun.bidiLevel % 2 == 1;
+            context.reordered |= glyphrun.bidiLevel > 0;
+            let mut pen = baselineoriginx;
             for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
                 context.index_converter.advance_to_utf16_ix(utf16_idx);
                 utf16_idx += cluster_utf16_len;
@@ -1463,18 +1475,31 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                     let is_emoji =
                         color_font && is_color_glyph(font_face, id, &context.components.factory);
                     let this_glyph_idx = glyph_idx + cluster_glyph_idx;
+                    let advance = glyph_advances[this_glyph_idx];
+                    let advance_offset = glyph_offsets[this_glyph_idx].advanceOffset;
+                    let x = if rtl {
+                        pen -= advance;
+                        pen - advance_offset
+                    } else {
+                        pen += advance;
+                        pen - advance + advance_offset
+                    };
                     glyphs.push(ShapedGlyph {
                         id,
                         position: point(
-                            px(context.width + glyph_offsets[this_glyph_idx].advanceOffset),
+                            px(x),
                             px(-glyph_offsets[this_glyph_idx].ascenderOffset),
                         ),
                         index: context.index_converter.utf8_ix,
                         is_emoji,
                     });
-                    context.width += glyph_advances[this_glyph_idx];
+                    context.width += advance;
                 }
                 glyph_idx += cluster_glyph_count;
+            }
+            if rtl {
+                // Left to right, as the other platforms return them.
+                glyphs.reverse();
             }
             context.runs.push(ShapedRun { font_id, glyphs });
         }
@@ -1832,6 +1857,60 @@ mod tests {
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
 
     #[test]
+    fn right_to_left_glyphs_run_leftwards_and_marks_sit_on_their_letter() -> Result<()> {
+        let platform_text_system = Arc::new(DirectWriteTextSystem::new()?);
+        let text_system = WindowTextSystem::new(Arc::new(TextSystem::new(platform_text_system)));
+        let shape = |text: &str| {
+            let run = TextRun {
+                len: text.len(),
+                font: Font {
+                    family: "Segoe UI".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let line = text_system.shape_line(text.to_owned().into(), px(40.0), &[run], None);
+            let glyphs: Vec<_> = line
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+                .collect();
+            (glyphs, f32::from(line.width()))
+        };
+
+        // Three letters that don't join: the first one is the rightmost.
+        let (glyphs, _) = shape("دور");
+        assert_eq!(glyphs.len(), 3, "{glyphs:?}");
+        assert_eq!(glyphs.iter().map(|glyph| glyph.0).collect::<Vec<_>>(), [4, 2, 0]);
+        assert!(glyphs.windows(2).all(|pair| pair[0].1 < pair[1].1), "{glyphs:?}");
+
+        // Latin text around it keeps its side.
+        let (glyphs, width) = shape("a دور b");
+        let x = |index| glyphs.iter().find(|glyph| glyph.0 == index).unwrap().1;
+        assert!(x(0) < x(6) && x(6) < x(4) && x(4) < x(2) && x(2) < x(9), "{glyphs:?}");
+        assert!(x(9) < width);
+
+        // A number between two words stays between them, and reads left to right.
+        let (glyphs, _) = shape("دور 12 دور");
+        let x = |index| glyphs.iter().find(|glyph| glyph.0 == index).unwrap().1;
+        assert!(x(10) < x(7) && x(7) < x(8) && x(8) < x(0), "{glyphs:?}");
+
+        // Tabs stay where they are.
+        let (glyphs, _) = shape("a\tאב\tb");
+        assert_eq!(glyphs.iter().map(|glyph| glyph.0).collect::<Vec<_>>(), [0, 1, 4, 2, 6, 7]);
+        assert!(glyphs.windows(2).all(|pair| pair[0].1 < pair[1].1), "{glyphs:?}");
+
+        // The mark is drawn over its letter, not beside it.
+        let (glyphs, width) = shape("سَ");
+        assert_eq!(glyphs.len(), 2, "{glyphs:?}");
+        for (_, x) in &glyphs {
+            assert!((-1.0..width * 0.75).contains(x), "{glyphs:?} in {width}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn tabs_preserve_native_advances_and_cursor() -> Result<()> {
         let platform_text_system = Arc::new(DirectWriteTextSystem::new()?);
         let text_system =
@@ -1871,9 +1950,6 @@ mod tests {
                     "a\tb\tc",
                     "é\t𐐀\tz",
                     "a \tb  ",
-                    "אב",
-                    "aאבb",
-                    "a\tאב\tb",
                 ] {
                     let mut native_metrics = DWRITE_TEXT_METRICS::default();
                     unsafe {
