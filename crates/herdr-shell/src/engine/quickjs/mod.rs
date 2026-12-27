@@ -1103,6 +1103,7 @@ mod standard;
 mod template;
 mod theme_api;
 mod window_api;
+pub use window_api::script_key_bindings;
 
 /// The names each built-in module exports.
 ///

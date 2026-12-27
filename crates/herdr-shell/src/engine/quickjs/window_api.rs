@@ -13,10 +13,13 @@
 //! platform state — is a mutation, and a mutation from inside `render` is a
 //! frame arguing with itself, so those take the same guard the overlays do.
 
+use std::rc::Rc;
+
 use gpui::{Window, WindowAppearance};
 use rquickjs::{Ctx, Exception, Object, Result as JsResult, function::Func};
 
 use crate::action::ShellAction;
+use crate::runtime::ApplicationGeneration;
 use crate::scope::{self, ScopePhase};
 
 /// Installs the host halves of the `window` measurement and control members.
@@ -161,6 +164,21 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
     Ok(())
 }
 
+/// Bindings added with `cx.bind_keys`, beside the script incarnation that added them.
+#[derive(Default)]
+struct ScriptKeys(Vec<(Option<Rc<ApplicationGeneration>>, Vec<gpui::KeyBinding>)>);
+impl gpui::Global for ScriptKeys {}
+
+/// The `cx.bind_keys` bindings of scripts that are still running, for a host
+/// that rebuilds the keymap. A reloaded, closing or closed script's are left out.
+pub fn script_key_bindings(cx: &mut gpui::App) -> Vec<gpui::KeyBinding> {
+    let keys = &mut cx.default_global::<ScriptKeys>().0;
+    keys.retain(|(script, _)| {
+        script.as_ref().is_none_or(|script| script.is_active() && script.close_deadline.get().is_none())
+    });
+    keys.iter().flat_map(|(_, bindings)| bindings.iter().cloned()).collect()
+}
+
 /// Installs key bindings, from a list of `{ keystroke, action, context? }`.
 ///
 /// Whole-list rather than one at a time, and validated before any of it is
@@ -261,6 +279,9 @@ fn bind_keys(ctx: Ctx<'_>, bindings: Vec<Object<'_>>) -> JsResult<u32> {
                 )
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        app.default_global::<ScriptKeys>()
+            .0
+            .push((scope::current_application_generation(), bindings.clone()));
         app.bind_keys(bindings);
         Ok::<_, gpui::InvalidKeystrokeError>(())
     })
