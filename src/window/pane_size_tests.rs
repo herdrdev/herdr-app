@@ -171,7 +171,12 @@ fn hidden_tabs_follow_the_window() {
 fn hidden_tabs_follow(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
     if !running_alone("hidden_tabs_follow") { return; }
-    let main: serde_json::Value = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
+    let mut main: serde_json::Value = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
+    main["options"] = serde_json::json!({"gap":{"kind":"switch","label":"Wide gap","default":false,
+        "set":{"on":{"main":{"content":{"pane":{"gap":120}}}}}}});
+    main["children"].as_array_mut().unwrap().push(serde_json::json!({
+        "id":"click-target","type":"block","hidden":true,"size":{"px":0},"content":{"mod":"size-probe"}
+    }));
     let (view, cx) = open_window(cx, "size-probe", "export default () => null;", main);
     // Tab "a" has two panes side by side; tab "b" is the one shown.
     let mut root = crate::model::pane("a", "probe-a");
@@ -198,11 +203,35 @@ fn hidden_tabs_follow(cx: &mut gpui::TestAppContext) {
     let fitted = dims(cx);
     eprintln!("hidden tab: {before:?} before the window grew, {fitted:?} once it settled");
     assert_ne!(fitted, before, "a settled window must size the hidden tab's terminals");
+    view.update_in(cx, |this, window, cx| {
+        let root = &this.model.tab_of("a").unwrap().root;
+        let before_click = this.initial_size(root, "a", window).unwrap();
+        this.run("layout.show", serde_json::json!({"id":"click-target"}), window, cx);
+        let root = &this.model.tab_of("a").unwrap().root;
+        assert_eq!(this.initial_size(root, "a", window), Some(before_click));
+    });
+
+    let settings = crate::settings::path();
+    std::fs::write(&settings, r#"{"layouts":{"test":{"gap":true}}}"#).unwrap();
+    view.update_in(cx, |this, window, cx| {
+        this.watched.settings = None;
+        this.reload_config(window, cx);
+        let root = &this.model.tab_of("a").unwrap().root;
+        assert!(this.initial_size(root, "a", window).is_none(), "a new style cannot use old context bounds");
+        this.fit_hidden_tabs(window, cx);
+    });
+    assert_eq!(dims(cx), fitted);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    assert_eq!(dims(cx), fitted, "the first measured tick must wait");
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    let with_gap = dims(cx);
+    assert!(with_gap.iter().zip(fitted).all(|(after, before)| after.0 < before.0 && after.1 == before.1));
     // Shown, the panes draw with the size they were given: nothing changes.
     view.update_in(cx, |this, window, cx| {
         this.model.select_tab("ta");
         this.sync(window, cx);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(dims(cx), fitted, "hidden tabs must have been sized as their panes draw them");
+    assert_eq!(dims(cx), with_gap, "hidden tabs must have been sized as their panes draw them");
 }

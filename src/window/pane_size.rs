@@ -19,6 +19,10 @@ pub(super) struct TabFrame<'a> {
 }
 
 impl<'a> TabFrame<'a> {
+    pub(super) fn for_tab(style: &'a PaneFrame, tab: &Tab) -> Option<Self> {
+        Self::new(style, tab.root.panes().len(), tab.shown())
+    }
+
     pub(super) fn new(style: &'a PaneFrame, panes: usize, shown: &Node) -> Option<Self> {
         let split = panes > 1;
         (style.lone || split).then_some(Self {
@@ -277,7 +281,7 @@ impl AppWindow {
 
     /// The block tabs show in, and the area it was last drawn with.
     fn context_area(&self) -> Option<(&Node, Size<Pixels>)> {
-        let context = self.chrome.visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })))?;
+        let context = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })))?;
         let size = self.bounds.borrow().get(&context.id)?.size;
         (size.width > px(0.0) && size.height > px(0.0)).then_some((context, size))
     }
