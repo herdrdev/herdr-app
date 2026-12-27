@@ -559,4 +559,104 @@ mod tests {
         assert!(stroke.modifiers.control);
         assert!(stroke.modifiers.shift);
     }
+
+    #[gpui::test]
+    fn mod_key_bindings_survive_keys_reload(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        use herdr_shell::{RenderSnapshot, ScriptView, ShellRoot, ShellRuntime, action::ShellAction};
+        use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+        const SCRIPT: &str = r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+export default class KeyMod extends View {
+  init(_props, cx) {
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    this.log = [];
+    cx.bind_keys([
+      { keystroke: "ctrl-shift-k", action: "mod_only", context: "KeyMod" },
+      { keystroke: "f8", action: "mod_global_f8", context: "Herdr" },
+    ]);
+  }
+  render() {
+    return v_flex().w(200).h(100)
+      .child(div().id("mod").w(200).h(60).key_context("KeyMod").track_focus(this.handle)
+        .on_action("mod_only", (e, cx) => { this.log.push(e.action); cx.notify(); })
+        .on_action("mod_global_f8", (e, cx) => { this.log.push(e.action); cx.notify(); }))
+      .child(div().child(`log=${this.log.join(",")}`));
+  }
+}
+"#;
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        struct Root(Entity<ShellRoot>, Rc<RefCell<Vec<String>>>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let log = self.1.clone();
+                div().key_context("Herdr").size_full()
+                    .on_action(move |action: &ShellAction, _, _| log.borrow_mut().push(action.id().to_owned()))
+                    .child(self.0.clone())
+            }
+        }
+
+        let install = |keys: &str, app: &mut App| super::install(super::parse(keys, app).unwrap(), app);
+        let keys_v1 = r#"{"global":{"f8":"app.help","f9":"tab.new"}}"#;
+        let keys_v2 = r#"{"global":{"f8":"app.help"}}"#;
+
+        cx.update(herdr_shell::init);
+        cx.update(|app| install(keys_v1, app));
+
+        let dir = TempDir(std::env::temp_dir().join(format!("herdr-keys-reload-{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("main.js"), SCRIPT).unwrap();
+
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.add_window(|window, cx| Root(runtime.try_load(&dir.0, window, cx).unwrap(), actions.clone()));
+        let mut context = VisualTestContext::from_window(window.into(), cx);
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        let view: Entity<ScriptView> = window.root(&mut context).unwrap()
+            .read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+
+        let press = |keys: &str, context: &mut VisualTestContext| {
+            context.simulate_keystrokes(keys);
+            context.run_until_parked();
+            context.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let tree = |context: &VisualTestContext| {
+            view.read_with(context, |v, _| v.snapshot().map(RenderSnapshot::debug_tree).unwrap_or_default())
+        };
+
+        // The mod wins f8, which keys.json binds too.
+        press("ctrl-shift-k f8 f9", &mut context);
+        assert!(tree(&context).contains("log=mod_only,mod_global_f8\""), "{}", tree(&context));
+        assert_eq!(*actions.borrow(), vec!["tab.new"]);
+        actions.borrow_mut().clear();
+
+        // Reload without f9: the mod keeps its keys and still wins f8, and f9 is gone.
+        context.update(|_, app| install(keys_v2, app));
+        press("ctrl-shift-k f8 f9", &mut context);
+        assert!(tree(&context).contains("log=mod_only,mod_global_f8,mod_only,mod_global_f8\""), "{}", tree(&context));
+        assert!(actions.borrow().is_empty(), "{:?}", actions.borrow());
+
+        // Once the mod stops binding f8, the next reload gives it back to keys.json.
+        std::fs::write(dir.0.join("main.js"), SCRIPT.replace(r#"{ keystroke: "f8", action: "mod_global_f8", context: "Herdr" },"#, "")).unwrap();
+        let shell = window.root(&mut context).unwrap().read_with(&context, |root, _| root.0.clone());
+        context.update(|window, app| runtime.reload_now(&shell, window, app)).unwrap();
+        context.update(|_, app| install(keys_v2, app));
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        press("ctrl-shift-k f8", &mut context);
+        assert!(tree(&context).contains("log=mod_only\""), "{}", tree(&context));
+        assert_eq!(*actions.borrow(), vec!["app.help"]);
+
+        // A mod that is closing doesn't get its keys back.
+        context.update(|window, app| {
+            runtime.close(&shell, std::time::Instant::now() + std::time::Duration::from_secs(1), window, app).detach();
+            install(keys_v2, app);
+            assert_eq!(app.key_bindings().borrow().bindings_for_action(&ShellAction::new("mod_only")).count(), 0);
+        });
+    }
 }
