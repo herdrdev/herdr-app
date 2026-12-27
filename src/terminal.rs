@@ -2731,8 +2731,10 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             ops.push(RowOp::Icon { x: start, offset: point(px(left), px(baseline)), font, glyph: GlyphId(icon.id), size, color });
             continue;
         }
-        if let Some(visual) = &visual && visual.rtl[start] && arabic_letter(c) {
-            while x < row.len() && visual.map[x] + 1 == visual.map[x - 1]
+        // Without `terminal_rtl` the program orders its own text (Claude Code does
+        // on Windows): neighbouring letters are already in visual order.
+        if arabic_letter(c) && visual.as_ref().is_none_or(|v| v.rtl[start]) {
+            while x < row.len() && visual.as_ref().is_none_or(|v| v.map[x] + 1 == v.map[x - 1])
                 && arabic_letter(&row[x]) && row[x].bold == c.bold && row[x].italic == c.italic
             {
                 x += 1;
@@ -2755,7 +2757,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.faint == c.faint
                     && d.underline == c.underline
                     && d.strike == c.strike;
-                if visual.as_ref().is_some_and(|v| v.rtl[x] && arabic_letter(d)) {
+                if arabic_letter(d) && visual.as_ref().is_none_or(|v| v.rtl[x]) {
                     break;
                 }
                 // Bundled fallback icons are fitted separately from the text run.
@@ -3235,7 +3237,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                 window.paint_quad(fill(bounds, color));
                 // Redraw the same joined shapes inside the cursor. An isolated
                 // letter here would break the word and can cover its neighbours.
-                if shown.is_some() && let Some(word) = painted[y].ops.iter().find_map(|op| match op {
+                if let Some(word) = painted[y].ops.iter().find_map(|op| match op {
                     RowOp::Joined(word) if word.columns.contains(&x) => Some(word),
                     _ => None,
                 }) {
@@ -6857,11 +6859,8 @@ mod tests {
                         words.push(word.line.text.as_ref());
                     }
                 }
-                if enabled {
-                    assert_eq!(words, ["پیر", "بِسْم"]);
-                } else {
-                    assert!(words.is_empty());
-                }
+                // Off, the cells are taken as already in visual order.
+                assert_eq!(words, if enabled { ["پیر", "بِسْم"] } else { ["مسْبِ", "ریپ"] });
             }
         }).unwrap();
         crate::settings::set((*original).clone());
