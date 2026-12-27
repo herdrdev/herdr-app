@@ -231,9 +231,7 @@ fn request(
 ) -> std::result::Result<FetchResponse, String> {
     let client = match injected_client {
         Some(client) => client,
-        None => client_builder()
-            .build()
-            .map_err(|error| format!("creating HTTP client failed: {error}"))?,
+        None => shared_client().map_err(|error| format!("creating HTTP client failed: {error}"))?,
     };
 
     let mut method = options.method;
@@ -312,16 +310,32 @@ fn rewrite_redirect_request(
     }
 }
 
-fn client_builder() -> reqwest::blocking::ClientBuilder {
+// Building a client loads the native TLS roots even for plain HTTP. Serialize
+// initialization, retry failures, and release the lock before any network I/O.
+fn shared_client() -> std::result::Result<reqwest::blocking::Client, reqwest::Error> {
+    static CLIENT: std::sync::Mutex<Option<reqwest::blocking::Client>> =
+        std::sync::Mutex::new(None);
+    let mut cached = CLIENT.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(client) = cached.as_ref() {
+        return Ok(client.clone());
+    }
+    let client = client_builder(TIMEOUT).build()?;
+    *cached = Some(client.clone());
+    Ok(client)
+}
+
+fn client_builder(timeout: Duration) -> reqwest::blocking::ClientBuilder {
+    #[cfg(test)]
+    tests::CLIENT_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     reqwest::blocking::Client::builder()
-        .timeout(TIMEOUT)
+        .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
 }
 
 #[cfg(test)]
 pub(super) fn direct_test_client() -> std::result::Result<reqwest::blocking::Client, reqwest::Error>
 {
-    client_builder().no_proxy().build()
+    client_builder(TIMEOUT).no_proxy().build()
 }
 
 fn authorize_redirect(
@@ -372,6 +386,99 @@ fn same_origin(left: &reqwest::Url, right: &reqwest::Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    // reqwest 0.12.15 initializes the native root store once per client build.
+    pub(super) static CLIENT_BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn fetch_reuses_native_roots_and_checks_redirects_through_system_proxy() {
+        // Isolate both the proxy environment and the process-wide client.
+        const CHILD: &str = "HERDR_FETCH_PROXY_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = proxy.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                for (path, status) in [
+                    ("plan", "200 OK"),
+                    ("next", "302 Found\r\nLocation: http://denied.invalid/"),
+                ] {
+                    let (mut stream, _) = proxy.accept().unwrap();
+                    let mut lines = BufReader::new(&stream).lines();
+                    assert_eq!(
+                        lines.next().unwrap().unwrap(),
+                        format!("GET http://mod.invalid/{path} HTTP/1.1")
+                    );
+                    while !lines.next().unwrap().unwrap().is_empty() {}
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            });
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .env("HTTP_PROXY", format!("http://{addr}"))
+                .env("NO_PROXY", "")
+                .env_remove("REQUEST_METHOD")
+                .status()
+                .unwrap();
+            assert!(result.success());
+            server.join().unwrap();
+            return;
+        }
+
+        let fetch_path = |path| {
+            request(
+                crate::Capabilities::new().network_hosts(["mod.invalid".to_owned()]),
+                format!("http://mod.invalid/{path}").parse().unwrap(),
+                FetchOptions::default(),
+                None,
+            )
+        };
+        assert_eq!(fetch_path("plan").unwrap().status, 200);
+        let error = fetch_path("next").err().unwrap();
+        assert!(error.contains("redirect target refused"), "{error}");
+        assert_eq!(CLIENT_BUILDS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn each_fetch_gets_a_fresh_timeout() {
+        assert_eq!(TIMEOUT, Duration::from_secs(30));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (_stalled, _) = listener.accept().unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&stream).lines();
+            while !lines.next().unwrap().unwrap().is_empty() {}
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        let client = client_builder(Duration::from_millis(500))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let fetch = || {
+            request(
+                crate::Capabilities::new(),
+                url.parse().unwrap(),
+                FetchOptions::default(),
+                Some(client.clone()),
+            )
+        };
+        let start = std::time::Instant::now();
+        let error = fetch().err().unwrap();
+        assert!((Duration::from_millis(450)..Duration::from_secs(5)).contains(&start.elapsed()));
+        assert!(error.contains("fetching"), "{error}");
+        assert_eq!(fetch().unwrap().status, 200);
+        server.join().unwrap();
+    }
 
     #[test]
     fn only_location_redirect_statuses_are_followed() {
