@@ -78,7 +78,7 @@ and `hc file ... --on vps ...` for remote work, not your local file tools.
 
 `do` accepts `--key value` arguments (JSON for arrays/objects) or one JSON
 object. Unknown argument names fail and list valid names. Target IDs (`id`,
-`pane`, `space`, `target`, `terminal`) must be strings; other non-null types fail before
+`into`, `pane`, `space`, `target`, `terminal`) must be strings; other non-null types fail before
 the current-target default can apply. Null keeps its omitted-argument meaning.
 Use `commands` to confirm the command's exact shape:
 

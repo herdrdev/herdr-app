@@ -357,6 +357,65 @@ impl Model {
         true
     }
 
+    /// Moves a tab's panes, still running, beside those of another tab on its machine.
+    /// Each side gets half and keeps its splits. The emptied tab goes away. Returns the moved panes.
+    pub fn join_tab(&mut self, from: &str, into: &str) -> Result<Vec<String>, String> {
+        if from == into {
+            return Err("a tab can't join itself".into());
+        }
+        let machine = |id: &str| self.spaces.iter().find(|s| s.tab(id).is_some()).map(|s| s.machine.clone()).ok_or(format!("no tab {id:?}"));
+        let on = machine(from)?;
+        if machine(into)? != on {
+            return Err("A tab's panes must stay on their own machine.".into());
+        }
+        let source = self.tab(from).unwrap().clone();
+        let target = self.tab(into).unwrap().root.clone();
+        let moved: Vec<String> = source.root.panes().iter().map(|n| n.id.clone()).collect();
+        let shown = self.active_tab().is_some_and(|t| t.id == from);
+        let mut half = |mut root: Node| {
+            if root.children().len() == 1 {
+                root = root.children_mut().unwrap().remove(0);
+            } else {
+                root.id = self.fresh_id_on("s", on.as_deref());
+            }
+            root.size = None;
+            root
+        };
+        let (left, mut right) = (half(target), half(source.root));
+        // A named tab's only pane keeps the name.
+        if right.is_pane() && right.title.is_none() && !source.name.is_empty() {
+            right.title = Some(source.name);
+        }
+        self.remove_tab(from);
+        let tab = self.tab_mut(into).unwrap();
+        tab.root = Node::container(into, Axis::Row, vec![left, right]);
+        tab.zoomed = None;
+        if shown {
+            self.select_tab(into);
+        }
+        Ok(moved)
+    }
+
+    /// Moves a pane, still running, out of its tab into one of its own (`id`), after it.
+    pub fn detach_pane(&mut self, pane: &str, id: &str) -> Result<(), String> {
+        let Some(tab) = self.tab_of(pane).filter(|t| t.root.find(pane).is_some_and(Node::is_pane)) else { return Err(format!("no pane {pane:?}")) };
+        if tab.root.panes().len() < 2 {
+            return Err("the pane already has a tab of its own".into());
+        }
+        let (from, shown) = (tab.id.clone(), self.active_tab().is_some_and(|t| t.id == tab.id));
+        let mut node = tab.root.find(pane).unwrap().clone();
+        node.size = None;
+        let name = node.title.take().unwrap_or_default();
+        self.remove_pane(pane);
+        let space = self.spaces.iter_mut().find(|s| s.tab(&from).is_some()).unwrap();
+        let at = space.tabs.iter().position(|t| t.id == from).unwrap() + 1;
+        space.tabs.insert(at, Tab::with_pane(id, &name, node));
+        if shown {
+            self.select_tab(id);
+        }
+        Ok(())
+    }
+
     /// Rearranges existing panes in one tab without changing their terminal addresses.
     /// No edge swaps their places; an edge places the source beside the target.
     pub fn move_pane(&mut self, source: &str, target: &str, edge: Option<crate::layout::Edge>) -> bool {
@@ -980,6 +1039,66 @@ mod tests {
 
     fn pane_order(m: &Model, tab: &str) -> Vec<String> {
         m.tab(tab).unwrap().root.panes().iter().map(|n| n.id.clone()).collect()
+    }
+
+    #[test]
+    fn joined_tabs_keep_their_splits_and_terminals() {
+        let mut m = three_panes_and_another_tab();
+        m.add_space("p2", "web", "/web", Tab::new("c3", "", "x5", "t5"));
+        m.split("x5", Axis::Column, "x6", "t6");
+        assert_eq!(m.join_tab("c3", "c1").unwrap(), ["x5", "x6"]);
+        assert!(m.space("p2").is_none(), "its last tab left");
+        assert_eq!(m.active_tab().unwrap().id, "c1", "the shown tab's panes are still shown");
+        assert_eq!(pane_order(&m, "c1"), ["x1", "x2", "x3", "x5", "x6"]);
+        assert_eq!(m.address_of("x6").as_deref(), Some("t6"));
+        assert_eq!(m.focused_pane().as_deref(), Some("x1"));
+        let root = &m.tab("c1").unwrap().root;
+        assert_eq!(root.id, "c1");
+        assert_eq!(root.children().iter().map(|n| n.size).collect::<Vec<_>>(), [None, None]);
+        assert_eq!(root.parent_of("x6").unwrap().axis(), Some(Axis::Column));
+        let mut ids: Vec<_> = root.walk().iter().map(|n| n.id.clone()).collect();
+        let count = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "ids stay unique");
+
+        // A tab in the background joins without changing what is shown.
+        m.select_tab("c2");
+        m.join_tab("c1", "c2").unwrap();
+        assert_eq!(m.active_tab().unwrap().id, "c2");
+        assert_eq!(m.focused_pane().as_deref(), Some("x4"));
+    }
+
+    #[test]
+    fn refused_joins_and_detaches_change_nothing() {
+        let mut m = three_panes_and_another_tab();
+        m.add_space_unshown("m/p", "", "/", Tab::new("m/c", "", "m/x", "m/t"));
+        m.space_mut("m/p").unwrap().machine = Some("m".into());
+        let before = format!("{:?}", m.spaces);
+        for (from, into) in [("c1", "c1"), ("gone", "c1"), ("c1", "gone"), ("x1", "c2"), ("c1", "m/c")] {
+            assert!(m.join_tab(from, into).is_err(), "{from} {into}");
+        }
+        for pane in ["gone", "c1", "x4"] {
+            assert!(m.detach_pane(pane, "c9").is_err(), "{pane}");
+        }
+        assert_eq!(format!("{:?}", m.spaces), before);
+    }
+
+    #[test]
+    fn a_detached_pane_gets_a_tab_after_its_own_and_keeps_its_name() {
+        let mut m = three_panes_and_another_tab();
+        m.join_tab("c2", "c1").unwrap();
+        assert_eq!(m.tab("c1").unwrap().root.find("x4").unwrap().title.as_deref(), Some("docs"));
+        m.add_tab_unselected("p1", Tab::new("c3", "", "x5", "t5"));
+        m.detach_pane("x4", "c4").unwrap();
+        assert_eq!(m.spaces[0].tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c1", "c4", "c3"]);
+        let tab = m.active_tab().unwrap();
+        assert_eq!((tab.id.as_str(), tab.name.as_str()), ("c4", "docs"));
+        assert_eq!(m.address_of("x4").as_deref(), Some("t4"));
+        assert_eq!(pane_order(&m, "c1"), ["x1", "x2", "x3"]);
+        // From a background tab, it stays in the background.
+        m.detach_pane("x2", "c5").unwrap();
+        assert_eq!(m.active_tab().unwrap().id, "c4");
     }
 
     #[test]
