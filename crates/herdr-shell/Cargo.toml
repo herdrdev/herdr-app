@@ -1,0 +1,122 @@
+[package]
+name = "herdr-shell"
+description = "Herdr's scriptable mod runtime for GPUI, built on gpui-base."
+version = "0.7.1"
+keywords = ["desktop", "gpui", "javascript", "runtime"]
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[lib]
+name = "herdr_shell"
+path = "src/lib.rs"
+
+[features]
+# HERDR: retained, description-only checks for embedded applications.
+render-test-support = []
+default = ["quickjs"]
+# The scripting engine. See `src/engine/mod.rs` for the surface an engine has
+# to provide; QuickJS is the only implementation today, and the feature exists
+# so a second one can be added without the seam having to be invented first.
+quickjs = [
+    "dep:rquickjs",
+    "dep:rquickjs-jit",
+    "dep:quickjs-jit-stdlib",
+    "dep:reqwest",
+    "dep:tungstenite",
+]
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+gpui-base = { path = "../../vendor/gpui-kit/crates/base", version = "0.11.0", features = ["inspector"] }
+gpui-fps = { path = "../../vendor/gpui-kit/crates/fps", version = "0.11.0" }
+
+# Keep the bindings, runtime, and standard library on the same release.
+rquickjs = { package = "quickjs-jit", version = "0.14.2", git = "https://github.com/longbridge/quickjs-jit", rev = "84f0856f704b515aba7e08905abc6666efd7bac1", features = [
+    "macro",
+    "loader",
+    "jit-abi",
+], optional = true }
+rquickjs-jit = { package = "quickjs-jit-runtime", version = "0.14.2", git = "https://github.com/longbridge/quickjs-jit", rev = "84f0856f704b515aba7e08905abc6666efd7bac1", features = ["compiler"], optional = true }
+quickjs-jit-stdlib = { version = "0.14.2", git = "https://github.com/longbridge/quickjs-jit", rev = "84f0856f704b515aba7e08905abc6666efd7bac1", features = ["zlib-zstd"], optional = true }
+# The date type `gpui_base::Date` is built from, for the calendar binding. Same
+# version as `gpui-base`'s, because the two exchange `jiff::civil::Date` values.
+jiff = "1.0"
+cap-std = "4.0.3"
+async-channel = "2.5"
+sha2 = "0.10"
+wait-timeout = "0.2"
+reqwest = { version = "=0.12.15", default-features = false, features = [
+    "charset",
+    "http2",
+    "macos-system-configuration",
+    "multipart",
+    "rustls-tls-native-roots",
+    "socks",
+    "stream",
+    "blocking",
+], optional = true }
+tungstenite = { version = "=0.29.0", features = ["rustls-tls-webpki-roots", "url"], optional = true }
+
+anyhow = "1"
+# Decode only bytes fetched through the document's network grant. Codec features
+# are shared with GPUI, whose image loader previously decoded these documents.
+image = { version = "0.25", default-features = false }
+schemars = "1"
+semver = "1"
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1"
+smallvec = "1"
+# HERDR: pure-Rust syntax engine (workspace uses regex-fancy, including Windows).
+# Pin upstream #705 for bounded line parsing until the next release.
+syntect = { version = "5.3.0", git = "https://github.com/trishume/syntect", rev = "debf8875e6ce86e5c807536e336892135688a444", default-features = false, features = [
+    "parsing",
+    "default-syntaxes",
+    "regex-fancy",
+] }
+smol = "2"
+# Only to find the files an SVG image references; GPUI's version, which renders it.
+usvg = { version = "0.46", default-features = false }
+tracing = "0.1.41"
+
+[dev-dependencies]
+tempfile = "3"
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58.0", features = [
+    "Wdk",
+    "Wdk_System",
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[lints.clippy]
+almost_complete_range = "allow"
+arc_with_non_send_sync = "allow"
+borrowed_box = "allow"
+dbg_macro = "deny"
+let_underscore_future = "allow"
+manual_is_multiple_of = "allow"
+map_entry = "allow"
+module_inception = "allow"
+non_canonical_partial_ord_impl = "allow"
+reversed_empty_ranges = "allow"
+single_range_in_vec_init = "allow"
+style = { level = "allow", priority = -1 }
+todo = "deny"
+nonminimal_bool = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+# Temporarily allow this until we can migrate to the new APIs.
+# https://github.com/longbridge/gpui-kit/pull/2149
+useless_conversion = "allow"

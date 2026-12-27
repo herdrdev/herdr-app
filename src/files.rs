@@ -137,8 +137,8 @@ fn watched(rel: &Path) -> bool {
 fn mod_file_counts(rest: std::path::Components) -> bool {
     let mut rest = rest;
     let Some(name) = rest.next() else { return true };
-    gpui_shell::application_file_counts(Path::new(name.as_os_str()))
-        && gpui_shell::application_file_counts(rest.as_path())
+    herdr_shell::application_file_counts(Path::new(name.as_os_str()))
+        && herdr_shell::application_file_counts(rest.as_path())
 }
 
 /// Folders mods watch (`watchFolder`): one OS watcher each, shared by every
@@ -171,8 +171,10 @@ fn folders() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf
 /// The next changes under `path` (recursive), as absolute paths: at once if
 /// some came since the last call, else when the next batch lands.
 pub async fn next_change(path: String) -> Result<Vec<String>, String> {
-    let root = Path::new(&path).canonicalize().map_err(|e| format!("{path}: {e}"))?;
-    let (rx, sender) = {
+    let host = crate::wsl::host_path_if_active(Path::new(&path))?;
+    let root = host.canonicalize().map_err(|e| format!("{path}: {e}"))?;
+    let guest = crate::wsl::active().is_some() && path.starts_with('/') && !path.starts_with("//");
+    let pending = {
         let mut all = folders();
         if !all.contains_key(&root) {
             if all.len() >= MAX_FOLDERS {
@@ -185,17 +187,38 @@ pub async fn next_change(path: String) -> Result<Vec<String>, String> {
             all.insert(root.clone(), Folder { _watcher: start_folder(&root, generation.clone())?, generation, waiters: Vec::new(), pending: HashSet::new() });
         }
         let f = all.get_mut(&root).unwrap();
-        if !f.pending.is_empty() {
-            return Ok(f.pending.drain().collect());
+        if f.pending.is_empty() {
+            f.waiters.retain(|w| !w.is_closed());
+            let (tx, rx) = async_channel::bounded(1);
+            let sender = tx.downgrade();
+            f.waiters.push(tx);
+            Err((rx, sender))
+        } else {
+            Ok(f.pending.drain().collect())
         }
-        f.waiters.retain(|w| !w.is_closed());
-        let (tx, rx) = async_channel::bounded(1);
-        let weak = tx.downgrade();
-        f.waiters.push(tx);
-        (rx, weak)
     };
-    let _waiting = FolderWait { root, sender };
-    rx.recv().await.map_err(|_| "stopped watching".to_owned())
+    let paths = match pending {
+        Ok(paths) => paths,
+        Err((rx, sender)) => {
+            let _waiting = FolderWait { root: root.clone(), sender };
+            rx.recv().await.map_err(|_| "stopped watching".to_owned())?
+        }
+    };
+    if !guest {
+        return Ok(paths);
+    }
+    let mut changed = Vec::with_capacity(paths.len());
+    for host in paths {
+        let Ok(relative) = Path::new(&host).strip_prefix(&root) else {
+            return Ok(vec![path]);
+        };
+        if relative.as_os_str().is_empty() {
+            return Ok(vec![path]);
+        }
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        changed.push(format!("{}/{}", path.trim_end_matches('/'), relative));
+    }
+    Ok(changed)
 }
 
 /// Weak: when the folder's watcher fails and lets go of its waiters, this wait
@@ -470,7 +493,7 @@ pub fn mod_stamp(root: &Path) -> ModStamp {
             if count > 4096 { return None; }
             let path = entry.path();
             let Ok(relative) = path.strip_prefix(root) else { continue };
-            if !gpui_shell::application_file_counts(relative) { continue; }
+            if !herdr_shell::application_file_counts(relative) { continue; }
             let meta = std::fs::metadata(&path).ok()?;
             if meta.is_dir() {
                 if depth >= 8 { return None; }
