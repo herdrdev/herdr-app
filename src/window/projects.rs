@@ -9,12 +9,28 @@ pub(super) struct Projects {
     errors: HashMap<String, String>,
     pane: Option<String>,
     space: Option<String>,
+    pub(super) inputs: HashMap<u64, WeakFocusHandle>,
+    pub(super) selecting_space: bool,
     pub(super) opener: Option<String>,
     cwd: Option<String>,
     repo: Option<String>,
     offer: Option<Arc<Offer>>,
     busy: bool,
     check: bool,
+}
+
+enum InputView<'a> {
+    Overlay(&'a Overlay),
+    Pane(&'a str),
+}
+
+impl InputView<'_> {
+    fn accepts_focus(&self, app: &AppWindow, allow_window: bool) -> bool {
+        match self {
+            Self::Overlay(o) => allow_window && o.kind == OverlayKind::Window,
+            Self::Pane(slot) => app.focused_pane.as_deref() == Some(*slot),
+        }
+    }
 }
 
 impl AppWindow {
@@ -38,6 +54,67 @@ impl AppWindow {
                 }
             });
         }).detach();
+    }
+
+    pub(super) fn project_input(&self, window: &Window, cx: &App) -> Option<(u64, WeakFocusHandle)> {
+        if self.projects.views.is_empty() { return None; }
+        let focus = window.focused(cx)?;
+        let copy = self.copies.values().find(|c| c.project_pane.as_ref().is_some_and(|root| root.contains(&focus, window)))?;
+        Some((copy.id, focus.downgrade()))
+    }
+
+    pub(super) fn remember_project_input(&mut self, window: &Window, cx: &App) {
+        if let Some((id, focus)) = self.project_input(window, cx) {
+            match self.input_view(id) {
+                Some(InputView::Overlay(o)) if o.kind.modal_keys() || self.projects.space != self.model.active => {}
+                None => {} // The old pane has already left the model's visible tab.
+                _ => return,
+            }
+            self.projects.inputs.insert(id, focus);
+        }
+    }
+
+    // A shown copy gets one chance to resume. A hidden pane waits for its tab to be visible.
+    fn input_view(&self, id: u64) -> Option<InputView<'_>> {
+        let (slot, _) = self.copies.iter().find(|(_, c)| c.id == id)?;
+        if let Some(o) = self.shown_overlays().find(|o| o.project.is_some() && (o.slot == *slot
+            || o.layout.as_ref().is_some_and(|l| l.visible_blocks().iter().any(|n| n.id == *slot))))
+        {
+            return Some(InputView::Overlay(o));
+        }
+        (self.shows_tab() && self.mod_block_shown(slot)).then_some(InputView::Pane(slot))
+    }
+
+    pub(super) fn refocus_after_press(&self, input: Option<(u64, WeakFocusHandle)>, window: &mut Window, cx: &mut App) {
+        if self.focused_block.is_some() || self.shown_overlays().any(|o| o.kind.modal_keys())
+            || (window.focused(cx).is_some() && !self.focus.is_focused(window)) { return; }
+        if self.projects.space == self.model.active && let Some((id, handle)) = input && let Some(view) = self.input_view(id)
+            && view.accepts_focus(self, true) && let Some(focus) = handle.upgrade()
+        {
+            focus.focus(window, cx);
+        } else {
+            self.refocus_pane(window, cx);
+        }
+    }
+
+    fn restore_project_input(&mut self, returning: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut inputs = std::mem::take(&mut self.projects.inputs);
+        let modal = self.shown_overlays().rev().find(|o| o.kind.modal_keys());
+        inputs.retain(|&id, handle| {
+            let Some(view) = self.input_view(id) else { return true };
+            let available = if let Some(dialog) = modal {
+                matches!(view, InputView::Overlay(o) if o.id == dialog.id && o.focus.is_focused(window))
+            } else {
+                self.focused_block.is_none() && view.accepts_focus(self, returning)
+                    && (window.focused(cx).is_none() || self.focus.is_focused(window)
+                        || (returning && self.focused_pane.as_ref().and_then(|p| self.pane_term(p)).is_some_and(|t| t.focus.is_focused(window))))
+            };
+            if available && let Some(focus) = handle.upgrade() {
+                focus.focus(window, cx);
+            }
+            false
+        });
+        self.projects.inputs = inputs;
     }
 
     fn project_cwd(&self, window: &Window, cx: &App) -> Option<String> {
@@ -70,6 +147,8 @@ impl AppWindow {
 
     pub(super) fn track_projects(&mut self, window: &mut Window, cx: &mut Context<Self>, recheck: bool) {
         let cwd = self.project_cwd(window, cx);
+        let selecting = std::mem::take(&mut self.projects.selecting_space) && self.projects.space != self.model.active;
+        let mut returning = false;
         self.projects.pane = self.model.focused_pane();
         self.projects.space = self.model.active_space().map(|s| s.id.clone());
         if self.projects.cwd != cwd {
@@ -80,8 +159,12 @@ impl AppWindow {
                 std::path::Path::new(dir).ancestors().find_map(|a| self.projects.known.get(a.to_str()?)).cloned()
                     .or_else(|| self.projects.repo.clone().filter(|r| std::path::Path::new(dir).starts_with(r)))
             });
+            returning = selecting && self.projects.repo != repo;
             self.show_project(repo, window, cx);
             cx.notify();
+        }
+        if !self.projects.inputs.is_empty() {
+            self.restore_project_input(returning, window, cx);
         }
         let p = &mut self.projects;
         p.check |= recheck;
@@ -129,8 +212,8 @@ impl AppWindow {
     pub(super) fn show_project(&mut self, repo: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.projects.repo == repo { return; }
         let had_modal = self.shown_overlays().any(|o| o.kind.modal_keys());
-        if let Some(o) = self.overlays.iter_mut().rev().find(|o| o.project.is_some() && o.kind.modal_keys() && o.focus.contains_focused(window, cx)) {
-            o.return_focus = window.focused(cx).map(|f| f.downgrade());
+        if had_modal {
+            self.remember_project_input(window, cx);
         }
         self.projects.repo = repo;
         if self.projects.views.is_empty() { return; }
@@ -142,10 +225,7 @@ impl AppWindow {
         } else {
             self.publish_shown_copies();
         }
-        let modal = self.shown_overlays().rev().find(|o| o.kind.modal_keys());
-        if let Some(focus) = modal.and_then(|o| o.return_focus.as_ref()?.upgrade()) {
-            focus.focus(window, cx);
-        } else if had_modal || modal.is_some() {
+        if had_modal || self.shown_overlays().any(|o| o.kind.modal_keys()) {
             self.restore_focus(window, cx);
         }
         cx.notify();

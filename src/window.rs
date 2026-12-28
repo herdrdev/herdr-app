@@ -375,6 +375,7 @@ struct Copy {
     /// Its number for commands (`mods::prepare_load`); 0 if it never loaded.
     id: u64,
     root: Option<Entity<ShellRoot>>,
+    project_pane: Option<FocusHandle>,
     _watch: Option<Watcher>,
     error: Option<String>,
 }
@@ -407,7 +408,6 @@ struct Overlay {
     size: Size<f32>,
     expires: Option<Instant>,
     focus: FocusHandle,
-    return_focus: Option<gpui::WeakFocusHandle>,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
     /// `at: "top"`: centered, this far below the window's top.
@@ -1677,7 +1677,9 @@ impl AppWindow {
     }
 
     fn close_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Task<()>> {
-        let root = self.copies.remove(slot)?.root?;
+        let copy = self.copies.remove(slot)?;
+        self.projects.inputs.remove(&copy.id);
+        let root = copy.root?;
         Some(self.runtime.as_ref()?.close(&root, Instant::now() + Duration::from_millis(250), window, cx))
     }
 
@@ -1912,7 +1914,7 @@ impl AppWindow {
         let want: HashMap<String, Instance> = mods_visible.into_iter().collect();
         for (slot, inst) in want {
             if !self.copies.contains_key(&slot) {
-                let copy = self.load(inst, window, cx);
+                let copy = self.load(&slot, inst, window, cx);
                 if (slot.starts_with("float:") || self.overlays.iter().any(|o| o.slot == slot && o.fit))
                     && let Some(root) = &copy.root
                 {
@@ -1932,6 +1934,10 @@ impl AppWindow {
             model_pane.clone()
         };
         let pane_changed = focused != self.focused_pane;
+        let tab_shown = self.shows_tab();
+        if pane_changed || (self.tab_shown && !tab_shown) {
+            self.remember_project_input(window, cx);
+        }
         // A pane focused some other way, or the block leaving, ends it.
         if (pane_changed && self.focused_block != focused) || self.focused_block.as_ref().is_some_and(|b| !self.mod_block_shown(b)) {
             self.focused_block = None;
@@ -1948,7 +1954,6 @@ impl AppWindow {
         let no_dialog = !self.shown_overlays().any(|o| o.kind.modal_keys());
         // The tab shown again (`layout.select` back from another stack child): its
         // focused pane gets the keyboard, which went to the window while it was hidden.
-        let tab_shown = self.shows_tab();
         let revealed = tab_shown && !self.tab_shown;
         self.tab_shown = tab_shown;
         if terminal_block(self.shown_chrome(), focused.as_deref()).is_some() {
@@ -2142,8 +2147,11 @@ impl AppWindow {
         self.folders.get(name).or_else(|| self.project_folder(name)).filter(|folder| folder.has_view)
     }
 
-    fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
-        let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
+    fn load(&self, slot: &str, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
+        let project_pane = (self.project_folder(&inst.name).is_some() && self.model.tab_of(slot).is_some()
+            || self.overlays.iter().any(|o| o.project.is_some() && (o.slot == slot || o.layout.as_ref().is_some_and(|l| l.find(slot).is_some()))))
+            .then(|| cx.focus_handle());
+        let mut copy = Copy { inst, id: 0, root: None, project_pane, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
             return copy;
@@ -4341,6 +4349,8 @@ impl AppWindow {
             }
         }
         self.sync(window, cx);
+        // Selecting a particular tab or pane wins over a project window.
+        self.projects.selecting_space = matches!(name, "space.select" | "space.next" | "space.prev");
     }
 
     fn find_node_mut(&mut self, id: &str) -> Option<&mut Node> {
@@ -4625,7 +4635,6 @@ impl AppWindow {
             size,
             expires: (kind == OverlayKind::Toast).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
             focus,
-            return_focus: None,
             layout,
             top,
             fit,
@@ -4637,7 +4646,7 @@ impl AppWindow {
         });
         if !shown { return; }
         if let Some(inst) = instance {
-            let copy = self.load(inst, window, cx);
+            let copy = self.load(&slot, inst, window, cx);
             if fit && let Some(root) = &copy.root {
                 root.update(cx, |r, cx| r.set_fit_content(true, cx));
             }
@@ -5063,7 +5072,7 @@ impl AppWindow {
             focus.focus(window, cx);
         }
         for (slot, inst, fit) in reopen {
-            let copy = self.load(inst, window, cx);
+            let copy = self.load(&slot, inst, window, cx);
             if fit
                 && let Some(root) = &copy.root
             {
@@ -5508,8 +5517,9 @@ impl AppWindow {
         // keyboard is its own (an editor, a board), like a terminal's.
         let in_pane = self.model.tab_of(slot).is_some();
         match self.copies.get(slot) {
-            Some(Copy { root: Some(root), inst, .. }) => div()
+            Some(Copy { root: Some(root), inst, project_pane, .. }) => div()
                 .size_full()
+                .when_some(project_pane.as_ref(), |d, focus| d.track_focus(focus))
                 .key_context(key_context("Mod", "mod", &inst.name))
                 .when(in_pane, |d| {
                     let id = slot.to_owned();
@@ -5526,8 +5536,10 @@ impl AppWindow {
                 // Bare layout clicks leave the keyboard with the pane, but an input
                 // or other focusable control owns the keyboard once it takes focus.
                 .when(!in_overlay && !in_pane, |d| {
-                    d.capture_any_mouse_down(cx.listener(|_, _, window, cx| {
-                        cx.defer_in(window, |this, window, cx| this.refocus_pane(window, cx));
+                    d.capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                        // The sidebar selects on release. Its background press blurs the input first.
+                        let input = this.project_input(window, cx);
+                        cx.defer_in(window, move |this, window, cx| this.refocus_after_press(input, window, cx));
                     }))
                 })
                 // Popups size to their content, up to the window: a column, so a mod
@@ -7370,6 +7382,145 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn project_input_survives_space_switches() {
+        in_own_process("project_input_focus");
+    }
+
+    #[gpui::test]
+    fn project_input_focus(cx: &mut gpui::TestAppContext) {
+        if !running_alone("project_input_focus") { return; }
+        use serde_json::json;
+        use super::Tab;
+        let home = crate::mods::app_dir();
+        let repo = home.join("repo");
+        let dir = repo.join(".herdr/mods/probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(crate::spawn::command("git").arg("init").arg(&repo).status().unwrap().success());
+        std::fs::write(dir.join("main.js"), r#"import { View, div } from "gpui-kit";
+            export default class extends View {
+                init(_, cx) { this.input = cx.focus_handle(); this.input.focus(); }
+                render() { return div().w(180).h(60).track_focus(this.input); }
+            }"#).unwrap();
+        let repo = crate::project_mods::main_checkout(repo.to_str().unwrap()).unwrap().unwrap();
+        let offer = crate::project_mods::offer(&repo, &Default::default()).unwrap().unwrap();
+        let (records, _) = offer.decide(&home, true).unwrap();
+        let id = crate::project_mods::views(&home, &records).into_keys().next().unwrap();
+        let sidebar = r#"import { View, div } from "gpui-kit";
+            import { run } from "herdr";
+            export default class extends View {
+                render() { return div().id("spaces").size_full().on_click(() => run("space.next")); }
+            }"#;
+        let (view, cx) = open_window(cx, "sidebar", sidebar, json!({
+            "id":"root", "type":"row", "children":[
+                {"id":"side","type":"block","size":{"px":80},"content":{"mod":"sidebar"}},
+                {"id":"center","type":"stack","active":"main","children":[
+                    {"id":"main","type":"block","content":{"tab":"active"}},
+                    {"id":"cover","type":"block","content":{"mod":"sidebar"}}
+                ]}
+            ]
+        }));
+        view.update_in(cx, |this, window, cx| {
+            let bindings = crate::keys::parse(r#"{"global":{"f6":"space.next"}}"#, cx).unwrap();
+            crate::keys::install(bindings, cx);
+            this.model.add_space("a", "A", &repo, Tab::new("ta", "", "pa", "t1"));
+            this.model.add_space_unshown("b", "B", home.to_str().unwrap(), Tab::new("tb", "", "pb", "t2"));
+            this.sync(window, cx);
+            this.track_projects(window, cx, true);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({"name":id}), window, cx));
+        cx.run_until_parked();
+        let (input, press) = view.update_in(cx, |this, window, cx| {
+            assert!(this.shown_overlays().any(|o| o.focus.contains_focused(window, cx)));
+            (window.focused(cx).unwrap(), this.project_input(window, cx))
+        });
+        for (click, terminal) in [(false, false), (true, false), (true, true)] {
+            if terminal {
+                cx.simulate_click(gpui::point(gpui::px(110.), gpui::px(30.)), Default::default());
+            }
+            for space in ["b", "a"] {
+                if click {
+                    cx.simulate_click(gpui::point(gpui::px(20.), gpui::px(30.)), Default::default());
+                } else {
+                    cx.simulate_keystrokes("f6");
+                }
+                cx.run_until_parked();
+                view.update_in(cx, |this, window, _| {
+                    assert_eq!(this.model.active.as_deref(), Some(space));
+                    assert_eq!(input.is_focused(window), space == "a" && !terminal);
+                    if space == "a" && terminal { assert!(this.terms["pa"].focus.is_focused(window)); }
+                });
+            }
+        }
+        let run = |cx: &mut gpui::VisualTestContext, name: &str, args| {
+            view.update_in(cx, |this, window, cx| this.run(name, args, window, cx));
+            cx.run_until_parked();
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space_unshown("also", "Also", &repo, Tab::new("tc", "", "pc", "t3"));
+            input.focus(window, cx);
+        });
+        run(cx, "space.select", json!({"id":"also"}));
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.terms["pc"].focus.is_focused(window), "same project");
+            input.focus(window, cx);
+        });
+        run(cx, "space.select", json!({"id":"b"}));
+        run(cx, "space.select", json!({"id":"also"}));
+        assert!(cx.update(|window, _| input.is_focused(window)));
+        cx.simulate_click(gpui::point(gpui::px(110.), gpui::px(30.)), Default::default());
+        view.update_in(cx, |this, window, cx| {
+            this.cwds.insert("t3".into(), home.to_str().unwrap().into());
+            this.track_projects(window, cx, false);
+            assert!(!this.project_shown(&id));
+        });
+        run(cx, "space.select", json!({"id":"a"}));
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.terms["pa"].focus.is_focused(window), "cd out after returning");
+            input.focus(window, cx);
+        });
+        run(cx, "space.select", json!({"id":"b"}));
+        let source = std::fs::read_to_string(dir.join("main.js")).unwrap();
+        std::fs::write(dir.join("main.js"), source.replace("this.input.focus();", "")).unwrap();
+        let update = crate::project_mods::offer(&repo, &records[&repo]).unwrap().unwrap();
+        let (records, _) = update.decide(&home, true).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            let views = crate::project_mods::views(&home, &records);
+            for task in this.apply_projects(Some(&repo), records, views, window, cx) { task.detach(); }
+            this.run("space.select", json!({"id":"a"}), window, cx);
+            this.track_projects(window, cx, false);
+            assert!(this.terms["pa"].focus.is_focused(window), "the old input is still alive but its copy was replaced");
+            this.focus.focus(window, cx);
+            this.refocus_after_press(press, window, cx);
+            assert!(!input.is_focused(window), "deferred press cannot revive the old copy");
+        });
+        run(cx, "mod.open", json!({"name":id}));
+        view.update_in(cx, |this, window, cx| {
+            let pane = super::Node::block("probe", super::Content::Mod { name: id, props: json!({}) });
+            this.model.add_tab("a", Tab::with_pane("probe-tab", "", pane));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = view.update(cx, |this, _| this.bounds.borrow()["probe"].origin);
+        cx.simulate_click(at + gpui::point(gpui::px(30.), gpui::px(30.)), Default::default());
+        let pane_input = view.update_in(cx, |this, window, cx| {
+            assert!(this.project_input(window, cx).is_some());
+            window.focused(cx).unwrap()
+        });
+        run(cx, "pane.focus", json!({"pane":"pb"}));
+        view.update_in(cx, |this, window, _| assert!(this.terms["pb"].focus.is_focused(window)));
+        run(cx, "space.select", json!({"id":"a"}));
+        assert!(cx.update(|window, _| pane_input.is_focused(window)), "return after clicking an agent");
+        run(cx, "space.select", json!({"id":"b"}));
+        run(cx, "layout.select", json!({"stack":"center","child":"cover"}));
+        run(cx, "space.select", json!({"id":"a"}));
+        assert!(!cx.update(|window, _| pane_input.is_focused(window)));
+        run(cx, "layout.select", json!({"stack":"center","child":"main"}));
+        assert!(cx.update(|window, _| pane_input.is_focused(window)), "revealing a hidden tab");
     }
 
     #[test]

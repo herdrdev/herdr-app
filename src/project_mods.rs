@@ -122,7 +122,7 @@ fn checked(path: &Path) -> std::io::Result<fs::Metadata> {
     Ok(meta)
 }
 
-fn capture(root: &Path) -> Result<Files> {
+fn capture(root: &Path, mod_depth: usize) -> Result<Files> {
     let mut files = Files::new();
     let mut todo = vec![PathBuf::new()];
     let mut left = 16 * 1024 * 1024;
@@ -131,10 +131,13 @@ fn capture(root: &Path) -> Result<Files> {
         for entry in fs::read_dir(root.join(&dir))? {
             let entry = entry?;
             let rel = dir.join(entry.file_name());
+            let meta = checked(&entry.path())?;
+            if meta.is_file() && dir.components().count() == mod_depth && matches!(entry.file_name().to_str(), Some("jsconfig.json" | "gpui-kit.d.ts")) {
+                continue;
+            }
             count += 1;
             ensure!(count <= 1024 && rel.components().count() <= 16, "Too many project mod files or directories");
             ensure!(rel.to_str().is_some(), "Invalid project mod filename");
-            let meta = checked(&entry.path())?;
             if meta.is_dir() {
                 todo.push(rel);
             } else {
@@ -175,7 +178,7 @@ pub fn offer(repo: &str, record: &Record) -> Result<Option<Offer>> {
             Err(e) if e.kind() == ErrorKind::NotFound => break,
             meta => ensure!(meta?.is_dir(), "{} is not a folder", root.display()),
         }
-        if part == "mods" { files = capture(&root)?; }
+        if part == "mods" { files = capture(&root, 1)?; }
     }
     let mut names = Vec::new();
     for path in files.keys() {
@@ -199,11 +202,7 @@ pub fn offer(repo: &str, record: &Record) -> Result<Option<Offer>> {
 
 fn installed_hash(path: &Path) -> Result<String> {
     ensure!(checked(path)?.is_dir(), "Expected an installed mod directory");
-    let mut files = capture(path)?;
-    for generated in ["jsconfig.json", "gpui-kit.d.ts"] {
-        files.remove(Path::new(generated));
-    }
-    Ok(hash(&files))
+    Ok(hash(&capture(path, 0)?))
 }
 
 impl Offer {
@@ -403,17 +402,41 @@ mod tests {
     }
 
     #[test]
+    fn generated_files_only_at_mod_roots_are_ignored() -> Result<()> {
+        let home = scratch("generated");
+        let repo = home.to_str().unwrap();
+        let dir = home.join(".herdr/mods/demo");
+        fs::create_dir_all(dir.join("nested"))?;
+        fs::write(dir.join("main.js"), "v1")?;
+        let generated = ["jsconfig.json", "gpui-kit.d.ts"];
+        for name in generated { fs::write(dir.join(name), "generated")?; }
+        let (records, _) = offer(repo, &Record::default())?.unwrap().decide(&home, true)?;
+        let installed = &views(&home, &records)[&mod_id(repo, "demo")].dir;
+        for name in generated {
+            assert!(!installed.join(name).exists());
+            fs::write(installed.join(name), "local")?;
+            fs::remove_file(dir.join(name))?;
+        }
+        assert_eq!(installed_hash(installed)?, records[repo].mods["demo"]);
+        assert!(offer(repo, &records[repo])?.is_none());
+        fs::write(dir.join("nested/jsconfig.json"), "asset")?;
+        assert!(offer(repo, &records[repo])?.is_some());
+        fs::remove_dir_all(home)?;
+        Ok(())
+    }
+
+    #[test]
     fn bounded_capture() -> Result<()> {
         let home = scratch("limits");
         let big = home.join("big");
         fs::File::create(&big)?.set_len(16 * 1024 * 1024 + 1)?;
-        assert!(capture(&home).is_err());
+        assert!(capture(&home, 1).is_err());
         fs::remove_file(big)?;
         fs::create_dir_all(home.join("a/".repeat(17)))?;
-        assert!(capture(&home).is_err());
+        assert!(capture(&home, 1).is_err());
         fs::remove_dir_all(home.join("a"))?;
         for i in 0..1025 { fs::File::create(home.join(i.to_string()))?; }
-        assert!(capture(&home).is_err());
+        assert!(capture(&home, 1).is_err());
         fs::remove_dir_all(home)?;
         Ok(())
     }
