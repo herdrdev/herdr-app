@@ -53,8 +53,8 @@ export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Pr
 export function playSound(sound: string): null;
 
 /**
- * Runs a command, the same ones keys.json binds (`herdr-app commands` lists them all with their
- * arguments). Structural commands fail while their machine's layout is unavailable.
+ * Runs a command. `herdr-app commands` lists the built-ins and their arguments.
+ * Structural commands fail while their machine's layout is unavailable.
  * Mod props are stored as given, never machine-qualified. Most commands apply right after
  * the call returns; terminal.keep/park finish in the background and toast on failure.
  * A rename without a name is asked for;
@@ -97,7 +97,8 @@ export function playSound(sound: string): null;
  *   Herdr (main) inherits settings; Herdr 98 and Terminals bring their own look. Clone to change shipped looks beyond theme picks.
  *   layout.reset {name?} resets a shipped layout and its clicks.
  * App: mod.open {name}, overlay.close {id?}, app.help, app.reset, app.theme {name}, app.zoom_in|zoom_out|zoom_reset.
- * Mods: "<mod>.<command>" delivers <command> to that mod's nextCommand().
+ * Mods: run("<mod>.<command>", {pane}) sends <command> to nextCommand() in one
+ * visible tab pane. Omit pane or pass null to reach every visible copy of that mod.
  */
 export function run(name: string, args?: Record<string, unknown>): null;
 
@@ -549,7 +550,7 @@ export function shared(key: string): unknown;
 export function setShared(key: string, value: unknown): null;
 
 /**
- * Waits for the next key command for this mod ("alt-s": "<mod>:<command>" in keys.json).
+ * Waits for the next command for this copy ("alt-s": "<mod>.<command>" in keys.json).
  * With "focusable": true in mod.json, pane.go can move onto this copy and send "focus".
  * Focus your own handle then (this.handle.focus()) and handle keys with on_key_down.
  * The copy gets "focus" again when a popup over it closes. Leave with pane.go.

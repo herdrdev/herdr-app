@@ -80,17 +80,24 @@ and `hc file ... --on vps ...` for remote work, not your local file tools.
 object. Unknown argument names fail and list valid names. Target IDs (`id`,
 `pane`, `space`, `target`, `terminal`) must be strings; other non-null types fail before
 the current-target default can apply. Null keeps its omitted-argument meaning.
-Use `commands` to confirm the command's exact shape:
+Use `commands` to check the arguments for a built-in command such as `pane.split`.
 
 ```sh
 herdr-app do pane.split '{"direction":"right","pane":"p12"}'
 ```
 
-For a mod command, `--pane` takes the ID from `tab.new` or `pane.split`.
-For example, `herdr-app do markdown.toggle-source --pane "$reader"`
-reaches just that reader without selecting it. A hidden pane or a pane
-showing a different mod returns an error. Omit `--pane` to reach every
-visible copy of the mod.
+For a mod command, `--pane` targets one visible pane without selecting it.
+A hidden pane or one running a different mod returns an error. Omitting
+`--pane` or passing `null` sends the command to every visible copy.
+
+Save the `.pane` field from the `tab.new` or `pane.split` reply. `ls` lists
+only terminal panes. This example assumes the markdown mod is installed and
+`$reply` holds the creation reply. The command runs only if `jq` finds a pane ID.
+
+```sh
+reader=$(printf '%s\n' "$reply" | jq -er '.pane') &&
+  herdr-app do markdown.toggle-source --pane "$reader"
+```
 
 `app.settings {section?}` opens or raises the movable Settings window. With a
 section, it selects that page. Escape backs out of the current picker, edit,
