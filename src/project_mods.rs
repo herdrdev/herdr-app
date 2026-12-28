@@ -302,7 +302,7 @@ pub fn retire(home: &Path, repo: &str, old: Record) -> Vec<Result<PathBuf>> {
             match installed_hash(&path) {
                 Ok(hash) if hash == expected => {
                     if let Err(e) = fs::remove_dir_all(&path) {
-                        notices.push(Err(anyhow::anyhow!("{}: {e}", path.display())));
+                        tracing::warn!("cannot remove old project mod {}: {e}", path.display());
                     }
                 }
                 Ok(_) => notices.push(Ok(path)),
@@ -435,6 +435,25 @@ mod tests {
         let installed = views(&home, &next).into_values().next().unwrap();
         assert_ne!(fs::metadata(installed.dir.join("run.sh"))?.permissions().mode() & 0o100, 0);
         fs::remove_dir_all(home)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deletion_failure_does_not_raise_a_notice() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = scratch("retire");
+        let repo = home.to_str().unwrap();
+        let dir = home.join(".herdr/mods/demo");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("main.js"), "demo")?;
+        let (approved, _) = offer(repo, &Record::default())?.unwrap().decide(&home, true)?;
+        let installed = views(&home, &approved).into_values().next().unwrap().dir;
+        fs::set_permissions(&installed, fs::Permissions::from_mode(0o555))?;
+        let notices = retire(&home, repo, approved[repo].clone());
+        if installed.exists() { fs::set_permissions(&installed, fs::Permissions::from_mode(0o755))?; }
+        fs::remove_dir_all(home)?;
+        assert!(notices.is_empty(), "{notices:?}");
         Ok(())
     }
 
