@@ -4739,6 +4739,7 @@ impl AppWindow {
             Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
             Request::Refresh => self.refresh_mods(cx),
             Request::Changed => self.refresh_snapshot_mods(cx),
+            Request::SettingsSaved => self.reload_config(window, cx),
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
@@ -7400,6 +7401,54 @@ export default class Probe extends View {
         assert_eq!(crate::mods::shared("init.inputs"), Some(json!({
             "compact": true, "shortcut": "app.settings", "local": true
         })));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mods_save_to_linked_settings_applies_at_once() {
+        in_own_process("linked_settings_save");
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn linked_settings_save(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("linked_settings_save") { return; }
+        // The write runs on a thread of its own.
+        cx.executor().allow_parking();
+        let home = crate::mods::app_dir();
+        let dotfiles = home.with_extension("dotfiles");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let target = dotfiles.join("settings.json");
+        std::fs::write(&target, r#"{"zoom":1.0}"#).unwrap();
+        std::os::unix::fs::symlink(&target, crate::settings::path()).unwrap();
+        let probe = r#"
+import { View } from "gpui-kit";
+import { appHome, readTextFile, setShared, writeTextFile } from "herdr";
+export default class Probe extends View {
+  init(props, cx) {
+    cx.spawn(async () => {
+      const path = `${appHome()}/settings.json`;
+      await writeTextFile(path, '{"zoom":1.5}', await readTextFile(path));
+      setShared("probe.saved", true);
+    });
+  }
+  render() { return null; }
+}
+"#;
+        let (view, cx) = open_window(cx, "save-probe", probe, json!({"id":"root","type":"block","content":{"mod":"save-probe"}}));
+        // Real time only: the clock behind the window's safety poll stands still.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::mods::shared("probe.saved").is_none() && std::time::Instant::now() < until {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.run_until_parked();
+        let saved = std::fs::read_to_string(&target).unwrap();
+        std::fs::remove_dir_all(&dotfiles).unwrap();
+        assert_eq!(saved, r#"{"zoom":1.5}"#, "the mod saved through the link");
+        assert_eq!(view.update(cx, |this, _| this.person.zoom), 1.5, "the window took the save without a file event");
     }
 
     #[test]

@@ -560,6 +560,8 @@ pub enum Request {
     Refresh,
     /// Copies whose reads changed re-render (`snapshot_changed`).
     Changed,
+    /// A mod saved settings.json.
+    SettingsSaved,
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
@@ -1421,7 +1423,14 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let expected = a.get(2).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });
             let path = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod wrote `{path}`; the write lands for real"); }
-            Ok(crate::mod_files::write_text(path, a.string(1)?.to_owned(), expected))
+            // The home's watch misses a save that lands behind a symlink.
+            let settings = Path::new(&path) == crate::settings::path();
+            let write = crate::mod_files::write_text(path, a.string(1)?.to_owned(), expected);
+            Ok(async move {
+                let saved = write.await?;
+                if settings { request(Request::SettingsSaved); }
+                Ok(saved)
+            })
         })
         .async_function("hc", |a| {
             if checking() { tracing::warn!("check: mod called hc; it runs for real"); }
