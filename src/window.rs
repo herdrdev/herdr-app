@@ -1678,7 +1678,7 @@ impl AppWindow {
 
     fn close_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Task<()>> {
         let copy = self.copies.remove(slot)?;
-        self.projects.inputs.remove(&copy.id);
+        self.projects.inputs.remove(&projects::InputId::Mod(copy.id));
         let root = copy.root?;
         Some(self.runtime.as_ref()?.close(&root, Instant::now() + Duration::from_millis(250), window, cx))
     }
@@ -4351,6 +4351,9 @@ impl AppWindow {
         self.sync(window, cx);
         // Selecting a particular tab or pane wins over a project window.
         self.projects.selecting_space = matches!(name, "space.select" | "space.next" | "space.prev");
+        if self.projects.selecting_space || !self.projects.inputs.is_empty() {
+            self.track_projects(window, cx, false);
+        }
     }
 
     fn find_node_mut(&mut self, id: &str) -> Option<&mut Node> {
@@ -4727,7 +4730,8 @@ impl AppWindow {
             }
             self.bounds.borrow_mut().remove(&o.slot);
             self.remove_copy(&o.slot, window, cx);
-            if o.layout.is_some() {
+            if let Some(layout) = &o.layout {
+                for n in layout.terminals() { self.projects.inputs.remove(&projects::InputId::Terminal(n.id.clone())); }
                 self.sync(window, cx);
             } else {
                 self.publish_shown_copies();
@@ -7469,8 +7473,11 @@ mod tests {
             input.focus(window, cx);
         });
         run(cx, "space.select", json!({"id":"b"}));
-        run(cx, "space.select", json!({"id":"also"}));
-        assert!(cx.update(|window, _| input.is_focused(window)));
+        view.update_in(cx, |this, window, cx| {
+            this.run("space.select", json!({"id":"also"}), window, cx);
+            assert!(input.is_focused(window), "focus must return before the next render");
+        });
+        cx.run_until_parked();
         cx.simulate_click(gpui::point(gpui::px(110.), gpui::px(30.)), Default::default());
         view.update_in(cx, |this, window, cx| {
             this.cwds.insert("t3".into(), home.to_str().unwrap().into());
@@ -7499,7 +7506,7 @@ mod tests {
         });
         run(cx, "mod.open", json!({"name":id}));
         view.update_in(cx, |this, window, cx| {
-            let pane = super::Node::block("probe", super::Content::Mod { name: id, props: json!({}) });
+            let pane = super::Node::block("probe", super::Content::Mod { name: id.clone(), props: json!({}) });
             this.model.add_tab("a", Tab::with_pane("probe-tab", "", pane));
             this.sync(window, cx);
         });
@@ -7521,6 +7528,21 @@ mod tests {
         assert!(!cx.update(|window, _| pane_input.is_focused(window)));
         run(cx, "layout.select", json!({"stack":"center","child":"main"}));
         assert!(cx.update(|window, _| pane_input.is_focused(window)), "revealing a hidden tab");
+        view.update_in(cx, |this, window, cx| {
+            this.projects.opener = Some(id.clone());
+            this.open_overlay("shell".into(), json!({"kind":"window","layout":{
+                "id":"inner","type":"block","content":{"terminal":"t4"}
+            }}), window, cx);
+            this.projects.opener = None;
+            this.terms["ovshell/inner"].focus.focus(window, cx);
+        });
+        cx.run_until_parked();
+        run(cx, "space.select", json!({"id":"b"}));
+        view.update_in(cx, |this, window, cx| {
+            assert!(!this.terms.contains_key("ovshell/inner"));
+            this.run("space.select", json!({"id":"a"}), window, cx);
+            assert!(this.terms["ovshell/inner"].focus.is_focused(window), "recreated window terminal");
+        });
     }
 
     #[test]

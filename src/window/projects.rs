@@ -1,6 +1,12 @@
 use super::*;
 use crate::project_mods::{self as project, Offer, Records, View as ProjectView};
 
+#[derive(PartialEq, Eq, Hash)]
+pub(super) enum InputId {
+    Mod(u64),
+    Terminal(String),
+}
+
 #[derive(Default)]
 pub(super) struct Projects {
     records: Records,
@@ -9,7 +15,7 @@ pub(super) struct Projects {
     errors: HashMap<String, String>,
     pane: Option<String>,
     space: Option<String>,
-    pub(super) inputs: HashMap<u64, WeakFocusHandle>,
+    pub(super) inputs: HashMap<InputId, WeakFocusHandle>,
     pub(super) selecting_space: bool,
     pub(super) opener: Option<String>,
     cwd: Option<String>,
@@ -56,16 +62,21 @@ impl AppWindow {
         }).detach();
     }
 
-    pub(super) fn project_input(&self, window: &Window, cx: &App) -> Option<(u64, WeakFocusHandle)> {
+    pub(super) fn project_input(&self, window: &Window, cx: &App) -> Option<(InputId, WeakFocusHandle)> {
         if self.projects.views.is_empty() { return None; }
         let focus = window.focused(cx)?;
+        if let Some((slot, _)) = self.terms.iter().find(|(_, t)| t.focus.is_focused(window)) {
+            let id = InputId::Terminal(slot.clone());
+            return matches!(self.input_view(&id), Some(InputView::Overlay(o)) if o.kind == OverlayKind::Window)
+                .then(|| (id, focus.downgrade()));
+        }
         let copy = self.copies.values().find(|c| c.project_pane.as_ref().is_some_and(|root| root.contains(&focus, window)))?;
-        Some((copy.id, focus.downgrade()))
+        Some((InputId::Mod(copy.id), focus.downgrade()))
     }
 
     pub(super) fn remember_project_input(&mut self, window: &Window, cx: &App) {
         if let Some((id, focus)) = self.project_input(window, cx) {
-            match self.input_view(id) {
+            match self.input_view(&id) {
                 Some(InputView::Overlay(o)) if o.kind.modal_keys() || self.projects.space != self.model.active => {}
                 None => {} // The old pane has already left the model's visible tab.
                 _ => return,
@@ -75,8 +86,11 @@ impl AppWindow {
     }
 
     // A shown copy gets one chance to resume. A hidden pane waits for its tab to be visible.
-    fn input_view(&self, id: u64) -> Option<InputView<'_>> {
-        let (slot, _) = self.copies.iter().find(|(_, c)| c.id == id)?;
+    fn input_view<'a>(&'a self, id: &'a InputId) -> Option<InputView<'a>> {
+        let slot = match id {
+            InputId::Mod(id) => self.copies.iter().find(|(_, c)| c.id == *id)?.0,
+            InputId::Terminal(slot) => slot,
+        };
         if let Some(o) = self.shown_overlays().find(|o| o.project.is_some() && (o.slot == *slot
             || o.layout.as_ref().is_some_and(|l| l.visible_blocks().iter().any(|n| n.id == *slot))))
         {
@@ -85,10 +99,10 @@ impl AppWindow {
         (self.shows_tab() && self.mod_block_shown(slot)).then_some(InputView::Pane(slot))
     }
 
-    pub(super) fn refocus_after_press(&self, input: Option<(u64, WeakFocusHandle)>, window: &mut Window, cx: &mut App) {
+    pub(super) fn refocus_after_press(&self, input: Option<(InputId, WeakFocusHandle)>, window: &mut Window, cx: &mut App) {
         if self.focused_block.is_some() || self.shown_overlays().any(|o| o.kind.modal_keys())
             || (window.focused(cx).is_some() && !self.focus.is_focused(window)) { return; }
-        if self.projects.space == self.model.active && let Some((id, handle)) = input && let Some(view) = self.input_view(id)
+        if self.projects.space == self.model.active && let Some((id, handle)) = input && let Some(view) = self.input_view(&id)
             && view.accepts_focus(self, true) && let Some(focus) = handle.upgrade()
         {
             focus.focus(window, cx);
@@ -100,7 +114,7 @@ impl AppWindow {
     fn restore_project_input(&mut self, returning: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut inputs = std::mem::take(&mut self.projects.inputs);
         let modal = self.shown_overlays().rev().find(|o| o.kind.modal_keys());
-        inputs.retain(|&id, handle| {
+        inputs.retain(|id, handle| {
             let Some(view) = self.input_view(id) else { return true };
             let available = if let Some(dialog) = modal {
                 matches!(view, InputView::Overlay(o) if o.id == dialog.id && o.focus.is_focused(window))
@@ -109,8 +123,13 @@ impl AppWindow {
                     && (window.focused(cx).is_none() || self.focus.is_focused(window)
                         || (returning && self.focused_pane.as_ref().and_then(|p| self.pane_term(p)).is_some_and(|t| t.focus.is_focused(window))))
             };
-            if available && let Some(focus) = handle.upgrade() {
-                focus.focus(window, cx);
+            if available {
+                // Hiding the window detaches its terminal view. The block keeps its ID.
+                let focus = match id {
+                    InputId::Mod(_) => handle.upgrade(),
+                    InputId::Terminal(slot) => self.terms.get(slot).map(|t| t.focus.clone()),
+                };
+                if let Some(focus) = focus { focus.focus(window, cx); }
             }
             false
         });
