@@ -1,6 +1,7 @@
 //! Builds libghostty-vt from vendor/ghostty with Zig and generates bindings from its headers.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // Zig builds for the machine it runs on unless told otherwise: its CPU's
@@ -17,26 +18,78 @@ fn zig_target(target: &str) -> &'static str {
     }
 }
 
+/// Copies Ghostty to OUT_DIR and patches the copy, so the submodule stays clean.
+fn patched_source(src: &Path, out: &Path) -> PathBuf {
+    let dst = out.join("ghostty");
+    if dst.exists() {
+        fs::remove_dir_all(&dst).unwrap();
+    }
+    fs::create_dir_all(&dst).unwrap();
+    for name in ["src", "build.zig", "build.zig.zon", "include", "pkg", "vendor"] {
+        let path = src.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        copy(&path, &dst.join(name));
+    }
+
+    let patch = "kitty-upload.patch";
+    println!("cargo:rerun-if-changed={patch}");
+    fs::write(out.join(patch), include_str!("kitty-upload.patch").replace("\r\n", "\n")).unwrap();
+    // Git silently skips paths outside the current subdirectory of a checkout.
+    let result = Command::new("git")
+        .current_dir(&dst)
+        .env("GIT_CEILING_DIRECTORIES", out)
+        .args(["apply", "--numstat", "--apply", "--ignore-space-change"])
+        .arg(out.join(patch))
+        .output()
+        .expect("git is required to patch libghostty-vt");
+    assert!(
+        result.status.success() && !result.stdout.is_empty(),
+        "failed to apply {patch}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    dst
+}
+
+fn copy(src: &Path, dst: &Path) {
+    if src.is_dir() {
+        fs::create_dir(dst).unwrap();
+        for entry in fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            copy(&entry.path(), &dst.join(entry.file_name()));
+        }
+    } else {
+        fs::copy(src, dst).unwrap();
+    }
+}
+
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let src = manifest
         .join("../../vendor/ghostty")
         .canonicalize()
+        .ok()
+        .filter(|src| src.join("build.zig.zon").exists())
         .expect("vendor/ghostty missing: run `git submodule update --init --depth 1`");
     // Windows' canonical form is `\\?\C:\...`, which clang can't resolve includes against.
     let src = PathBuf::from(src.to_string_lossy().trim_start_matches(r"\\?\").to_owned());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    for path in ["src", "build.zig", "build.zig.zon", "include"] {
-        println!("cargo:rerun-if-changed={}", src.join(path).display());
-    }
     println!("cargo:rerun-if-env-changed=ZIG");
+    let patched = patched_source(&src, &out);
+    let zon = fs::read_to_string(src.join("build.zig.zon")).unwrap();
+    let version = zon
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(".version = \"")?.strip_suffix("\","))
+        .expect("vendor/ghostty/build.zig.zon has no .version");
 
     let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
     let status = Command::new(&zig)
-        .current_dir(&src)
+        .current_dir(&patched)
+        // The copy lives under our checkout, where Git would report the app's release tag.
+        .arg("build")
+        .arg(format!("-Dversion-string={version}"))
         // Only the static library is linked. Ghostty builds the xcframework whenever it finds
         // xcodebuild, and with only the Command Line Tools /usr/bin/xcodebuild exists but fails.
-        .args(["build", "-Demit-lib-vt", "-Demit-xcframework=false", "-Doptimize=ReleaseFast"])
+        .args(["-Demit-lib-vt", "-Demit-xcframework=false", "-Doptimize=ReleaseFast"])
         .arg(format!("-Dtarget={}", zig_target(&std::env::var("TARGET").unwrap())))
         .arg("--prefix")
         .arg(out.join("zig-out"))
@@ -54,6 +107,7 @@ fn main() {
     } else {
         std::fs::copy(out.join("zig-out/lib/libghostty-vt.a"), lib.join("libghostty-vt.a")).unwrap();
     }
+    fs::remove_dir_all(patched).unwrap();
     println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static=ghostty-vt");
 

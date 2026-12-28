@@ -111,5 +111,10 @@ platforms, a spotlight applies everywhere. Keep the marker in CHANGELOG.md:
 the release uploads the file unchanged to `releases.herdr.dev/app/<v>/changelog.md`,
 and `scripts/notes-media.ts check <v>` checks images without rewriting notes.
 
+Put `<!-- only windows -->` on the line immediately after an item to show
+that item and its media only on Windows. Put media below the marker. The
+marker accepts the same platform list as `spotlight`. This applies both to
+What’s New and to the notes under Settings → Updates.
+
 Never stop, signal, or restart someone else's app or core. Use an isolated
 app home and core session for testing.

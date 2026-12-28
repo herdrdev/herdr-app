@@ -81,6 +81,101 @@ fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn mod_clipboard_shortcuts_follow_focus_and_reload(cx: &mut TestAppContext) {
+    use gpui::*;
+    use gpui_base::{TextView, TextViewState, input::{Input, InputState}};
+    use herdr_shell::ShellRoot;
+
+    struct Content {
+        input: Entity<InputState>,
+        text: Entity<TextViewState>,
+        plain: FocusHandle,
+    }
+    impl Render for Content {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().flex_col().size_full()
+                .child(Input::new(&self.input))
+                .child(TextView::new(&self.text).scrollable(false).selectable(true))
+                .child(div().track_focus(&self.plain).child("plain"))
+        }
+    }
+    struct Root(Entity<ShellRoot>);
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().key_context("Herdr layout=main").size_full()
+                .on_action(|action: &herdr_shell::action::ShellAction, _, app| {
+                    assert_eq!(action.id(), "app.help");
+                    app.write_to_clipboard(ClipboardItem::new_string("override".into()));
+                })
+                .child(div().key_context("Mod mod=test").size_full().child(self.0.clone()))
+        }
+    }
+    let install = |keys: &str, app: &mut App| crate::keys::install(crate::keys::parse(keys, app).unwrap(), app);
+    cx.update(herdr_shell::init);
+    cx.update(|app| install(crate::keys::DEFAULTS, app));
+    let text = cx.new(|cx| TextViewState::markdown("selected", cx));
+    let plain = cx.update(|app| app.focus_handle());
+    let mut field = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        field = Some(input.clone());
+        let content = cx.new(|_| Content { input, text: text.clone(), plain: plain.clone() });
+        Root(cx.new(|cx| ShellRoot::new(content.into(), window, cx)))
+    });
+    cx.run_until_parked();
+    let input = field.unwrap();
+    let (copy, paste, select) = if cfg!(target_os = "macos") { ("cmd-c", "cmd-v", "cmd-a") } else { ("ctrl-c", "ctrl-v", "ctrl-a") };
+    let check_copy = |key: &str, expected: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("unchanged".into())));
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let actual = cx.update(|_, app| app.read_from_clipboard().unwrap().text().unwrap());
+        assert_eq!(actual, expected, "{key}");
+    };
+    let shipped = if cfg!(target_os = "macos") {
+        vec![(copy, paste)]
+    } else {
+        vec![(copy, paste), ("ctrl-shift-c", "ctrl-shift-v"), ("ctrl-insert", "shift-insert")]
+    };
+    let custom = r#"{
+        "terminal":{"alt-c":"terminal.copy","alt-v":"terminal.paste","f8":"terminal.copy","f9":"terminal.copy"},
+        "global":{"f6":"terminal.copy","f7":{"command":"terminal.paste"}},
+        "layout:main":{"f2":"terminal.copy","f3":"terminal.paste"},
+        "mod:test":{"f4":{"command":"terminal.copy"},"f5":"terminal.paste","f8":"terminal","f9":"app.help"}
+    }"#;
+    for (reload, aliases) in [(None, shipped), (Some(custom), vec![("alt-c", "alt-v"), ("f2", "f3"), ("f4", "f5"), ("f6", "f7")])] {
+        if let Some(keys) = reload {
+            cx.update(|_, app| install(keys, app));
+        }
+        for (c, v) in aliases {
+            cx.update(|window, app| input.update(app, |input, cx| {
+                input.set_value("field", window, cx);
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            }));
+            cx.run_until_parked();
+            check_copy(c, "field", cx);
+            cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("pasted".into())));
+            cx.simulate_keystrokes(v);
+            cx.run_until_parked();
+            input.read_with(cx, |input, _| assert_eq!(input.value().as_str(), "pasted", "{v}"));
+            check_copy(c, "unchanged", cx);
+
+            cx.update(|window, app| text.read(app).focus_handle().clone().focus(window, app));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(select);
+            check_copy(c, "selected", cx);
+            cx.update(|window, app| plain.focus(window, app));
+            cx.run_until_parked();
+            check_copy(c, "selected", cx);
+            check_copy(copy, "selected", cx);
+        }
+    }
+    check_copy("f8", "unchanged", cx);
+    check_copy("f9", "override", cx);
+}
+
 struct Staged(PathBuf);
 impl Staged {
     fn new() -> Self {
@@ -136,8 +231,16 @@ struct Calls {
 
 fn updates(app: &str, core: &str) -> Value {
     json!({
-        "app": {"version":"0.1.0", "updates":app != "source", "ready": (app == "ready").then_some("0.1.1")},
+        "app": {
+            "version": "0.1.0",
+            "updates": app != "source",
+            "ready": (app == "ready").then_some("0.1.1"),
+            "available": matches!(app, "available" | "downloading" | "failed").then_some("0.1.1"),
+            "downloading": app == "downloading",
+            "error": (app == "failed").then_some("offline"),
+        },
         "core": {"version":"0.1.5", "ready":(core == "ready").then_some("0.1.6"), "managed":(core == "managed").then_some("homebrew"), "error":(core == "error").then_some("offline"), "updating":core == "updating"},
+        "mode": "auto", "off_because": null, "check_failed": false,
         "checked":1700000000, "checks":app != "source", "checking":false
     })
 }
@@ -200,7 +303,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         shared.borrow_mut().shared.insert(a.string(0)?.into(), from_host(a.value(1)?));
         Ok(HostValue::Null)
     });
-    for name in ["run", "playSound", "setAgentOrder", "setWindowTitle", "setBadge", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
+    for name in ["run", "playSound", "setAgentOrder", "setWindowTitle", "setBadge", "systemNotify", "withdrawSystemNotification", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
         let calls = calls.clone();
         module = module.function(name, move |a| {
             if name == "run" {
@@ -228,6 +331,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
+    module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     for name in ["exec", "hc", "readTextFile", "writeTextFile", "sendFeedback"] {
         let calls = calls.clone();
@@ -247,6 +351,15 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 }
                 "hc" if first == json!(["machine", "add", "host", "--json"]) => {
                     Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"host_key\",\"message\":\"unknown host key\"}}","stderr":""}))
+                }
+                "hc" if first == json!(["--json", "network", "status"]) => {
+                    Some(json!({"code":0,"stdout":"{\"joined\":false,\"admin\":false}","stderr":""}))
+                }
+                "exec" if first == "hc" && a.get(1).map(from_host) == Some(json!(["--json", "network", "status"])) => {
+                    Some(json!({"code":0,"stdout":"{\"joined\":false,\"admin\":false}","stderr":""}))
+                }
+                "exec" if first == "hc" && a.get(1).map(from_host) == Some(json!(["--json", "server", "status"])) => {
+                    Some(json!({"code":0,"stdout":"{\"core\":{\"name\":\"desktop\"}}","stderr":""}))
                 }
                 // The files panel lists a folder with sh: kind and name pairs.
                 "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files")) => {
@@ -1281,7 +1394,7 @@ fn machine_logout_warning_tracks_current_remote_state(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for state in ["false", "true", "null", "undefined"] {
-        let setup = format!("this.hosts = []; this.added = [{{name:'cloud', target:'host', keeps_running_after_logout:{state}, logout_linger_user:'-alice'}}];");
+        let setup = format!("this.tab = 'ssh'; this.hosts = []; this.added = [{{name:'cloud', target:'host', keeps_running_after_logout:{state}, logout_linger_user:'-alice'}}];");
         let tree = describe(cx, &staged, "mods/machine-add", false, props(), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("Agents on cloud stop when you disconnect"), state == "false", "{tree}");
         assert_eq!(tree.contains("ma-logout-copy-cloud"), state == "false", "{tree}");
@@ -1298,7 +1411,7 @@ fn machine_picker_keeps_long_lists_scrollable(cx: &mut TestAppContext) {
     let staged = Staged::new();
     let tree = describe(
         cx, &staged, "mods/machine-add", false, props(), updates("current", "current"),
-        Some("this.hosts = Array.from({length: 30}, (_, i) => ({alias: `host-${i}`, aliases: []}));"),
+        Some("this.tab = 'ssh'; this.hosts = Array.from({length: 30}, (_, i) => ({alias: `host-${i}`, aliases: []}));"),
     ).unwrap();
     let scroll = tree.lines().find(|line| line.contains("ma-hosts")).unwrap();
     assert!(scroll.contains("overflow_y_scroll") && !scroll.contains("overflow_y_scrollbar"), "{tree}");
@@ -1396,12 +1509,7 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
             p["section"] = json!("updates");
             let tree = describe(cx, &staged, "frame/settings", true, p, updates(app, core), None)
                 .unwrap_or_else(|e| panic!("updates/{app}/{core}: {e:#}"));
-            if app == "current" && core == "current" {
-                assert!(
-                    tree.contains("check-app") && tree.contains("check-core"),
-                    "both update buttons must exist: {tree}"
-                );
-            }
+            assert_eq!(tree.matches("st-check-updates").count(), usize::from(app != "source"), "{tree}");
         }
     }
     for (checking, checked, asked) in [
@@ -1415,16 +1523,103 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
         let mut u = updates("current", "current");
         u["checked"] = json!(checked);
         u["checking"] = json!(checking);
+        u["check_failed"] = json!(!checking && checked.is_none());
         let setup = asked.then_some("this.asked = Date.now();");
         let tree = describe(cx, &staged, "frame/settings", true, p, u, setup).unwrap();
         let succeeded = !checking && checked.is_some();
         assert_eq!(tree.contains("Up to date"), succeeded, "success requires a completed, successful check: {tree}");
-        if !checking && checked.is_none() {
-            assert!(tree.contains("check-app") && tree.contains("check-core"), "failed checks must remain retryable: {tree}");
-        }
+        assert_eq!(tree.contains("st-check-updates"), !checking, "checks must be available whenever idle: {tree}");
         assert!(tree.contains(if checking { "Checking" } else if succeeded { "Up to date" } else { "Check your connection" }), "check status missing: {tree}");
     }
-    eprintln!("27 settings cases, each twice: {:?}", start.elapsed());
+    for (mode, app, disabled, expected) in [
+        ("off", "current", false, "Automatic checks are off."),
+        ("notify", "available", false, "0.1.1 is available."),
+        ("notify", "downloading", false, "Downloading 0.1.1…"),
+        ("notify", "failed", false, "Try again"),
+        ("notify", "ready", false, "Restart to update"),
+        ("off", "source", true, "Updates are turned off by HERDR_APP_NO_UPDATE."),
+    ] {
+        let mut p = props();
+        p["section"] = json!("updates");
+        let mut u = updates(app, "current");
+        u["mode"] = json!(mode);
+        u["checked"] = Value::Null;
+        u["off_because"] = json!(disabled.then_some("HERDR_APP_NO_UPDATE"));
+        let tree = describe(cx, &staged, "frame/settings", true, p, u, None).unwrap();
+        assert!(tree.contains(expected), "updates/{mode}/{app}: {tree}");
+        assert_eq!(tree.contains("st-check-updates"), !disabled, "{tree}");
+        assert!(!tree.contains("Check your connection"), "no metadata check failed: {tree}");
+    }
+    eprintln!("settings cases: {:?}", start.elapsed());
+}
+
+#[gpui::test]
+fn settings_can_check_again_when_both_updates_are_available(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut update = updates("available", "ready");
+    update["mode"] = json!("off");
+    let tree = describe(cx, &staged, "frame/settings", true, json!({"section":"updates"}), update, None).unwrap();
+    for label in ["Download", "Update herdr-core", "Check now"] {
+        assert!(tree.contains(label), "{label}: {tree}");
+    }
+    assert_eq!(tree.matches("st-check-updates").count(), 1, "{tree}");
+}
+
+#[gpui::test]
+fn settings_keeps_restart_available_while_a_newer_update_is_offered(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (app, status, download) in [
+        ("available", "0.1.2 is available.", Some("Download")),
+        ("failed", "Download failed. offline", Some("Try again")),
+        ("downloading", "Downloading 0.1.2…", None),
+    ] {
+        let mut u = updates(app, "current");
+        u["mode"] = json!("notify");
+        u["app"]["ready"] = json!("0.1.1");
+        u["app"]["available"] = json!("0.1.2");
+        let tree = describe(cx, &staged, "frame/settings", true, json!({"section":"updates"}), u, None).unwrap();
+        assert!(tree.contains(status), "{app}: {tree}");
+        assert!(tree.contains("0.1.1 is ready. Restart to install it."), "{app}: {tree}");
+        assert!(tree.contains("Restart to update"), "{app}: {tree}");
+        assert_eq!(tree.contains("st-app-download"), download.is_some(), "{app}: {tree}");
+        if let Some(label) = download {
+            assert!(tree.contains(label), "{app}: {tree}");
+        }
+    }
+}
+
+#[gpui::test]
+fn update_dots_stay_quiet_during_an_automatic_download(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (mode, app, ready, dot) in [
+        ("auto", "downloading", false, false),
+        ("notify", "downloading", false, true),
+        ("auto", "downloading", true, true),
+        ("auto", "ready", false, true),
+        ("auto", "failed", false, true),
+    ] {
+        let mut u = updates(app, "current");
+        u["mode"] = json!(mode);
+        if ready {
+            u["app"]["ready"] = json!("0.1.1");
+            u["app"]["available"] = json!("0.1.2");
+        }
+        for (entry, props, marker) in [
+            ("frame/settings", json!({"section":"updates"}), ".w[Number(7.0)] .h[Number(7.0)]"),
+            ("mods/sheet-side", json!({"part":"foot"}), ".size[Number(5.0)] .rounded_full"),
+            ("mods/workspace-chrome", json!({"footer":true}), ".size[Number(6.0)] .rounded_full"),
+        ] {
+            let tree = describe(cx, &staged, entry, true, props, u.clone(), None).unwrap();
+            assert_eq!(tree.contains(marker), dot, "{entry}/{mode}/{app}/{ready}: {tree}");
+            if entry == "frame/settings" && app == "downloading" {
+                let version = u["app"]["available"].as_str().unwrap();
+                assert!(tree.contains(&format!("Downloading {version}…")), "{tree}");
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -1526,7 +1721,7 @@ fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
     let mut p = props();
     p["section"] = json!("updates");
     let tree = describe(cx, &staged, "frame/settings", true, p, update.clone(), None).unwrap();
-    assert!(tree.contains("st-whats-new") && tree.contains("st-app-update") && tree.contains("st-check-core"));
+    assert!(tree.contains("st-whats-new") && tree.contains("st-app-update") && tree.contains("st-check-updates"));
     assert!(!tree.contains("Newest details") && !tree.contains("Older headline"));
     let mut p = props();
     p["notes"] = notes;

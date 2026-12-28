@@ -1,6 +1,7 @@
+use std::time::Duration;
+
 use anyhow::Result;
 use gpui::{App, Context, MouseMoveEvent, Task, Window};
-use instant::Duration;
 use ropey::Rope;
 
 use crate::input::{EditorMode, HoverPopoverState, InputBaseState, RopeExt};

@@ -84,11 +84,37 @@ export class AgentList {
     this.folded = new Set();
     this.pendingPins = new Map();
     this.writingPins = new Set();
+    this.restoringPins = new Set();
     try { this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}"); }
     catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
 
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
+  }
+
+  restorePins(all) {
+    const stored = localStorage.getItem("agents.pendingPins");
+    if (!stored) return;
+    let pins;
+    try { pins = JSON.parse(stored); } catch { return; }
+    if (!Array.isArray(pins) || !pins.length) return;
+
+    const live = new Map(all.filter(terminal => terminal.state === "live").map(terminal => [terminal.address, terminal]));
+    // The core's label is the confirmation, even if the write was sent earlier.
+    const pending = pins.filter(address => {
+      if (typeof address !== "string" || !address) return false;
+      const terminal = live.get(address);
+      if (!terminal || terminal.labels?.["herdr.pinned"]) {
+        this.restoringPins.delete(address);
+        return !terminal;
+      }
+      if (!this.restoringPins.has(address)) {
+        this.restoringPins.add(address);
+        run("terminal.pin", { terminal: address, pinned: true });
+      }
+      return true;
+    });
+    if (pending.length !== pins.length) localStorage.setItem("agents.pendingPins", JSON.stringify(pending));
   }
 
   togglePin(agent, cx) {
@@ -137,8 +163,9 @@ export class AgentList {
     let dirty = false;
     for (const a of list) {
       const status = a.status === "done" ? "idle" : a.status;
-      if (this.changed[a.address]?.status === status) continue;
-      this.changed[a.address] = { status, at: now };
+      const previous = this.changed[a.address];
+      if ((previous?.s ?? previous?.status) === status) continue;
+      this.changed[a.address] = { s: status, at: now };
       dirty = true;
     }
     if (!dirty) return;
@@ -220,6 +247,7 @@ export class AgentList {
 
   rows(t, rail) {
     const all = terminals();
+    if (this.persist) this.restorePins(all);
     const list = agents().map(agent => {
       const request = this.pendingPins.get(agent.address);
       if (!request?.visible) return agent;
