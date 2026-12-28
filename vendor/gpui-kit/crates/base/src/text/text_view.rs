@@ -1195,18 +1195,6 @@ impl Element for TextView {
         }
         GlobalState::global(cx).pop_text_view_state();
 
-        // HERDR: a multi-click becomes a range only as its text paints, so
-        // the selection is read after the document has painted.
-        if let Some(handler) = &self.selection_change_handler
-            && state.read(cx).selection_report_pending
-            && let Some(selection) = state.update(cx, |state, cx| state.take_selection_report(cx))
-        {
-            let handler = handler.clone();
-            window.defer(cx, move |window, cx| {
-                handler(selection.as_ref(), window, cx)
-            });
-        }
-
         // Every list has scrolled by now, so the line of a reveal is where
         // it ends up this frame.
         if state.read(cx).pending_reveal.is_some() {
@@ -1248,6 +1236,19 @@ impl Element for TextView {
             // The handles of a touch selection go over the text, and under
             // whatever is painted over the text after it.
             adapter.paint_touch_handles(&prepaint.touch_handles, handle_color, window, cx);
+        }
+
+        // HERDR: a multi-click becomes a range only as its text paints, so
+        // the selection is read after the document has painted, and after its
+        // new place is registered: a scroll moved the ends of the selection.
+        if let Some(handler) = &self.selection_change_handler
+            && state.read(cx).selection_report_pending
+            && let Some(selection) = state.update(cx, |state, cx| state.take_selection_report(cx))
+        {
+            let handler = handler.clone();
+            window.defer(cx, move |window, cx| {
+                handler(selection.as_ref(), window, cx)
+            });
         }
     }
 }
@@ -5626,6 +5627,90 @@ mod herdr_selection_and_highlights {
         let reported = reports.borrow().clone();
         assert_eq!(reported.len(), 2);
         assert_eq!(reported[1], None);
+    }
+
+    struct ScrolledSelectionReports {
+        state: Entity<TextViewState>,
+        scroll: gpui::ScrollHandle,
+        reports: Rc<RefCell<Vec<Option<TextViewSelection>>>>,
+    }
+
+    impl Render for ScrolledSelectionReports {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let reports = self.reports.clone();
+            div().child(crate::TextSelectionLayer).child(
+                div()
+                    .id("scroll")
+                    .w(px(400.))
+                    .h(px(200.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        TextView::new(&self.state)
+                            .selectable(true)
+                            .on_selection_change(move |sel, _, _| {
+                                reports.borrow_mut().push(sel.cloned());
+                            }),
+                    ),
+            )
+        }
+    }
+
+    /// The text moves in the very frame that reports the drag: its ends go
+    /// with it, so the report is what was selected (#2163).
+    #[gpui::test]
+    fn a_drag_that_ends_as_an_ancestor_scrolls_reports_its_selection(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let source = (1..=60)
+            .map(|line| format!("Line {line} of the text"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let scroll = gpui::ScrollHandle::new();
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view({
+            let (scroll, reports) = (scroll.clone(), reports.clone());
+            move |_, cx| ScrolledSelectionReports {
+                state: cx.new(|cx| TextViewState::markdown(&source, cx)),
+                scroll,
+                reports,
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let position = |text: &str, index: usize, cx: &gpui::VisualTestContext| {
+            state.read_with(cx, |state, _| {
+                state.selection_adapter.text_position(text, index)
+            })
+        };
+        let start = position("Line 1 of the text", 0, cx);
+        let end = position("Line 4 of the text", 6, cx);
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+        // One update, so no frame is drawn between the scroll and the release.
+        cx.update(|window, cx| {
+            scroll.set_offset(point(px(0.), px(-40.)));
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    position: end,
+                    button: gpui::MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+
+        let reports = reports.borrow();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(
+            reports[0].as_ref().expect("a settled selection").text,
+            "Line 1 of the text\nLine 2 of the text\nLine 3 of the text\nLine 4"
+        );
     }
 
     #[gpui::test]
