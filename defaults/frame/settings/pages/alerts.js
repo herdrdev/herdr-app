@@ -46,7 +46,7 @@ export const alertsPage = {
         this.row(
           t,
           "Volume",
-          "How loud every Herdr sound plays, including the Play buttons. Until you move it, Herdr passes no level to the player.",
+          "How loud every Herdr sound plays, including the Play buttons.",
           this.slider(t, this.volumeSlider, `${Math.round((shown ?? 1) * 100)}%`),
           "sounds-volume",
         ),
