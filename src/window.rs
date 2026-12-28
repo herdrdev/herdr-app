@@ -9019,6 +9019,30 @@ export default class extends View {
             assert_eq!(result.try_recv().unwrap(), json!({"ok": true}));
             assert_eq!(counts(), (0, 1));
             assert_eq!(this.model.focused_pane().as_deref(), Some("left"));
+
+            for args in [json!({"pane": "missing"}), json!({"pane": 7}), json!({"pane": ""}), json!({"paen": "right"})] {
+                let reply = this.run_as("toast.refresh", args, false, window, cx);
+                assert!(reply["error"].is_string(), "{reply}");
+            }
+            let wrong = this.run_as("other.refresh", json!({"pane": "right"}), false, window, cx);
+            assert!(wrong["error"].is_string(), "{wrong}");
+            assert_eq!(counts(), (0, 1));
+
+            let all = this.run_as("toast.refresh", json!(null), false, window, cx);
+            assert_eq!(all, json!({"ok": true}));
+            assert_eq!(counts(), (1, 2));
+
+            assert!(this.model.focus_pane("right"));
+            this.sync(window, cx);
+            let reply = this.run_as("toast.refresh", json!({"pane": "left"}), false, window, cx);
+            assert_eq!(reply, json!({"ok": true}));
+            assert_eq!(counts(), (2, 2));
+            assert_eq!(this.model.focused_pane().as_deref(), Some("right"));
+
+            this.run("pane.zoom", json!({"pane": "right"}), window, cx);
+            let hidden = this.run_as("toast.refresh", json!({"pane": "left"}), false, window, cx);
+            assert!(hidden["error"].is_string(), "{hidden}");
+            assert_eq!(counts(), (2, 2));
         });
     }
 
