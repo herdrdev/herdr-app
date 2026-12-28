@@ -5784,6 +5784,7 @@ fn read_module_source(path: &Path) -> Result<String> {
         Ok(source)
     };
     read().map_err(|error| CodeError {
+        interrupted: false,
         cacheable: !error.downcast_ref::<std::io::Error>().is_some_and(transient_source_io),
         message: format!("{error:#}"),
     }.into())
@@ -10662,8 +10663,15 @@ fn upgrade(runtime: &Weak<ShellRuntime>, ctx: &Ctx<'_>) -> JsResult<Rc<ShellRunt
 /// which is the part an author actually needs.
 #[derive(Debug)]
 struct CodeError {
+    interrupted: bool,
     message: String,
     cacheable: bool,
+}
+
+impl ShellRuntime {
+    pub(crate) fn is_interrupt(error: &anyhow::Error) -> bool {
+        error.downcast_ref::<CodeError>().is_some_and(|e| e.interrupted)
+    }
 }
 
 impl std::fmt::Display for CodeError {
@@ -10678,6 +10686,7 @@ impl CodeError {
     fn capture(ctx: &Ctx<'_>, error: JsError) -> Self {
         if !matches!(error, JsError::Exception) {
             return Self {
+                interrupted: false,
                 cacheable: matches!(error, JsError::Resolving { .. } | JsError::DuplicateExports | JsError::InvalidExport),
                 message: error.to_string(),
             };
@@ -10691,7 +10700,7 @@ impl CodeError {
                 && error.as_object().get::<_, String>("name").is_ok_and(|name| name == "InternalError")
         });
         let cacheable = !value.is_null() && !interrupted && !out_of_memory;
-        Self { message: describe_exception(&value), cacheable }
+        Self { message: describe_exception(&value), cacheable, interrupted }
     }
 }
 

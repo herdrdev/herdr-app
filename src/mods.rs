@@ -2261,6 +2261,25 @@ mod tests {
     }
 
     #[test]
+    fn program_background_changes_advance_pane_revisions() {
+        std::thread::spawn(|| {
+            let reads = Rc::new(RefCell::new(LiveReads::default()));
+            LIVE_READS.with_borrow_mut(|copies| { copies.insert(1, Rc::downgrade(&reads)); });
+            read(&reads, "panes", |s| &s.panes);
+            assert!(!snapshot_changed(1));
+            let color = crate::vt::Rgb(24, 87, 149);
+            assert!(publish_program_backgrounds(HashMap::from([("p1".into(), color)])));
+            assert!(snapshot_changed(1));
+            assert!(!publish_pane_program_background("p1", Some(color)));
+            assert!(!snapshot_changed(1));
+            assert!(publish_pane_program_background("p1", None));
+            assert!(snapshot_changed(1));
+            assert!(!publish_program_backgrounds(HashMap::new()));
+            assert!(!snapshot_changed(1));
+        }).join().unwrap();
+    }
+
+    #[test]
     fn panes_expose_program_background_without_a_window_scope() {
         std::thread::spawn(|| {
             publish_panes(json!([{"pane":"p1"}, {"pane":"p2"}]));

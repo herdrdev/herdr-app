@@ -646,6 +646,73 @@ fn a_failed_render_keeps_the_previous_snapshot(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn interrupted_rebuilds_keep_the_frame_and_reset_on_recovery(cx: &mut TestAppContext) {
+    let source = r#"
+import { div, View } from "gpui-kit";
+export default class Interrupted extends View {
+  init() { this.attempt = 0; }
+  render() {
+    switch (++this.attempt) {
+      case 1: return div().child("original");
+      case 5: return div().child("recovered");
+      case 7: throw new SyntaxError("interrupted");
+      default: while (true) {}
+    }
+  }
+}
+"#;
+    let (_runtime, mut context, view) = script_view(cx, source);
+    context.update(|window, cx| {
+        window.replace_root(cx, |window, cx| {
+            crate::root::ShellRoot::new(view.clone().into(), window, cx)
+        });
+        window.draw(cx).clear(cx);
+    });
+
+    for attempt in 2..=7 {
+        if attempt == 3 {
+            context.executor().advance_clock(std::time::Duration::from_secs(1));
+        } else if attempt == 4 {
+            // A repaint alone cannot turn an old timeout into a banner.
+            context.executor().advance_clock(std::time::Duration::from_millis(1));
+            context.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(view.read_with(&context, |v, _| v.visible_error().is_none()));
+        }
+        view.update(&mut context, |v, cx| v.refresh(cx));
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let v = view.read(cx);
+            let tree = v.snapshot().unwrap().debug_tree();
+            let expected = if attempt < 5 { "original" } else { "recovered" };
+            assert!(tree.contains(expected), "{tree}");
+            assert_eq!(v.build_error().is_some(), attempt != 5, "attempt {attempt}");
+            let banner = window.painted_quads().iter().any(|quad| {
+                quad.bounds.size.height.0 == 2.0 * window.scale_factor()
+                    && quad.background.as_solid().is_some_and(|color| color.s > 0.0)
+            });
+            eprintln!("attempt={attempt} snapshot={expected} banner={banner}");
+            assert_eq!(banner, matches!(attempt, 4 | 7), "attempt {attempt}");
+        });
+    }
+}
+
+#[gpui::test]
+fn interrupted_first_render_has_no_fallback_and_shows_the_error(cx: &mut TestAppContext) {
+    let source = r#"
+import { View } from "gpui-kit";
+export default class Interrupted extends View {
+  render() { while (true) {} }
+}
+"#;
+    let (_runtime, mut context, view) = script_view(cx, source);
+    render_once(&mut context, &view);
+    view.read_with(&context, |v, _| {
+        assert!(v.snapshot().is_none());
+        assert!(v.visible_error().unwrap().contains("interrupted"));
+    });
+}
+
+#[gpui::test]
 fn a_failed_render_is_not_retried_every_frame(cx: &mut TestAppContext) {
     let (runtime, mut context, view) = script_view(cx, FLAKY);
 
