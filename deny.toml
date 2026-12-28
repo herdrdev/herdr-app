@@ -7,7 +7,6 @@ unmaintained = "workspace"
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "LLRT crypto needs rsa's sha2 feature, removed in 0.10.0. Remove this exception when LLRT drops rsa or supports a fixed release." },
     { id = "RUSTSEC-2026-0192", reason = "Herdr shares ttf-parser with GPUI for font parsing. Remove this exception when GPUI and Herdr migrate." },
-    { id = "RUSTSEC-2026-0724", reason = "The locked zbus 5.19.1 has the fix, but the advisory lists only 6.9.0 and newer as patched. Remove this exception when rustsec/advisory-db#3841 is merged." },
 ]
 
 [licenses]
