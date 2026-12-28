@@ -93,7 +93,20 @@ const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
 let herdHc: ((args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) | undefined;
 mock.module("gpui-kit", () => ({ View: class {}, div: makeElement, svg: makeElement, image: makeElement, PathBuilder: {} }));
+type SliderFake = { options: any; current: any; handlers: Record<string, (value: any, cx: any) => void>; value(): any; set_value(v: any): void; on(e: string, h: (value: any, cx: any) => void): boolean; release(): boolean };
+const sliders: SliderFake[] = [];
+const makeSliderState = (options: any = {}) => {
+  const state: SliderFake = {
+    options, current: options.value, handlers: {},
+    value: () => state.current, set_value: (v) => { state.current = v; },
+    on: (e, h) => { state.handlers[e] = h; return true; }, release: () => true,
+  };
+  sliders.push(state);
+  return state;
+};
 mock.module("gpui-base", () => ({
+  Slider: { new: makeElement }, SliderTrack: { new: makeElement }, SliderIndicator: { new: makeElement }, SliderThumb: { new: makeElement },
+  SliderState: { new: makeSliderState },
   h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: makeElement },
   Scrollbar: { new: makeElement, vertical: makeElement },
   ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
@@ -594,58 +607,73 @@ test("leaving the herd requires a separate confirmation control", () => {
   } finally { record = false; }
 });
 
-async function volumeStepper(raw: string) {
+async function volumeSlider(raw: string) {
   resetDisk(raw);
+  sliders.length = 0;
   const view = new Settings();
   await view.load();
-  const steps: ((event: unknown, cx: unknown) => void)[] = [];
-  const shown: string[] = [];
+  view.initAlerts();
+  const state = sliders[0];
+  const labels: string[] = [];
   for (const name of ["group", "toggle", "button", "segmented", "row"]) (view as any)[name] = () => element;
-  (view as any).stepper = (_t: unknown, id: string, value: string, minus: typeof steps[0], plus: typeof steps[0]) => {
-    if (id === "st-sounds-volume") { shown.push(value); steps.push(minus, plus); }
+  (view as any).slider = (_t: unknown, given: unknown, label: string) => {
+    expect(given).toBe(state);
+    labels.push(label);
     return element;
   };
-  (view as any).alerts({});
-  expect(steps.length).toBe(2);
+  const draw = () => { (view as any).alerts({}); return labels[labels.length - 1]; };
+  const label = draw();
   const written = () => JSON.parse(disk.raw!).sounds;
-  return { shown: shown[0], minus: () => settled((cx) => steps[0](null, cx)), plus: () => settled((cx) => steps[1](null, cx)), written };
+  return {
+    state, label, draw, written,
+    drag: (value: unknown) => state.handlers.change(value, { notify: () => {} }),
+    release: (value: unknown) => settled((cx) => state.handlers.release(value, cx)),
+    // An ignored release spawns nothing, so there is nothing to wait for.
+    ignoredRelease: (value: unknown) => state.handlers.release(value, { spawn: () => { throw new Error("must not write"); }, notify: () => {} }),
+  };
 }
 
-test("Alerts volume starts from the default and writes the first explicit level", async () => {
-  const unsetDown = await volumeStepper('{"sounds":{"enabled":false,"done":"d.mp3"}}');
-  expect(unsetDown.shown).toBe("Default");
-  await unsetDown.minus();
-  expect(unsetDown.written()).toEqual({ enabled: false, done: "d.mp3", volume: 0.9 });
-  const unsetUp = await volumeStepper("{}");
-  await unsetUp.plus();
-  expect(unsetUp.written()).toEqual({ volume: 1 });
+test("Alerts volume slider starts at Default and writes the released level", async () => {
+  const view = await volumeSlider('{"sounds":{"enabled":false,"done":"d.mp3"}}');
+  expect(view.label).toBe("Default");
+  expect(view.state.options).toMatchObject({ min: 0, max: 1, step: 0.05 });
+  await view.release(0.25);
+  expect(view.written()).toEqual({ enabled: false, done: "d.mp3", volume: 0.25 });
 });
 
-test("Alerts volume steps by 10% and stays within 0 and 1", async () => {
-  const mid = await volumeStepper('{"sounds":{"volume":0.3}}');
-  expect(mid.shown).toBe("30%");
-  await mid.minus();
-  expect(mid.written().volume).toBe(0.2);
-  const high = await volumeStepper('{"sounds":{"volume":0.7}}');
-  await high.plus();
-  expect(high.written().volume).toBe(0.8);
-  const low = await volumeStepper('{"sounds":{"volume":0.05}}');
-  await low.minus();
-  expect(low.written().volume).toBe(0);
-  const top = await volumeStepper('{"sounds":{"volume":0.97}}');
-  await top.plus();
-  expect(top.written().volume).toBe(1);
-});
-
-test("Alerts volume treats an invalid saved value as the default", async () => {
-  for (const raw of ['{"sounds":{"volume":"loud"}}', '{"sounds":{"volume":null}}']) {
-    const view = await volumeStepper(raw);
-    expect(view.shown).toBe("Default");
-    await view.minus();
-    expect(view.written().volume).toBe(0.9);
+test("Alerts volume slider writes 5% steps and stays within 0 and 1", async () => {
+  const view = await volumeSlider("{}");
+  for (const [released, saved] of [[0.15000000000000002, 0.15], [0.7500000000000001, 0.75], [0.3, 0.3], [1.2, 1], [-0.2, 0], [0.026, 0.05]]) {
+    await view.release(released);
+    expect(view.written().volume).toBe(saved);
   }
-  const over = await volumeStepper('{"sounds":{"volume":5}}');
-  expect(over.shown).toBe("100%");
+});
+
+test("Alerts volume slider writes only on release", async () => {
+  const view = await volumeSlider('{"sounds":{"volume":0.5}}');
+  expect(view.label).toBe("50%");
+  view.drag(0.8);
+  view.drag(0.85);
+  expect(disk.writes).toBe(0);
+  expect(view.draw()).toBe("85%");
+  await view.release(0.85);
+  expect(disk.writes).toBe(1);
+  expect(view.written().volume).toBe(0.85);
+});
+
+test("Alerts volume slider follows the saved value and ignores invalid ones", async () => {
+  const saved = await volumeSlider('{"sounds":{"volume":0.3}}');
+  expect(saved.label).toBe("30%");
+  expect(saved.state.value()).toBe(0.3);
+  for (const raw of ['{"sounds":{"volume":"loud"}}', '{"sounds":{"volume":null}}']) {
+    const bad = await volumeSlider(raw);
+    expect(bad.label).toBe("Default");
+    expect(bad.state.value()).toBe(1);
+    bad.ignoredRelease("loud");
+    bad.ignoredRelease(Number.NaN);
+    expect(disk.writes).toBe(0);
+  }
+  expect((await volumeSlider('{"sounds":{"volume":5}}')).label).toBe("100%");
 });
 
 test("broken settings.json shows a warning with the current section", async () => {

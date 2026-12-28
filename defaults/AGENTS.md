@@ -967,7 +967,7 @@ What's about the user, never a look:
   The level is not stored for other programs. `paplay`, `pw-play`, `mpg123`, `ffplay` and `mpv` give
   the same loudness for one value (a cubic scale, as desktop sliders use).
   Without `volume`, the player's own level applies. Settings > Alerts has a
-  Volume control in 10% steps; it starts at Default (no `volume` key). Changes apply live,
+  Volume slider in 5% steps; it reads Default while there is no `volume` key. Changes apply live,
   including the Play buttons in Settings > Alerts.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.

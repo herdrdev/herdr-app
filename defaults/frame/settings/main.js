@@ -28,6 +28,7 @@ export default class Settings extends View {
     this.picking = null;
     this.initLook();
     this.initHerd();
+    this.initAlerts();
     this.selectSection(props()?.section ?? "look", cx);
     cx.spawn(async (cx) => {
       for (;;) {
