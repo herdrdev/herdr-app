@@ -3155,6 +3155,8 @@ impl Window {
     /// next frame.
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_next_frame(&mut self, cx: &mut App) -> usize {
+        // HERDR: include the present-only step in headless frames.
+        self.advance_scene_animations(cx);
         let callbacks = self.next_frame_callbacks.take();
         let count = callbacks.len();
         for callback in callbacks {
@@ -3322,6 +3324,12 @@ impl Window {
     #[cfg(feature = "bench-support")]
     pub fn rendered_scene(&self) -> &Scene {
         &self.rendered_frame.scene
+    }
+
+    /// Returns the presentation interval requested by the rendered scene's animations.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn scene_animation_interval(&self) -> Option<Duration> {
+        self.scene_animation_interval.get()
     }
 
     /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
@@ -5263,6 +5271,15 @@ impl Window {
     /// where the circular arcs meet. This will not display well when combined with dashed borders.
     /// Use `Corners::clamp_radii_for_quad_size` if the radii should fit within the bounds.
     pub fn paint_quad(&mut self, quad: PaintQuad) {
+        self.paint_quad_with_fade(quad, None);
+    }
+
+    // HERDR: a timed fill stays one quad, including rounded corners.
+    pub(crate) fn paint_quad_with_fade(
+        &mut self,
+        quad: PaintQuad,
+        fade: Option<Box<crate::TimedTransformation>>,
+    ) {
         self.invalidator.debug_assert_paint();
 
         let opacity = self.element_opacity();
@@ -5278,7 +5295,15 @@ impl Window {
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
         };
-        self.insert_quad(quad);
+        if let Some(fade) = fade {
+            if !quad.background.is_transparent() {
+                self.next_frame
+                    .scene
+                    .insert_primitive(crate::Primitive::AnimatedFill(quad, fade));
+            }
+        } else {
+            self.insert_quad(quad);
+        }
     }
 
     fn insert_quad(&mut self, quad: Quad) {

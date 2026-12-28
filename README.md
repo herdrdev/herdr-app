@@ -37,6 +37,9 @@ The shell and PowerShell installers download and run code. Read the [shell insta
 They also install [herdr-core](https://github.com/herdrdev/herdr-core) if it is missing.
 The app can help install or update a core it cannot use.
 
+On Windows, uninstall Herdr from **Settings → Apps → Installed apps**.
+Your settings, mods, and herdr-core are kept (to remove herdr-core too, close your terminals and delete `%LOCALAPPDATA%\Programs\herdr-core`).
+
 ## Find your work
 
 A **space** holds work on one machine, usually in one repo. Each space has **tabs**. Split a tab into **panes** to put terminals or mod panels beside each other.
@@ -91,8 +94,10 @@ Linux and Windows keep Ctrl+A for the shell; bind `terminal.select_all` in `keys
 
 ## Updates and privacy
 
-Installed releases check for updates in the background and download a new app beside the running one. It takes over when you quit and reopen, or choose the update action. Your terminals keep running in the core.
-Settings → Updates shows what is available. What's New opens after an update; you can open it again from the command palette.
+Settings → Updates lets you choose Automatic, Notify only, or Off. Automatic checks hourly, downloads updates, and applies them on quit or restart. Notify only checks hourly and lets you choose when to download and restart. Off checks only when you click Check now. Your terminals keep running through an update.
+Package managers can set `HERDR_APP_NO_UPDATE=1` to disable in-app updates.
+On macOS, Finder and Dock launches don’t inherit shell environment variables. Set `"updates": "off"` in `settings.json` to turn off automatic updates for GUI installs, including Homebrew casks.
+What's New opens after select updates and is available from the command palette.
 Builds from source do not update themselves.
 
 Usage telemetry is on by default in releases. Turn it off in Settings → Privacy.

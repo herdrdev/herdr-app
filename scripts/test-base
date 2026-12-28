@@ -7,6 +7,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 ws="$root/target/gpui-base-test-ws"
 target_dir="$root/target/gpui-base-test"
+lockfile="$root/scripts/gpui-base.Cargo.lock"
 
 extra=()
 if [ "${1:-}" = "--no-opt" ]; then
@@ -15,22 +16,25 @@ if [ "${1:-}" = "--no-opt" ]; then
 fi
 
 mkdir -p "$ws"
-ln -sfn "$root/vendor/gpui-kit/crates" "$ws/crates"
+# Relative links also resolve inside the cargo-deny container's checkout.
+vendor=$(realpath --relative-to="$ws" "$root/vendor")
+ln -sfn "$vendor" "$ws/vendor"
+ln -sfn "$vendor/gpui-kit/crates" "$ws/crates"
 
 manifest="$ws/Cargo.toml"
 manifest_tmp="$ws/Cargo.toml.new"
 cat "$root/vendor/gpui-kit/Cargo.toml" > "$manifest_tmp"
-cat >> "$manifest_tmp" << EOF
+cat >> "$manifest_tmp" << 'EOF'
 
 [patch.crates-io]
-gpui-pre = { path = "$root/vendor/gpui-pre" }
-gpui-pre-wgpu = { path = "$root/vendor/gpui-pre-wgpu" }
-gpui-pre-linux = { path = "$root/vendor/gpui-pre-linux" }
-gpui-pre-apple = { path = "$root/vendor/gpui-pre-apple" }
-gpui-pre-macos = { path = "$root/vendor/gpui-pre-macos" }
-gpui-pre-windows = { path = "$root/vendor/gpui-pre-windows" }
-zed-xim = { path = "$root/vendor/zed-xim" }
-xim-ctext = { path = "$root/vendor/xim-ctext" }
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+zed-xim = { path = "vendor/zed-xim" }
+xim-ctext = { path = "vendor/xim-ctext" }
 EOF
 
 if [ ! -f "$manifest" ] || ! cmp -s "$manifest_tmp" "$manifest"; then
@@ -39,15 +43,21 @@ else
   rm -f "$manifest_tmp"
 fi
 
-# Seed Cargo.lock from the repo root Cargo.lock whenever the root lockfile changes,
-# so shared crates stay pinned to Herdr's exact resolved versions.
-lock_stamp="$ws/.root-cargo-lock"
-if [ ! -f "$ws/Cargo.lock" ] || [ ! -f "$lock_stamp" ] || ! cmp -s "$root/Cargo.lock" "$lock_stamp"; then
+# Refresh explicitly from the app's versions, then resolve the base-only test crates.
+if [ "${1:-}" = "--update-lock" ]; then
   cp "$root/Cargo.lock" "$ws/Cargo.lock"
-  cp "$root/Cargo.lock" "$lock_stamp"
+  cargo update --workspace --manifest-path "$manifest"
+  cp "$ws/Cargo.lock" "$lockfile"
+  exit 0
+fi
+if ! cmp -s "$lockfile" "$ws/Cargo.lock"; then
+  cp "$lockfile" "$ws/Cargo.lock"
+fi
+if [ "${1:-}" = "--prepare" ]; then
+  exit 0
 fi
 
-exec cargo test \
+exec cargo test --locked \
   --manifest-path "$manifest" \
   --target-dir "$target_dir" \
   "${extra[@]}" \

@@ -1,11 +1,10 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     Anchor, AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, RenderOnce, Stateful, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Task, Window, div, prelude::FluentBuilder as _,
 };
-use instant::Duration;
 
 use crate::{Popup, StyledExt as _};
 
