@@ -7388,7 +7388,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(crate::spawn::command("git").arg("init").arg(&repo).status().unwrap().success());
         std::fs::write(dir.join("main.js"), heavy_mod(0, 1)).unwrap();
-        let repo = repo.to_str().unwrap();
+        let cwd = repo.to_str().unwrap();
+        let checkout = crate::project_mods::main_checkout(cwd).unwrap().unwrap();
+        let repo = checkout.as_str();
         let offer = crate::project_mods::offer(repo, &Default::default()).unwrap().unwrap();
         let (records, _) = offer.decide(&home, true).unwrap();
         let id = crate::project_mods::views(&home, &records).into_keys().next().unwrap();
@@ -7397,7 +7399,7 @@ mod tests {
             let pane = Node::block("p", Content::Mod { name: "heavy".into(), props: json!({}) });
             this.model.add_space("s", "", home.to_str().unwrap(), Tab::new("tb", "", "shell", "t1"));
             this.model.split_with("shell", super::Axis::Row, pane);
-            this.cwds.insert("t1".into(), repo.into());
+            this.cwds.insert("t1".into(), cwd.into());
             this.track_projects(window, cx, true);
         }));
         cx.run_until_parked();
