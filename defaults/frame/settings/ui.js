@@ -177,7 +177,7 @@ export const ui = {
         .child(SliderTrack.new(state).flex().items_center().h(24).w_full().cursor_pointer()
           .child(SliderIndicator.new(state).relative().w_full().h(4).rounded(2).bg(t.switchOff)
             .range_style((fill) => fill.rounded(2).bg(t.accent))
-            .child(SliderThumb.new(state).size(14).rounded_full().bg("#ffffff").border_1().border_color(t.accent).ml(-7)))))
+            .child(SliderThumb.new(state).size(14).rounded_full().bg("#ffffff").border_1().border_color(t.accent).ml(-7).mt(-5)))))
       .child(div().w(54).text_size(12).font_family(MONO).text_color(t.foreground).child(label));
   },
 
