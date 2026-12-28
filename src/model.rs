@@ -69,6 +69,8 @@ pub struct Agent {
     pub app: Option<String>,
     /// Whether the person has seen it since it last stopped working.
     pub seen: bool,
+    /// This quiet report was made while background work was still pending.
+    pub completion_deferred: bool,
     /// Core's turn counter: goes up each time it stops working.
     pub turn: u64,
     /// The last turn a person looked at on any client (`herdr.seen`, docs/labels.md).
@@ -537,49 +539,57 @@ impl Model {
         self.tabs().flat_map(|c| addresses(&c.root)).collect()
     }
 
-    /// Applies a status word from core (Herdr's seen rules).
-    pub fn set_word(&mut self, address: &str, word: Option<String>, app: Option<String>, looking: bool) -> bool {
+    /// Applies core's 7501 word and decides whether the transition should alert.
+    pub fn report_agent(
+        &mut self, address: &str, sub_agent: bool, word: Option<String>, app: Option<String>, bg_waiting: bool, label_status: Option<&str>, looking: bool,
+    ) -> (bool, Option<Alert>) {
         let a = self.agents.entry(address.to_owned()).or_insert_with(|| Agent { seen: true, ..Default::default() });
         a.app = app.or(a.app.take());
-        if a.word == word {
-            return false;
+        let prev = a.word.as_deref();
+        let new = word.as_deref();
+        let blocked = |w| matches!(w, Some("blocked" | "error"));
+        let busy = |w| w == Some("working") || blocked(w);
+        let quiet = new.is_some() && !busy(new);
+        // Labels can announce resumed work before the new 7501 word arrives.
+        let hold_wait = a.completion_deferred && match label_status {
+            Some("working") => true,
+            Some("done") => false,
+            _ => prev == new && new != Some("done"),
+        };
+        let completion_deferred = quiet && (bg_waiting || hold_wait);
+        if prev == new && a.completion_deferred == completion_deferred {
+            return (false, None);
         }
-        let was_busy = matches!(a.word.as_deref(), Some("working" | "blocked"));
-        match word.as_deref() {
-            Some("working" | "blocked") => a.seen = true,
-            // A finish you didn't watch is "done" until you look at it.
-            Some(_) if was_busy => a.seen = looking,
-            _ => {}
-        }
-        a.word = word;
-        self.seq += 1;
-        a.seq = self.seq;
-        a.since = now_ms();
-        true
-    }
-
-    /// Herdr's attention rule for a change of 7501 word: needing you always
-    /// alerts; finishing alerts only if the person wasn't looking.
-    pub fn alert(prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
-        let blocked = |w: Option<&str>| matches!(w, Some("blocked" | "error"));
-        let busy = |w: Option<&str>| matches!(w, Some("working" | "blocked" | "error"));
-        if blocked(new) && !blocked(prev) {
+        let can_finish = quiet && !completion_deferred;
+        let completed_wait = can_finish && a.completion_deferred;
+        let alert = if blocked(new) && !blocked(prev) {
             Some(Alert::Blocked)
-        } else if busy(prev) && new.is_some() && !busy(new) && !looking {
+        } else if !looking && can_finish && (busy(prev) || completed_wait) {
             Some(Alert::Done)
         } else {
             None
+        };
+        let was_working_or_blocked = matches!(prev, Some("working" | "blocked"));
+        match new {
+            Some("working" | "blocked") => a.seen = true,
+            // A finish you didn't watch is "done" until you look at it.
+            Some(_) if !completion_deferred && (was_working_or_blocked || completed_wait) => {
+                a.seen = looking;
+            }
+            _ => {}
         }
+        a.word = word;
+        a.completion_deferred = completion_deferred;
+        self.seq += 1;
+        a.seq = self.seq;
+        a.since = now_ms();
+        // Only our own agents ring. Sub-agents report to their parent.
+        (true, alert.filter(|_| !sub_agent && self.pane_of(address).is_some()))
     }
 
-    /// `alert` for one terminal: only ours ring. A sub-agent reports to its
-    /// parent; a terminal in none of the spaces (another machine's, another
-    /// app's) isn't the person's business here.
-    pub fn alert_for(&self, addr: &str, sub_agent: bool, prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
-        if sub_agent || self.pane_of(addr).is_none() {
-            return None;
-        }
-        Self::alert(prev, new, looking)
+    #[cfg(test)]
+    pub fn set_word(&mut self, address: &str, word: Option<String>, app: Option<String>, looking: bool) {
+        self.report_agent(address, false, word, app, false, None, looking);
     }
 
     /// Marks what the person is looking at as seen.
@@ -610,6 +620,7 @@ impl Model {
         Some(match a.word.as_deref()? {
             "working" => "working",
             "blocked" | "error" => "blocked",
+            _ if a.completion_deferred => "idle",
             _ if a.seen_turn.map_or(!a.seen, |s| a.turn > s) => "done",
             _ => "idle",
         })
@@ -749,26 +760,35 @@ mod tests {
 
     #[test]
     fn alerts_follow_herdr() {
-        let alert = Model::alert;
-        assert_eq!(alert(Some("working"), Some("blocked"), true), Some(Alert::Blocked));
-        assert_eq!(alert(Some("blocked"), Some("error"), false), None);
-        assert_eq!(alert(Some("working"), Some("idle"), false), Some(Alert::Done));
-        assert_eq!(alert(Some("blocked"), Some("done"), false), Some(Alert::Done));
-        assert_eq!(alert(Some("working"), Some("idle"), true), None);
-        assert_eq!(alert(None, Some("idle"), false), None);
-        assert_eq!(alert(Some("working"), None, false), None);
+        let mut m = model_with_one();
+        let mut alert = |word: Option<&str>, looking| m.report_agent("t1", false, word.map(str::to_owned), None, false, None, looking).1;
+        assert_eq!(alert(Some("idle"), false), None);
+        assert_eq!(alert(Some("working"), false), None);
+        assert_eq!(alert(Some("blocked"), true), Some(Alert::Blocked));
+        assert_eq!(alert(Some("error"), false), None);
+        assert_eq!(alert(Some("idle"), false), Some(Alert::Done));
+        assert_eq!(alert(Some("blocked"), false), Some(Alert::Blocked));
+        assert_eq!(alert(Some("done"), false), Some(Alert::Done));
+        assert_eq!(alert(Some("working"), true), None);
+        assert_eq!(alert(Some("idle"), true), None);
+        assert_eq!(alert(Some("working"), false), None);
+        assert_eq!(alert(None, false), None);
     }
 
     #[test]
     fn only_our_own_agents_alert() {
-        let m = model_with_one();
+        let mut m = model_with_one();
+        let mut alert = |address, sub_agent, word: &str| {
+            m.set_word(address, Some("working".into()), None, false);
+            m.report_agent(address, sub_agent, Some(word.into()), None, false, None, false).1
+        };
         // In a space: it rings.
-        assert_eq!(m.alert_for("t1", false, Some("working"), Some("done"), false), Some(Alert::Done));
+        assert_eq!(alert("t1", false, "done"), Some(Alert::Done));
         // Another machine's, or another app's, in none of the spaces: quiet.
-        assert_eq!(m.alert_for("vps/t7", false, Some("working"), Some("done"), false), None);
-        assert_eq!(m.alert_for("t9", false, Some("working"), Some("blocked"), false), None);
+        assert_eq!(alert("vps/t7", false, "done"), None);
+        assert_eq!(alert("t9", false, "blocked"), None);
         // A sub-agent reports to its parent, not to the person.
-        assert_eq!(m.alert_for("t1", true, Some("working"), Some("blocked"), false), None);
+        assert_eq!(alert("t1", true, "blocked"), None);
     }
 
     #[test]
@@ -1069,6 +1089,91 @@ mod tests {
         assert_eq!(m.status("t1"), Some("idle"));
         m.set_word("t1", Some("blocked".into()), None, true);
         assert_eq!(m.rollup(&m.all_addresses()), Some("blocked"));
+    }
+
+    #[test]
+    fn background_wait_resumes_work_across_frames() {
+        assert_background_resume(true);
+    }
+
+    #[test]
+    fn background_wait_resumes_work_in_one_frame() {
+        assert_background_resume(false);
+    }
+
+    fn assert_background_resume(split: bool) {
+        for (waiting_word, finish) in [("idle", "idle"), ("idle", "done"), ("done", "done")] {
+            let mut m = model_with_one();
+            let report = |m: &mut Model, word: &str, waiting, label_status| {
+                m.report_agent("t1", false, Some(word.into()), None, waiting, label_status, false)
+            };
+            assert_eq!(report(&mut m, "working", false, Some("working")), (true, None));
+            assert_eq!(report(&mut m, waiting_word, true, Some("idle")), (true, None));
+            m.set_turn("t1", 3, Some(2));
+            assert_eq!(m.status("t1"), Some("idle"));
+            assert!(m.agents["t1"].seen);
+            if split {
+                for _ in 0..2 {
+                    assert_eq!(report(&mut m, waiting_word, false, Some("working")), (false, None));
+                    assert_eq!(m.status("t1"), Some("idle"));
+                    assert!(m.agents["t1"].seen);
+                }
+            }
+            assert_eq!(report(&mut m, "working", false, Some("working")), (true, None));
+            assert_eq!(m.status("t1"), Some("working"));
+            assert!(!m.agents["t1"].completion_deferred);
+            assert_eq!(m.agents["t1"].seen_turn, Some(2));
+            m.set_turn("t1", 4, Some(2));
+            assert_eq!(report(&mut m, finish, false, Some(finish)), (true, Some(Alert::Done)));
+            assert!(!m.agents["t1"].seen);
+            assert_eq!(m.status("t1"), Some("done"));
+            assert_eq!(report(&mut m, finish, false, Some(finish)), (false, None));
+        }
+    }
+
+    #[test]
+    fn background_wait_never_suppresses_blocked_or_error() {
+        for blocked in ["blocked", "error"] {
+            for (waiting, label_status) in [(true, None), (false, Some("working"))] {
+                let mut m = model_with_one();
+                m.report_agent("t1", false, Some("working".into()), None, true, None, false);
+                assert_eq!(m.status("t1"), Some("working"));
+                m.report_agent("t1", false, Some("done".into()), None, true, None, false);
+                assert_eq!(m.report_agent("t1", false, Some(blocked.into()), None, waiting, label_status, false), (true, Some(Alert::Blocked)));
+                assert_eq!(m.status("t1"), Some("blocked"));
+                assert!(!m.agents["t1"].completion_deferred);
+            }
+        }
+    }
+
+    #[test]
+    fn background_wait_masks_shared_unread_until_done_without_another_working_report() {
+        for (waiting_word, confirmed_word, label_status) in [
+            ("idle", "done", None),
+            ("done", "done", None),
+            ("done", "done", Some("done")),
+            ("idle", "idle", Some("done")),
+        ] {
+            let mut m = model_with_one();
+            let report = |m: &mut Model, word: &str, waiting, label_status| {
+                m.report_agent("t1", false, Some(word.into()), None, waiting, label_status, false)
+            };
+            m.set_word("t1", Some("working".into()), None, false);
+            assert_eq!(report(&mut m, waiting_word, true, None), (true, None));
+            assert!(m.agents["t1"].seen);
+            m.set_turn("t1", 3, Some(2));
+            assert_eq!(m.status("t1"), Some("idle"));
+            if waiting_word == "idle" {
+                assert_eq!(report(&mut m, "idle", false, None), (false, None));
+                assert_eq!(m.status("t1"), Some("idle"));
+            }
+            assert_eq!(report(&mut m, confirmed_word, false, label_status), (true, Some(Alert::Done)));
+            assert!(!m.agents["t1"].seen);
+            assert_eq!(m.status("t1"), Some("done"));
+            assert_eq!((m.agents["t1"].turn, m.agents["t1"].seen_turn), (3, Some(2)));
+            assert_eq!(report(&mut m, confirmed_word, false, label_status), (false, None));
+            assert_eq!(report(&mut m, "done", false, label_status).1, None);
+        }
     }
 
     #[test]

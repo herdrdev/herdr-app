@@ -3032,10 +3032,20 @@ pub enum WindowBackgroundAppearance {
     ///
     /// Not always supported.
     Blurred,
+    /// HERDR: Transparency with an explicit blur radius in px (macOS window server;
+    /// falls back to standard blur on other platforms).
+    BlurredRadius(u16),
     /// The Mica backdrop material, supported on Windows 11.
     MicaBackdrop,
     /// The Mica Alt backdrop material, supported on Windows 11.
     MicaAltBackdrop,
+}
+
+impl WindowBackgroundAppearance {
+    /// HERDR: Whether the window background requests desktop blur.
+    pub fn is_blurred(self) -> bool {
+        matches!(self, Self::Blurred | Self::BlurredRadius(_))
+    }
 }
 
 /// The text rendering mode to use for drawing glyphs.
