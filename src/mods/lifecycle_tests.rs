@@ -617,7 +617,12 @@ import { run } from "herdr";
 import { note } from "fixture";
 export default class extends View {
   init() {
-    for (const [name, args] of [["space.close", {space: "X", confirmed: true}], ["terminal.kill", {id: "X"}]]) {
+    for (const [name, args] of [
+      ["space.close", {space: "X", confirmed: true}],
+      ["terminal.kill", {id: "X"}],
+      ["test.refresh", {paen: "right"}],
+      ["test.refresh", {pane: 7}],
+    ]) {
       try { run(name, args); note("accepted invalid command"); }
       catch (error) { note(String(error)); }
     }
@@ -636,9 +641,11 @@ export default class extends View {
     let window = cx.add_window(|_, _| Empty);
     let _root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
     let seen = seen.borrow();
-    assert_eq!(seen.len(), 2);
+    assert_eq!(seen.len(), 4);
     assert!(seen[0].contains("space.close: unknown argument(s): space; valid arguments: id, confirmed"), "{}", seen[0]);
     assert!(seen[1].contains("terminal.kill: unknown argument(s): id; valid arguments: terminal"), "{}", seen[1]);
+    assert!(seen[2].contains("test.refresh: unknown argument(s): paen; valid arguments: pane"), "{}", seen[2]);
+    assert!(seen[3].contains("test.refresh: argument pane must be a string"), "{}", seen[3]);
 }
 
 #[gpui::test]

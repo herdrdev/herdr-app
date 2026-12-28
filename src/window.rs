@@ -8986,65 +8986,7 @@ export default class extends View {
         });
     }
 
-    #[test]
-    fn a_mod_command_can_target_one_pane_without_moving_focus() {
-        in_own_process("mod_command_pane");
-    }
-
-    #[gpui::test]
-    fn mod_command_pane(cx: &mut gpui::TestAppContext) {
-        use super::{Axis, Content, Node, Tab};
-        use serde_json::json;
-        if !running_alone("mod_command_pane") { return; }
-
-        // The shipped toast view leaves commands in its queue, so we can count deliveries.
-        let (view, cx) = open_window(cx, "toast", include_str!("../defaults/mods/toast/main.js"), json!({
-            "id": "main", "type": "block", "content": { "tab": "active" }
-        }));
-        let pane = |id| Node::block(id, Content::Mod { name: "toast".into(), props: json!({}) });
-        view.update_in(cx, |this, window, cx| {
-            let mut tab = Tab::with_pane("tab", "", pane("left"));
-            tab.root.split("left", Axis::Row, pane("right"), "row".into());
-            this.model.add_space("space", "", "", tab);
-            this.sync(window, cx);
-            let left = this.copies["left"].id;
-            let right = this.copies["right"].id;
-            let counts = || (crate::mods::queued_commands(left), crate::mods::queued_commands(right));
-            assert_eq!(counts(), (0, 0));
-            assert_eq!(this.model.focused_pane().as_deref(), Some("left"));
-
-            let (reply, result) = std::sync::mpsc::channel();
-            let cmd = json!({"do": "toast.refresh", "args": {"pane": "right"}});
-            this.handle(super::Request::Control { cmd, reply }, window, cx);
-            assert_eq!(result.try_recv().unwrap(), json!({"ok": true}));
-            assert_eq!(counts(), (0, 1));
-            assert_eq!(this.model.focused_pane().as_deref(), Some("left"));
-
-            for args in [json!({"pane": "missing"}), json!({"pane": 7}), json!({"pane": ""}), json!({"paen": "right"})] {
-                let reply = this.run_as("toast.refresh", args, false, window, cx);
-                assert!(reply["error"].is_string(), "{reply}");
-            }
-            let wrong = this.run_as("other.refresh", json!({"pane": "right"}), false, window, cx);
-            assert!(wrong["error"].is_string(), "{wrong}");
-            assert_eq!(counts(), (0, 1));
-
-            let all = this.run_as("toast.refresh", json!(null), false, window, cx);
-            assert_eq!(all, json!({"ok": true}));
-            assert_eq!(counts(), (1, 2));
-
-            assert!(this.model.focus_pane("right"));
-            this.sync(window, cx);
-            let reply = this.run_as("toast.refresh", json!({"pane": "left"}), false, window, cx);
-            assert_eq!(reply, json!({"ok": true}));
-            assert_eq!(counts(), (2, 2));
-            assert_eq!(this.model.focused_pane().as_deref(), Some("right"));
-
-            this.run("pane.zoom", json!({"pane": "right"}), window, cx);
-            let hidden = this.run_as("toast.refresh", json!({"pane": "left"}), false, window, cx);
-            assert!(hidden["error"].is_string(), "{hidden}");
-            assert_eq!(counts(), (2, 2));
-        });
-    }
+    include!("window/mod_command_tests.rs");
 
     #[test]
     fn new_tabs_without_focus_leave_the_shown_tab() {
