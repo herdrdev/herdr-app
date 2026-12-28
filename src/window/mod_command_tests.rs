@@ -12,7 +12,7 @@ fn mod_command_pane(cx: &mut gpui::TestAppContext) {
     let reader = r#"
 import { View, div } from "gpui-kit";
 import { Input, InputState } from "gpui-base";
-import { nextCommand, props, setShared } from "herdr";
+import { nextCommand, props, run, setShared } from "herdr";
 
 export default class Reader extends View {
   init(_, cx) {
@@ -26,6 +26,7 @@ export default class Reader extends View {
         received.push(command);
         setShared(side, received);
         if (command === "search") this.field.focus();
+        if (command === "forward") run("reader.back", { pane: "left" });
       }
     });
   }
@@ -50,7 +51,7 @@ export default class Reader extends View {
         cx.run_until_parked();
         result.try_recv().unwrap()
     };
-    let received = |side| crate::mods::shared(side).unwrap_or(json!([]));
+    let received = |side| crate::mods::shared(side).expect("reader received a command");
     let ok = json!({"ok": true});
 
     cx.run_until_parked();
@@ -78,12 +79,16 @@ export default class Reader extends View {
         assert!(this.model.focus_pane("right"));
         this.sync(window, cx);
     });
-    assert_eq!(send(cx, "reader.back", json!({"pane": "left"})), ok);
+    assert_eq!(send(cx, "reader.forward", json!({"pane": "right"})), ok);
+    assert_eq!(received("left"), json!(["search", "refresh", "back"]));
+    assert_eq!(received("right"), json!(["toggle-source", "refresh", "forward"]));
     assert_eq!(view.read_with(cx, |this, _| this.model.focused_pane()).as_deref(), Some("right"));
+
     assert_eq!(send(cx, "pane.zoom", json!({"pane": "right"})), ok);
     assert!(send(cx, "reader.hidden", json!({"pane": "left"}))["error"].is_string());
+    assert_eq!(send(cx, "reader.visible", json!({"pane": null})), ok);
     assert_eq!(received("left"), json!(["search", "refresh", "back"]));
-    assert_eq!(received("right"), json!(["toggle-source", "refresh"]));
+    assert_eq!(received("right"), json!(["toggle-source", "refresh", "forward", "visible"]));
 }
 
 #[test]
@@ -106,8 +111,10 @@ fn mod_command_failed_load(cx: &mut gpui::TestAppContext) {
         this.sync(window, cx);
         let copy = &this.copies["p1"];
         assert!(copy.root.is_none() && copy.error.is_some());
-        let reply = this.run_as("broken.refresh", json!({"pane": "p1"}), false, window, cx);
-        assert!(reply["error"].is_string(), "{reply}");
+        for args in [json!({"pane": "p1"}), json!(null)] {
+            let reply = this.run_as("broken.refresh", args, false, window, cx);
+            assert!(reply["error"].is_string(), "{reply}");
+        }
     });
 }
 
