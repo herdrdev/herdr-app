@@ -1013,6 +1013,11 @@ pub fn snapshot_changed(copy: u64) -> bool {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn queued_commands(copy: u64) -> usize {
+    COMMANDS.with_borrow(|c| c.iter().find(|(id, _, _)| *id == copy).unwrap().2.len())
+}
+
 /// Delivers `command` to every shown copy of `mod`. Returns whether any listens.
 pub fn send_command(name: &str, command: &str) -> bool {
     let shown = SHOWN_COPIES.with(|s| s.borrow().clone());
