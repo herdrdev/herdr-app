@@ -1535,10 +1535,13 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(HostValue::Null)
         })
         .function("run", |a| {
-            let name = a.string(0)?.to_owned();
+            let name = crate::keys::current(a.string(0)?);
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);
-            if let Some(command) = crate::commands::find(&name) {
+            let base = name.split_once(':').map_or(name.as_str(), |(base, _)| base);
+            if let Some(command) = crate::commands::find(base) {
                 crate::commands::validate_args(command, &args).map_err(HostError::new)?;
+            } else if name.contains('.') {
+                crate::commands::validate_mod_args(&name, &args).map_err(HostError::new)?;
             }
             let final_kill = (name == "terminal.kill").then(|| FINAL_KILLS.with_borrow(Clone::clone)).flatten();
             if let Some((core, deadline)) = final_kill {

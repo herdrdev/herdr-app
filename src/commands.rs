@@ -27,9 +27,6 @@ const fn cmd(name: &'static str, args: &'static [Arg], about: &'static str) -> C
     Command { name, args, about }
 }
 
-// Mods choose the command name. Herdr handles the destination.
-pub const MOD_COMMAND: Command = cmd("<mod>.<command>", &[opt("pane")], "Send a command to a shown mod.");
-
 pub const COMMANDS: &[Command] = &[
     // What exists.
     cmd("space.new", &[opt("name"), opt("folder"), opt("tab"), opt("argv"), opt("task"), opt("machine"), opt("focus")],
@@ -138,23 +135,35 @@ pub fn shorthand(c: &Command, value: &str) -> Value {
 /// Reject misspelled arguments before a command can use its current-target default.
 /// Null is the argument-free form used by keys and mods.
 pub fn validate_args(c: &Command, args: &Value) -> Result<(), String> {
-    let valid = if c.args.is_empty() { "none".into() } else { c.args.iter().map(|a| a.name).collect::<Vec<_>>().join(", ") };
-    match args {
-        Value::Null => Ok(()),
-        Value::Object(args) => {
-            let unknown: Vec<_> = args.keys().filter(|key| !c.args.iter().any(|a| a.name == key.as_str())).map(String::as_str).collect();
-            if !unknown.is_empty() {
-                return Err(format!("{}: unknown argument(s): {}; valid arguments: {valid}", c.name, unknown.join(", ")));
-            }
-            for (key, value) in args {
-                if matches!(key.as_str(), "id" | "pane" | "space" | "terminal" | "target") && !value.is_string() && !value.is_null() {
-                    return Err(format!("{}: argument {key} must be a string (or null to omit it)", c.name));
-                }
-            }
-            Ok(())
-        }
-        _ => Err(format!("{}: arguments must be an object; valid arguments: {valid}", c.name)),
+    validate_named_args(c.name, c.args, args)
+}
+
+pub fn validate_mod_args(name: &str, args: &Value) -> Result<(), String> {
+    validate_named_args(name, &[opt("pane")], args)
+}
+
+fn validate_named_args(name: &str, fields: &[Arg], args: &Value) -> Result<(), String> {
+    let valid = || {
+        if fields.is_empty() { "none".to_owned() } else { fields.iter().map(|a| a.name).collect::<Vec<_>>().join(", ") }
+    };
+    let args = match args {
+        Value::Null => return Ok(()),
+        Value::Object(args) => args,
+        _ => return Err(format!("{name}: arguments must be an object; valid arguments: {}", valid())),
+    };
+    let unknown: Vec<_> = args.keys()
+        .filter(|key| !fields.iter().any(|a| a.name == key.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!("{name}: unknown argument(s): {}; valid arguments: {}", unknown.join(", "), valid()));
     }
+    for (key, value) in args {
+        if matches!(key.as_str(), "id" | "pane" | "space" | "terminal" | "target") && !value.is_string() && !value.is_null() {
+            return Err(format!("{name}: argument {key} must be a string (or null to omit it)"));
+        }
+    }
+    Ok(())
 }
 
 /// The first required argument that's missing (an empty string counts as missing).
