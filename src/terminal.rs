@@ -3247,6 +3247,14 @@ impl InputText {
         let end = range.end.min(self.units.len());
         range.start.min(end)..end
     }
+
+    /// How many characters before the cursor `range` takes back: converting
+    /// again what was just typed replaces it.
+    fn taken_back(&self, range: Option<std::ops::Range<usize>>) -> usize {
+        let cursor = self.marked.start;
+        range.filter(|r| r.start < cursor && r.end >= cursor)
+            .map_or(0, |r| String::from_utf16_lossy(&self.units[r.start..cursor]).chars().count())
+    }
 }
 
 impl TerminalView {
@@ -3254,6 +3262,15 @@ impl TerminalView {
         let g = self.grid.borrow();
         let before = if crate::input_source::japanese() { g.vt.text_before_cursor() } else { String::new() };
         InputText::new(&before, g.marked.as_deref().unwrap_or_default())
+    }
+
+    /// The program holds the text an input method takes back: erase it there.
+    fn take_back(&self, range: Option<std::ops::Range<usize>>) {
+        let count = self.input_text().taken_back(range);
+        if count > 0 {
+            let backspace = self.grid.borrow_mut().vt.encode_key(GHOSTTY_KEY_BACKSPACE, 0, 0, None, None);
+            self.send(&backspace.repeat(count));
+        }
     }
 }
 
@@ -3283,20 +3300,21 @@ impl EntityInputHandler for TerminalView {
         cx.notify();
     }
 
-    fn replace_text_in_range(&mut self, _range: Option<std::ops::Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.grid.borrow_mut().marked = None;
+    fn replace_text_in_range(&mut self, range: Option<std::ops::Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         // While the find field holds the keys, the input-method path must not
         // be a way around that (see `key_down`); with the terminal focused,
         // input methods type into the program as usual.
         if !self.find_field_focused(window, cx) {
+            self.take_back(range);
             self.send(text.as_bytes());
         }
+        self.grid.borrow_mut().marked = None;
         cx.notify();
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _range: Option<std::ops::Range<usize>>,
+        range: Option<std::ops::Range<usize>>,
         text: &str,
         _selected: Option<std::ops::Range<usize>>,
         window: &mut Window,
@@ -3307,6 +3325,7 @@ impl EntityInputHandler for TerminalView {
         if self.find_field_focused(window, cx) {
             return;
         }
+        self.take_back(range);
         self.grid.borrow_mut().marked = (!text.is_empty()).then(|| text.to_owned());
         cx.notify();
     }
@@ -4627,6 +4646,16 @@ mod tests {
         assert_eq!(read(&text, 99..100), "");
         // Without the line, only the composition, from 0 as before.
         assert_eq!(super::InputText::new("", "한").marked, 0..1);
+
+        // Converting typed text again takes it back; the composition isn't typed yet.
+        let typed = super::InputText::new("$ 😀今日は", "");
+        assert_eq!(typed.taken_back(Some(4..7)), 3);
+        assert_eq!(typed.taken_back(Some(2..7)), 4, "an emoji is one character");
+        assert_eq!(typed.taken_back(Some(4..6)), 0, "only text up to the cursor can go");
+        assert_eq!(typed.taken_back(None), 0);
+        assert_eq!(text.taken_back(Some(7..10)), 0);
+        assert_eq!(text.taken_back(Some(4..10)), 3);
+        assert_eq!(super::InputText::new("", "한").taken_back(Some(0..1)), 0);
     }
 
     #[gpui::test]
