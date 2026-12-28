@@ -152,6 +152,12 @@ jobs:
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             "${only[@]}" "${threads[@]}"
+      - name: Test Windows installer and uninstaller
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          ./scripts/test-install-windows.ps1
+          ./scripts/test-uninstall-windows.ps1
       # Windows runners lack an interactive desktop. Linux uses headless Vulkan
       # in the suite above; macOS exercises the native window renderer here.
       - name: Screenshot pixels
