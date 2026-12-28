@@ -7441,13 +7441,14 @@ mod tests {
             assert!(this.shown_overlays().any(|o| o.focus.contains_focused(window, cx)));
             (window.focused(cx).unwrap(), this.project_input(window, cx))
         });
+        // Clicks land below the title bar Windows draws at the top.
         for (click, terminal) in [(false, false), (true, false), (true, true)] {
             if terminal {
-                cx.simulate_click(gpui::point(gpui::px(110.), gpui::px(30.)), Default::default());
+                cx.simulate_click(gpui::point(gpui::px(110.), gpui::px(100.)), Default::default());
             }
             for space in ["b", "a"] {
                 if click {
-                    cx.simulate_click(gpui::point(gpui::px(20.), gpui::px(30.)), Default::default());
+                    cx.simulate_click(gpui::point(gpui::px(20.), gpui::px(100.)), Default::default());
                 } else {
                     cx.simulate_keystrokes("f6");
                 }
@@ -7478,7 +7479,7 @@ mod tests {
             assert!(input.is_focused(window), "focus must return before the next render");
         });
         cx.run_until_parked();
-        cx.simulate_click(gpui::point(gpui::px(110.), gpui::px(30.)), Default::default());
+        cx.simulate_click(gpui::point(gpui::px(110.), gpui::px(100.)), Default::default());
         view.update_in(cx, |this, window, cx| {
             this.cwds.insert("t3".into(), home.to_str().unwrap().into());
             this.track_projects(window, cx, false);
