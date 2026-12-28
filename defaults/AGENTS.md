@@ -1166,7 +1166,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   in another tab or behind a zoom): switching back finds it as it was. Its
   timers keep running while hidden, so poll gently. Another layout starts its
   mods fresh (pane mods belong to their tab and stay); a block removed or given
-  another mod or props starts over. `<mod>.<command>` reaches shown copies only.
+  another mod or props starts over. `<mod>.<command>` reaches every shown copy
+  by default. To send it to one visible tab pane without selecting it, use
+  `run("markdown.toggle-source", {pane})`. Herdr checks that the pane shows
+  the named mod. Its `nextCommand()` still receives just `"toggle-source"`.
 - Images and SVGs are referenced from `~/.config/herdr-app`:
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every

@@ -1034,8 +1034,7 @@ pub fn send_command(name: &str, command: &str) -> bool {
     })
 }
 
-/// Delivers `command` to one shown copy (the block given the keyboard, not
-/// every copy of its mod).
+/// Delivers `command` to one shown copy without changing focus.
 pub fn send_command_to(copy: u64, command: &str) -> bool {
     if !SHOWN_COPIES.with(|s| s.borrow().contains(&copy)) {
         return false;

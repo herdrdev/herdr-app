@@ -3486,6 +3486,24 @@ impl AppWindow {
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
+    fn send_mod_command(&self, name: &str, command: &str, args: &Value) -> Result<bool, String> {
+        crate::commands::validate_args(&crate::commands::MOD_COMMAND, args)?;
+        let Some(pane) = Self::arg(args, "pane") else {
+            return Ok(mods::send_command(name, command));
+        };
+
+        // Layout blocks and overlays also have copy IDs. Only a tab pane can be a --pane target.
+        let block = self.model.active_tab().and_then(|tab| tab.shown().find(pane));
+        if matches!(block.and_then(Node::content), Some(Content::Mod { name: m, .. }) if m == name)
+            && let Some(copy) = self.copies.get(pane)
+            && copy.inst.name == name
+            && mods::send_command_to(copy.id, command)
+        {
+            return Ok(true);
+        }
+        Err(format!("no shown copy of {name:?} in pane {pane:?}"))
+    }
+
     /// Runs a command and says what it made or why not. Scripts and agents
     /// (`person: false`) never get a dialog: a missing argument is an error.
     fn run_as(&mut self, name: &str, args: Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Value {
@@ -3514,11 +3532,12 @@ impl AppWindow {
             return self.run_command(n, args, person, reply, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
-            // `<mod>.<command>` goes to that mod's nextCommand().
-            if let Some((m, c)) = name.split_once('.')
-                && mods::send_command(m, c)
-            {
-                return json!({ "ok": true });
+            if let Some((m, c)) = name.split_once('.') {
+                match self.send_mod_command(m, c, &args) {
+                    Ok(true) => return json!({ "ok": true }),
+                    Err(error) => return json!({ "error": error }),
+                    Ok(false) => {}
+                }
             }
             tracing::warn!("unknown command {name:?}");
             return json!({ "error": format!("unknown command {name:?}: see `herdr-app commands`; a mod's are <mod>.<command> and need the mod loaded") });

@@ -27,6 +27,9 @@ const fn cmd(name: &'static str, args: &'static [Arg], about: &'static str) -> C
     Command { name, args, about }
 }
 
+// Mods choose the command name. Herdr handles the destination.
+pub const MOD_COMMAND: Command = cmd("<mod>.<command>", &[opt("pane")], "Send a command to a shown mod.");
+
 pub const COMMANDS: &[Command] = &[
     // What exists.
     cmd("space.new", &[opt("name"), opt("folder"), opt("tab"), opt("argv"), opt("task"), opt("machine"), opt("focus")],
