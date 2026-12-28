@@ -70,6 +70,44 @@ fn llrt_pure_modules_execute_inside_the_shell_runtime(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn module_map_keeps_suspended_async_closure_alive_during_gc() {
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    let source = r#"
+        const registry = new Map();
+        class View {
+            target = "remote";
+            items = [{ id: 1 }, { id: 2 }];
+
+            async loop(cx) {
+                const target = this.target;
+                this.entry = {
+                    onUpdate: out => {
+                        if (!this.closed && this.target === target)
+                            return this.items.length + out.length + cx.id;
+                    },
+                };
+                registry.set("one", this.entry);
+                await new Promise(resolve => { this.wakeFn = resolve; });
+            }
+        }
+        new View().loop({ id: 1 });
+
+        const big = JSON.stringify({
+            items: Array.from({ length: 500 }, (_, i) =>
+                ({ id: i, text: "hello " + i, nested: [i, i + 1] })),
+        });
+        let keep = [];
+        for (let i = 0; i < 120; i++) {
+            keep.push(JSON.parse(big));
+            if (keep.length > 30) keep = [];
+        }
+        if (registry.get("one").onUpdate([0]) !== 4) throw Error("lost closure");
+        export default View;
+    "#;
+    runtime.load_source("closure.js", source).expect("load mod");
+}
+
+#[test]
 fn node_prefixed_modules_are_not_part_of_the_shell_contract() {
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     let error = runtime

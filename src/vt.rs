@@ -2909,6 +2909,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unfinished_kitty_upload_stops_at_the_image_storage_limit() {
+        let mut vt = Vt::new(20, 5);
+        let limit = 6u64;
+        unsafe { ghostty_terminal_set(vt.term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &limit as *const _ as *const c_void) };
+        vt.write(b"\x1b_Ga=T,i=7,f=24,s=3,v=1,m=1;AAAA\x1b\\\x1b_Gm=1;AAAA\x1b\\");
+        assert!(vt.take_replies().is_empty(), "6 bytes fit");
+        vt.write(b"\x1b_Gm=1;AAAA\x1b\\");
+        assert_eq!(vt.take_replies(), b"\x1b_Gi=7;ENOMEM: out of memory\x1b\\");
+        vt.write(b"\x1b_Ga=T,i=8,f=24,s=1,v=1;AAAA\x1b\\");
+        assert_eq!(vt.take_replies(), b"\x1b_Gi=8;OK\x1b\\");
+    }
+
+    #[test]
     fn synchronized_output_keeps_drawn_kitty_placements_until_replacement() {
         let mut vt = Vt::new(20, 5);
         vt.resize(20, 5, 8, 16);
