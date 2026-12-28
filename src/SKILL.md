@@ -86,6 +86,12 @@ Use `commands` to confirm the command's exact shape:
 herdr-app do pane.split '{"direction":"right","pane":"p12"}'
 ```
 
+For a mod command, `--pane` takes the ID from `tab.new` or `pane.split`.
+For example, `herdr-app do markdown.toggle-source --pane "$reader"`
+reaches just that reader without selecting it. A hidden pane or a pane
+showing a different mod returns an error. Omit `--pane` to reach every
+visible copy of the mod.
+
 `app.settings {section?}` opens or raises the movable Settings window. With a
 section, it selects that page. Escape backs out of the current picker, edit,
 or device page before it closes Settings.
