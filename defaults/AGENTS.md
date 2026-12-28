@@ -966,7 +966,8 @@ What's about the user, never a look:
   the player, which overrides a level PipeWire or PulseAudio stored for it.
   The level is not stored for other programs. `paplay`, `pw-play`, `mpg123`, `ffplay` and `mpv` give
   the same loudness for one value (a cubic scale, as desktop sliders use).
-  Without `volume`, the player's own level applies. Changes apply live,
+  Without `volume`, the player's own level applies. Settings > Alerts has a
+  Volume control in 10% steps; it starts at Default (no `volume` key). Changes apply live,
   including the Play buttons in Settings > Alerts.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.

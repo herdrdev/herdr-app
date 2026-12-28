@@ -594,6 +594,60 @@ test("leaving the herd requires a separate confirmation control", () => {
   } finally { record = false; }
 });
 
+async function volumeStepper(raw: string) {
+  resetDisk(raw);
+  const view = new Settings();
+  await view.load();
+  const steps: ((event: unknown, cx: unknown) => void)[] = [];
+  const shown: string[] = [];
+  for (const name of ["group", "toggle", "button", "segmented", "row"]) (view as any)[name] = () => element;
+  (view as any).stepper = (_t: unknown, id: string, value: string, minus: typeof steps[0], plus: typeof steps[0]) => {
+    if (id === "st-sounds-volume") { shown.push(value); steps.push(minus, plus); }
+    return element;
+  };
+  (view as any).alerts({});
+  expect(steps.length).toBe(2);
+  const written = () => JSON.parse(disk.raw!).sounds;
+  return { shown: shown[0], minus: () => settled((cx) => steps[0](null, cx)), plus: () => settled((cx) => steps[1](null, cx)), written };
+}
+
+test("Alerts volume starts from the default and writes the first explicit level", async () => {
+  const unsetDown = await volumeStepper('{"sounds":{"enabled":false,"done":"d.mp3"}}');
+  expect(unsetDown.shown).toBe("Default");
+  await unsetDown.minus();
+  expect(unsetDown.written()).toEqual({ enabled: false, done: "d.mp3", volume: 0.9 });
+  const unsetUp = await volumeStepper("{}");
+  await unsetUp.plus();
+  expect(unsetUp.written()).toEqual({ volume: 1 });
+});
+
+test("Alerts volume steps by 10% and stays within 0 and 1", async () => {
+  const mid = await volumeStepper('{"sounds":{"volume":0.3}}');
+  expect(mid.shown).toBe("30%");
+  await mid.minus();
+  expect(mid.written().volume).toBe(0.2);
+  const high = await volumeStepper('{"sounds":{"volume":0.7}}');
+  await high.plus();
+  expect(high.written().volume).toBe(0.8);
+  const low = await volumeStepper('{"sounds":{"volume":0.05}}');
+  await low.minus();
+  expect(low.written().volume).toBe(0);
+  const top = await volumeStepper('{"sounds":{"volume":0.97}}');
+  await top.plus();
+  expect(top.written().volume).toBe(1);
+});
+
+test("Alerts volume treats an invalid saved value as the default", async () => {
+  for (const raw of ['{"sounds":{"volume":"loud"}}', '{"sounds":{"volume":null}}']) {
+    const view = await volumeStepper(raw);
+    expect(view.shown).toBe("Default");
+    await view.minus();
+    expect(view.written().volume).toBe(0.9);
+  }
+  const over = await volumeStepper('{"sounds":{"volume":5}}');
+  expect(over.shown).toBe("100%");
+});
+
 test("broken settings.json shows a warning with the current section", async () => {
   const view = new Settings();
   const previous = globalThis.window;
