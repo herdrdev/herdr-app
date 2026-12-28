@@ -46,8 +46,8 @@ export const alertsPage = {
         this.row(
           t,
           "Volume",
-          "How loud every Herdr sound plays, including the Play buttons. Default leaves the player's own level.",
-          this.slider(t, this.volumeSlider, shown === null ? "Default" : `${Math.round(shown * 100)}%`),
+          "How loud every Herdr sound plays, including the Play buttons. Until you move it, Herdr passes no level to the player.",
+          this.slider(t, this.volumeSlider, `${Math.round((shown ?? 1) * 100)}%`),
           "sounds-volume",
         ),
         this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),

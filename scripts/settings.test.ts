@@ -633,9 +633,9 @@ async function volumeSlider(raw: string) {
   };
 }
 
-test("Alerts volume slider starts at Default and writes the released level", async () => {
+test("Alerts volume slider starts at 100% and writes the released level", async () => {
   const view = await volumeSlider('{"sounds":{"enabled":false,"done":"d.mp3"}}');
-  expect(view.label).toBe("Default");
+  expect(view.label).toBe("100%");
   expect(view.state.options).toMatchObject({ min: 0, max: 1, step: 0.05 });
   await view.release(0.25);
   expect(view.written()).toEqual({ enabled: false, done: "d.mp3", volume: 0.25 });
@@ -667,7 +667,7 @@ test("Alerts volume slider follows the saved value and ignores invalid ones", as
   expect(saved.state.value()).toBe(0.3);
   for (const raw of ['{"sounds":{"volume":"loud"}}', '{"sounds":{"volume":null}}']) {
     const bad = await volumeSlider(raw);
-    expect(bad.label).toBe("Default");
+    expect(bad.label).toBe("100%");
     expect(bad.state.value()).toBe(1);
     bad.ignoredRelease("loud");
     bad.ignoredRelease(Number.NaN);
