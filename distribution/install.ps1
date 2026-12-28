@@ -70,6 +70,16 @@ try {
     $link.Description = "Terminals and coding agents that keep running"
     $link.Save()
 
+    # Older archives from release mirrors may not include an uninstaller.
+    $uninstaller = Join-Path $dir "uninstall.ps1"
+    if (Test-Path -LiteralPath $uninstaller) {
+        $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+        & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $uninstaller -RegisterVersion $m.version
+        if ($LASTEXITCODE) {
+            Write-Warning "Herdr was installed, but its Installed Apps entry could not be registered (exit $LASTEXITCODE)."
+        }
+    }
+
     # The raw user PATH, so %VARIABLES% in it stay unexpanded and keep their type.
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
     $raw = [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
