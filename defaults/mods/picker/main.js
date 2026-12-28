@@ -55,12 +55,34 @@ function label(tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
+function by(items, key) {
+  const groups = new Map();
+  for (const item of items) {
+    const id = item[key];
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(item);
+  }
+  return groups;
+}
+
+function matches(words, visible, names) {
+  const text = visible.toLowerCase();
+  const hints = new Set();
+  for (const word of words) {
+    if (text.includes(word)) continue;
+    const match = names.find((s) => s?.toLowerCase().includes(word));
+    if (!match) return null;
+    hints.add(match);
+  }
+  return [...hints].join(" · ");
+}
+
 export default class Picker extends View {
   init(_props, cx) {
     this.filter = "";
     this.input = InputState.new({ placeholder: "Go to a tab, space or agent…" });
     this.input.on("change", (_e, cx) => {
-      this.filter = this.input.value();
+      this.filter = this.input.value().trim();
       this.at = this.filter ? Math.max(0, this.rows().filter(r => r.kind !== "head").findIndex(r => r.kind === "ctx")) : 0;
       cx.notify();
     });
@@ -86,39 +108,68 @@ export default class Picker extends View {
   }
 
   rows() {
-    const f = this.filter.toLowerCase();
-    const all = agents();
+    const words = this.filter.toLowerCase().split(/\s+/).filter(Boolean);
+    const all = by(agents(), "tab");
     const allPanes = panes();
+    const perTab = by(allPanes, "tab");
     const live = terminals().filter((x) => x.state === "live");
-    const teamOf = (addrs) => {
-      let n = 0;
-      const walk = (a) => live.filter((x) => x.parent === a).forEach((k) => (n++, walk(k.address)));
-      addrs.forEach(walk);
-      return n;
-    };
+    const children = by(live, "parent");
+    const paned = new Set(allPanes.map((p) => p.terminal));
+    const terms = new Map(live.map((x) => [x.address, x]));
+    // Team counts include children with panes. Search leaves them to their own tabs.
+    function descendants(root, stopAtPane) {
+      if (!children.has(root)) return [];
+      const result = [];
+      const seen = new Set([root]);
+      for (const address of seen) {
+        for (const child of children.get(address) ?? []) {
+          if (seen.has(child.address) || (stopAtPane && paned.has(child.address))) continue;
+          seen.add(child.address);
+          result.push(child);
+        }
+      }
+      return result;
+    }
     const groups = spaces().map((w) => {
-      const ctxs = w.tabs
-        .map((ctx) => {
-          const mine = all.filter((a) => a.tab === ctx.id);
-          const lead = allPanes.find((p) => p.tab === ctx.id && p.program?.agent) ?? allPanes.find((p) => p.tab === ctx.id);
-          return { w, ctx, mine, name: label(ctx, lead), team: teamOf(mine.map((a) => a.address)) };
-        })
-        .filter((c) => !f || [w.name, c.name, c.ctx.name, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
+      const ctxs = [];
+      for (const ctx of w.tabs) {
+        const mine = all.get(ctx.id) ?? [];
+        const own = perTab.get(ctx.id) ?? [];
+        const name = label(ctx, own.find((p) => p.program?.agent) ?? own[0]);
+        const who = mine.map((a) => a.program?.name ?? "agent").join(" · ");
+        let hint = "";
+        if (words.length) {
+          const names = [ctx.name];
+          for (const p of own) {
+            names.push(p.title, p.name);
+            const term = terms.get(p.terminal);
+            if (!term) continue;
+            names.push(term.title, term.name);
+            for (const child of descendants(term.address, true)) names.push(child.title, child.name);
+          }
+          hint = matches(words, [w.name, name, who].join(" "), names);
+          if (hint === null) continue;
+        }
+        let team = 0;
+        for (const a of mine) team += descendants(a.address, false).length;
+        ctxs.push({ w, ctx, name, who, hint, team });
+      }
       return { w, ctxs };
     });
     const busy = groups.filter((p) => p.w.status && p.ctxs.length);
     const quiet = groups.filter((p) => !p.w.status && p.ctxs.length);
     busy.sort((a, b) => (b.w.status === "blocked") - (a.w.status === "blocked"));
     const out = [];
-    const add = (p) => {
-      out.push({ kind: "head", w: p.w });
-      for (const c of p.ctxs) out.push({ kind: "ctx", ...c });
+    const add = ({ w, ctxs }, hidden) => {
+      const rows = ctxs.filter((c) => Boolean(c.hint) === hidden);
+      if (!rows.length) return;
+      if (out.at(-1)?.w !== w) out.push({ kind: "head", w });
+      for (const c of rows) out.push({ kind: "ctx", ...c });
     };
-    busy.forEach(add);
-    if (quiet.length) {
-      out.push({ kind: "earlier", count: quiet.length });
-      if (this.showEarlier || f) quiet.forEach(add);
-    }
+    for (const group of busy) add(group, false);
+    if (!words.length && quiet.length) out.push({ kind: "earlier", count: quiet.length });
+    if (this.showEarlier || words.length) for (const group of quiet) add(group, false);
+    if (words.length) for (const group of [...busy, ...quiet]) add(group, true);
     out.push({ kind: "new" });
     out.push({ kind: "space", machine: null });
     for (const m of this.machines) out.push({ kind: "space", machine: m });
@@ -226,7 +277,6 @@ export default class Picker extends View {
           .child(div().w(12).child("+"))
           .child(label);
       }
-      const who = r.mine.map((a) => a.program?.name ?? "agent").join(" · ");
       const here = r.w.active && r.ctx.active;
       return h_flex()
         .id(`pk-${r.ctx.id}`)
@@ -242,9 +292,10 @@ export default class Picker extends View {
         .on_click(() => this.go(r))
         .child(this.glyph(t, r.ctx.status))
         .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.name))
+        .when(r.hint, (el) => el.child(div().flex_1().truncate().text_size(11).text_color(t.dim).child(r.hint)))
         .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child("needs you")))
         .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
-        .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
+        .child(div().text_size(11).text_color(t.dim).child(r.who + (r.team ? `  +${r.team}` : "")));
     };
 
     return v_flex()
