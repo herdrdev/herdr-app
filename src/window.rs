@@ -24,7 +24,7 @@ use herdr_shell::action::ShellAction;
 use herdr_shell::{ShellRoot, ShellRuntime, Watcher};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -450,6 +450,29 @@ struct Watched {
     programs: Option<SystemTime>,
 }
 
+/// A system notification click brings Herdr forward and runs its action or
+/// reaches the mod that posted it. Install this before opening a window so
+/// a click that started Herdr can still reach the mod.
+pub fn follow_notification_clicks(cx: &mut App) {
+    cx.on_system_notification_response(|response, cx| {
+        cx.activate(true);
+        if let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<AppWindow>()) {
+            let _ = main.update(cx, |this, window, cx| {
+                window.activate_window();
+                if let Some(id) = response.tag.strip_prefix(&this.notification_prefix)
+                    && let Some(action) = this.take_notification_action(id)
+                {
+                    cx.dismiss_system_notification(&response.tag).detach();
+                    if let Some(name) = action["name"].as_str() {
+                        this.run(name, action["args"].clone(), window, cx);
+                    }
+                }
+            });
+        }
+        crate::alert::clicked(&response.tag);
+    });
+}
+
 enum LaunchTarget {
     Space { name: String, tab_name: String },
     Tab { name: String },
@@ -468,6 +491,12 @@ struct TerminalLaunch {
     line: Option<String>,
     cwd: String,
     follow: bool,
+    size: Option<(u16, u16)>,
+}
+
+struct FreshLaunch<'a> {
+    pane: String,
+    address: &'a str,
     size: Option<(u16, u16)>,
 }
 
@@ -498,6 +527,7 @@ pub struct AppWindow {
     /// looked at in place of its parent. Not saved; the pane keeps its own.
     swapped: HashMap<String, String>,
     float_drag: Option<floats::FloatDrag>,
+    float_select: Option<floats::FloatSelection>,
     pane_drag: Option<pane_drag::PaneDrag>,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
@@ -542,8 +572,9 @@ pub struct AppWindow {
     /// missing): a broken one is never written over.
     layout_file_ok: bool,
     written_view: String,
-    /// settings.json: zoom and sounds.
     person: settings::Person,
+    notification_prefix: String,
+    notification_actions: VecDeque<(String, Value)>,
     /// What the last command made or why it didn't (for callers that wait for it).
     reply: Option<Value>,
     /// The `where` label last written per terminal address.
@@ -644,6 +675,7 @@ impl AppWindow {
             agent_focused: None,
             swapped: HashMap::new(),
             float_drag: None,
+            float_select: None,
             pane_drag: None,
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
@@ -678,6 +710,8 @@ impl AppWindow {
             layout_file_ok: true,
             written_view: String::new(),
             person: settings::Person::default(),
+            notification_prefix: format!("herdr-app/{:x}/", SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos()),
+            notification_actions: VecDeque::new(),
             reply: None,
             written_where: HashMap::new(),
             written_seen: HashMap::new(),
@@ -1317,6 +1351,7 @@ impl AppWindow {
         };
         self.save();
         self.float_drag = None;
+        self.float_select = None;
         self.pane_drag = None;
         self.float_anims.clear();
         self.float_reveal.clear();
@@ -1775,6 +1810,10 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_with_launch(None, window, cx);
+    }
+
+    fn sync_with_launch(&mut self, launch: Option<FreshLaunch<'_>>, window: &mut Window, cx: &mut Context<Self>) {
         self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
@@ -1824,9 +1863,10 @@ impl AppWindow {
             }
             let rec = self.live.get(&address);
             let dim = |k: &str, d: u64| rec.and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(d) as u16;
-            let size_hint = (dim("cols", 120), dim("rows", 40));
+            let fresh = launch.as_ref().filter(|l| l.pane == id && l.address == address);
+            let size_hint = fresh.and_then(|l| l.size).unwrap_or_else(|| (dim("cols", 120), dim("rows", 40)));
             let view = cx.new(|cx| {
-                let mut view = TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx);
+                let mut view = TerminalView::attach_with_mode(self.core.clone(), address.clone(), size_hint, fresh.is_none(), cx);
                 if !displayed.contains(&id) {
                     view.blur();
                 }
@@ -2638,9 +2678,8 @@ impl AppWindow {
         }
     }
 
-    /// Tells the person an agent needs them or finished: Herdr's sounds, and a
-    /// toast (drawn by the `toast` mod; click it to go there) unless they're
-    /// looking at that agent.
+    /// Plays the attention sound and, unless the person is looking at that agent,
+    /// posts a notification they can click to go there.
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
         if settings::get().sounds.enabled {
             crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
@@ -2975,6 +3014,7 @@ impl AppWindow {
             let result = this.update_in(cx, |this, window, cx| {
                 this.pending_launches.remove(&launch.pane);
                 let result = result.and_then(|(address, cwd)| {
+                    let fresh = FreshLaunch { pane: launch.pane.clone(), address: &address, size: launch.size };
                     let committed = if generation != this.core_generation || this.draining {
                         Err("the core connection changed during launch".into())
                     } else {
@@ -2985,7 +3025,7 @@ impl AppWindow {
                     match committed {
                         Ok((value, line)) => {
                             this.type_line(&address, line);
-                            this.sync(window, cx);
+                            this.sync_with_launch(Some(fresh), window, cx);
                             this.flush_documents(false, window, cx);
                             Ok(value)
                         }
@@ -4211,14 +4251,17 @@ impl AppWindow {
                 return;
             }
             "app.settings" => {
-                // Once: a second press doesn't stack another; asking for a section opens it there.
                 let section = Self::owned(a, "section");
-                let open = self.overlays.iter().any(|o| o.id == "settings");
-                if open && section.is_some() {
-                    self.close_overlay("settings", window, cx);
-                }
-                if !open || section.is_some() {
-                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 880, "props": { "section": section } });
+                if self.overlays.iter().any(|o| o.id == "settings") {
+                    self.raise_window("settings", cx);
+                    if let Some(copy) = self.copies.get("overlay:settings") {
+                        let command = section.map_or_else(|| "focus".into(), |section| format!("section:{section}"));
+                        mods::send_command_to(copy.id, &command);
+                    }
+                } else {
+                    let width = (f32::from(window.viewport_size().width) / settings::zoom() - 24.0).clamp(1.0, 920.0);
+                    let spec = json!({ "mod": "frame-settings", "kind": "window", "key": "settings", "frame": true,
+                        "width": width, "props": { "section": section } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
                 return;
@@ -4232,6 +4275,7 @@ impl AppWindow {
                     return self.fail(error);
                 }
             }
+            "app.test_notification" => cx.show_system_notification(crate::alert::test_notification()),
             "app.update_core" => {
                 if crate::update::disabled_by_env() {
                     return self.fail("updates are disabled by HERDR_APP_NO_UPDATE");
@@ -4492,6 +4536,25 @@ impl AppWindow {
             Some("window") => OverlayKind::Window,
             _ => OverlayKind::Dialog,
         };
+        if kind == OverlayKind::Toast && self.person.notifications == settings::NotificationDelivery::System {
+            let note = &spec["notification"];
+            let tag = format!("{}{id}", self.notification_prefix);
+            self.take_notification_action(&id);
+            // The platform only reports clicks. Bound the history of alerts that can still run an action.
+            if self.notification_actions.len() == 256
+                && let Some((old_id, _)) = self.notification_actions.pop_front()
+            {
+                cx.dismiss_system_notification(&format!("{}{old_id}", self.notification_prefix)).detach();
+            }
+            self.notification_actions.push_back((id, note["action"].clone()));
+            cx.show_system_notification(gpui::SystemNotification {
+                tag: tag.into(),
+                title: note["title"].as_str().unwrap_or_default().to_owned().into(),
+                body: note["body"].as_str().unwrap_or_default().to_owned().into(),
+                actions: Vec::new(),
+            });
+            return;
+        }
         let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
         // One window per name: opening it again replaces it, in its place.
         let mut place = key.as_deref().and_then(movable::place_of);
@@ -4546,7 +4609,7 @@ impl AppWindow {
         let slot = format!("overlay:{id}");
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
-        if kind.modal_keys() {
+        if kind.modal_keys() || id == "settings" {
             focus.focus(window, cx);
         }
         if layout.is_none() {
@@ -4623,8 +4686,17 @@ impl AppWindow {
         mods::set_shown_copies(shown.iter().filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect());
     }
 
+    fn take_notification_action(&mut self, id: &str) -> Option<Value> {
+        let index = self.notification_actions.iter().position(|(key, _)| key == id)?;
+        self.notification_actions.remove(index).map(|(_, action)| action)
+    }
+
     /// Closes an overlay; a kept window stays closed on the next start too.
     fn close_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_notification_action(id).is_some() {
+            cx.dismiss_system_notification(&format!("{}{id}", self.notification_prefix)).detach();
+            return;
+        }
         if id == "core-update-error" {
             self.core_update_error_dismissed = crate::update::core().error;
             cx.notify();
@@ -4692,7 +4764,10 @@ impl AppWindow {
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
+            Request::SystemNotify(notification) => cx.show_system_notification(notification),
+            Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
             Request::Refresh => self.refresh_mods(cx),
+            Request::Changed => self.refresh_snapshot_mods(cx),
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
@@ -8346,6 +8421,91 @@ export default class TestSettings extends Settings {
     }
 
     #[test]
+    fn mods_post_system_notifications() {
+        in_own_process("system_notifications");
+    }
+
+    /// A mod posts and withdraws its own notifications; the same tag replaces.
+    /// A click comes back to the mod that posted it, also one from before the
+    /// mod loaded (a click that started Herdr), and never to another mod.
+    #[gpui::test]
+    fn system_notifications(cx: &mut gpui::TestAppContext) {
+        use gpui::SystemNotificationResponse;
+        use serde_json::json;
+        if !running_alone("system_notifications") {
+            return;
+        }
+        let click = |tag: &str| SystemNotificationResponse { tag: tag.to_owned().into(), action_id: None };
+        let main_js = r#"
+import { View, div } from "gpui-kit";
+import { systemNotify, withdrawSystemNotification, nextSystemNotificationClick, props, shared, setShared } from "herdr";
+export default class extends View {
+  init(_props, cx) {
+    if (!props()?.listens) return;
+    systemNotify({ tag: "t1", title: "Claude finished" });
+    systemNotify({ tag: "t1", title: "Claude needs you", body: "approve Bash: make" });
+    systemNotify({ tag: "t2", title: "Codex finished" });
+    withdrawSystemNotification("t2");
+    cx.spawn(async () => {
+      for (;;) {
+        const { tag } = await nextSystemNotificationClick();
+        setShared("clicks", [...(shared("clicks") ?? []), tag]);
+      }
+    });
+  }
+  render() { return div(); }
+}
+"#;
+        cx.update(|cx| {
+            cx.set_app_identity("dev.herdr.test", "Herdr");
+            super::follow_notification_clicks(cx);
+        });
+        // Clicked in Notification Center while Herdr wasn't running.
+        cx.simulate_system_notification_response(click("herdr-mod/notes/t0"));
+        cx.simulate_system_notification_response(click("herdr-mod/other/x"));
+        let (view, cx) = open_window(cx, "notes", main_js, json!({ "id": "notes", "type": "block", "content": { "mod": "notes" } }));
+        cx.run_until_parked();
+        let clicks = || crate::mods::shared("clicks").unwrap_or(json!([]));
+        assert_eq!(clicks(), json!([]));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.open_overlay("listener".into(), json!({"kind": "window", "mod": "notes", "props": {"listens": true}}), window, cx);
+        }));
+        cx.run_until_parked();
+        assert_eq!(clicks(), json!(["t0"]), "only the listening copy takes the held click");
+
+        let delivered: Vec<(String, String, String)> = cx.delivered_system_notifications().iter().map(|n| (n.tag.to_string(), n.title.to_string(), n.body.to_string())).collect();
+        assert_eq!(delivered, [("herdr-mod/notes/t1".to_owned(), "Claude needs you".to_owned(), "approve Bash: make".to_owned())], "the same tag replaces, a withdrawn one goes");
+        assert!(cx.dismissed_system_notifications().iter().any(|t| t.as_ref() == "herdr-mod/notes/t2"));
+
+        cx.simulate_system_notification_response(click("herdr-mod/notes/t1"));
+        cx.run_until_parked();
+        assert_eq!(clicks(), json!(["t0", "t1"]));
+
+        // Settings' test button posts with its own tag; a click on it reaches no mod.
+        cx.update(|window, cx| view.update(cx, |this, cx| this.run("app.test_notification", serde_json::Value::Null, window, cx)));
+        assert_eq!(cx.shown_system_notifications().last().map(|n| n.tag.to_string()), Some("herdr-test".into()));
+        cx.simulate_system_notification_response(click("herdr-test"));
+        cx.run_until_parked();
+        assert_eq!(clicks(), json!(["t0", "t1"]));
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let note = json!({"kind": "toast", "notification": {
+                "title": "Saved", "action": {"name": "app.settings", "args": {"section": "alerts"}},
+            }});
+            this.open_overlay("in-app".into(), note.clone(), window, cx);
+            assert!(this.overlays.iter().any(|o| o.id == "in-app"));
+            this.person.notifications = crate::settings::NotificationDelivery::System;
+            this.open_overlay("system".into(), note, window, cx);
+            assert!(!this.overlays.iter().any(|o| o.id == "system"));
+        }));
+        let sent = cx.shown_system_notifications().last().unwrap().clone();
+        assert_eq!(sent.title.as_ref(), "Saved");
+        cx.simulate_system_notification_response(click(&sent.tag));
+        assert!(cx.dismissed_system_notifications().contains(&sent.tag));
+        cx.update(|_, cx| assert!(view.read(cx).overlays.iter().any(|o| o.id == "settings")));
+    }
+
+    #[test]
     fn showing_the_tab_again_gives_its_pane_the_keyboard() {
         in_own_process("tab_shown_again");
     }
@@ -8677,6 +8837,77 @@ export default class TestSettings extends Settings {
             assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
             assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
         }));
+    }
+
+    #[test]
+    fn only_the_launching_view_claims_terminal_size_once() {
+        in_own_process("launch_attach_size");
+    }
+
+    #[gpui::test]
+    fn launch_attach_size(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("launch_attach_size") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"test","type":"row","children":[]}));
+        let (send, requests) = std::sync::mpsc::channel();
+        let mut channel = 0;
+        let mut addresses = ["t1", "t2"].into_iter();
+        let mut core = crate::hc::with_test_rpc(move |request| {
+            Some(Ok(match request["method"].as_str() {
+                Some("terminal.run") => json!({"address":addresses.next().unwrap()}),
+                Some("terminal.attach") => {
+                    send.send(request["params"].clone()).unwrap();
+                    channel += 1;
+                    json!({"channel":channel,"size_control":true})
+                }
+                _ => json!({}),
+            }))
+        });
+        std::sync::Arc::get_mut(&mut core).unwrap().hello = json!({"features":["size_control"]});
+        let pane = view.update_in(cx, |this, window, cx| {
+            this.core = core;
+            this.documents.entry(String::new()).or_default().available = true;
+            let mut launch = this.prepare_space("one", None, None, None, None, None, true, window);
+            launch.size = Some((93, 27));
+            let pane = launch.pane.clone();
+            this.start_launch(launch, "space.new", None, window, cx);
+            pane
+        });
+        cx.run_until_parked();
+        assert!(requests.try_recv().is_err());
+        view.update_in(cx, |this, _, cx| {
+            this.terms[&pane].view.read(cx).fit(107, 32, gpui::size(gpui::px(8.), gpui::px(18.)), 1.);
+        });
+        cx.run_until_parked();
+        let first = requests.try_recv().unwrap();
+        assert_eq!(first["resumed"], false);
+        assert_eq!(first["cols"], 107);
+        assert_eq!(first["rows"], 32);
+        view.update_in(cx, |this, _, cx| {
+            this.terms[&pane].view.update(cx, |v, cx| v.reattach(this.core.clone(), cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(requests.try_recv().unwrap()["resumed"], true);
+
+        // The same sync restores an old pane and creates an unpainted tab.
+        view.update_in(cx, |this, window, cx| {
+            this.terms.remove(&pane);
+            this.live.insert("t1".into(), json!({"labels":{"herdr.launch":pane},"cols":85,"rows":25}));
+            let mut launch = this.prepare_tab(None, "two", None, None, None, false, window).unwrap();
+            launch.size = Some((93, 27));
+            this.start_launch(launch, "tab.new", None, window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        let attached: Vec<_> = requests.try_iter().collect();
+        assert_eq!(attached.len(), 2);
+        for (address, resumed, cols, rows) in [("t1", true, 85, 25), ("t2", false, 93, 27)] {
+            let request = attached.iter().find(|r| r["terminal"] == address).unwrap();
+            assert_eq!(request["resumed"], resumed);
+            assert_eq!(request["cols"], cols);
+            assert_eq!(request["rows"], rows);
+        }
     }
 
     #[test]

@@ -28,7 +28,6 @@ fn strips(screen: &Screen, base: Color) -> [Vec<Color>; 4] {
                 )
             })
             .collect(),
-        all: true,
         cursor: None,
         cursor_cell: None,
         bg: vt::theme().bg,
