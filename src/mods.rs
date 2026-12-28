@@ -1535,9 +1535,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(HostValue::Null)
         })
         .function("run", |a| {
-            let name = crate::keys::current(a.string(0)?);
+            let name = a.string(0)?.to_owned();
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);
-            let base = name.split_once(':').map_or(name.as_str(), |(base, _)| base);
+            let current = crate::keys::current(&name);
+            let base = current.split_once(':').map_or(current.as_str(), |(base, _)| base);
             if let Some(command) = crate::commands::find(base) {
                 crate::commands::validate_args(command, &args).map_err(HostError::new)?;
             } else if name.contains('.') {
