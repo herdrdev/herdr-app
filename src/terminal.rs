@@ -187,8 +187,10 @@ struct Grid {
     track: Option<Bounds<Pixels>>,
     /// Each row's drawing, kept while the row is the same `Rc`, wherever it moved.
     painted: Vec<PaintedRow>,
-    /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
+    /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and whether rows are reordered (`Grid::reorders`).
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    /// The program orders right-to-left text itself, going by its last words on screen.
+    self_ordered: bool,
 }
 
 pub struct TerminalView {
@@ -292,6 +294,12 @@ pub fn initial_display(window: &Window) -> serde_json::Value {
 }
 
 impl Grid {
+    /// Whether right-to-left rows show reordered: `terminal_rtl` is on and the
+    /// program doesn't order them itself, as Claude Code does on Windows.
+    fn reorders(&self) -> bool {
+        crate::settings::get().terminal_rtl && !self.self_ordered
+    }
+
     fn ready_to_attach(&mut self) {
         self.attach_ready = true;
         if let Some(ready) = self.fit_ready.take() {
@@ -447,6 +455,7 @@ impl TerminalView {
                 track: None,
                 painted: Vec::new(),
                 painted_with: (0, Size::default(), font(""), 0, 0, false, false),
+                self_ordered: false,
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -1359,7 +1368,7 @@ impl TerminalView {
         });
         let ((mut x, y), size) = mouse_at(&g, pos);
         // The program reports cells as it laid them out, not as they show reordered.
-        if crate::settings::get().terminal_rtl
+        if g.reorders()
             && let Some(cells) = g.vt.viewport_row((y / size.3) as u16)
         {
             x = bidi_shift_x(&cells, x, size.2, false);
@@ -1488,7 +1497,7 @@ impl TerminalView {
         let (x, y) = local(&g, pos);
         let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
         // The link is in logical columns, the pointer in visual ones.
-        if crate::settings::get().terminal_rtl
+        if g.reorders()
             && let Some(cells) = g.vt.viewport_row(row)
             && let Some(visual) = bidi_row(&cells)
             && let Some(&logical) = visual.map.get(col as usize)
@@ -1591,7 +1600,7 @@ impl TerminalView {
         // A right-to-left row shows its cells reordered: the pointer is over a visual
         // column, the selection wants the logical cell shown there. The row is read
         // from the screen now, as the autoscroll tick has just moved it.
-        let x = if crate::settings::get().terminal_rtl
+        let x = if g.reorders()
             && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1)))
         {
             bidi_shift_x(&cells, x, cw, true)
@@ -2487,6 +2496,24 @@ fn mirrored_bracket(c: char) -> Option<char> {
     })
 }
 
+/// Whether the right-to-left words in `rows` were sent in the order they show,
+/// last letter first. None when too few words tell. Some letters only end a word:
+/// Arabic ة and ى, and the final forms of Hebrew. The Arabic article starts one.
+fn sent_in_visual_order<'a>(rows: impl IntoIterator<Item = &'a [vt::Cell]>) -> Option<bool> {
+    let ends = |c: char| i32::from(matches!(c, 'ة' | 'ى' | 'ך' | 'ם' | 'ן' | 'ף' | 'ץ')) * 2;
+    let mut typed = 0;
+    for row in rows {
+        for word in row.split(|c| !is_rtl_letter(c)).filter(|word| word.len() > 2) {
+            let letter = |x: usize| word[x].text.chars().next().unwrap_or_default();
+            let last = word.len() - 1;
+            // A short word can end in the article's letters turned round, like مثلا.
+            let article = |a: usize, b: usize| i32::from(last > 3 && letter(a) == 'ا' && letter(b) == 'ل');
+            typed += ends(letter(last)) - ends(letter(0)) + article(0, 1) - article(last, last - 1);
+        }
+    }
+    (typed.abs() > 1).then_some(typed < 0)
+}
+
 /// Moves a pointer's x (in any unit; `cell_w` is one cell) from the visual column
 /// it is over to the logical cell shown there. Selection reflects the offset
 /// in RTL cells because their leading and trailing edges swap.
@@ -2607,11 +2634,11 @@ fn keep_rows(
 /// A row's drawing: its backgrounds, merged into runs of one color, then its
 /// text in runs of one style (wide characters, sprites and icons on their own),
 /// then its underlines and strikethroughs.
-fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: &mut Window) -> Vec<RowOp> {
+fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, reorder: bool, window: &mut Window) -> Vec<RowOp> {
     crate::bench::count(&crate::bench::ROWS);
     // Right-to-left text is drawn in visual order; the cursor follows its cell.
     let settings = crate::settings::get();
-    let visual = if settings.terminal_rtl { bidi_row(row) } else { None };
+    let visual = if reorder { bidi_row(row) } else { None };
     let (row, cursor) = match &visual {
         Some(BidiRow { cells, map, .. }) => (cells.as_slice(), cursor.and_then(|c| map.iter().position(|&l| l == c))),
         None => (row, cursor),
@@ -2920,6 +2947,12 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
+    if crate::settings::get().terminal_rtl
+        && let Some(own) = sent_in_visual_order(frame.rows.iter().map(|row| row.as_slice()))
+    {
+        g.self_ordered = own;
+    }
+    let reorders = g.reorders();
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
@@ -3013,12 +3046,12 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let ligatures = settings.font_ligatures;
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font and the bold weight, so a weight change redraws kept rows too.
-    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl);
+    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, reorders);
     let mut last = std::mem::take(&mut grid.borrow_mut().painted);
     if grid.borrow().painted_with != with {
         last.clear();
     }
-    let painted = keep_rows(last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, window));
+    let painted = keep_rows(last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, reorders, window));
 
     let mut selection = Vec::new();
     for (y, row) in painted.iter().enumerate() {
@@ -3042,7 +3075,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
     // Cells and columns in the frame are logical; a right-to-left row shows them reordered.
     let visual_row = |y: usize| {
-        if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
+        if reorders { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
     };
     let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|visual| visual.map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
     for selected in [false, true] {
@@ -5088,7 +5121,7 @@ mod tests {
                             let mut row = vec![vt::Cell { text: text.to_string(), wide, fg: vt::Rgb(255, 0, 0), ..Default::default() }];
                             if wide { row.push(vt::Cell::default()); }
                             row.push(vt::Cell { text: "a".into(), fg: vt::Rgb(255, 255, 255), ..Default::default() });
-                            for op in row_ops(&row, cell, None, window) {
+                            for op in row_ops(&row, cell, None, crate::settings::get().terminal_rtl, window) {
                                 if let RowOp::Text { x, line } = op {
                                     line.paint(point(px(4.) + cell.width * x as f32, cell.height * y as f32), cell.height, TextAlign::Left, None, window, cx).unwrap();
                                 }
@@ -5117,7 +5150,7 @@ mod tests {
             let image = window.render_to_image().unwrap();
             let row: Vec<_> = ["a", "🕹", "a", "🖥", "a", "🌡", "a"].into_iter()
                 .map(|text| vt::Cell { text: text.into(), ..Default::default() }).collect();
-            let ops = row_ops(&row, cell_size(window), None, window);
+            let ops = row_ops(&row, cell_size(window), None, crate::settings::get().terminal_rtl, window);
             let text: Vec<_> = ops.iter().filter_map(|op| match op {
                 RowOp::Text { x, line } => Some((*x, line.font_size)),
                 _ => None,
@@ -5129,7 +5162,7 @@ mod tests {
             }
             for text in ["🕹\u{fe0f}", "🖥\u{fe0f}", "🌡\u{fe0f}"] {
                 let row = [vt::Cell { text: text.into(), wide: true, ..Default::default() }];
-                for op in row_ops(&row, cell_size(window), None, window) {
+                for op in row_ops(&row, cell_size(window), None, crate::settings::get().terminal_rtl, window) {
                     if let RowOp::Text { line, .. } = op { assert_eq!(line.font_size, px(24.)); }
                 }
             }
@@ -5173,7 +5206,7 @@ mod tests {
         window.update(cx, |_, window, _| {
             for (text, wide) in [("\u{3000}", true), ("\u{a0}", false), ("\u{2003}", false)] {
                 let row = [vt::Cell { text: text.into(), wide, ..Default::default() }, vt::Cell::default()];
-                let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
+                let ops = row_ops(&row, size(px(8.), px(16.)), None, crate::settings::get().terminal_rtl, window);
                 let runs: Vec<_> = ops.iter().filter_map(|op| match op {
                     RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
                     _ => None,
@@ -5183,7 +5216,7 @@ mod tests {
             for text in ["", " ", "   "] {
                 for (underline, strike) in [(false, false), (true, false), (false, true)] {
                     let row = [vt::Cell { text: text.into(), underline: underline.then_some(vt::Underline::Single), strike, ..Default::default() }];
-                    let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
+                    let ops = row_ops(&row, size(px(8.), px(16.)), None, crate::settings::get().terminal_rtl, window);
                     assert_eq!(ops.iter().filter(|op| matches!(op, RowOp::Text { .. })).count(), usize::from(underline || strike));
                 }
             }
@@ -5199,7 +5232,7 @@ mod tests {
             let (fg, red, blue) = (Rgb(200, 200, 200), Rgb(255, 0, 0), Rgb(0, 0, 255));
             let cell = |text: &str, underline, underline_color| vt::Cell { text: text.into(), fg, underline, underline_color, ..Default::default() };
             let decorations = |row: &[vt::Cell], window: &mut Window| -> Vec<_> {
-                row_ops(row, size(px(8.), px(16.)), None, window).iter().filter_map(|op| match op {
+                row_ops(row, size(px(8.), px(16.)), None, crate::settings::get().terminal_rtl, window).iter().filter_map(|op| match op {
                     RowOp::Decoration { from, to, underline, strike } => Some((*from, *to, *underline, *strike)),
                     _ => None,
                 }).collect()
@@ -5238,7 +5271,7 @@ mod tests {
         row[2].bg = Some(vt::Rgb(10, 20, 30));
         let window = cx.add_window(|_, _| Empty);
         window.update(cx, |_, window, _| {
-            let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
+            let ops = row_ops(&row, size(px(8.), px(16.)), None, crate::settings::get().terminal_rtl, window);
             let runs: Vec<_> = ops.iter().filter_map(|op| match op {
                 RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
                 _ => None,
@@ -5264,7 +5297,7 @@ mod tests {
                 (Some(1), vec![(0, "a"), (1, "="), (2, ">b")]),
                 (Some(2), vec![(0, "a="), (2, ">"), (3, "b")]),
             ] {
-                let ops = row_ops(&row, size(px(8.), px(16.)), cursor, window);
+                let ops = row_ops(&row, size(px(8.), px(16.)), cursor, crate::settings::get().terminal_rtl, window);
                 let runs: Vec<_> = ops.iter().filter_map(|op| match op {
                     RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
                     _ => None,
@@ -5400,7 +5433,7 @@ mod tests {
         let window = cx.add_window(|_, _| Empty);
 
         window.update(cx, |_, window, _| {
-            let ops = row_ops(&vt.frame().rows[0], size(px(8.), px(16.)), None, window);
+            let ops = row_ops(&vt.frame().rows[0], size(px(8.), px(16.)), None, crate::settings::get().terminal_rtl, window);
             let runs: Vec<_> = ops.iter().filter_map(|op| match op {
                 RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
                 _ => None,
@@ -5424,7 +5457,7 @@ mod tests {
                 settings.font_size = font_size;
                 settings.zoom = zoom;
                 crate::settings::set(settings);
-                let ops = row_ops(&vt.frame().rows[0], size(px(8.), px(16.)), None, window);
+                let ops = row_ops(&vt.frame().rows[0], size(px(8.), px(16.)), None, crate::settings::get().terminal_rtl, window);
                 let runs: Vec<_> = ops.iter().filter_map(|op| match op {
                     RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
                     _ => None,
@@ -5454,7 +5487,7 @@ mod tests {
                         let row: Vec<_> = text.chars().map(|c| crate::vt::Cell {
                             text: c.to_string(), underline: underline.then_some(crate::vt::Underline::Single), strike, ..Default::default()
                         }).collect();
-                        let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, window);
+                        let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, crate::settings::get().terminal_rtl, window);
                         let rendered: String = ops.iter().filter_map(|op| match op {
                             super::RowOp::Text { line, .. } => Some(line.text.as_ref()),
                             _ => None,
@@ -5484,7 +5517,7 @@ mod tests {
                     let row: Vec<_> = text.chars().map(|c| crate::vt::Cell {
                         text: c.to_string(), bold, italic, ..Default::default()
                     }).collect();
-                    let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, window);
+                    let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, crate::settings::get().terminal_rtl, window);
                     assert_eq!(ops.len(), 1, "{text:?}");
                     let super::RowOp::Text { x, line } = &ops[0] else { panic!("configured font was bypassed") };
                     assert_eq!(*x, 0);
@@ -5542,7 +5575,7 @@ mod tests {
                 let text = char::from_u32(code).unwrap().to_string();
                 for decorated in [false, true] {
                     let row = [crate::vt::Cell { text: text.clone(), underline: decorated.then_some(crate::vt::Underline::Single), strike: decorated, ..Default::default() }];
-                    let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, window);
+                    let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, crate::settings::get().terminal_rtl, window);
                     assert_eq!(ops.iter().filter(|op| !matches!(op, super::RowOp::Decoration { .. })).count(), 1, "U+{code:X}");
                     match &ops[0] {
                         super::RowOp::Text { x, line } => { assert_eq!(*x, 0); assert_eq!(line.text.as_ref(), text); }
@@ -6755,5 +6788,60 @@ mod tests {
         assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0, "column 0 of the bottom row is logical column 3");
         assert_eq!(super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false), 5.0, "a blank row is unchanged");
         assert!(vt.viewport_row(2).is_none());
+    }
+
+    #[test]
+    fn words_tell_which_order_they_were_sent_in() {
+        let order = |lines: &[&str]| {
+            let rows: Vec<_> = lines.iter().map(|line| bidi_cells(line)).collect();
+            super::sent_in_visual_order(rows.iter().map(|row| row.as_slice()))
+        };
+        for line in ["هذا اختبار للنص العربي في الجملة العربية", "افتح الملف config.toml ثم أعد التشغيل", "שלום עולם, אנחנו כאן"] {
+            assert_eq!(order(&[line]), Some(false), "{line}");
+            let turned: String = line.chars().rev().collect();
+            assert_eq!(order(&[&turned]), Some(true), "{turned}");
+        }
+        // As Claude Code 2.1.358 sends it on Windows.
+        assert_eq!(order(&["● .ةيبرعلا ةلمجلا طسو Claude Code ةملك هيف رطس اذه"]), Some(true));
+        // Nothing to go by, so the pane keeps what it had.
+        for line in ["The word مرحبا means hello", "أولا مثلا", "سلام دنیا", "plain text", ""] {
+            assert_eq!(order(&[line]), None, "{line}");
+        }
+        // Most words decide: one turned line in a file shown in a shell.
+        assert_eq!(order(&["ةلمجلا", "هذه الجملة العربية في الصفحة الأولى"]), Some(false));
+    }
+
+    #[gpui::test]
+    fn a_pane_that_orders_its_own_text_is_not_reordered(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.terminal_rtl = true;
+        crate::settings::set(settings);
+        struct Root(Entity<TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(600.)).h(px(200.)).child(self.0.clone())
+            }
+        }
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root(cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx)))
+        });
+        cx.run_until_parked();
+        let terminal = root.read_with(cx, |root, _| root.0.clone());
+        let mut show = |text: &str| {
+            terminal.update(cx, |t, cx| {
+                t.grid.borrow_mut().vt.write(format!("\x1b[2J\x1b[H{text}").as_bytes());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            terminal.read_with(cx, |t, _| t.grid.borrow().reorders())
+        };
+        assert!(show("الجملة العربية"));
+        assert!(!show("ةيبرعلا ةلمجلا"), "the program ordered it");
+        assert!(!show("ابحرم"), "a word that doesn't tell changes nothing");
+        assert!(show("الجملة العربية"), "back in the shell");
+        crate::settings::set((*original).clone());
     }
 }
