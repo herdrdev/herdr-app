@@ -3227,25 +3227,55 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
 }
 
+/// What an input method sees of a terminal: the text before the cursor, where
+/// it may look (`input_source`), then the text it is composing. In UTF-16.
+#[derive(Default)]
+struct InputText {
+    units: Vec<u16>,
+    marked: std::ops::Range<usize>,
+}
+
+impl InputText {
+    fn new(before: &str, marked: &str) -> Self {
+        let mut units: Vec<u16> = before.encode_utf16().collect();
+        let start = units.len();
+        units.extend(marked.encode_utf16());
+        Self { marked: start..units.len(), units }
+    }
+
+    fn clamp(&self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        let end = range.end.min(self.units.len());
+        range.start.min(end)..end
+    }
+}
+
+impl TerminalView {
+    fn input_text(&self) -> InputText {
+        let g = self.grid.borrow();
+        let before = if crate::input_source::japanese() { g.vt.text_before_cursor() } else { String::new() };
+        InputText::new(&before, g.marked.as_deref().unwrap_or_default())
+    }
+}
+
 /// OS text input (AltGr, Pinyin, Japanese, Korean, dead keys) types here.
 /// Native composition previews reach this handler; other keys go through
 /// `key_bytes`. The program gets the finished text as it is.
 impl EntityInputHandler for TerminalView {
     fn text_for_range(&mut self, range: std::ops::Range<usize>, adjusted: &mut Option<std::ops::Range<usize>>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<String> {
-        let marked = self.grid.borrow().marked.clone().unwrap_or_default();
-        let units: Vec<u16> = marked.encode_utf16().collect();
-        let range = range.start.min(units.len())..range.end.min(units.len());
+        let text = self.input_text();
+        let range = text.clamp(range);
         *adjusted = Some(range.clone());
-        Some(String::from_utf16_lossy(&units[range]))
+        Some(String::from_utf16_lossy(&text.units[range]))
     }
 
     fn selected_text_range(&mut self, _ignore_disabled: bool, _w: &mut Window, _cx: &mut Context<Self>) -> Option<UTF16Selection> {
-        let len = self.grid.borrow().marked.as_ref().map_or(0, |m| m.encode_utf16().count());
-        Some(UTF16Selection { range: len..len, reversed: false })
+        let end = self.input_text().marked.end;
+        Some(UTF16Selection { range: end..end, reversed: false })
     }
 
     fn marked_text_range(&self, _w: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
-        self.grid.borrow().marked.as_ref().filter(|m| !m.is_empty()).map(|m| 0..m.encode_utf16().count())
+        self.grid.borrow().marked.as_ref().filter(|m| !m.is_empty())?;
+        Some(self.input_text().marked)
     }
 
     fn unmark_text(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
@@ -3282,9 +3312,10 @@ impl EntityInputHandler for TerminalView {
     }
 
     fn bounds_for_range(&mut self, range: std::ops::Range<usize>, _element: Bounds<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let composed = range.start.saturating_sub(self.input_text().marked.start);
         let g = self.grid.borrow();
         let at = g.cursor_at?;
-        Some(Bounds::new(at.origin + point(g.cell.width * range.start as f32, px(0.0)), at.size))
+        Some(Bounds::new(at.origin + point(g.cell.width * composed as f32, px(0.0)), at.size))
     }
 
     fn character_index_for_point(&mut self, _point: Point<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
@@ -4579,6 +4610,23 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(selected_row(cx), vec![0], "Enter still navigates matches in the field");
+    }
+
+    #[test]
+    fn an_input_method_reads_the_line_before_the_text_it_composes() {
+        let read = |text: &super::InputText, range| {
+            let range = text.clamp(range);
+            String::from_utf16(&text.units[range]).unwrap()
+        };
+        // An emoji is two UTF-16 units.
+        let text = super::InputText::new("$ 😀今日は", "てんき");
+        assert_eq!(text.marked, 7..10);
+        assert_eq!(read(&text, 0..7), "$ 😀今日は");
+        assert_eq!(read(&text, text.marked.clone()), "てんき");
+        assert_eq!(read(&text, 8..99), "んき");
+        assert_eq!(read(&text, 99..100), "");
+        // Without the line, only the composition, from 0 as before.
+        assert_eq!(super::InputText::new("", "한").marked, 0..1);
     }
 
     #[gpui::test]

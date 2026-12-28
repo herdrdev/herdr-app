@@ -1132,6 +1132,28 @@ impl Vt {
         self.cell_position(&reference).expect("cursor is in the screen")
     }
 
+    /// The text before the cursor on its line, from the start of the line
+    /// where the terminal wrapped it.
+    pub fn text_before_cursor(&self) -> String {
+        // An input method needs a sentence, not a page.
+        const REACH: u32 = 8;
+        let cursor = self.cursor_position();
+        // At the right edge the cursor stays on the last character until the next one wraps.
+        let mut wrap_next = false;
+        unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP, &mut wrap_next as *mut _ as *mut c_void) };
+        let end = if wrap_next { self.cols } else { cursor.col };
+        let mut first = cursor.row;
+        while first > 0 && cursor.row - first < REACH && self.wraps(first - 1) {
+            first -= 1;
+        }
+        let mut text = String::new();
+        for row in (first..=cursor.row).filter_map(|y| self.link_row(y)) {
+            let cut = row.spots.iter().find(|s| s.y == cursor.row && s.x >= end).map_or(row.text.len(), |s| s.byte);
+            text.push_str(&row.text[..cut]);
+        }
+        text
+    }
+
     fn cell_position(&self, reference: &GhosttyGridRef) -> Option<CellPosition> {
         let mut point = GhosttyPointCoordinate::default();
         (unsafe { ghostty_terminal_point_from_grid_ref(self.term, reference, GHOSTTY_POINT_TAG_SCREEN, &mut point) } == GHOSTTY_SUCCESS)
@@ -2214,6 +2236,22 @@ mod tests {
         assert_eq!(frame.rows[0][2].text, long);
         let columns = |row: &[Cell]| row.iter().map(|c| (c.text.clone(), c.wide)).collect::<Vec<_>>();
         assert_eq!(columns(&frame.rows[0]), columns(&viewport));
+    }
+
+    #[test]
+    fn text_before_the_cursor_is_its_line_across_wraps() {
+        let before = |cols, bytes: &str| {
+            let mut vt = Vt::new(cols, 4);
+            vt.write(bytes.as_bytes());
+            vt.text_before_cursor()
+        };
+        assert_eq!(before(20, ""), "");
+        assert_eq!(before(20, "earlier\r\n$ 今日は"), "$ 今日は", "other lines stay out");
+        assert_eq!(before(20, "$ 今日は\x1b[2D"), "$ 今日", "text after the cursor stays out");
+        assert_eq!(before(5, "abcdefg"), "abcdefg", "a wrapped line reads whole");
+        assert_eq!(before(5, "abcd今日"), "abcd今日", "the blank a wide character leaves at the edge is no text");
+        assert_eq!(before(5, "abcde"), "abcde", "the last column counts before the line wraps");
+        assert_eq!(before(5, "abcdef\r\nx"), "x");
     }
 
     #[test]
