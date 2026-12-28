@@ -738,6 +738,37 @@ export default class extends View {
 }
 
 #[gpui::test]
+fn mod_file_errors_suggest_the_herdr_file_apis(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let window = cx.add_window(|_, _| Empty);
+    let source = r#"
+import { View, div } from "gpui-kit";
+import * as fs from "fs/promises";
+export default class extends View {
+  init() { fs.CALL; }
+  render() { return div(); }
+}"#;
+    for check in [false, true] {
+        if check { install_check_policy(); } else { install_policy(); }
+        for (call, hint, root) in [
+            (r#"readFile("../outside.txt")"#, "readTextFile", "home()"),
+            (r#"writeFile("../outside.txt", "test")"#, "writeTextFile", "appHome()"),
+        ] {
+            let fixture = Fixture::new(&source.replace("CALL", call));
+            // The command-line checker replaces the grants after installing the mod policy.
+            herdr_shell::set_capabilities(capabilities_at(fixture.0.join("home"), fixture.0.join("app"), false));
+            let runtime = ShellRuntime::new_isolated().unwrap();
+            let err = window.update(cx, |_, window, cx| runtime.check(&fixture.0, window, cx)).unwrap().unwrap_err();
+            let message = err.to_string();
+            assert!(message.contains("outside.txt") && message.contains(hint), "{message}");
+            assert!(message.contains(if check { "private store" } else { root }), "{message}");
+            assert!(!message.contains("capabilities.fs"), "{message}");
+            assert!(!fixture.0.join("outside.txt").exists());
+        }
+    }
+}
+
+#[gpui::test]
 fn close_is_once_and_awaits_its_promise(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let fixture = Fixture::new(r#"

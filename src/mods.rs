@@ -1747,6 +1747,21 @@ fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities
         .clipboard_write(true)
 }
 
+// The checker replaces the file grants with its own, but keeps the host policy.
+fn with_mod_fs_hints(policy: herdr_shell::policy::Policy) -> herdr_shell::policy::Policy {
+    if checking() {
+        policy.with_fs_denial_hints(
+            "During a check, fs reads only the mod folder and its private store. For other paths, use readTextFile or exec from 'herdr'.",
+            "During a check, fs writes only to the mod's private store. For other paths, use writeTextFile or exec from 'herdr'.",
+        )
+    } else {
+        policy.with_fs_denial_hints(
+            "fs reads under home() and, in WSL mode, the Windows user folder. For other paths, use readTextFile or exec from 'herdr'.",
+            "fs writes under appHome(). For other paths, use writeTextFile or exec from 'herdr'.",
+        )
+    }
+}
+
 /// Checks exercise shared state in memory, without reading or writing the person's
 /// file. A check still loads the mod for real, so mods are told (`herdr.checking()`)
 /// and its exec and write side effects warn.
@@ -1759,7 +1774,7 @@ pub fn install_check_policy() {
 /// What mods may touch, and the `herdr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
     herdr_shell::policy::update_default(|p| {
-        p.with_capabilities(capabilities())
+        with_mod_fs_hints(p).with_capabilities(capabilities())
             .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
             .expect("herdr module is valid")
     });
@@ -1786,7 +1801,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
     });
     let path = mod_store_path(&app_dir(), inst);
     let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let policy = herdr_shell::policy::Policy::new()
+    let policy = with_mod_fs_hints(herdr_shell::policy::Policy::new())
         .with_application(inst.key())
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
