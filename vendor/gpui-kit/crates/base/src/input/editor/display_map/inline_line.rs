@@ -1,4 +1,5 @@
 //! A visual row whose offsets remain in source UTF-8 bytes.
+use super::visual_order::VisualOrder;
 use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
 use std::ops::Range;
 
@@ -14,6 +15,8 @@ pub(crate) struct InputLine {
     pub(crate) width: Pixels,
     pub(crate) text: SharedString,
     content: Content,
+    /// HERDR: where the carets go when the row has right-to-left text.
+    visual_order: Option<VisualOrder>,
 }
 // A shaped row is boxed: `ShapedLine` keeps its decoration runs inline, kilobytes
 // per row, and a long wrapped line lays out tens of thousands of unshaped rows
@@ -29,6 +32,7 @@ impl From<ShapedLine> for InputLine {
             len: line.len,
             width: line.width,
             text: line.text.clone(),
+            visual_order: VisualOrder::new(&line.text, &line),
             content: Content::Text(Box::new(line)),
         }
     }
@@ -41,6 +45,7 @@ impl InputLine {
             text,
             width,
             content: Content::Inline(fragments),
+            visual_order: None,
         }
     }
     /// A row away from the viewport, keeping its length without being shaped.
@@ -53,9 +58,20 @@ impl InputLine {
             width: px(0.),
             text: SharedString::default(),
             content: Content::Inline(Vec::new()),
+            visual_order: None,
         }
     }
+    /// The left and right edges of the text in `range`.
+    pub(crate) fn extent(&self, range: Range<usize>) -> (Pixels, Pixels) {
+        self.visual_order
+            .as_ref()
+            .and_then(|order| order.extent(&range))
+            .unwrap_or_else(|| (self.x_for_index(range.start), self.x_for_index(range.end)))
+    }
     pub(crate) fn x_for_index(&self, ix: usize) -> Pixels {
+        if let Some(order) = &self.visual_order {
+            return order.x_for_index(ix);
+        }
         match &self.content {
             Content::Text(line) => line.x_for_index(ix),
             Content::Inline(fragments) => {
@@ -73,6 +89,9 @@ impl InputLine {
         }
     }
     pub(crate) fn closest_index_for_x(&self, x: Pixels) -> usize {
+        if let Some(order) = &self.visual_order {
+            return order.closest_index_for_x(x);
+        }
         match &self.content {
             Content::Text(line) => line.closest_index_for_x(x),
             Content::Inline(fragments) => {
