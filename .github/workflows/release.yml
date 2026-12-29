@@ -130,8 +130,8 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           tar -xzf "dist/herdr-app-${{ matrix.target }}.tar.gz" -C "$tmp"
           bin="$tmp/Herdr.app/Contents/MacOS/Herdr"
-          lipo -verify_arch x86_64 "$bin"
-          if lipo -verify_arch arm64 "$bin"; then exit 1; fi
+          lipo "$bin" -verify_arch x86_64
+          if lipo "$bin" -verify_arch arm64; then exit 1; fi
           arch -x86_64 "$bin" --version
       - name: Verify release notices
         run: |

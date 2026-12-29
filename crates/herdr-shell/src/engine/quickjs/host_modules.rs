@@ -422,10 +422,10 @@ pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> J
         if depth == 0
             && let Ok(bytes) = TypedArray::<u8>::from_js(ctx, value.clone())
         {
-            let bytes = bytes.as_bytes().ok_or_else(|| {
+            let bytes = super::host::copy_bytes(&bytes).ok_or_else(|| {
                 Exception::throw_type(ctx, "a host argument is a detached Uint8Array")
             })?;
-            return Ok(HostValue::Bytes(bytes.to_vec()));
+            return Ok(HostValue::Bytes(bytes));
         }
         let mut fields = Vec::new();
         for entry in object.props::<String, Value>() {

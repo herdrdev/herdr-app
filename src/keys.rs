@@ -236,6 +236,8 @@ fn load_text(path: &std::path::Path, defaults: &str, originals: &[&str]) -> Resu
 
 pub fn parse(text: &str, cx: &App) -> Result<Vec<KeyBinding>, String> {
     let sections: Sections = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let fields = Some(Rc::new(KeyBindingContextPredicate::parse("Herdr && !Terminal").unwrap()));
+    let mut aliases = Vec::new();
     let mut out = Vec::new();
     let mut problems = Vec::new();
     for (section, keys) in &sections {
@@ -247,7 +249,7 @@ pub fn parse(text: &str, cx: &App) -> Result<Vec<KeyBinding>, String> {
             }
         };
         for (keys, action) in keys {
-            let string = match action {
+            let mut string = match action {
                 Binding::String(action) => Some(current(action)),
                 Binding::Object(_) => None,
             };
@@ -265,7 +267,9 @@ pub fn parse(text: &str, cx: &App) -> Result<Vec<KeyBinding>, String> {
                 continue;
             }
             let action: Box<dyn gpui::Action> = if let Binding::Object(value) = action {
-                Box::new(CommandBinding { value: value.clone() })
+                let command = CommandBinding { value: value.clone() };
+                string = command.command().ok().map(|(name, _)| name);
+                Box::new(command)
             } else if string.as_deref() == Some("terminal") {
                 // Off where this section applies; globally, simply not bound.
                 if section == "global" {
@@ -280,14 +284,34 @@ pub fn parse(text: &str, cx: &App) -> Result<Vec<KeyBinding>, String> {
                 let native: Option<Box<dyn gpui::Action>> = None;
                 native.unwrap_or_else(|| Box::new(ShellAction::new(action.clone())))
             };
-            let binding = KeyBinding::load_with_dummy_mapper(keys, action, predicate.clone(), false, None, cx.platform_info().os);
-            match binding {
+            let load = |action, context| KeyBinding::load_with_dummy_mapper(keys, action, context, false, None, cx.platform_info().os);
+            match load(action, predicate.clone()) {
                 Ok(b) => out.push(b),
-                Err(e) => problems.push(format!("{section}.{keys}: {e}")),
+                Err(e) => {
+                    problems.push(format!("{section}.{keys}: {e}"));
+                    continue;
+                }
+            }
+
+            // Terminal aliases yield to explicit bindings. Elsewhere, try editing
+            // the focused field or selection before falling back to the terminal.
+            let (target, context) = match section.as_str() {
+                "terminal" => (&mut aliases, &fields),
+                _ => (&mut out, &predicate),
+            };
+            let mut bind = |action| target.push(load(action, context.clone()).expect("same validated keystrokes"));
+            match string.as_deref() {
+                Some("terminal.copy") => {
+                    bind(Box::new(herdr_shell::root::Copy));
+                    bind(Box::new(gpui_base::input::Copy));
+                }
+                Some("terminal.paste") => bind(Box::new(gpui_base::input::Paste)),
+                _ => {}
             }
         }
     }
-    if problems.is_empty() { Ok(out) } else { Err(problems.join("; ")) }
+    aliases.extend(out);
+    if problems.is_empty() { Ok(aliases) } else { Err(problems.join("; ")) }
 }
 
 /// The UI kit's own keys (text editing in inputs, lists): bound at its init,
