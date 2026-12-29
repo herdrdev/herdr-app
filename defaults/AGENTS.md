@@ -835,7 +835,8 @@ The main ones:
   starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
   pane or `herdr.space` label; core still applies parent-lifetime rules),
-  `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
+  `terminal.keep {terminal, place?}`, `terminal.park {terminal}` (`herdr-app do`
+  waits for a terminal `hc run` has just started, so no retry is needed),
   `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
