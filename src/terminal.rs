@@ -2596,6 +2596,9 @@ fn upright_row(rows: &[Rc<Vec<vt::Cell>>], y: usize) -> Option<BidiRow> {
     if matches!(row[start].text.as_str(), "●" | "⏺" | "❯" | ">") {
         start += 1 + row[start + 1..].iter().position(|c| !blank(c))?;
     }
+    // Claude Code lays out the text of a list item without its marker.
+    let item = list_marker(row, start);
+    start = item.map_or(start, |end| end + 1);
     let mut end = row.iter().rposition(|c| !blank(c))? + 1;
     end += usize::from(row[end - 1].wide && end < row.len());
     let turned = || {
@@ -2636,9 +2639,25 @@ fn upright_row(rows: &[Rc<Vec<vt::Cell>>], y: usize) -> Option<BidiRow> {
     }
     let tail: String = line[last + 1..].iter().map(|c| if c.text.is_empty() { " " } else { &c.text }).collect();
     let bullet = matches!(tail.as_str(), " -" | " •") || tail.strip_prefix(" .").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    let stop_first = matches!(line[0].text.as_str(), "." | "," | ";" | ":" | "!" | "?" | "…" | ")" | "»");
-    let small_start = y > 0 && rows[y - 1].iter().all(blank) && line[0].text.starts_with(char::is_lowercase);
-    (bullet || stop_first || small_start).then(turned)
+    let head = line.iter().find(|c| !blank(c))?;
+    let stop_first = matches!(head.text.as_str(), "." | "," | ";" | ":" | "!" | "?" | "…" | ")" | "»");
+    let small = head.text.starts_with(char::is_lowercase);
+    let small_start = item.is_none() && y > 0 && rows[y - 1].iter().all(blank) && small;
+    // The space at the end of a wrapped item comes first.
+    let space_first = item.is_some() && blank(&line[0]);
+    // "5 ,كلمة": the comma after the Arabic word is before it, with the space on its wrong side.
+    let comma_before = line.windows(4).any(|w| !blank(&w[0]) && !is_rtl_letter(&w[0]) && blank(&w[1]) && matches!(w[2].text.as_str(), "," | ".") && is_rtl_letter(&w[3]));
+    // "**كلمة** its meaning": the bold term comes first in an item.
+    let bold_term = item.is_some() && small && line[last].bold && !head.bold;
+    (bullet || stop_first || small_start || space_first || comma_before || bold_term).then(turned)
+}
+
+/// The end of a list marker ("-", "•", "12.") that starts at `start`, with a blank behind it.
+fn list_marker(row: &[vt::Cell], start: usize) -> Option<usize> {
+    let end = start + row[start..].iter().position(|c| c.text.trim().is_empty())?;
+    let text: String = row[start..end].iter().map(|c| c.text.as_str()).collect();
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (matches!(text.as_str(), "-" | "•") || text.strip_suffix('.').is_some_and(number)).then_some(end)
 }
 
 /// The border columns of the nearest frame line of a table, read outwards from one of its rows.
@@ -2662,7 +2681,7 @@ fn unturn(row: &[vt::Cell], range: std::ops::Range<usize>) -> Vec<usize> {
     let ltr = |x: usize| row[x].wide || row[x].text.starts_with(|c: char| c.is_alphanumeric()) && !is_rtl_letter(&row[x]);
     let mut at = 0;
     while at < line.len() {
-        let from = at;
+        let mut from = at;
         at += 1;
         // A wide character's tail comes before it here; it goes with it.
         let tail = |x: usize| x > 0 && row[x - 1].wide && row[x].text.is_empty();
@@ -2671,6 +2690,11 @@ fn unturn(row: &[vt::Cell], range: std::ops::Range<usize>) -> Vec<usize> {
         }
         while let Some(next) = line[at..].iter().position(|&x| ltr(x) || is_rtl_letter(&row[x])).filter(|n| ltr(line[at + n])) {
             at += next + 1;
+        }
+        // The bracket that closes one opened in the stretch is part of it: "abc (41)".
+        let count = |text: &str| line[from..at].iter().filter(|&&x| row[x].text == text).count();
+        if from > 0 && row[line[from - 1]].text == ")" && count("(") > count(")") {
+            from -= 1;
         }
         line[from..at].reverse();
     }
@@ -6839,6 +6863,32 @@ mod tests {
         assert_eq!(show(format!("  prophétie : {word} -")), format!("  - {word} : prophétie"));
         assert_eq!(show(format!("  prophétie : {word} .12")), format!("  12. {word} : prophétie"));
         assert_eq!(show(format!("● prophétie : {word}")), format!("● {word} : prophétie"));
+    }
+
+    #[test]
+    fn upright_rows_give_back_list_items_without_their_marker() {
+        // As Claude Code sends them on Windows: only the text behind the marker is turned.
+        let show = |line: String| upright(&["", &line])[1].clone();
+        let (a, b) = (ar("تقديم"), ar("المقدمة الثانية"));
+        assert_eq!(show(format!("- présentation de l'éditeur : 5 ,{a}")), format!("- {a}, présentation de l'éditeur : 5"));
+        assert_eq!(show(format!("  - : fondements du droit (uṣūl al-fiqh), 20 chapitres ,{b}")), format!("  - {b}, fondements du droit (uṣūl al-fiqh), 20 chapitres :"));
+        assert_eq!(show(format!("-  ; purification, 163 : purification 163 ; essuyage 317 ,{a}")), format!("- {a}, purification, 163 : purification 163 ; essuyage 317 ;"));
+        assert_eq!(show(format!("- mérite de la science (41) et ses convenances (47) ,{b}")), format!("- {b}, mérite de la science (41) et ses convenances (47)"));
+        assert_eq!(show(format!("12. mérite de la science (41) ,{a}")), format!("12. {a}, mérite de la science (41)"));
+        // Terms in bold, without a comma.
+        let (c, d) = (ar("الدعاوي"), ar("الأيمان"));
+        let line = format!("- serments judiciaires 45, dont le refus 76 {d} ; actions en justice 5 {c}");
+        let mut row = bidi_cells(&line);
+        assert!(super::upright_row(&[std::rc::Rc::new(row.clone())], 0).is_none(), "nothing tells without the bold");
+        for cell in row.iter_mut().filter(|c| super::is_rtl_letter(c)) {
+            cell.bold = true;
+        }
+        let shown = super::upright_row(&[std::rc::Rc::new(row)], 0).unwrap();
+        let text: String = shown.cells.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(text, format!("- {c} actions en justice 5 ; {d} serments judiciaires 45, dont le refus 76"));
+        // An Arabic phrase with a comma of its own ends this one.
+        let line = format!("- Il dit : {} ,{a}", ar("كتاب"));
+        assert_eq!(show(line.clone()), line);
     }
 
     #[test]
