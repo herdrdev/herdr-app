@@ -55,7 +55,18 @@ const body = source
   .replace(/^import .*;\n/gm, "")
   .replace("export default class Palette", "class Palette")
   .replace("export async function modPalettes", "async function modPalettes");
-const { Palette, modPalettes, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, keyOf, formatShortcut };`)(...Object.values(values));
+const { Palette, projectEntries, modPalettes, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, projectEntries, modPalettes, keyOf, formatShortcut };`)(...Object.values(values));
+
+test("project commands keep a way to open the view", () => {
+  const id = "project-123-demo";
+  const palette = [{ title: "Refresh", command: id + ".refresh" }];
+  const titles = (open: boolean) => projectEntries([{ id, name: "demo", open, palette }]).map((e: any) => e.title);
+  expect(titles(false)).toEqual(["Refresh", "Open demo"]);
+  expect(titles(true)).toEqual(["Refresh", "Close demo"]);
+  const named = { title: "Show logs", command: "mod.open", args: { name: id } };
+  palette.push(named);
+  expect(titles(true)).toEqual(["Refresh", "Show logs"]);
+});
 function find(root: Element, id: string): Element | undefined {
   if (root?.calls?.id?.[0] === id) return root;
   for (const child of root?.nodes ?? []) {
