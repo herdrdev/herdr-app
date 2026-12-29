@@ -560,9 +560,9 @@ pub struct Vt {
     press: GhosttySelectionGestureEvent,
     drag: GhosttySelectionGestureEvent,
     release: GhosttySelectionGestureEvent,
-    /// The cursor, the kitty images and the colors as last drawn: changes to
-    /// them don't mark the render state dirty.
-    drawn: (CursorKey, u64, u64),
+    /// The cursor, kitty images, colors and mouse pointer as last drawn:
+    /// changes to them don't mark the render state dirty.
+    drawn: (CursorKey, u64, u64, GhosttyMouseShape),
     rendered_alt: bool,
     /// The rows read last frame by libghostty's row id, with their selection:
     /// one that isn't dirty is the same row and isn't read again.
@@ -1590,6 +1590,12 @@ impl Vt {
         self.get_bool(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)
     }
 
+    pub fn mouse_shape(&self) -> GhosttyMouseShape {
+        let mut shape = GHOSTTY_MOUSE_SHAPE_TEXT;
+        unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_MOUSE_SHAPE, &mut shape as *mut _ as *mut c_void) };
+        shape
+    }
+
     pub(crate) fn rendered_alt_screen(&self) -> bool {
         self.rendered_alt
     }
@@ -1824,9 +1830,9 @@ impl Vt {
         }
     }
 
-    /// The cursor and the colors (from the updated render state), and the kitty
-    /// images' generation.
-    unsafe fn drawable(&self) -> (CursorKey, u64, u64) {
+    /// The cursor and colors come from the updated render state; the kitty
+    /// images' generation and OSC 22 pointer come from the terminal.
+    unsafe fn drawable(&self) -> (CursorKey, u64, u64, GhosttyMouseShape) {
         unsafe {
             let mut cur = GhosttyRenderStateCursor { size: std::mem::size_of::<GhosttyRenderStateCursor>(), ..Default::default() };
             ghostty_render_state_get(self.shared.state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &mut cur as *mut _ as *mut c_void);
@@ -1844,7 +1850,7 @@ impl Vt {
             if ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &mut g as *mut _ as *mut c_void) == GHOSTTY_SUCCESS && !g.is_null() {
                 ghostty_kitty_graphics_get(g, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &mut generation as *mut _ as *mut c_void);
             }
-            (cursor, generation, colors)
+            (cursor, generation, colors, self.mouse_shape())
         }
     }
 
@@ -2753,6 +2759,17 @@ mod tests {
         vt.select(Select::Drag, 39, 0, x, 5.0, cw, 40.0);
         vt.select(Select::Release, 39, 0, x, 5.0, cw, 40.0);
         assert_eq!(vt.selection_text().as_deref(), Some(&line[..39]));
+    }
+
+    #[test]
+    fn osc_22_needs_a_frame_only_when_the_pointer_changes() {
+        let mut vt = Vt::new(80, 2);
+        vt.frame();
+        vt.write(b"\x1b]22;pointer\x07");
+        assert!(vt.shows_change());
+        vt.frame();
+        vt.write(b"\x1b]22;pointer\x07");
+        assert!(!vt.shows_change());
     }
 
     #[test]

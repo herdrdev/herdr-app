@@ -1853,6 +1853,33 @@ fn paste_image_bytes(format: ImageFormat, bytes: &[u8]) -> Option<(ImageFormat, 
     Some((ImageFormat::Png, std::borrow::Cow::Owned(png.into_inner())))
 }
 
+fn mouse_cursor(shape: GhosttyMouseShape) -> CursorStyle {
+    match shape {
+        GHOSTTY_MOUSE_SHAPE_DEFAULT => CursorStyle::Arrow,
+        GHOSTTY_MOUSE_SHAPE_POINTER => CursorStyle::PointingHand,
+        GHOSTTY_MOUSE_SHAPE_CROSSHAIR => CursorStyle::Crosshair,
+        GHOSTTY_MOUSE_SHAPE_VERTICAL_TEXT => CursorStyle::IBeamCursorForVerticalLayout,
+        GHOSTTY_MOUSE_SHAPE_CONTEXT_MENU => CursorStyle::ContextualMenu,
+        GHOSTTY_MOUSE_SHAPE_ALIAS => CursorStyle::DragLink,
+        GHOSTTY_MOUSE_SHAPE_COPY => CursorStyle::DragCopy,
+        GHOSTTY_MOUSE_SHAPE_NO_DROP | GHOSTTY_MOUSE_SHAPE_NOT_ALLOWED => CursorStyle::OperationNotAllowed,
+        GHOSTTY_MOUSE_SHAPE_GRAB => CursorStyle::OpenHand,
+        GHOSTTY_MOUSE_SHAPE_GRABBING => CursorStyle::ClosedHand,
+        GHOSTTY_MOUSE_SHAPE_COL_RESIZE => CursorStyle::ResizeColumn,
+        GHOSTTY_MOUSE_SHAPE_ROW_RESIZE => CursorStyle::ResizeRow,
+        GHOSTTY_MOUSE_SHAPE_N_RESIZE => CursorStyle::ResizeUp,
+        GHOSTTY_MOUSE_SHAPE_S_RESIZE => CursorStyle::ResizeDown,
+        GHOSTTY_MOUSE_SHAPE_E_RESIZE => CursorStyle::ResizeRight,
+        GHOSTTY_MOUSE_SHAPE_W_RESIZE => CursorStyle::ResizeLeft,
+        GHOSTTY_MOUSE_SHAPE_EW_RESIZE => CursorStyle::ResizeLeftRight,
+        GHOSTTY_MOUSE_SHAPE_NS_RESIZE => CursorStyle::ResizeUpDown,
+        GHOSTTY_MOUSE_SHAPE_NE_RESIZE | GHOSTTY_MOUSE_SHAPE_SW_RESIZE | GHOSTTY_MOUSE_SHAPE_NESW_RESIZE => CursorStyle::ResizeUpRightDownLeft,
+        GHOSTTY_MOUSE_SHAPE_NW_RESIZE | GHOSTTY_MOUSE_SHAPE_SE_RESIZE | GHOSTTY_MOUSE_SHAPE_NWSE_RESIZE => CursorStyle::ResizeUpLeftDownRight,
+        // Ghostty starts and resets to text. Use it too for shapes GPUI lacks.
+        _ => CursorStyle::IBeam,
+    }
+}
+
 fn mouse_mods(m: Modifiers) -> GhosttyMods {
     let mut mods = 0;
     if m.shift {
@@ -3399,6 +3426,7 @@ impl Render for TerminalView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths.paths().to_vec(), cx)))
             .on_drop(cx.listener(Self::dropped_from_mod))
             .on_scroll(cx.listener(Self::scroll))
+            .cursor(mouse_cursor(self.grid.borrow().vt.mouse_shape()))
             .when(self.link.is_some(), |d| d.cursor_pointer())
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
@@ -4767,6 +4795,47 @@ mod tests {
         assert!(!cache.request(Some(second)));
         assert!(cache.request(None));
         assert!(cache.resolved.is_none());
+    }
+
+    #[gpui::test]
+    fn osc_22_changes_the_pointer_without_changing_cells(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        cx.update(gpui_base::init);
+        let (terminal, cx) = cx.add_window_view(|_, cx| {
+            let terminal = TerminalView::attach(crate::hc::offline(), "remote/t1".into(), (40, 5), cx);
+            terminal.grid.borrow_mut().vt.write(b"\x1b]8;;https://example.org\x07link\x1b]8;;\x07");
+            terminal
+        });
+        let pos = terminal.read_with(cx, |terminal, _| {
+            let g = terminal.grid.borrow();
+            g.origin + point(g.cell.width * 0.5, g.cell.height * 0.5)
+        });
+        let pointer = |cx: &VisualTestContext| cx.read(|app| app.debug_state()["windows"][0]["cursor_style"].clone());
+        cx.simulate_mouse_move(pos, None, Modifiers::default());
+        assert_eq!(pointer(cx), json!(CursorStyle::IBeam));
+        for (output, expected) in [
+            ("\x1b]22;pointer\x1b\\", CursorStyle::PointingHand),
+            ("\x1b]22;\x1b\\", CursorStyle::IBeam),
+            ("\x1b]22;default\x07", CursorStyle::Arrow),
+            ("\x1b]22;text\x07", CursorStyle::IBeam),
+            ("\x1b]22;ew-resize\x07", CursorStyle::ResizeLeftRight),
+        ] {
+            terminal.update(cx, |terminal, cx| {
+                terminal.mark_shown();
+                terminal.ingest_test_output(output.as_bytes(), cx);
+            });
+            cx.update(|_, cx| flush_output_clock(cx));
+            cx.run_until_parked();
+            assert_eq!(pointer(cx), json!(expected), "{output:?}");
+        }
+
+        // Herdr's link takes precedence only while its modifier is held.
+        let mac = cfg!(target_os = "macos");
+        cx.simulate_mouse_move(pos, None, Modifiers { platform: mac, control: !mac, ..Default::default() });
+        assert_eq!(pointer(cx), json!(CursorStyle::PointingHand));
+        cx.simulate_mouse_move(pos, None, Modifiers::default());
+        assert_eq!(pointer(cx), json!(CursorStyle::ResizeLeftRight));
     }
 
     #[gpui::test]
