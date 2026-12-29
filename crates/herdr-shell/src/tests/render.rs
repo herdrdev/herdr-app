@@ -11210,3 +11210,68 @@ export default class Other extends View {
     assert_eq!(*seen.borrow(), ["first"], "init's continuation ran under its own application");
     crate::policy::set_default(Policy::new());
 }
+
+/// A task loop started in `init()` keeps running as its own copy after an await
+/// on an already-resolved promise, also once another application has drained the
+/// shared job queue (#2089). The sleep that follows the first such await used to
+/// be created in the other application's scope, which then owned every later turn.
+#[gpui::test]
+fn a_task_loop_stays_with_its_copy_after_a_resolved_promise(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let seen = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let policy = |name: &'static str| {
+        let seen = seen.clone();
+        Policy::new()
+            .with_application(name)
+            .with_host_module(HostModule::new("whose").function("mark", move |_| {
+                seen.borrow_mut().push(name);
+                Ok(HostValue::Null)
+            }))
+            .expect("module")
+    };
+    crate::policy::set_default(policy("default"));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let first = runtime
+        .load_source("first.js", r#"
+import { View, div } from "gpui-kit";
+import { mark } from "whose";
+export default class First extends View {
+  init(_props, cx) {
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await new Promise((resolve) => resolve());
+        mark();
+        await cx.sleep(100);
+      }
+    });
+  }
+  render() { return div(); }
+}
+"#)
+        .expect("load first");
+    let other = runtime
+        .load_source("other.js", r#"
+import { View, div } from "gpui-kit";
+export default class Other extends View {
+  render() { return div(); }
+}
+"#)
+        .expect("load other");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let _first = context
+        .update(|window, cx| runtime.instantiate_view_with_policy(&first, Rc::new(policy("first")), window, cx))
+        .expect("first");
+    let other = context
+        .update(|window, cx| runtime.instantiate_view_with_policy(&other, Rc::new(policy("other")), window, cx))
+        .expect("other");
+    draw(&mut context, &other);
+    context.run_until_parked();
+    for _ in 0..3 {
+        context.executor().advance_clock(std::time::Duration::from_millis(100));
+        context.run_until_parked();
+    }
+    assert_eq!(*seen.borrow(), ["first"; 4], "every turn of the loop ran as its own copy");
+    crate::policy::set_default(Policy::new());
+}
