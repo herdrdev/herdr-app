@@ -585,6 +585,7 @@ pub struct AppWindow {
     cwds: HashMap<String, String>,
     /// When each terminal's repo and branch were last read, and what it was doing.
     folders_checked: HashMap<String, FolderCheck>,
+    folder_looks: FolderLooks,
     /// When Herdr started each terminal: a listing already in flight can't know them yet.
     born: RefCell<HashMap<String, Instant>>,
     /// Connection epoch: ignore replies from an old connection.
@@ -716,6 +717,7 @@ impl AppWindow {
             listed_once: false,
             cwds: HashMap::new(),
             folders_checked: HashMap::new(),
+            folder_looks: FolderLooks::default(),
             born: RefCell::new(HashMap::new()),
             core_generation: 0,
             pending_launches: HashSet::new(),
@@ -2825,7 +2827,6 @@ impl AppWindow {
 
     /// Reads each terminal's live folder, and its repo and branch for mods.
     fn track_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let home = mods::home().to_string_lossy().into_owned();
         let mut todo: HashMap<(Option<String>, String), Vec<String>> = HashMap::new();
         let mut moved = false;
         for (addr, rec) in &self.live {
@@ -2860,12 +2861,24 @@ impl AppWindow {
         let check = self.focused_terminal(window, cx).is_some_and(|t| todo.values().any(|addrs| addrs.contains(&t.address)));
         self.track_projects(window, cx, check);
         // Once per machine and folder, however many terminals are there.
-        for ((on, cwd), addrs) in todo {
-            let home = home.clone();
+        for (place, addrs) in todo {
+            self.folder_looks.add(place, addrs);
+        }
+        self.look_at_folders(cx);
+    }
+
+    /// Starts the folder lookups that are due and have room.
+    fn look_at_folders(&mut self, cx: &mut Context<Self>) {
+        while let Some(((on, cwd), addrs)) = self.folder_looks.next() {
             cx.spawn(async move |this, cx| {
-                let asked = cwd.clone();
-                let (info, repo) = cx.background_executor().spawn(async move { folder_info(&asked, &home, on.as_deref()) }).await;
+                let (asked, machine) = (cwd.clone(), on.clone());
+                let (info, repo) = cx
+                    .background_executor()
+                    .spawn(async move { folder_info(&asked, &mods::home().to_string_lossy(), machine.as_deref()) })
+                    .await;
                 let _ = this.update(cx, |this, cx| {
+                    this.folder_looks.done(&on);
+                    this.look_at_folders(cx);
                     let mut changed = false;
                     // Not one that moved on meanwhile: its own answer is coming.
                     for addr in addrs.into_iter().filter(|a| this.cwds.get(a) == Some(&cwd)) {
@@ -6140,6 +6153,45 @@ fn busy(rec: &Value) -> bool {
 fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool, active: bool) -> bool {
     let Some(last) = last else { return true };
     last.cwd != cwd || (last.busy && !busy) || (active && last.repo && last.at.elapsed() > FOLDER_FALLBACK)
+}
+
+/// Folders of one other machine looked at together. Its core refuses a 17th exec,
+/// a mod's too, and the Spaces list alone runs up to 12 (`AT_ONCE` in its mod).
+const REMOTE_LOOKS: usize = 3;
+
+/// Folder lookups waiting for room, each with the terminals that asked.
+#[derive(Default)]
+struct FolderLooks {
+    due: VecDeque<((Option<String>, String), Vec<String>)>,
+    /// Lookups running on each other machine.
+    running: HashMap<String, usize>,
+}
+
+impl FolderLooks {
+    /// A folder still waiting is looked at once, so a slow machine's list can't grow.
+    fn add(&mut self, place: (Option<String>, String), addrs: Vec<String>) {
+        match self.due.iter_mut().find(|(p, _)| *p == place) {
+            Some((_, waiting)) => waiting.extend(addrs),
+            None => self.due.push_back((place, addrs)),
+        }
+    }
+
+    /// The next lookup to start. This computer's don't go through a core: no limit.
+    fn next(&mut self) -> Option<((Option<String>, String), Vec<String>)> {
+        let room = |on: &Option<String>| on.as_ref().is_none_or(|m| self.running.get(m).is_none_or(|n| *n < REMOTE_LOOKS));
+        let at = self.due.iter().position(|((on, _), _)| room(on))?;
+        let look = self.due.remove(at)?;
+        if let Some(machine) = &look.0.0 {
+            *self.running.entry(machine.clone()).or_default() += 1;
+        }
+        Some(look)
+    }
+
+    fn done(&mut self, on: &Option<String>) {
+        if let Some(n) = on.as_ref().and_then(|m| self.running.get_mut(m)) {
+            *n -= 1;
+        }
+    }
 }
 
 /// Set once the app starts quitting, the OS ending the session included: the
@@ -10780,6 +10832,65 @@ export default class Probe extends View { render() { return div().child("probe")
         for name in ["pane.focus", "terminal.copy", "terminal.paste", "terminal.paste_image", "terminal.right_click"] {
             assert!(!super::needs_model_pane(name, &json!({})), "{name}");
         }
+    }
+
+    #[test]
+    fn folder_looks_leave_a_machine_room_and_wait_once() {
+        let place = |on: Option<&str>, cwd: &str| (on.map(str::to_owned), cwd.to_owned());
+        let mut looks = super::FolderLooks::default();
+        for i in 0..5 {
+            looks.add(place(Some("vps"), &format!("/{i}")), vec![format!("vps/t{i}")]);
+        }
+        looks.add(place(Some("vps"), "/4"), vec!["vps/t9".into()]);
+        looks.add(place(Some("box"), "/0"), vec!["box/t1".into()]);
+        for i in 0..5 {
+            looks.add(place(None, &format!("/{i}")), vec![format!("t{i}")]);
+        }
+        let started: Vec<_> = std::iter::from_fn(|| looks.next()).map(|(p, _)| p.0).collect();
+        let count = |on: Option<&str>| started.iter().filter(|m| m.as_deref() == on).count();
+        assert_eq!((count(Some("vps")), count(Some("box")), count(None)), (super::REMOTE_LOOKS, 1, 5), "a full machine holds up no other");
+
+        looks.done(&Some("box".into()));
+        assert!(looks.next().is_none(), "room elsewhere doesn't help");
+        looks.done(&Some("vps".into()));
+        assert_eq!(looks.next().unwrap().0, place(Some("vps"), "/3"));
+        assert!(looks.next().is_none());
+        looks.done(&Some("vps".into()));
+        assert_eq!(looks.next(), Some((place(Some("vps"), "/4"), vec!["vps/t4".into(), "vps/t9".into()])), "asked twice while waiting, looked at once");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn many_remote_folders_all_get_their_branch() {
+        in_own_process("remote_folder_looks");
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn remote_folder_looks(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt as _;
+        if !running_alone("remote_folder_looks") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "main", "type": "block", "content": { "tab": "active" } }));
+        // Stands in for the core: every folder is a repo on `main`.
+        let core = crate::mods::app_dir().join("herdr-core");
+        std::fs::write(&core, "#!/bin/sh\necho '{\"code\":0,\"stdout\":\"L3JlcG8KbWFpbgo=\",\"stderr\":\"\"}'\n").unwrap();
+        std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core_bin::use_core(core);
+        view.update_in(cx, |this, window, cx| {
+            for i in 0..20 {
+                this.live.insert(format!("vps/t{i}"), json!({ "cwd": format!("/src/{i}") }));
+            }
+            this.track_folders(window, cx);
+            assert_eq!((this.folder_looks.running["vps"], this.folder_looks.due.len()), (super::REMOTE_LOOKS, 20 - super::REMOTE_LOOKS));
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, _, _| {
+            assert_eq!((this.folder_looks.running["vps"], this.folder_looks.due.len()), (0, 0));
+            for i in 0..20 {
+                assert_eq!(this.model.folder_info[&format!("vps/t{i}")].branch.as_deref(), Some("main"), "t{i}");
+            }
+        });
     }
 
     #[test]
