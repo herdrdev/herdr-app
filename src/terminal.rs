@@ -2422,6 +2422,11 @@ struct BidiRow {
 /// base direction (as WezTerm's AutoLeftToRight), and those runs never move, so
 /// table frames keep their columns. A wide character moves with its tail cell.
 fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
+    bidi_row_from(row, Some(unicode_bidi::Level::ltr()))
+}
+
+/// The same with the base direction the caller knows, or each paragraph's own for `None`.
+fn bidi_row_from(row: &[vt::Cell], base: Option<unicode_bidi::Level>) -> Option<BidiRow> {
     if !row.iter().any(|c| c.text.chars().any(|ch| !ch.is_ascii() && starts_right_to_left(ch))) {
         return None;
     }
@@ -2439,7 +2444,7 @@ fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
         while end < row.len() && !is_box_drawing(&row[end]) {
             end += 1;
         }
-        changed |= reorder_paragraph(row, &mut cells, start..end, &mut map, &mut rtl);
+        changed |= reorder_paragraph(row, base, &mut cells, start..end, &mut map, &mut rtl);
         start = end;
     }
     if !changed && !rtl.contains(&true) {
@@ -2452,7 +2457,7 @@ fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
 /// Resolves one paragraph of `row`: mirrors single brackets at right-to-left
 /// levels in `cells`, and writes its visual order and directions. Returns
 /// whether the displayed cells changed.
-fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::Range<usize>, map: &mut [usize], rtl: &mut [bool]) -> bool {
+fn reorder_paragraph(row: &[vt::Cell], base: Option<unicode_bidi::Level>, cells: &mut [vt::Cell], range: std::ops::Range<usize>, map: &mut [usize], rtl: &mut [bool]) -> bool {
     // Each unit is the cell range of one grapheme; a wide tail joins its head.
     let mut units: Vec<(usize, usize)> = Vec::new();
     let mut offsets = Vec::new();
@@ -2469,7 +2474,7 @@ fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::
         text.push_str(if row[index].text.is_empty() { " " } else { &row[index].text });
     }
 
-    let info = unicode_bidi::ParagraphBidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
+    let info = unicode_bidi::ParagraphBidiInfo::new(&text, base);
     if !info.has_rtl() {
         return false;
     }
@@ -2598,7 +2603,8 @@ fn upright_row(rows: &[Rc<Vec<vt::Cell>>], y: usize) -> Option<BidiRow> {
         let cells: Vec<_> = order.iter().map(|&x| row[x].clone()).collect();
         // The letters were sent as they show: no cell's edges swap.
         let rtl = vec![false; row.len()];
-        match bidi_row(&cells) {
+        // From the left even if it starts with Arabic: that is what turned it.
+        match bidi_row_from(&cells, Some(unicode_bidi::Level::ltr())) {
             Some(shown) => BidiRow { cells: shown.cells, map: shown.map.iter().map(|&x| order[x]).collect(), rtl },
             None => BidiRow { cells, map: order, rtl },
         }
