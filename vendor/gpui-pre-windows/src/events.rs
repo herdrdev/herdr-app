@@ -151,6 +151,7 @@ impl WindowsWindowInner {
             WM_CHAR => self.handle_char_msg(wparam),
             WM_IME_STARTCOMPOSITION => self.handle_ime_position(handle),
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
+            WM_IME_ENDCOMPOSITION => self.handle_ime_end_composition(),
             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
@@ -773,6 +774,19 @@ impl WindowsWindowInner {
             // currently, we don't care other stuff
             None
         }
+    }
+
+    // HERDR: Windows ends a canceled composition with this message alone. A committed one
+    // has delivered its result by now, so text that is still marked was abandoned. Remove it
+    // like an IME clearing its text does, since `unmark_text` would keep it in GPUI's inputs.
+    fn handle_ime_end_composition(&self) -> Option<isize> {
+        self.with_input_handler(|input_handler| {
+            if input_handler.marked_text_range().is_some() {
+                input_handler.replace_and_mark_text_in_range(None, "", None);
+            }
+        });
+        // `DefWindowProc` passes the message on to the default IME window.
+        None
     }
 
     fn handle_calc_client_size(
@@ -1944,6 +1958,194 @@ mod dead_key_tests {
         })
         .join()
         .unwrap();
+    }
+}
+
+// HERDR: canceling a composition clears its preview.
+#[cfg(test)]
+mod ime_end_composition_tests {
+    use super::*;
+    use crate::WindowsPlatform;
+    use core::prelude::v1::test; // not `gpui::test`
+    use std::{cell::RefCell, ops::Range};
+
+    /// A text field: `marked` is the part of `text` still being composed.
+    #[derive(Default)]
+    struct Field {
+        text: String,
+        marked: Option<Range<usize>>,
+        selected: Range<usize>,
+    }
+
+    impl Field {
+        fn replace(&mut self, new_text: &str) -> Range<usize> {
+            let range = self.marked.take().unwrap_or(self.selected.clone());
+            self.text.replace_range(range.clone(), new_text);
+            let end = range.start + new_text.len();
+            self.selected = end..end;
+            range.start..end
+        }
+    }
+
+    struct Handler(Rc<RefCell<Field>>);
+
+    impl InputHandler for Handler {
+        fn selected_text_range(
+            &mut self,
+            _: bool,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<UTF16Selection> {
+            None
+        }
+        fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
+            self.0.borrow().marked.clone()
+        }
+        fn text_for_range(
+            &mut self,
+            _: Range<usize>,
+            _: &mut Option<Range<usize>>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<String> {
+            None
+        }
+        fn replace_text_in_range(
+            &mut self,
+            _: Option<Range<usize>>,
+            text: &str,
+            _: &mut Window,
+            _: &mut App,
+        ) {
+            self.0.borrow_mut().replace(text);
+        }
+        fn replace_and_mark_text_in_range(
+            &mut self,
+            _: Option<Range<usize>>,
+            text: &str,
+            _: Option<Range<usize>>,
+            _: &mut Window,
+            _: &mut App,
+        ) {
+            let mut field = self.0.borrow_mut();
+            let range = field.replace(text);
+            field.marked = (!text.is_empty()).then_some(range);
+        }
+        // Like GPUI's own inputs, this keeps the preview as text.
+        fn unmark_text(&mut self, _: &mut Window, _: &mut App) {
+            self.0.borrow_mut().marked = None;
+        }
+        fn bounds_for_range(
+            &mut self,
+            _: Range<usize>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<Bounds<Pixels>> {
+            None
+        }
+        fn character_index_for_point(
+            &mut self,
+            _: Point<Pixels>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<usize> {
+            None
+        }
+    }
+
+    struct Empty;
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// Runs `test` against the window procedure of a real, hidden window. Assert on what it
+    /// returns: a panic inside the message loop aborts the process.
+    fn with_window<R: 'static>(
+        test: impl FnOnce(&WindowsWindowInner, HWND, &RefCell<Field>) -> R + 'static,
+    ) -> R {
+        let result = Rc::new(RefCell::new(None));
+        let output = result.clone();
+        Application::with_platform(Rc::new(WindowsPlatform::new(false).unwrap())).run(move |cx| {
+            let options = WindowOptions {
+                show: false,
+                focus: false,
+                ..Default::default()
+            };
+            let window = cx.open_window(options, |_, cx| cx.new(|_| Empty)).unwrap();
+            cx.spawn(async move |cx| {
+                let (hwnd, async_window) = window
+                    .update(cx, |_, window, cx| {
+                        let handle = raw_window_handle::HasWindowHandle::window_handle(window);
+                        let raw_window_handle::RawWindowHandle::Win32(handle) =
+                            handle.unwrap().as_raw()
+                        else {
+                            unreachable!()
+                        };
+                        (HWND(handle.hwnd.get() as _), window.to_async(cx))
+                    })
+                    .unwrap();
+                let inner = window_from_hwnd(hwnd).unwrap();
+                let field = Rc::new(RefCell::new(Field::default()));
+                inner.state.input_handler.set(Some(PlatformInputHandler::new(
+                    async_window,
+                    Box::new(Handler(field.clone())),
+                )));
+                output.replace(Some(test(&inner, hwnd, &field)));
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        result.take().unwrap()
+    }
+
+    fn send(hwnd: HWND, message: u32) {
+        // SAFETY: the message targets a live window of this thread and carries no pointers.
+        unsafe { SendMessageW(hwnd, message, None, None) };
+    }
+
+    #[test]
+    fn ending_a_composition_clears_only_an_abandoned_preview() {
+        let texts = with_window(|window, hwnd, field| {
+            let compose = |text: &str| {
+                send(hwnd, WM_IME_STARTCOMPOSITION);
+                window.with_input_handler(|input| {
+                    input.replace_and_mark_text_in_range(None, text, None)
+                });
+            };
+            let commit = |text: &str| {
+                window.with_input_handler(|input| input.replace_text_in_range(None, text));
+            };
+            let end = || {
+                send(hwnd, WM_IME_ENDCOMPOSITION);
+                let field = field.borrow();
+                (field.text.clone(), field.marked.clone())
+            };
+            commit("một ba ");
+
+            // Canceled: Windows sends no WM_IME_COMPOSITION, only the end.
+            compose("hai");
+            let canceled = end();
+            compose("bốn");
+            let canceled_again = end();
+
+            // Canceled as Japanese IMEs do it: WM_IME_COMPOSITION without flags, then the end.
+            compose("に");
+            send(hwnd, WM_IME_COMPOSITION);
+            let canceled_by_message = end();
+
+            // Committed: the result arrives before the end, which must not touch the text,
+            // even if some of it is selected.
+            compose("hai");
+            commit("hai");
+            field.borrow_mut().selected = 0.."một".len();
+            [canceled, canceled_again, canceled_by_message, end()]
+        });
+        assert_eq!(
+            texts,
+            ["một ba ", "một ba ", "một ba ", "một ba hai"].map(|text| (text.to_owned(), None))
+        );
     }
 }
 
