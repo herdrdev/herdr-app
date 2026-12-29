@@ -498,7 +498,11 @@ impl<'js> IntoJs<'js> for DirectoryListing {
 fn read_dir(dir: &cap_std::fs::Dir, path: &Path) -> std::io::Result<Vec<Dirent>> {
     let mut entries = Vec::new();
     let mut name_bytes = 0;
-    for entry in dir.read_dir(path)? {
+    #[cfg(not(windows))]
+    let listing = dir.read_dir(path)?;
+    #[cfg(windows)]
+    let listing = list_windows_dir(dir, path)?;
+    for entry in listing {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         name_bytes += name.len();
@@ -510,6 +514,38 @@ fn read_dir(dir: &cap_std::fs::Dir, path: &Path) -> std::io::Result<Vec<Dirent>>
     }
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(entries)
+}
+
+/// `Dir::read_dir` drops the `\\?\` from the directory's path, which turns a
+/// network share such as `\\wsl.localhost` into the relative path `UNC\...`.
+/// Opening through `dir` still decides what may be listed; only the path of
+/// the directory it opened is used, whole.
+#[cfg(windows)]
+fn list_windows_dir(dir: &cap_std::fs::Dir, path: &Path) -> std::io::Result<std::fs::ReadDir> {
+    use std::os::windows::{ffi::OsStringExt as _, io::AsRawHandle as _};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW},
+    };
+
+    let opened = dir.open_dir(path)?;
+    // The longest path Windows has, so one call is always enough.
+    let mut buffer = vec![0; 32_768];
+    // SAFETY: `opened` keeps the handle valid for the call.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            HANDLE(opened.as_raw_handle()),
+            &mut buffer,
+            FILE_NAME_NORMALIZED,
+        )
+    } as usize;
+    if length == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let full = buffer
+        .get(..length)
+        .ok_or_else(|| std::io::Error::other("the directory's path is too long"))?;
+    std::fs::read_dir(std::ffi::OsString::from_wide(full))
 }
 
 fn check_readdir_budget(entries: usize, name_bytes: usize) -> std::io::Result<()> {

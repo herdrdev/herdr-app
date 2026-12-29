@@ -1040,3 +1040,114 @@ export default class extends View {
     cx.run_until_parked();
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
 }
+
+/// Without the `\\?\` of its path, Windows lists `kept` for `kept.` and finds no network share.
+#[cfg(windows)]
+#[gpui::test]
+fn readdir_lists_the_folder_it_opened_by_its_full_path(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let fixture = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+import * as fs from "fs/promises";
+import { note } from "fixture";
+export default class extends View {
+  init(_, cx) {
+    cx.spawn(async () => {
+      try { note(JSON.stringify(await fs.readdir("kept."))); }
+      catch (error) { note(String(error)); }
+    });
+  }
+  render() { return div(); }
+}"#);
+    let root = fixture.0.canonicalize().unwrap();
+    for (dir, file) in [("kept.", "right"), ("kept", "wrong")] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join(file), "").unwrap();
+    }
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let calls = seen.clone();
+    herdr_shell::policy::set_default(Policy::new()
+        .with_capabilities(capabilities_at(root.clone(), root.join("app"), false))
+        .with_host_module(HostModule::new("fixture").function("note", move |a| {
+            calls.borrow_mut().push(a.string(0)?.to_owned());
+            Ok(HostValue::Null)
+        })).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.run_until_parked();
+    // `Drop` cannot remove this name through an ordinary path.
+    std::fs::remove_dir_all(root.join("kept.")).unwrap();
+    assert_eq!(*seen.borrow(), [r#"["right"]"#]);
+}
+
+/// The home in the guest is a Linux path; the files behind it are on the WSL share.
+/// Run it by name: it selects the distribution for the whole test process.
+#[cfg(windows)]
+#[gpui::test]
+#[ignore = "requires a Windows host with an installed WSL distribution; set HERDR_TEST_WSL to its name"]
+fn wsl_mods_read_the_guest_home_through_fs(cx: &mut TestAppContext) {
+    let distro = std::env::var("HERDR_TEST_WSL").expect("HERDR_TEST_WSL names a WSL distribution");
+    crate::wsl::init(Some(distro.clone()));
+    assert!(crate::wsl::host_home().is_some(), "{distro} did not report its home; is it starting?");
+    struct Guest(String);
+    impl Drop for Guest {
+        fn drop(&mut self) { let _ = crate::wsl::command("rm", None).args(["-rf", &self.0]).status(); }
+    }
+    let made = crate::wsl::command("sh", None)
+        .args(["-c", r#"d=$(mktemp -d "$HOME/.herdr-fs-test-XXXXXX") && mkdir "$d/sub" && printf hello > "$d/sub/file" && printf %s "$d""#])
+        .output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let guest = Guest(String::from_utf8(made.stdout).unwrap());
+    let unc = format!(r"\\wsl.localhost\{distro}{}", guest.0.replace('/', r"\"));
+
+    cx.update(herdr_shell::init);
+    let fixture = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+import * as fs from "fs/promises";
+import { note, paths } from "fixture";
+export default class extends View {
+  init(_, cx) { cx.spawn(() => this.probe()); }
+  async probe() {
+    const { guest, unc, windows } = JSON.parse(paths());
+    const attempt = async (name, call) => {
+      try { note(name, JSON.stringify(await call())); }
+      catch (error) { note(name, String(error.message).includes("is outside every granted") ? "denied" : String(error)); }
+    };
+    for (const [name, dir] of [["guest", guest], ["unc", unc]]) {
+      await attempt(`${name} readdir`, () => fs.readdir(`${dir}/sub`));
+      await attempt(`${name} readFile`, () => fs.readFile(`${dir}/sub/file`, "utf8"));
+      await attempt(`${name} exists`, () => fs.exists(`${dir}/sub/file`));
+      await attempt(`${name} write`, () => fs.writeFile(`${dir}/sub/file`, "changed"));
+    }
+    await attempt("guest outside home", () => fs.readFile("/etc/passwd", "utf8"));
+    await attempt("guest dotdot", () => fs.readFile(`${guest}/../../../etc/passwd`, "utf8"));
+    await attempt("windows home", () => fs.exists(windows));
+    await attempt("relative to windows home", () => fs.exists("AppData"));
+  }
+  render() { return div(); }
+}"#);
+    let paths = json!({ "guest": guest.0, "unc": unc, "windows": os_home() }).to_string();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let calls = seen.clone();
+    herdr_shell::policy::set_default(Policy::new().with_capabilities(capabilities()).with_host_module(
+        HostModule::new("fixture")
+            .function("paths", move |_| Ok(HostValue::from(paths.clone())))
+            .function("note", move |a| {
+                calls.borrow_mut().push(format!("{}: {}", a.string(0)?, a.string(1)?));
+                Ok(HostValue::Null)
+            })
+    ).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.run_until_parked();
+    assert_eq!(*seen.borrow(), [
+        r#"guest readdir: ["file"]"#, r#"guest readFile: "hello""#, "guest exists: true", "guest write: denied",
+        r#"unc readdir: ["file"]"#, r#"unc readFile: "hello""#, "unc exists: true", "unc write: denied",
+        "guest outside home: denied", "guest dotdot: denied", "windows home: true",
+        "relative to windows home: true",
+    ]);
+}
