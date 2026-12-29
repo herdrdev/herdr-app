@@ -65,6 +65,8 @@ pub struct Scene {
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
     animations: Vec<SpriteAnimation>,
+    // HERDR: Quad is a GPU buffer layout. Keep timed fills out of that layout.
+    quad_animations: Vec<QuadAnimation>,
 }
 
 #[expect(missing_docs)]
@@ -84,6 +86,7 @@ impl Scene {
         self.surfaces.clear();
         self.native_views.clear();
         self.animations.clear();
+        self.quad_animations.clear();
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -106,18 +109,25 @@ impl Scene {
     pub(crate) fn animation_frame_interval(&self) -> Option<Duration> {
         self.animations
             .iter()
-            .map(|animation| {
-                animation
-                    .transformation
-                    .min_frame_interval()
-                    .unwrap_or_default()
-            })
+            .map(|animation| &animation.transformation)
+            .chain(
+                self.quad_animations
+                    .iter()
+                    .map(|animation| &animation.transformation),
+            )
+            .map(|timed| timed.min_frame_interval().unwrap_or_default())
             .min()
     }
 
-    /// Moves every animated sprite to its pose at `elapsed` time on the app's
+    /// Moves animated sprites and fills to their pose at `elapsed` time on the app's
     /// synced animation clock, without the scene being rebuilt.
     pub(crate) fn advance_animations(&mut self, elapsed: Duration) {
+        for animation in &self.quad_animations {
+            if let Some(quad) = self.quads.get_mut(animation.index) {
+                let alpha = animation.transformation.at(elapsed).alpha_factor();
+                quad.background = animation.background.opacity(alpha);
+            }
+        }
         for animation in &self.animations {
             let Some(sprite) = self.monochrome_sprites.get_mut(animation.sprite_index) else {
                 continue;
@@ -256,6 +266,14 @@ impl Scene {
         match primitive {
             Primitive::Shadow(shadow) => self.shadows.push(Shadow { order, ..shadow }),
             Primitive::Quad(quad) => self.quads.push(Quad { order, ..quad }),
+            Primitive::AnimatedFill(quad, transformation) => {
+                self.quad_animations.push(QuadAnimation {
+                    index: self.quads.len(),
+                    background: quad.background,
+                    transformation: *transformation,
+                });
+                self.quads.push(Quad { order, ..quad });
+            }
             Primitive::Path(mut path) => {
                 path.order = order;
                 self.paths.push(path);
@@ -307,7 +325,20 @@ impl Scene {
         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
         let keys = &mut Vec::new();
         sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
-        sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
+        // HERDR: The sort keys include the insertion index, even for equal orders.
+        sort_and_remap(
+            &mut self.quads,
+            keys,
+            |quad| (quad.order, 0),
+            |quads, keys| {
+                for animation in &mut self.quad_animations {
+                    let order = quads[animation.index].order;
+                    animation.index = keys
+                        .binary_search(&((order as u64) << 32, animation.index as u32))
+                        .unwrap();
+                }
+            },
+        );
         self.paths.sort_by_key(|path| path.order);
         sort_in_place(&mut self.underlines, keys, |underline| (underline.order, 0));
         sort_in_place(&mut self.monochrome_sprites, keys, |sprite| {
@@ -402,6 +433,15 @@ fn sort_in_place<T: Copy>(
     keys: &mut Vec<(u64, u32)>,
     key: impl Fn(&T) -> (u32, u32),
 ) {
+    sort_and_remap(primitives, keys, key, |_, _| {});
+}
+
+fn sort_and_remap<T: Copy>(
+    primitives: &mut [T],
+    keys: &mut Vec<(u64, u32)>,
+    key: impl Fn(&T) -> (u32, u32),
+    remap: impl FnOnce(&[T], &[(u64, u32)]),
+) {
     if primitives.is_sorted_by_key(&key) {
         return;
     }
@@ -411,6 +451,7 @@ fn sort_in_place<T: Copy>(
         ((major as u64) << 32 | minor as u64, index as u32)
     }));
     keys.sort_unstable();
+    remap(primitives, keys);
 
     // `keys[target].1` is the source index for `target`. Follow each cycle of that
     // permutation, marking visited slots by pointing them at themselves.
@@ -493,6 +534,8 @@ pub(crate) enum PaintOperation {
 pub enum Primitive {
     Shadow(Shadow),
     Quad(Quad),
+    // HERDR: retain the base fill and timing when replaying cached paint operations.
+    AnimatedFill(Quad, Box<TimedTransformation>),
     Path(PaintedPath),
     Underline(Underline),
     MonochromeSprite(MonochromeSprite),
@@ -507,7 +550,7 @@ impl Primitive {
     pub(crate) fn kind(&self) -> PrimitiveKind {
         match self {
             Primitive::Shadow(_) => PrimitiveKind::Shadow,
-            Primitive::Quad(_) => PrimitiveKind::Quad,
+            Primitive::Quad(_) | Primitive::AnimatedFill(..) => PrimitiveKind::Quad,
             Primitive::Path(_) => PrimitiveKind::Path,
             Primitive::Underline(_) => PrimitiveKind::Underline,
             Primitive::MonochromeSprite(_) => PrimitiveKind::MonochromeSprite,
@@ -521,7 +564,7 @@ impl Primitive {
     pub fn bounds(&self) -> &Bounds<ScaledPixels> {
         match self {
             Primitive::Shadow(shadow) => &shadow.bounds,
-            Primitive::Quad(quad) => &quad.bounds,
+            Primitive::Quad(quad) | Primitive::AnimatedFill(quad, _) => &quad.bounds,
             Primitive::Path(path) => &path.bounds,
             Primitive::Underline(underline) => &underline.bounds,
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
@@ -549,7 +592,7 @@ impl Primitive {
     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
         match self {
             Primitive::Shadow(shadow) => &shadow.content_mask,
-            Primitive::Quad(quad) => &quad.content_mask,
+            Primitive::Quad(quad) | Primitive::AnimatedFill(quad, _) => &quad.content_mask,
             Primitive::Path(path) => &path.paint.content_mask,
             Primitive::Underline(underline) => &underline.content_mask,
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
@@ -1092,6 +1135,12 @@ impl Default for SpriteAnimationId {
     }
 }
 
+struct QuadAnimation {
+    index: usize,
+    background: Background,
+    transformation: TimedTransformation,
+}
+
 /// A [`TimedTransformation`] the window applies to a sprite right before
 /// every present, so the scene can be presented again without being redrawn.
 #[derive(Copy, Clone, Debug)]
@@ -1329,6 +1378,43 @@ mod tests {
             content_mask: ContentMask { bounds: square(x) },
             ..Default::default()
         }
+    }
+
+    fn animated_fill() -> Primitive {
+        let mut fill = quad(0.);
+        fill.background = crate::red().opacity(0.5).into();
+        let fade = TimedTransformation::new(Duration::from_secs(1))
+            .from(crate::Transformation::alpha(0.5))
+            .to(crate::Transformation::alpha(1.));
+        Primitive::AnimatedFill(fill, Box::new(fade))
+    }
+
+    #[test]
+    fn finish_keeps_the_fade_on_the_sorted_quad() {
+        let mut scene = Scene::default();
+        scene.push_primitive(animated_fill(), 2);
+        scene.push_primitive(quad(20.).into(), 1);
+        scene.finish();
+        scene.advance_animations(Duration::ZERO);
+        assert_eq!(scene.quads[0].bounds, square(20.));
+        assert_eq!(scene.quads[0].background, quad(20.).background);
+        assert_eq!(scene.quads[1].background, crate::red().opacity(0.25).into());
+    }
+
+    #[test]
+    fn replay_restores_the_unfaded_fill_and_its_animation() {
+        let mut previous = Scene::default();
+        previous.insert_primitive(animated_fill());
+        previous.finish();
+        previous.advance_animations(Duration::ZERO);
+
+        let mut scene = Scene::default();
+        scene.replay(0..previous.len(), &previous);
+        scene.finish();
+        assert!(scene.animation_frame_interval().is_some());
+        assert_eq!(scene.quads[0].background, crate::red().opacity(0.5).into());
+        scene.advance_animations(Duration::ZERO);
+        assert_eq!(scene.quads[0].background, crate::red().opacity(0.25).into());
     }
 
     fn underline(x: f32) -> Underline {
