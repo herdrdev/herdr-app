@@ -1374,6 +1374,8 @@ pub struct ShellRuntime {
     callbacks: RefCell<CallbackArena<Persistent<Function<'static>>>>,
     components: FrozenComponentRegistry,
     component_state_proof: String,
+    runtime_oom: Cell<bool>,
+    gc_threshold: Rc<Cell<usize>>,
     interactive_inline_layout: Cell<bool>,
     component_states: RefCell<crate::component_registry::RetainedStateStore>,
     pending_component_state_releases: RefCell<Vec<Rc<ApplicationGeneration>>>,
@@ -1850,12 +1852,23 @@ impl ShellRuntime {
         // UI thread (§19.3).
         js_runtime.set_memory_limit(sandbox::memory_limit_bytes());
         js_runtime.set_max_stack_size(sandbox::max_stack_size_bytes());
-        js_runtime.set_interrupt_handler(Some(Box::new(sandbox::interrupt_handler())));
+        // Also cover long calls that cross several collections before returning
+        // to the host. The handler belongs to this runtime and runs under its lock.
+        let raw = context.with(|ctx| unsafe { rquickjs::qjs::JS_GetRuntime(ctx.as_raw().as_ptr()) });
+        let gc_threshold = Rc::new(Cell::new(0));
+        let last = gc_threshold.clone();
+        let mut interrupted = sandbox::interrupt_handler();
+        js_runtime.set_interrupt_handler(Some(Box::new(move || {
+            unsafe { cap_gc_threshold(raw, &last) };
+            interrupted()
+        })));
 
         let runtime = Rc::new(Self {
             callbacks: RefCell::new(CallbackArena::default()),
             components,
             component_state_proof,
+            runtime_oom: Cell::new(false),
+            gc_threshold,
             interactive_inline_layout: Cell::new(false),
             component_states: RefCell::new(Default::default()),
             pending_component_state_releases: RefCell::new(Vec::new()),
@@ -2152,6 +2165,12 @@ impl ShellRuntime {
         let runtime = Self::new_isolated_with_components(FrozenComponentRegistry::default())?;
         runtime.set_global(cx);
         Ok(runtime)
+    }
+
+    /// Consumed by the window outside script execution, even for timer errors
+    /// that never schedule another render.
+    pub fn take_runtime_oom(&self) -> bool {
+        self.runtime_oom.replace(false)
     }
 
     /// HERDR: how much of its heap ceiling this VM holds, from 0 to 1.
@@ -5285,12 +5304,14 @@ impl ShellRuntime {
         let pending_checkpoint = self.pending_nested.borrow().len();
         sandbox::begin_host_execution();
         let result = self.context.with(|ctx| {
+            // Short callbacks can finish before the first interrupt check.
+            unsafe { cap_gc_threshold(rquickjs::qjs::JS_GetRuntime(ctx.as_raw().as_ptr()), &self.gc_threshold) };
             // Restored rather than cleared, because a `with_js` reached from
             // inside a host call is the case this exists for.
             let outer = self.active_context.replace(Some(ctx.as_raw()));
             let produced = match body(&ctx) {
                 Ok(value) => Ok(value),
-                Err(error) => Err(CodeError::capture(&ctx, error).into()),
+                Err(error) => Err(CodeError::capture(&ctx, error)),
             };
             self.active_context.set(outer);
             produced
@@ -5301,7 +5322,15 @@ impl ShellRuntime {
                 self.pending_nested
                     .borrow_mut()
                     .truncate(pending_checkpoint);
-                Err(error)
+                // Load/reload failures have their own retry policy. A thrown null
+                // is ambiguous unless the VM is under memory pressure. Sample
+                // memory only on that path, after releasing the context lock.
+                if matches!(scope::current_phase(), Some(ScopePhase::Render | ScopePhase::Layout | ScopePhase::Task))
+                    && (error.oom || (error.null && self.memory_share() >= 0.75))
+                {
+                    self.runtime_oom.set(true);
+                }
+                Err(error.into())
             }
         }
     }
@@ -5784,6 +5813,8 @@ fn read_module_source(path: &Path) -> Result<String> {
         Ok(source)
     };
     read().map_err(|error| CodeError {
+        oom: false,
+        null: false,
         cacheable: !error.downcast_ref::<std::io::Error>().is_some_and(transient_source_io),
         message: format!("{error:#}"),
     }.into())
@@ -10662,6 +10693,8 @@ fn upgrade(runtime: &Weak<ShellRuntime>, ctx: &Ctx<'_>) -> JsResult<Rc<ShellRunt
 /// which is the part an author actually needs.
 #[derive(Debug)]
 struct CodeError {
+    oom: bool,
+    null: bool,
     message: String,
     cacheable: bool,
 }
@@ -10678,6 +10711,8 @@ impl CodeError {
     fn capture(ctx: &Ctx<'_>, error: JsError) -> Self {
         if !matches!(error, JsError::Exception) {
             return Self {
+                oom: matches!(error, JsError::Allocation),
+                null: false,
                 cacheable: matches!(error, JsError::Resolving { .. } | JsError::DuplicateExports | JsError::InvalidExport),
                 message: error.to_string(),
             };
@@ -10691,7 +10726,7 @@ impl CodeError {
                 && error.as_object().get::<_, String>("name").is_ok_and(|name| name == "InternalError")
         });
         let cacheable = !value.is_null() && !interrupted && !out_of_memory;
-        Self { message: describe_exception(&value), cacheable }
+        Self { message: describe_exception(&value), cacheable, oom: out_of_memory, null: value.is_null() }
     }
 }
 
@@ -10717,6 +10752,29 @@ fn describe_exception(value: &Value<'_>) -> String {
 
 fn js_setup_error(error: JsError) -> anyhow::Error {
     anyhow!("failed to start the JavaScript runtime: {error}")
+}
+
+// QuickJS replaces its threshold with 1.5 times live bytes after every
+// automatic collection. Above 170 MiB that can exceed the 256 MiB sandbox.
+// Read the threshold in constant time, without walking the heap on every frame.
+// Safety: rt must be live and locked by the calling JS execution.
+unsafe fn cap_gc_threshold(rt: *mut rquickjs::qjs::JSRuntime, last: &Cell<usize>) {
+    const MIB: usize = 1024 * 1024;
+    let threshold = unsafe { rquickjs::qjs::JS_GetGCThreshold(rt) } as usize;
+    if threshold == last.get() {
+        return;
+    }
+    // If live data itself approaches the cap, allow 8 MiB of growth
+    // where possible. Otherwise every callback would trigger another GC.
+    // Remember our own setting so only engine thresholds are divided by 1.5.
+    let limit = sandbox::memory_limit_bytes();
+    let live = threshold - threshold / 3;
+    let ceiling = (live + 8 * MIB).clamp(limit - 32 * MIB, limit - MIB);
+    let capped = threshold.clamp(MIB, ceiling);
+    last.set(capped);
+    if capped != threshold {
+        unsafe { rquickjs::qjs::JS_SetGCThreshold(rt, capped as _) };
+    }
 }
 
 #[cfg(test)]
@@ -10778,6 +10836,34 @@ mod module_lifecycle_tests {
     use crate::dependencies::{GitDependencyStore, MaterializedDependency};
     use std::collections::BTreeMap;
     use std::process::Command;
+
+    #[test]
+    fn runtime_oom_gc_collects_cycles_above_170_mib() {
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        runtime.with_js(|ctx| ctx.eval::<(), _>("globalThis.kept = new ArrayBuffer(205 * 1024 * 1024);")).unwrap();
+        let live = runtime.js_runtime.memory_usage().malloc_size;
+        assert!((205..=210).contains(&(live >> 20)), "live bytes: {live}");
+        // Each object keeps a MiB alive until cycle collection. Allocate
+        // several times the remaining headroom across short host calls.
+        for _ in 0..48 {
+            runtime.with_js(|ctx| ctx.eval::<(), _>(r#"
+                for (let i = 0; i < 4; i++) {
+                    const cycle = { data: new ArrayBuffer(1024 * 1024) };
+                    cycle.self = cycle;
+                }
+            "#)).unwrap();
+        }
+        let used = runtime.js_runtime.memory_usage().malloc_size;
+        assert!(used >= live && used < 232 << 20, "used bytes: {used}");
+
+        // Once live data exceeds the normal ceiling we must still make
+        // progress between collections, including on the next host entry.
+        runtime.with_js(|ctx| ctx.eval::<(), _>("globalThis.more = new ArrayBuffer(25 * 1024 * 1024);")).unwrap();
+        for _ in 0..3 {
+            runtime.with_js(|ctx| ctx.eval::<(), _>("void ({})")).unwrap();
+        }
+        assert!((238..=241).contains(&(runtime.gc_threshold.get() >> 20)));
+    }
 
     #[test]
     fn gpui_module_exports_div() {
