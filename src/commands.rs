@@ -99,6 +99,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.settings", &[opt("section")], "Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only)."),
     cmd("app.check_updates", &[], "Look for a newer Herdr and herdr-core now, even when automatic checks are off."),
     cmd("app.download_update", &[], "Download an available Herdr update and stage it for restart."),
+    cmd("app.test_notification", &[], "Send a test system notification now (macOS asks for permission the first time)."),
     cmd("app.update_core", &[], "Update herdr-core to its latest release of this generation; terminals keep running."),
     cmd("app.reset", &[], "The escape hatch: set the shown layout and keys aside, back to the default screen."),
     cmd("app.theme", &[req("name")], "Use a theme (a preset or themes/<name>.json)."),
