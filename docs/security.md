@@ -9,6 +9,12 @@ Mods can also run programs on connected machines.
 There is no permission prompt for each program or network request. Read a mod before installing it, and treat it like a shell script you would run yourself.
 Layouts can load mods. Check those references too.
 
+## Project mods
+
+A local Git repository can offer views from `.herdr/mods/<name>/` in the main checkout, including when you work in a linked worktree. Review all of them before accepting. These mods have the same privileges as personal mods. Switching projects hides their palette entries and floating views. Hidden views keep their state and can still run code. Remote and WSL terminals don't offer project mods.
+
+Herdr reads up to 1,024 entries, 16 levels and 16 MiB, rejects links, and hashes the captured files with SHA-256. Approval installs that snapshot under `mods/.projects/` in the app home. Only installed views run. Project link handlers are disabled. Herdr records the checkout path, approval, installed names and hashes, and last declined version in `project-mods.json`. “Not now” leaves the installed version working. Changes, including removals, require approval. Edited copies stay on disk when replaced.
+
 ## What stays on disk
 
 The default app home is `~/.config/herdr-app`, including on macOS and Windows (under your user home).
@@ -30,8 +36,9 @@ Remote connections use SSH through the core.
 ## Updates and signing
 
 Installed releases check the Herdr release service, download an update, and check its SHA-256 checksum against the release manifest before unpacking it.
-The app switches to the downloaded version on quit. Source builds do not update themselves.
-Core updates are handled separately by the core's updater.
+In Automatic mode, the app switches to the downloaded version on quit. Notify only fetches release metadata hourly and downloads on request. Off checks only on request. In Notify only and Off, a staged update applies when you choose Restart to update. Set `HERDR_APP_NO_UPDATE=1` to disable in-app checks and updates.
+On macOS, Finder and Dock launches don’t inherit shell environment variables. Set `"updates": "off"` in `settings.json` to turn off automatic updates for GUI installs, including Homebrew casks.
+Source builds do not update themselves. Core updates run through the core's updater. The app only starts a core update automatically in Automatic mode, after an app update.
 
 A checksum from the same service detects a damaged download; it is not an independent signature on the manifest.
 The app does not verify a separate cryptographic signature on update manifests.

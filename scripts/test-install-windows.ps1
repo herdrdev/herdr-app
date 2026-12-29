@@ -16,6 +16,7 @@ try {
     Install-HerdrAppFiles $binary $icon $destination
     Assert ((Get-Content "$destination\herdr-app.exe") -eq "first build") "First install lost the binary"
     Assert ((Get-Content "$destination\herdr-app.svg") -eq "icon") "First install lost the icon"
+    Assert (Test-Path "$destination\uninstall.ps1") "First install lost the uninstaller"
 
     Set-Content -LiteralPath $binary -Value "new build"
     Install-HerdrAppFiles $binary $icon $destination
