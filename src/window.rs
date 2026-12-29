@@ -717,7 +717,7 @@ impl AppWindow {
             listed_once: false,
             cwds: HashMap::new(),
             folders_checked: HashMap::new(),
-            folder_looks: FolderLooks::default(),
+            folder_looks: FolderLooks { here: crate::wsl::active().is_some(), ..Default::default() },
             born: RefCell::new(HashMap::new()),
             core_generation: 0,
             pending_launches: HashSet::new(),
@@ -2846,7 +2846,7 @@ impl AppWindow {
                 moved |= self.cwds.get(addr) != Some(&cwd);
                 self.cwds.insert(addr.clone(), cwd.clone());
                 let repo = last.as_ref().is_none_or(|l| l.cwd != cwd || l.repo); // until git says otherwise
-                self.folders_checked.insert(addr.clone(), FolderCheck { at: Instant::now(), cwd: cwd.clone(), busy, repo });
+                self.folders_checked.insert(addr.clone(), FolderCheck { at: Instant::now(), cwd: cwd.clone(), busy, repo, missed: false });
                 // Another machine's terminal (`vps/t7`): git runs there.
                 todo.entry((addr.split_once('/').map(|(m, _)| m.to_owned()), cwd)).or_insert_with(Vec::new).push(addr.clone());
             } else if let Some(last) = last {
@@ -2870,11 +2870,13 @@ impl AppWindow {
     /// Starts the folder lookups that are due and have room.
     fn look_at_folders(&mut self, cx: &mut Context<Self>) {
         while let Some(((on, cwd), addrs)) = self.folder_looks.next() {
+            let core = (on.is_none() && self.folder_looks.here).then(|| self.core.clone());
+            let started = Instant::now();
             cx.spawn(async move |this, cx| {
                 let (asked, machine) = (cwd.clone(), on.clone());
-                let (info, repo) = cx
+                let answer = cx
                     .background_executor()
-                    .spawn(async move { folder_info(&asked, &mods::home().to_string_lossy(), machine.as_deref()) })
+                    .spawn(async move { folder_info(&asked, &mods::home().to_string_lossy(), machine.as_deref(), core.as_deref()) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     this.folder_looks.done(&on);
@@ -2883,9 +2885,14 @@ impl AppWindow {
                     // Not one that moved on meanwhile: its own answer is coming.
                     for addr in addrs.into_iter().filter(|a| this.cwds.get(a) == Some(&cwd)) {
                         if let Some(check) = this.folders_checked.get_mut(&addr) {
-                            check.repo = repo;
+                            match &answer {
+                                Some((_, repo)) => check.repo = *repo,
+                                // One that hung waits for the fallback.
+                                None => check.missed = started.elapsed() < FOLDER_RETRY,
+                            }
                         }
-                        if this.model.folder_info.get(&addr) != Some(&info) {
+                        let Some((info, _)) = &answer else { continue };
+                        if this.model.folder_info.get(&addr) != Some(info) {
                             this.model.folder_info.insert(addr, info.clone());
                             changed = true;
                         }
@@ -6134,11 +6141,16 @@ struct FolderCheck {
     busy: bool,
     /// A repo, or git couldn't say (a machine unreachable): worth a look again.
     repo: bool,
+    /// The core was away or busy: ask again soon.
+    missed: bool,
 }
 
 /// Changes made outside Herdr (a commit in another app): looked for this often,
 /// in repos, while the window is in front.
 const FOLDER_FALLBACK: Duration = Duration::from_secs(60);
+
+/// How soon a folder is asked for again after the core was away or busy.
+const FOLDER_RETRY: Duration = Duration::from_secs(5);
 
 /// An agent working, or a program other than the shell in front (an agent
 /// between turns isn't, even started from a shell).
@@ -6149,10 +6161,11 @@ fn busy(rec: &Value) -> bool {
 
 /// Whether to ask a terminal's folder for its repo and branch again: only when
 /// the answer could have changed. It moved, a command or an agent's turn just
-/// ended there (a checkout, a commit), or a repo's fallback is due.
+/// ended there (a checkout, a commit), a repo's fallback is due, or the core
+/// couldn't ask.
 fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool, active: bool) -> bool {
     let Some(last) = last else { return true };
-    last.cwd != cwd || (last.busy && !busy) || (active && last.repo && last.at.elapsed() > FOLDER_FALLBACK)
+    last.cwd != cwd || (last.busy && !busy) || (last.missed && last.at.elapsed() > FOLDER_RETRY) || (active && last.repo && last.at.elapsed() > FOLDER_FALLBACK)
 }
 
 /// Folders of one other machine looked at together. Its core refuses a 17th exec,
@@ -6165,9 +6178,15 @@ struct FolderLooks {
     due: VecDeque<((Option<String>, String), Vec<String>)>,
     /// Lookups running on each other machine.
     running: HashMap<String, usize>,
+    /// This computer's go through its core too (WSL): limited alike, as machine "".
+    here: bool,
 }
 
 impl FolderLooks {
+    fn machine<'a>(&self, on: &'a Option<String>) -> Option<&'a str> {
+        on.as_deref().or(self.here.then_some(""))
+    }
+
     /// A folder still waiting is looked at once, so a slow machine's list can't grow.
     fn add(&mut self, place: (Option<String>, String), addrs: Vec<String>) {
         match self.due.iter_mut().find(|(p, _)| *p == place) {
@@ -6176,19 +6195,19 @@ impl FolderLooks {
         }
     }
 
-    /// The next lookup to start. This computer's don't go through a core: no limit.
+    /// The next lookup to start. No limit for those that don't go through a core.
     fn next(&mut self) -> Option<((Option<String>, String), Vec<String>)> {
-        let room = |on: &Option<String>| on.as_ref().is_none_or(|m| self.running.get(m).is_none_or(|n| *n < REMOTE_LOOKS));
+        let room = |on: &Option<String>| self.machine(on).is_none_or(|m| self.running.get(m).is_none_or(|n| *n < REMOTE_LOOKS));
         let at = self.due.iter().position(|((on, _), _)| room(on))?;
         let look = self.due.remove(at)?;
-        if let Some(machine) = &look.0.0 {
-            *self.running.entry(machine.clone()).or_default() += 1;
+        if let Some(machine) = self.machine(&look.0.0) {
+            *self.running.entry(machine.to_owned()).or_default() += 1;
         }
         Some(look)
     }
 
     fn done(&mut self, on: &Option<String>) {
-        if let Some(n) = on.as_ref().and_then(|m| self.running.get_mut(m)) {
+        if let Some(n) = self.machine(on).and_then(|m| self.running.get_mut(m)) {
             *n -= 1;
         }
     }
@@ -6200,27 +6219,33 @@ pub static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// The repo a folder is in (a worktree counts as its main checkout's), else the
 /// folder itself, and the branch; and whether it is a repo (or git couldn't say).
-fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, bool) {
+/// None when `core`, which runs git in WSL, gave no answer: what was known stands.
+fn folder_info(cwd: &str, home: &str, on: Option<&str>, core: Option<&Core>) -> Option<(model::FolderInfo, bool)> {
     let none = model::FolderInfo { top: cwd.into(), branch: None };
     if on.is_none() && cwd == home {
-        return (none, false);
+        return Some((none, false));
     }
     let args = ["-C", cwd, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"].map(str::to_owned);
-    let ran = match on {
-        Some(m) => mods::run_remote(m, "git", &args, None).ok().map(|(code, out, err)| (code == 0, out, err)),
-        None if crate::wsl::active().is_some() => crate::wsl::command("git", None).args(&args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
-        None => crate::spawn::command("git").args(&args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
+    let ran = match (on, core) {
+        (Some(m), _) => mods::run_remote(m, "git", &args, None).ok().map(|(code, out, err)| (code == 0, out, err)),
+        // Not wsl.exe: each one is five processes on Windows.
+        (None, Some(core)) => match mods::run_in_core(core, "git", &args) {
+            Ok((code, out, err)) => Some((code == 0, out, err)),
+            Err(e) if crate::hc::error_kind(&e).is_none_or(|k| k == "unavailable") => return None,
+            Err(_) => None,
+        },
+        (None, None) => crate::spawn::command("git").args(&args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
     };
     let Some((true, out, _)) = ran else {
         // Only git's own "no" means no repo; a failed run, a repo without commits
         // or one git won't read are asked again.
         let no = ran.is_some_and(|(_, _, err)| String::from_utf8_lossy(&err).to_lowercase().contains("not a git repository"));
-        return (none, !no);
+        return Some((none, !no));
     };
     let out: Vec<String> = String::from_utf8_lossy(&out).lines().map(str::to_owned).collect();
-    let [top, head] = out.as_slice() else { return (none, true) };
+    let [top, head] = out.as_slice() else { return Some((none, true)) };
     let branch = (head != "HEAD").then(|| head.clone());
-    (model::FolderInfo { top: top.clone(), branch }, true)
+    Some((model::FolderInfo { top: top.clone(), branch }, true))
 }
 
 fn terminal_block<'a>(chrome: &'a Node, focused: Option<&str>) -> Option<&'a Node> {
@@ -10894,10 +10919,109 @@ export default class Probe extends View { render() { return div().child("probe")
     }
 
     #[test]
+    fn wsl_folders_are_looked_up_through_the_core() {
+        in_own_process("wsl_folder_looks");
+    }
+
+    #[gpui::test]
+    fn wsl_folder_looks(cx: &mut gpui::TestAppContext) {
+        use base64::Engine as _;
+        use serde_json::{Value, json};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+        if !running_alone("wsl_folder_looks") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "main", "type": "block", "content": { "tab": "active" } }));
+        let git = |code: i32, out: &str, err: &str| {
+            let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+            json!({ "code": code, "stdout": b64(out), "stderr": b64(err), "timed_out": false })
+        };
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let instead: Arc<Mutex<Option<Result<Value, Value>>>> = Arc::default();
+        let core = crate::hc::with_test_rpc({
+            let (asked, instead) = (asked.clone(), instead.clone());
+            move |request| {
+                if request["method"] != "machine.exec" { return Some(Ok(json!({}))); }
+                let params = &request["params"];
+                assert_eq!(params["env"], json!({ "LC_ALL": "C" }));
+                let argv: Vec<&str> = params["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+                let ["git", "-C", cwd, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"] = argv[..] else { panic!("{argv:?}") };
+                asked.lock().unwrap().push(cwd.to_owned());
+                if let Some(reply) = &*instead.lock().unwrap() { return Some(reply.clone()); }
+                Some(Ok(match cwd {
+                    "/tmp" => git(128, "", "fatal: not a git repository (or any of the parent directories): .git"),
+                    _ => git(0, &format!("{cwd}\nmain\n"), ""),
+                }))
+            }
+        });
+        let odd = "/home/me/it's a déjà vu";
+        let branch = |this: &super::AppWindow, addr: &str| this.model.folder_info.get(addr).and_then(|f| f.branch.clone());
+        view.update_in(cx, |this, window, cx| {
+            this.core = core;
+            this.folder_looks.here = true;
+            for i in 0..18 {
+                this.live.insert(format!("t{i}"), json!({ "cwd": format!("/src/{i}") }));
+            }
+            for (addr, cwd) in [("same", "/src/0"), ("odd", odd), ("plain", "/tmp")] {
+                this.live.insert(addr.into(), json!({ "cwd": cwd }));
+            }
+            this.track_folders(window, cx);
+            assert_eq!((this.folder_looks.running[""], this.folder_looks.due.len()), (super::REMOTE_LOOKS, 20 - super::REMOTE_LOOKS));
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, _, _| {
+            assert_eq!((this.folder_looks.running[""], this.folder_looks.due.len()), (0, 0));
+            for i in 0..18 {
+                assert_eq!(branch(this, &format!("t{i}")).as_deref(), Some("main"), "t{i}");
+            }
+            assert_eq!(branch(this, "same").as_deref(), Some("main"));
+            assert_eq!(this.model.folder_info["odd"].top, odd);
+            assert_eq!(branch(this, "plain"), None);
+            assert!(!this.folders_checked["plain"].repo && this.folders_checked["t0"].repo);
+        });
+        assert_eq!(std::mem::take(&mut *asked.lock().unwrap()).len(), 20, "once per folder");
+
+        // Busy, gone or stuck: what was known stays, and is asked for again.
+        for reply in [
+            Err(json!({ "message": "16 execs are running already", "data": { "kind": "unavailable" } })),
+            Err(json!({ "message": "lost the core" })),
+            Ok(json!({ "code": null, "stdout": "", "stderr": "", "timed_out": true })),
+        ] {
+            *instead.lock().unwrap() = Some(reply);
+            view.update_in(cx, |this, window, cx| {
+                this.live.retain(|a, _| a == "t1");
+                this.folders_checked.remove("t1");
+                this.track_folders(window, cx);
+            });
+            cx.run_until_parked();
+            view.update_in(cx, |this, _, _| {
+                assert_eq!(branch(this, "t1").as_deref(), Some("main"));
+                assert!(this.folders_checked["t1"].missed);
+            });
+        }
+        *instead.lock().unwrap() = None;
+        view.update_in(cx, |this, window, cx| {
+            this.folders_checked.get_mut("t1").unwrap().at -= super::FOLDER_RETRY + Duration::from_secs(1);
+            this.track_folders(window, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, _, _| assert!(!this.folders_checked["t1"].missed));
+
+        // Waiting for room isn't hanging.
+        *instead.lock().unwrap() = Some(Err(json!({ "message": "lost the core" })));
+        view.update_in(cx, |this, window, cx| {
+            this.folders_checked.remove("t1");
+            this.track_folders(window, cx);
+            this.folders_checked.get_mut("t1").unwrap().at -= super::FOLDER_RETRY + Duration::from_secs(1);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, _, _| assert!(this.folders_checked["t1"].missed && branch(this, "t1").is_some()));
+    }
+
+    #[test]
     fn a_folder_is_asked_again_only_when_its_answer_could_have_changed() {
         use super::{FOLDER_FALLBACK, FolderCheck, recheck};
         use std::time::{Duration, Instant};
-        let checked = |busy, repo, ago: Duration| FolderCheck { at: Instant::now() - ago, cwd: "/src".into(), busy, repo };
+        let checked = |busy, repo, ago: Duration| FolderCheck { at: Instant::now() - ago, cwd: "/src".into(), busy, repo, missed: false };
         let (now, later) = (Duration::ZERO, FOLDER_FALLBACK + Duration::from_secs(1));
         assert!(recheck(None, "/src", false, false), "never asked");
         assert!(!recheck(Some(&checked(false, true, now)), "/src", false, true), "nothing happened");
@@ -10907,6 +11031,9 @@ export default class Probe extends View { render() { return div().child("probe")
         assert!(recheck(Some(&checked(false, true, later)), "/src", false, true), "a repo, a minute on, in front");
         assert!(!recheck(Some(&checked(false, true, later)), "/src", false, false), "not while the window is behind");
         assert!(!recheck(Some(&checked(false, false, later)), "/src", false, true), "not a repo: never on a timer");
+        let missed = |ago| FolderCheck { missed: true, ..checked(false, true, ago) };
+        assert!(!recheck(Some(&missed(now)), "/src", false, true), "the core was busy just now");
+        assert!(recheck(Some(&missed(later)), "/src", false, false), "the core was busy, a while ago");
     }
 
     #[test]
