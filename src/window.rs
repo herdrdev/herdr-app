@@ -4892,6 +4892,8 @@ impl AppWindow {
             }
             copy.error = error;
         }
+        // Once for all copies: the time it takes grows with the VM's live objects.
+        runtime.collect_garbage();
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
         }
@@ -7975,6 +7977,65 @@ export default class TestSettings extends Settings {
         });
         assert_eq!(edit_heavy(&view, 3, 140, cx), (1, vec![]));
         assert!(fresh.upgrade().is_none(), "a later edit can recover again");
+    }
+
+    #[test]
+    fn an_edit_closes_sockets_read_from_nested_async_functions() {
+        in_own_process("edit_closes_nested_reads");
+    }
+
+    /// Two copies of one mod each read a socket from a nested async function.
+    /// Editing the mod reloads both, and both sockets close.
+    #[gpui::test]
+    fn edit_closes_nested_reads(cx: &mut gpui::TestAppContext) {
+        use std::io::Read as _;
+        if !running_alone("edit_closes_nested_reads") {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let source = r#"
+import { View, div } from "gpui-kit";
+import { nextCommand, setShared, shared } from "herdr";
+import { connect } from "net";
+export default class extends View {
+  init(_, cx) {
+    cx.spawn(async () => {
+      const socket = await connect("127.0.0.1", __PORT__);
+      await nextCommand();
+      setShared("test.reading", (shared("test.reading") ?? 0) + 1);
+      const reader = (async () => {
+        try {
+          while ((await socket.read(1)) !== null) {}
+        } finally {
+          socket.close();
+        }
+      })();
+      await reader;
+    });
+  }
+  render() { return div(); }
+}"#.replace("__PORT__", &listener.local_addr().unwrap().port().to_string());
+        let block = |id: &str| serde_json::json!({ "id": id, "type": "block", "content": { "mod": "reader" } });
+        let (view, cx) = open_window(cx, "reader", &source, serde_json::json!({ "id": "root", "type": "row", "children": [block("a"), block("b")] }));
+        cx.run_until_parked();
+        let peers = [(); 2].map(|_| {
+            let (peer, _) = listener.accept().unwrap();
+            peer.set_nonblocking(false).unwrap();
+            peer.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            peer
+        });
+        assert!(crate::mods::send_command("reader", "read"));
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("test.reading").and_then(|n| n.as_f64()), Some(2.0), "both copies read");
+
+        std::fs::write(crate::mods::app_dir().join("mods/reader/main.js"),
+            "import { View, div } from \"gpui-kit\";\nexport default class extends View { render() { return div(); } }\n").unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| this.files_changed(vec!["mods/reader/main.js".into()], window, cx)));
+        cx.run_until_parked();
+        for mut peer in peers {
+            assert_eq!(peer.read(&mut [0]).expect("the old socket is still open"), 0);
+        }
     }
 
     #[test]

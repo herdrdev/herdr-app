@@ -2281,7 +2281,7 @@ impl ShellRuntime {
     /// functions can await each other in a cycle that reference counting never
     /// frees, so what they hold, like an open socket, would stay open until
     /// QuickJS next collected on its own.
-    pub(crate) fn collect_garbage(&self) {
+    pub fn collect_garbage(&self) {
         self.js_runtime.run_gc();
     }
 
