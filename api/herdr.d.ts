@@ -334,6 +334,11 @@ export function commands(): { name: string; args: { name: string; required: bool
  *  and may be false when fully covered, depending on the window manager. On Wayland it
  *  stays true unless the compositor reports the xdg-shell `suspended` state (v6 or newer).
  *  Check it from a timer to pause work when false and use `render` to restart when true.
+ *
+ *  `scale_factor` is GPUI's device pixels per window pixel for the screen the window is on:
+ *  1, 2 on Retina, or a fraction where the platform supports one (Windows and Wayland
+ *  scaling). A mod that reads it in `render` redraws when the window moves to a screen of
+ *  another scale, even if its own size stays the same.
  *  Null when there is no window (during `herdr-app check`): read it as `window()?.visible`. */
 export function window(): {
   platform: "linux" | "macos" | "windows";
@@ -343,6 +348,7 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  scale_factor: number;
 } | null;
 
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last

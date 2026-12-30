@@ -9711,6 +9711,48 @@ export default class Probe extends View {
         }
     }
 
+    /// A mod that reads window().scale_factor in render redraws when the
+    /// window moves to a screen of another scale, though its pane keeps its size.
+    #[test]
+    fn mods_see_the_scale_of_the_screen_the_window_moves_to() {
+        in_own_process("scale_factor_window");
+    }
+
+    #[gpui::test]
+    fn scale_factor_window(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("scale_factor_window") {
+            return;
+        }
+        let probe = r#"import { View, div } from "gpui-kit";
+import { window, setShared } from "herdr";
+
+export default class Probe extends View {
+  render() {
+    const scale = window()?.scale_factor ?? null;
+    if (scale !== this.last) {
+      this.last = scale;
+      setShared("probe.scale", scale);
+    }
+    return div().size_full();
+  }
+}
+"#;
+        let layout = json!({ "id": "root", "type": "row", "children": [
+            { "id": "probe", "type": "block", "content": { "mod": "scale-probe" } }
+        ] });
+        let (view, cx) = open_window(cx, "scale-probe", probe, layout);
+        let mut width = None;
+        for scale in [2.0, 1.0, 2.0] {
+            cx.simulate_scale_factor_change(scale);
+            cx.run_until_parked();
+            let seen = crate::mods::shared("probe.scale").and_then(|v| v.as_f64());
+            assert_eq!(seen, Some(f64::from(scale)), "the mod reads the new scale");
+            let now = view.update(cx, |this, _| this.bounds.borrow()["probe"].size.width);
+            assert_eq!(*width.get_or_insert(now), now, "the pane keeps its width");
+        }
+    }
+
     #[test]
     fn focused_selection_follows_the_terminal_receiving_commands() {
         in_own_process("selection_view_focus");

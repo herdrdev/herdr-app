@@ -95,6 +95,7 @@ impl AppWindow {
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,
             "visible": window.is_visible(),
+            "scale_factor": window.scale_factor(),
         })
     }
 
