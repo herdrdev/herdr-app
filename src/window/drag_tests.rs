@@ -1,4 +1,157 @@
 #[test]
+fn floating_text_drags_select_and_headers_move() {
+    in_own_process("floating_selection");
+}
+
+#[gpui::test]
+fn floating_selection(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, size, Modifiers, MouseButton, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("floating_selection") { return; }
+
+    let script = r#"
+import { View, div } from "gpui-kit";
+import { TextView, v_flex, InputState, Input } from "gpui-base";
+import { props } from "herdr";
+export default class Probe extends View {
+  init() { this.input = InputState.new({ value: "Editable sample" }); }
+  render() {
+    if (props()?.behind) return div().pt(220).child(TextView.markdown("behind", "Text under the floating header").selectable(true));
+    return v_flex().w(240).h(160)
+      .child(div().h(36).child("Drag header"))
+      .child(div().h(80).child(TextView.markdown("doc", "Alpha first line\n\nBeta second line").selectable(true)))
+      .child(Input.new(this.input).h(36));
+  }
+}
+"#;
+    let layout = json!({
+        "id":"root", "type":"row", "titlebar":"none",
+        "children":[{"id":"behind","type":"block","content":{"mod":"probe","props":{"behind":true}}},
+                    {"id":"pane","type":"block","content":{"terminal":"t1"}}],
+        "floating":[{"id":"card","edge":"left","align":"center","peek":170,"content":{"mod":"probe"}}]
+    });
+    let (view, cx) = open_window(cx, "probe", script, layout);
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    view.update_in(cx, |this, window, cx| {
+        this.focused_pane = Some("pane".into());
+        this.terms["pane"].focus.focus(window, cx);
+        this.open_overlay("card".into(), json!({"kind":"window","mod":"probe","width":250,"height":170}), window, cx);
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    draw(cx);
+    draw(cx);
+    for slot in ["overlay:card", "float:card"] {
+        let origin = view.read_with(cx, |this, _| this.bounds.borrow()[slot].origin);
+        if slot == "float:card" {
+            let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| view.read(cx).terms["pane"].focus.is_focused(window));
+            cx.simulate_click(origin + point(px(30.), px(50.)), Modifiers::default());
+            draw(cx);
+            assert!(focused(cx), "a plain text click should return focus to the terminal");
+            cx.simulate_click(origin + point(px(30.), px(132.)), Modifiers::default());
+            draw(cx);
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a cmd-c" } else { "ctrl-a ctrl-c" });
+            cx.run_until_parked();
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied.as_deref(), Some("Editable sample"));
+        }
+        let drag = |cx: &mut VisualTestContext, from, to| {
+            cx.simulate_mouse_down(origin + from, MouseButton::Left, Modifiers::default());
+            draw(cx);
+            cx.simulate_mouse_move(origin + to, MouseButton::Left, Modifiers::default());
+            draw(cx);
+            if slot == "float:card" {
+                view.update(cx, |this, _| {
+                    this.float_hover.remove("card");
+                    assert_eq!(this.float_placements()["card"]["hovered"], true);
+                });
+            }
+            cx.simulate_mouse_up(origin + to, MouseButton::Left, Modifiers::default());
+            draw(cx);
+        };
+        if slot == "float:card" {
+            drag(cx, point(px(30.), px(50.)), point(px(30.), px(51.)));
+            cx.update(|window, cx| {
+                assert!(gpui_base::TextSelection::selected_text(window, cx).is_empty());
+                assert!(view.read(cx).terms["pane"].focus.is_focused(window), "a 1px movement without selected text should return focus to the terminal");
+            });
+        }
+        for (y, end, expected) in [(50., 98., "first line Beta"), (132., 132., "sample")] {
+            cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+            drag(cx, point(px(12.), px(y)), point(px(200.), px(end)));
+            assert_eq!(view.read_with(cx, |this, _| this.bounds.borrow()[slot].origin), origin, "{slot}");
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+            let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())).unwrap_or_default();
+            assert!(copied.split_whitespace().collect::<Vec<_>>().join(" ").contains(expected), "{slot}: {copied:?}");
+        }
+        cx.simulate_mouse_down(origin + point(px(20.), px(16.)), MouseButton::Left, Modifiers::default());
+        draw(cx);
+        for y in [50., 190.] {
+            cx.simulate_mouse_move(origin + point(px(90.), px(y)), MouseButton::Left, Modifiers::default());
+            draw(cx);
+            let selected = cx.update(|window, cx| gpui_base::TextSelection::selected_text(window, cx));
+            assert!(selected.is_empty(), "{slot}: {selected:?}");
+        }
+        cx.simulate_mouse_up(origin + point(px(90.), px(190.)), MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert_ne!(view.read_with(cx, |this, _| this.bounds.borrow()[slot].origin), origin, "{slot}");
+    }
+}
+
+#[test]
+fn floating_layout_drags_after_closing_the_last_input() {
+    in_own_process("floating_without_mods");
+}
+
+#[gpui::test]
+fn floating_without_mods(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, Modifiers, MouseButton, VisualTestContext};
+    use serde_json::json;
+    if !running_alone("floating_without_mods") { return; }
+
+    let script = r#"
+import { View } from "gpui-kit";
+import { InputState, Input } from "gpui-base";
+export default class Probe extends View {
+  init() { this.input = InputState.new(); }
+  render() { return Input.new(this.input).w(180).h(40); }
+}
+"#;
+    let layout = json!({"id":"root", "type":"row", "titlebar":"none", "children":[]});
+    let (view, cx) = open_window(cx, "probe", script, layout.clone());
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    view.update_in(cx, |this, window, cx| {
+        this.open_overlay("input".into(), json!({"kind":"window","mod":"probe","width":200,"height":80}), window, cx);
+    });
+    draw(cx);
+    draw(cx);
+    let origin = |cx: &mut VisualTestContext, slot: &str| view.read_with(cx, |this, _| this.bounds.borrow()[slot].origin);
+    let at = origin(cx, "overlay:input") + point(px(20.), px(20.));
+    cx.simulate_click(at, Modifiers::default());
+    view.update_in(cx, |this, window, cx| {
+        assert!(gpui_base::GlobalState::is_text_selection_suppressed(cx));
+        this.close_overlay("input", window, cx);
+        this.open_overlay("bare".into(), json!({"kind":"window","layout":layout,"width":200,"height":80}), window, cx);
+    });
+    draw(cx);
+    draw(cx);
+    let start = origin(cx, "overlay:bare");
+    let end = start + point(px(120.), px(60.));
+    cx.simulate_mouse_down(start + point(px(20.), px(20.)), MouseButton::Left, Modifiers::default());
+    draw(cx);
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    draw(cx);
+    assert_ne!(origin(cx, "overlay:bare"), start);
+}
+
+#[test]
 fn dividers_follow_the_current_layout() {
     in_own_process("divider_interaction");
 }
