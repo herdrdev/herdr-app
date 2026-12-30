@@ -946,7 +946,7 @@ impl AppWindow {
                         Some(v) => this.terminals_listed(v, window, cx),
                         None => this.tend_terminals(false, window, cx),
                     }
-                    if changed { this.sync(window, cx); }
+                    if changed { this.sync_inner(None, this.core.supports_size_control(), window, cx); }
                     this.fit_hidden_tabs(window, cx);
                     this.flush_documents(refresh, window, cx);
                 }).is_err() { break; }
@@ -1809,10 +1809,14 @@ impl AppWindow {
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_with_launch(None, window, cx);
+        self.sync_inner(None, true, window, cx);
     }
 
     fn sync_with_launch(&mut self, launch: Option<FreshLaunch<'_>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_inner(launch, true, window, cx);
+    }
+
+    fn sync_inner(&mut self, launch: Option<FreshLaunch<'_>>, fit_settled: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.enroll_link_handlers();
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
@@ -1901,6 +1905,9 @@ impl AppWindow {
                 t.view.read(cx).detach();
                 self.publish_selection(&t.address, window, cx);
             }
+        }
+        if fit_settled {
+            self.fit_settled_hidden_tabs(window, cx);
         }
 
         // A mod copy lives while its slot is in the layout, hidden or not (an
@@ -2680,7 +2687,7 @@ impl AppWindow {
         }
         self.listed_once = true;
         if changed {
-            self.sync(window, cx);
+            self.sync_inner(None, self.core.supports_size_control(), window, cx);
         } else if listed {
             self.publish(cx);
         }
@@ -3221,8 +3228,7 @@ impl AppWindow {
         let new = self.model.fresh_id_on("p", on.as_deref());
         let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
         root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
-        let size = self.model.active_tab().filter(|tab| tab.id == ctx)
-            .and_then(|_| self.initial_size(&root, &new, window));
+        let size = self.initial_size(&root, &new, window);
         Ok(TerminalLaunch {
             target: LaunchTarget::Split { target, axis },
             machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size,
