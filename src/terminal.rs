@@ -1283,11 +1283,7 @@ impl TerminalView {
         } else if n == 0 {
             return;
         } else if g.vt.alt_screen() {
-            let key = if up { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
-            let mut out = Vec::new();
-            for _ in 0..n {
-                out.extend(g.vt.encode_key(key, 0, 0, None, None));
-            }
+            let out = scroll_arrow_bytes(&mut g.vt, steps.y);
             self.send_pointer_input(&g, &out, true);
         } else {
             g.vt.scroll_viewport(if up { -(n as isize) } else { n as isize });
@@ -1890,10 +1886,30 @@ fn scroll_delta_steps(scrolled: &mut Point<f32>, delta: ScrollDelta, phase: Touc
             let y = if p.y == 0.0 { 0.0 } else { p.y.signum() * p.y.abs().max(1.0) * 3.0 * speed };
             return point(macos_wheel_steps(p.x) / 3, scroll_steps(&mut scrolled.y, phase, y, rows as f32));
         },
-        ScrollDelta::Lines(p) => p,
-        ScrollDelta::Pixels(p) => point(p.x / cell.width, p.y / cell.height),
+        ScrollDelta::Lines(p) => point(wheel_lines(p.x, cols, 1.0), wheel_lines(p.y, rows, speed)),
+        ScrollDelta::Pixels(p) => point(p.x / cell.width, p.y / cell.height * speed),
     };
-    point(scroll_steps(&mut scrolled.x, phase, lines.x, cols as f32), scroll_steps(&mut scrolled.y, phase, lines.y * speed, rows as f32))
+    point(scroll_steps(&mut scrolled.x, phase, lines.x, cols as f32), scroll_steps(&mut scrolled.y, phase, lines.y, rows as f32))
+}
+
+fn wheel_lines(lines: f32, extent: u16, speed: f32) -> f32 {
+    // Windows GPUI multiplies wheel ticks by WHEEL_PAGESCROLL (UINT_MAX).
+    // Recover fractional pages before accumulating, independent of line speed.
+    let limit = u16::MAX as f32;
+    if lines.abs() > limit {
+        (lines / u32::MAX as f32 * extent as f32).clamp(-limit, limit)
+    } else {
+        lines * speed
+    }
+}
+
+fn scroll_arrow_bytes(vt: &mut Vt, steps: i32) -> Vec<u8> {
+    let key = if steps > 0 { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
+    let mut out = Vec::new();
+    for _ in 0..steps.unsigned_abs() {
+        out.extend(vt.encode_key(key, 0, 0, None, None));
+    }
+    out
 }
 
 fn scroll_mouse_bytes(vt: &mut Vt, steps: Point<i32>, mods: Modifiers, x: f32, y: f32, size: (u32, u32, f32, f32)) -> Vec<u8> {
@@ -5642,6 +5658,49 @@ mod tests {
                 let wheels = super::scroll_mouse_bytes(&mut vt, gpui::point(1, 1), mods, 15.0, 25.0, size);
                 assert_eq!(wheels, [expected(64, false, 15), expected(66, false, 15)].concat(), "mode {mode}, modifiers {bits}");
             }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn wheel_page_scroll_preserves_fractional_and_multiple_notches() {
+        use gpui::{point, px, size, ScrollDelta, TouchPhase};
+        let cell = size(px(10.), px(20.));
+        for speed in [1., 2.] {
+            for direction in [-1, 1] {
+                for (ticks, events, pages) in [(30, 4, 1), (120, 1, 1), (240, 1, 2)] {
+                    let lines = (direction * ticks) as f32 / 120. * u32::MAX as f32;
+                    let delta = ScrollDelta::Lines(point(lines, lines));
+                    let mut scrolled = point(0., 0.);
+                    let mut total = point(0, 0);
+                    for _ in 0..events {
+                        total += super::scroll_delta_steps(&mut scrolled, delta, TouchPhase::Moved, cell, 83, 25, speed);
+                    }
+                    assert_eq!(total, point(direction * pages * 83, direction * pages * 25));
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn wheel_page_scroll_bounds_mouse_reports_and_alternate_screen_arrows() {
+        use gpui::{point, px, size, ScrollDelta, TouchPhase};
+        let cell = size(px(10.), px(20.));
+        let mut scrolled = point(0., 0.);
+        let mut vt = Vt::new(80, 24);
+        vt.write(b"\x1b[?1049h");
+        let page = u32::MAX as f32;
+        for (lines, speed, count) in [(3., 1., 3), (-3., 2., -6), (page, 0.1, 24), (-page, 5., -24)] {
+            let steps = super::scroll_delta_steps(&mut scrolled, ScrollDelta::Lines(point(0., lines)), TouchPhase::Moved, cell, 80, 24, speed);
+            assert_eq!(steps, point(0, count));
+            let n = count.unsigned_abs() as usize;
+            let arrow = if count > 0 { b"\x1b[A" } else { b"\x1b[B" };
+            assert_eq!(super::scroll_arrow_bytes(&mut vt, steps.y), arrow.repeat(n));
+            vt.write(b"\x1b[?1000h\x1b[?1006h");
+            let report = if count > 0 { b"\x1b[<64;2;2M" } else { b"\x1b[<65;2;2M" };
+            assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), 15., 25., (80, 24, 10., 20.)), report.repeat(n));
+            vt.write(b"\x1b[?1000l");
         }
     }
 
