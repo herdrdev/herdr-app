@@ -682,7 +682,8 @@ impl TestAppContext {
     }
 
     /// Returns the `TestWindow` backing the given handle.
-    pub(crate) fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
+    // HERDR: public so herdr-app's tests can drive platform frames (G14).
+    pub fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
         test_window(&self.app, window)
     }
 

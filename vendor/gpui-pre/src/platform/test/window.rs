@@ -1,5 +1,6 @@
 use crate::{
-    AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult, DisplayId, GpuSpecs,
+    AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult, DisplayId,
+    DrawOutcome, GpuSpecs,
     HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels, Platform, PlatformAtlas, PlatformDisplay,
     PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PromptButton, RequestFrameOptions, Scene, Size, TestDisplay, TestPlatform,
@@ -56,6 +57,8 @@ pub(crate) struct TestWindowState {
     frame_wake_count: Rc<Cell<usize>>,
     frame_scheduled: bool,
     frame_callback_pending: bool,
+    defer_next_draw: bool,
+    draw_count: usize,
     input_handler: Option<PlatformInputHandler>,
     text_input_configurations: Vec<TextInputConfiguration>,
     text_input_state_changes: Vec<TextInputStateChange>,
@@ -137,6 +140,8 @@ impl TestWindow {
             frame_wake_count: Rc::new(Cell::new(0)),
             frame_scheduled: false,
             frame_callback_pending: false,
+            defer_next_draw: false,
+            draw_count: 0,
             input_handler: None,
             text_input_configurations: Vec::new(),
             text_input_state_changes: Vec::new(),
@@ -344,6 +349,17 @@ impl TestWindow {
     /// Returns how many times this window's frame waker has been invoked.
     pub fn frame_wake_count(&self) -> usize {
         self.0.lock().frame_wake_count.get()
+    }
+
+    // HERDR: from gpui #731.
+    /// Makes the next draw report [`DrawOutcome::Deferred`].
+    pub fn defer_next_draw(&self) {
+        self.0.lock().defer_next_draw = true;
+    }
+
+    /// Returns how many times GPUI has asked this window to draw a scene.
+    pub fn draw_count(&self) -> usize {
+        self.0.lock().draw_count
     }
 
     /// Delivers a frame request to the window, as the platform's frame source
@@ -680,6 +696,18 @@ impl PlatformWindow for TestWindow {
         if let Some(renderer) = &mut state.renderer {
             renderer.render_scene(scene, device_size).warn_on_err();
         }
+    }
+
+    fn draw_with_outcome(&self, scene: &Scene) -> DrawOutcome {
+        {
+            let mut state = self.0.lock();
+            state.draw_count += 1;
+            if std::mem::take(&mut state.defer_next_draw) {
+                return DrawOutcome::Deferred;
+            }
+        }
+        self.draw(scene);
+        DrawOutcome::Presented
     }
 
     fn sprite_atlas(&self) -> sync::Arc<dyn crate::PlatformAtlas> {

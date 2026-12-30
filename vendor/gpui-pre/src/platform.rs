@@ -1281,6 +1281,18 @@ pub enum TextInputStateChange {
     ContentChanged,
 }
 
+// HERDR: from gpui #731.
+/// The result of [`PlatformWindow::draw_with_outcome`].
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum DrawOutcome {
+    /// The scene was submitted for presentation.
+    Presented,
+    /// Presentation could not proceed yet (for example, no swapchain drawable
+    /// was ready). GPUI keeps the built scene pending and retries on a later
+    /// frame request.
+    Deferred,
+}
+
 #[expect(missing_docs)]
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
@@ -1410,6 +1422,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
     fn draw(&self, scene: &Scene);
+    // HERDR: from gpui #731. A default method, not a new `draw` return type, so
+    // platform crates that always present stay untouched.
+    fn draw_with_outcome(&self, scene: &Scene) -> DrawOutcome {
+        self.draw(scene);
+        DrawOutcome::Presented
+    }
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
