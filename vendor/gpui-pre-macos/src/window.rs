@@ -1,6 +1,9 @@
 use crate::{
     BoolExt, MacDisplay, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
-    TISGetInputSourceProperty, WindowFrameSource, events::platform_input_from_native,
+    TISGetInputSourceProperty, WindowFrameSource,
+    // HERDR: from gpui #728 (acquire Metal drawables off the main thread).
+    drawable_request::{Acquired, DrawableRequest},
+    events::platform_input_from_native,
     main_queue_source,
     kTISPropertyInputSourceType, kTISTypeKeyboardInputMethodModeEnabled,
     kTISTypeKeyboardInputMethodWithoutModes, kTISTypeKeyboardInputMode,
@@ -10,7 +13,8 @@ use anyhow::Result;
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, MainThreadBound};
 use gpui::{
-    AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
+    AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, DrawOutcome,
+    ExternalDragPayload,
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent, Keystroke,
     Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput,
@@ -675,6 +679,7 @@ struct MacWindowState {
     woken: bool,
     idle_frames: u32,
     renderer: renderer::Renderer,
+    drawable: DrawableRequest,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
@@ -917,6 +922,7 @@ impl MacWindowState {
     }
 
     fn stop_display_link(&mut self) {
+        self.drawable.discard();
         match &mut self.frame_source {
             FrameSource::View(link) => link.stop(),
             FrameSource::DisplayLink(Some(frame_source)) => frame_source.stop(),
@@ -1217,6 +1223,7 @@ impl MacWindow {
                     woken: false,
                     idle_frames: 0,
                     renderer,
+                    drawable: DrawableRequest::default(),
                     request_frame_callback: None,
                     event_callback: None,
                     activate_callback: None,
@@ -1505,6 +1512,7 @@ impl Drop for MacWindow {
         // the adapter here so the native view, its `CAMetalLayer` and the
         // renderer's command queue are actually released with the window.
         drop(this.accesskit_adapter.take());
+        this.drawable.discard();
         this.renderer.destroy();
         let window = this.native_window;
         let sheet_parent = this.sheet_parent.take();
@@ -2247,16 +2255,38 @@ impl PlatformWindow for MacWindow {
     }
 
     fn draw(&self, scene: &gpui::Scene) {
-        if let Some(view_link) = &self.2 {
-            view_link.did_present();
-        }
+        self.draw_with_outcome(scene);
+    }
+
+    // HERDR: from gpui #728. While no drawable is ready the frame is retried on
+    // the next tick instead of blocking the main thread in `nextDrawable`.
+    fn draw_with_outcome(&self, scene: &gpui::Scene) -> DrawOutcome {
         let mut this = self.0.lock();
+        let acquired = if let Some(view_link) = &self.2 {
+            let acquired = this
+                .drawable
+                .for_draw(&this.renderer, &this.background_executor);
+            match acquired {
+                Acquired::Pending => return DrawOutcome::Deferred,
+                Acquired::Failed => {}
+                Acquired::Drawable(_) | Acquired::Synchronous => view_link.did_present(),
+            }
+            acquired
+        } else {
+            Acquired::Synchronous
+        };
         let native_view_layout = native_views::plan_layout(&this, scene);
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
-        this.renderer.draw(scene);
+        match acquired {
+            Acquired::Drawable(drawable) => this.renderer.draw_with_drawable(scene, Some(drawable)),
+            Acquired::Synchronous => this.renderer.draw(scene),
+            Acquired::Failed => log::error!("failed to retrieve next drawable"),
+            Acquired::Pending => unreachable!("deferred above"),
+        }
         drop(this);
         native_views::apply_layout(&self.0, native_view_layout);
+        DrawOutcome::Presented
     }
 
     unsafe fn attach_native_view(
@@ -3797,7 +3827,20 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
     });
-    window_state.lock().request_frame_callback = Some(callback);
+    let mut lock = window_state.lock();
+    lock.request_frame_callback = Some(callback);
+    // HERDR: from gpui #728. Acquire at most one frame ahead, and only while GPUI
+    // wants another frame. Without that demand, return the drawable so a window
+    // that went idle doesn't hold one of the layer's three.
+    if frames.has_pending_wake() {
+        lock.drawable.prefetch(
+            lock.renderer.layer().expect("window renderer has a layer"),
+            &lock.background_executor,
+        );
+    } else {
+        lock.drawable.discard();
+    }
+    drop(lock);
     frames.end_frame();
     native_views::check_pointer_after_frame(window_state);
 }
