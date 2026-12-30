@@ -193,6 +193,13 @@ struct Shared {
     captured_alt: bool,
     size: GhosttySizeReportSize,
     held_since: Option<Instant>,
+    /// The kitty images on screen when the hold began, like the captured text.
+    held_placements: Vec<Placement>,
+    /// Pixels of held images that weren't painted yet: the terminal frees them
+    /// as soon as the next image with the same id starts to arrive.
+    held_images: HashMap<u32, KittyImage<'static>>,
+    /// The placements last painted.
+    drawn_placements: Vec<Placement>,
     title_changed: bool,
     /// Replies the terminal writes back to the program (e.g. kitty graphics acks).
     replies: Vec<u8>,
@@ -206,6 +213,83 @@ impl Shared {
         if unsafe { ghostty_render_state_update(self.state, term) } == GHOSTTY_SUCCESS {
             self.captured_alt = active_screen_is_alt(term);
         }
+    }
+
+    fn capture_images(&mut self, term: GhosttyTerminal) {
+        let held = Vt::read_placements(term, self.size);
+        self.held_images.retain(|id, image| held.iter().any(|p| p.image == *id && p.generation == image.generation));
+        for p in &held {
+            let painted = self.drawn_placements.iter().any(|d| (d.image, d.generation, d.source) == (p.image, p.generation, p.source));
+            if !painted
+                && !self.held_images.contains_key(&p.image)
+                && let Some(image) = unsafe { KittyImage::stored(term, p.image) }
+            {
+                self.held_images.insert(p.image, KittyImage { data: image.data.into_owned().into(), ..image });
+            }
+        }
+        self.held_placements = held;
+    }
+}
+
+/// A kitty image's pixels, in the terminal's storage or copied from it.
+struct KittyImage<'a> {
+    generation: u64,
+    width: u32,
+    height: u32,
+    /// Bytes per pixel: RGBA, RGB, gray and alpha, or gray.
+    bpp: usize,
+    data: std::borrow::Cow<'a, [u8]>,
+}
+
+impl<'a> KittyImage<'a> {
+    /// The image the terminal stores now. Valid until the terminal is written to.
+    unsafe fn stored(term: GhosttyTerminal, id: u32) -> Option<Self> {
+        unsafe {
+            let mut g: GhosttyKittyGraphics = std::ptr::null_mut();
+            ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &mut g as *mut _ as *mut c_void);
+            let img = (!g.is_null()).then(|| ghostty_kitty_graphics_image(g, id)).filter(|i| !i.is_null())?;
+            let (mut generation, mut width, mut height, mut fmt) = (0u64, 0u32, 0u32, GHOSTTY_KITTY_IMAGE_FORMAT_RGBA);
+            let (mut ptr, mut len): (*const u8, usize) = (std::ptr::null(), 0);
+            ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_GENERATION, &mut generation as *mut _ as *mut c_void);
+            ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_WIDTH, &mut width as *mut _ as *mut c_void);
+            ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_HEIGHT, &mut height as *mut _ as *mut c_void);
+            ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_FORMAT, &mut fmt as *mut _ as *mut c_void);
+            if ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR, &mut ptr as *mut _ as *mut c_void) != GHOSTTY_SUCCESS || ptr.is_null() {
+                return None;
+            }
+            ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN, &mut len as *mut _ as *mut c_void);
+            let bpp = match fmt {
+                GHOSTTY_KITTY_IMAGE_FORMAT_RGB => 3,
+                GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA => 2,
+                GHOSTTY_KITTY_IMAGE_FORMAT_GRAY => 1,
+                _ => 4,
+            };
+            Some(Self { generation, width, height, bpp, data: std::slice::from_raw_parts(ptr, len).into() })
+        }
+    }
+
+    /// The pixels as BGRA (what GPUI uploads), cropped to `source`.
+    fn bgra(&self, source: [u32; 4]) -> Option<(u32, u32, Vec<u8>)> {
+        let [sx, sy, sw, sh] = source;
+        let (sw, sh) = (sw.min(self.width.saturating_sub(sx)), sh.min(self.height.saturating_sub(sy)));
+        if sw == 0 || sh == 0 {
+            return None;
+        }
+        let mut out = Vec::with_capacity((sw * sh * 4) as usize);
+        for y in sy..sy + sh {
+            for x in sx..sx + sw {
+                let i = ((y * self.width + x) as usize) * self.bpp;
+                let p = self.data.get(i..i + self.bpp)?;
+                let (r, g, b, a) = match self.bpp {
+                    4 => (p[0], p[1], p[2], p[3]),
+                    3 => (p[0], p[1], p[2], 255),
+                    2 => (p[0], p[0], p[0], p[1]),
+                    _ => (p[0], p[0], p[0], 255),
+                };
+                out.extend_from_slice(&[b, g, r, a]);
+            }
+        }
+        Some((sw, sh, out))
     }
 }
 
@@ -570,7 +654,6 @@ pub struct Vt {
     /// The width and colors they were read with: a change reads every row.
     seen_with: (u16, u64),
     placements_cache: RefCell<Option<Vec<Placement>>>,
-    drawn_placements: Vec<Placement>,
     /// Whether the program wants win32 key events (Ghostty doesn't track it).
     pub win32: crate::win32_keys::Win32Input,
 }
@@ -698,6 +781,7 @@ unsafe extern "C" fn on_render_hold(term: GhosttyTerminal, userdata: *mut c_void
     if held {
         // Capture the finished frame the program wants on screen before it redraws.
         shared.capture(term);
+        shared.capture_images(term);
         shared.held_since = Some(Instant::now());
     } else {
         shared.held_since = None;
@@ -752,7 +836,7 @@ impl Vt {
             ok(ghostty_mouse_event_new(std::ptr::null(), &mut mouse_event), "mouse_event_new");
 
             install_png_decoder();
-            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, title_changed: false, replies: Vec::new(), core_size_reports: false, clipboard_write: true, clipboard: [None, None] });
+            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, held_placements: Vec::new(), held_images: HashMap::new(), drawn_placements: Vec::new(), title_changed: false, replies: Vec::new(), core_size_reports: false, clipboard_write: true, clipboard: [None, None] });
             let ud = &mut *shared as *mut Shared as *const c_void;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_USERDATA, ud);
             let hold: GhosttyTerminalRenderHoldFn = Some(on_render_hold);
@@ -817,7 +901,6 @@ impl Vt {
                 seen: HashMap::new(),
                 seen_with: (0, 0),
                 placements_cache: RefCell::new(None),
-                drawn_placements: Vec::new(),
                 win32: Default::default(),
             };
             vt.apply_theme();
@@ -861,12 +944,16 @@ impl Vt {
         std::mem::take(&mut self.shared.replies)
     }
 
-    /// Images from the last painted frame stay visible while the program redraws.
+    /// The images to paint. While the program redraws, the ones when it began,
+    /// like the text: with updates back to back, every paint can land inside one.
     pub fn placements_for_paint(&mut self) -> &[Placement] {
-        if self.shared.held_since.is_none() {
-            self.drawn_placements = self.placements();
+        if self.shared.held_since.is_some() {
+            self.shared.drawn_placements = self.shared.held_placements.clone();
+        } else {
+            self.shared.held_images.clear();
+            self.shared.drawn_placements = self.placements();
         }
-        &self.drawn_placements
+        &self.shared.drawn_placements
     }
 
     /// Visible kitty graphics placements, bottom layer first.
@@ -874,10 +961,17 @@ impl Vt {
         if let Some(placements) = self.placements_cache.borrow().as_ref() {
             return placements.clone();
         }
+        let out = Self::read_placements(self.term, self.shared.size);
+        *self.placements_cache.borrow_mut() = Some(out.clone());
+        out
+    }
+
+    /// Reads the placements from the terminal (also in its callbacks, without a `Vt`).
+    fn read_placements(term: GhosttyTerminal, screen: GhosttySizeReportSize) -> Vec<Placement> {
         let mut out = Vec::new();
         unsafe {
             let mut g: GhosttyKittyGraphics = std::ptr::null_mut();
-            if ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &mut g as *mut _ as *mut c_void) != GHOSTTY_SUCCESS || g.is_null() {
+            if ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &mut g as *mut _ as *mut c_void) != GHOSTTY_SUCCESS || g.is_null() {
                 return out;
             }
             let mut it: GhosttyKittyGraphicsPlacementIterator = std::ptr::null_mut();
@@ -904,7 +998,7 @@ impl Vt {
                         continue;
                     }
                     let mut info = GhosttyKittyGraphicsPlacementRenderInfo { size: std::mem::size_of::<GhosttyKittyGraphicsPlacementRenderInfo>(), ..Default::default() };
-                    if ghostty_kitty_graphics_placement_render_info(it, img, self.term, &mut info) != GHOSTTY_SUCCESS || !info.viewport_visible {
+                    if ghostty_kitty_graphics_placement_render_info(it, img, term, &mut info) != GHOSTTY_SUCCESS || !info.viewport_visible {
                         continue;
                     }
                     let mut generation = 0u64;
@@ -913,8 +1007,8 @@ impl Vt {
                     ghostty_kitty_graphics_placement_get(it, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET, &mut offset[0] as *mut _ as *mut c_void);
                     ghostty_kitty_graphics_placement_get(it, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET, &mut offset[1] as *mut _ as *mut c_void);
                     // Ghostty sizes placements using offsets clamped to the first cell.
-                    offset[0] = offset[0].min(self.shared.size.cell_width.saturating_sub(1));
-                    offset[1] = offset[1].min(self.shared.size.cell_height.saturating_sub(1));
+                    offset[0] = offset[0].min(screen.cell_width.saturating_sub(1));
+                    offset[1] = offset[1].min(screen.cell_height.saturating_sub(1));
                     out.push(Placement {
                         image: id,
                         generation,
@@ -930,27 +1024,26 @@ impl Vt {
                 }
             }
             ghostty_kitty_graphics_placement_iterator_free(it);
-            out.extend(self.kitty_virtual_image_placements(g, &specs));
+            out.extend(Self::kitty_virtual_image_placements(term, screen.columns, screen.rows, g, &specs));
         }
         out.sort_by_key(|p| p.z);
-        *self.placements_cache.borrow_mut() = Some(out.clone());
         out
     }
 
-    fn kitty_virtual_image_placements(&self, graphics: GhosttyKittyGraphics, specs: &[KittyVirtualPlacementSpec]) -> Vec<Placement> {
+    fn kitty_virtual_image_placements(term: GhosttyTerminal, cols: u16, rows: u16, graphics: GhosttyKittyGraphics, specs: &[KittyVirtualPlacementSpec]) -> Vec<Placement> {
         if specs.is_empty() {
             return Vec::new();
         }
         let (mut width, mut height) = (0u32, 0u32);
         unsafe {
-            ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_WIDTH_PX, &mut width as *mut _ as *mut c_void);
-            ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_HEIGHT_PX, &mut height as *mut _ as *mut c_void);
+            ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_WIDTH_PX, &mut width as *mut _ as *mut c_void);
+            ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_HEIGHT_PX, &mut height as *mut _ as *mut c_void);
         }
-        let cell_width = (width / u32::from(self.cols.max(1))).max(1);
-        let cell_height = (height / u32::from(self.rows.max(1))).max(1);
+        let cell_width = (width / u32::from(cols.max(1))).max(1);
+        let cell_height = (height / u32::from(rows.max(1))).max(1);
         let mut runs = Vec::new();
-        for y in 0..self.rows {
-            let Some(first) = self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, 0, u32::from(y)) else { continue };
+        for y in 0..rows {
+            let Some(first) = Self::grid_ref_in(term, GHOSTTY_POINT_TAG_VIEWPORT, 0, u32::from(y)) else { continue };
             let mut row = GhosttyRow::default();
             let mut placeholders = false;
             unsafe {
@@ -961,8 +1054,8 @@ impl Vt {
                 continue;
             }
             let mut current: Option<KittyVirtualRun> = None;
-            for x in 0..self.cols {
-                let cell = self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, x, u32::from(y))
+            for x in 0..cols {
+                let cell = Self::grid_ref_in(term, GHOSTTY_POINT_TAG_VIEWPORT, x, u32::from(y))
                     .and_then(|grid_ref| kitty_virtual_cell(x, y, &grid_ref));
                 match cell {
                     Some(cell) => {
@@ -1021,49 +1114,13 @@ impl Vt {
         placements
     }
 
-    /// An image's pixels as BGRA (what GPUI uploads), cropped to `source`.
-    pub fn image_bgra(&self, id: u32, source: [u32; 4]) -> Option<(u32, u32, Vec<u8>)> {
-        unsafe {
-            let mut g: GhosttyKittyGraphics = std::ptr::null_mut();
-            ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &mut g as *mut _ as *mut c_void);
-            let img = (!g.is_null()).then(|| ghostty_kitty_graphics_image(g, id)).filter(|i| !i.is_null())?;
-            let (mut w, mut h, mut fmt) = (0u32, 0u32, GHOSTTY_KITTY_IMAGE_FORMAT_RGBA);
-            let (mut ptr, mut len): (*const u8, usize) = (std::ptr::null(), 0);
-            ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_WIDTH, &mut w as *mut _ as *mut c_void);
-            ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_HEIGHT, &mut h as *mut _ as *mut c_void);
-            ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_FORMAT, &mut fmt as *mut _ as *mut c_void);
-            if ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR, &mut ptr as *mut _ as *mut c_void) != GHOSTTY_SUCCESS || ptr.is_null() {
-                return None;
-            }
-            ghostty_kitty_graphics_image_get(img, GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN, &mut len as *mut _ as *mut c_void);
-            let px = std::slice::from_raw_parts(ptr, len);
-            let bpp = match fmt {
-                GHOSTTY_KITTY_IMAGE_FORMAT_RGB => 3,
-                GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA => 2,
-                GHOSTTY_KITTY_IMAGE_FORMAT_GRAY => 1,
-                _ => 4,
-            };
-            let [sx, sy, sw, sh] = source;
-            let (sw, sh) = (sw.min(w.saturating_sub(sx)), sh.min(h.saturating_sub(sy)));
-            if sw == 0 || sh == 0 {
-                return None;
-            }
-            let mut out = Vec::with_capacity((sw * sh * 4) as usize);
-            for y in sy..sy + sh {
-                for x in sx..sx + sw {
-                    let i = ((y * w + x) as usize) * bpp;
-                    let p = px.get(i..i + bpp)?;
-                    let (r, g, b, a) = match bpp {
-                        4 => (p[0], p[1], p[2], p[3]),
-                        3 => (p[0], p[1], p[2], 255),
-                        2 => (p[0], p[0], p[0], p[1]),
-                        _ => (p[0], p[0], p[0], 255),
-                    };
-                    out.extend_from_slice(&[b, g, r, a]);
-                }
-            }
-            Some((sw, sh, out))
+    /// The pixels `p` shows, as BGRA (what GPUI uploads).
+    pub fn image_bgra(&self, p: &Placement) -> Option<(u32, u32, Vec<u8>)> {
+        if self.shared.held_since.is_none() {
+            return unsafe { KittyImage::stored(self.term, p.image) }?.bgra(p.source);
         }
+        // During a hold the terminal may already store the next image.
+        self.shared.held_images.get(&p.image).filter(|image| image.generation == p.generation)?.bgra(p.source)
     }
 
     /// Feeds one mouse step of a selection gesture (cell + pixel position in the grid).
@@ -1284,10 +1341,14 @@ impl Vt {
     }
 
     fn grid_ref(&self, tag: GhosttyPointTag, x: u16, y: u32) -> Option<GhosttyGridRef> {
+        Self::grid_ref_in(self.term, tag, x, y)
+    }
+
+    fn grid_ref_in(term: GhosttyTerminal, tag: GhosttyPointTag, x: u16, y: u32) -> Option<GhosttyGridRef> {
         let mut r = GhosttyGridRef { size: std::mem::size_of::<GhosttyGridRef>(), ..Default::default() };
         let mut p = GhosttyPoint { tag, ..Default::default() };
         p.value.coordinate = GhosttyPointCoordinate { x, y };
-        (unsafe { ghostty_terminal_grid_ref(self.term, p, &mut r) } == GHOSTTY_SUCCESS).then_some(r)
+        (unsafe { ghostty_terminal_grid_ref(term, p, &mut r) } == GHOSTTY_SUCCESS).then_some(r)
     }
 
     /// The text and width of the cells of viewport row `row`, as the screen holds
@@ -1541,6 +1602,14 @@ impl Vt {
         let core_reports = std::mem::replace(&mut self.shared.core_size_reports, true);
         self.resize(self.cols, self.rows, cell_w, cell_h);
         self.shared.core_size_reports = core_reports;
+    }
+
+    /// Lets kitty images arrive in shared memory, as in Ghostty: a frame is a
+    /// name instead of megabytes of base64. Only for programs on this machine;
+    /// the name is opened (and unlinked) here.
+    pub fn allow_shared_memory_images(&mut self) {
+        let on = true;
+        unsafe { ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM, &on as *const _ as *const c_void) };
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
@@ -1936,7 +2005,7 @@ impl Vt {
 
             let mut drawn = self.drawable();
             if self.shared.held_since.is_some() {
-                // Kitty images still show the last painted generation.
+                // The images painted may be older than the live ones.
                 drawn.1 = self.drawn.1;
             }
             self.drawn = drawn;
@@ -2901,7 +2970,7 @@ mod tests {
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!((p[0].image, p[0].col, p[0].row), (7, 0, 0));
         assert_eq!(p[0].pixel_geometry(9.75, 20.5, 1.0), [0.0, 0.0, 1.0, 1.0]);
-        let (w, h, bgra) = vt.image_bgra(7, p[0].source).unwrap();
+        let (w, h, bgra) = vt.image_bgra(&p[0]).unwrap();
         assert_eq!((w, h), (1, 1));
         assert_eq!(&bgra[..], &[0, 0, 255, 255]);
         let reply = String::from_utf8(vt.take_replies()).unwrap();
@@ -2945,6 +3014,101 @@ mod tests {
         let after = vt.placements_for_paint();
         assert_eq!(after.len(), 1);
         assert_ne!(after[0].generation, before[0].generation);
+    }
+
+    #[test]
+    fn images_follow_the_text_when_every_paint_lands_in_a_synchronized_update() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        vt.write(b"\x1b[HT0\x1b_Ga=T,f=32,s=1,v=1,i=1,p=1,C=1,q=2;/wAA/w==\x1b\\");
+        vt.frame();
+        let mut last = vt.placements_for_paint()[0].generation;
+        vt.write(b"\x1b[?2026h\x1b_Ga=d,d=i,i=1,p=1,q=2\x1b\\");
+        for n in 1..=5 {
+            // One update ends and the next begins before the paint. Its image
+            // has started to arrive, which frees the pixels of the last one.
+            vt.write(format!("\x1b[HT{n}\x1b_Ga=T,f=32,s=1,v=1,i=1,p=1,C=1,q=2;AP8A/w==\x1b\\\x1b[?2026l\x1b[?2026h\x1b_Ga=d,d=i,i=1,p=1,q=2\x1b\\\x1b_Ga=T,f=32,s=1,v=1,i=1,p=1,C=1,q=2,m=1;AAD/\x1b\\").as_bytes());
+            assert_eq!(vt.frame().rows[0][1].text, n.to_string());
+            let shown = vt.placements_for_paint().to_vec();
+            assert_eq!(shown.len(), 1);
+            assert!(shown[0].generation > last, "update {n} shows its image");
+            assert_eq!(vt.image_bgra(&shown[0]).unwrap().2, [0, 255, 0, 255]);
+            last = shown[0].generation;
+            vt.write(b"\x1b_Gm=0;/w==\x1b\\");
+            assert_eq!(vt.placements_for_paint(), shown, "the finished image waits for its update to end");
+        }
+        vt.write(b"\x1b[?2026l");
+        vt.frame();
+        let shown = vt.placements_for_paint().to_vec();
+        assert_eq!(vt.image_bgra(&shown[0]).unwrap().2, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn synchronized_updates_copy_only_images_that_were_not_painted() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        vt.write(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,p=1,C=1,q=2;/wAA/w==\x1b\\\x1b[?2026h");
+        assert_eq!(vt.shared.held_images.len(), 1);
+        vt.write(b"\x1b[?2026l");
+        vt.frame();
+        vt.placements_for_paint();
+        assert!(vt.shared.held_images.is_empty());
+        vt.write(b"\x1b[?2026h");
+        assert!(vt.shared.held_images.is_empty());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn kitty_images_come_in_shared_memory_once_allowed() {
+        use base64::Engine;
+        // On Linux a shared memory object is a file in /dev/shm.
+        #[cfg(target_os = "linux")]
+        fn shared(name: &str, pixel: [u8; 4]) {
+            std::fs::write(format!("/dev/shm{name}"), pixel).unwrap();
+        }
+        #[cfg(target_os = "linux")]
+        fn unshare(name: &str) {
+            let _ = std::fs::remove_file(format!("/dev/shm{name}"));
+        }
+        #[cfg(target_os = "macos")]
+        fn unshare(name: &str) {
+            let c = std::ffi::CString::new(name).unwrap();
+            unsafe { libc::shm_unlink(c.as_ptr()) };
+        }
+        #[cfg(target_os = "macos")]
+        fn shared(name: &str, pixel: [u8; 4]) {
+            // macOS sizes a shared memory object only once.
+            unshare(name);
+            let c = std::ffi::CString::new(name).unwrap();
+            unsafe {
+                let fd = libc::shm_open(c.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600 as libc::c_uint);
+                assert!(fd >= 0);
+                assert_eq!(libc::ftruncate(fd, 4), 0);
+                let map = libc::mmap(std::ptr::null_mut(), 4, libc::PROT_WRITE, libc::MAP_SHARED, fd, 0);
+                assert_ne!(map, libc::MAP_FAILED);
+                std::ptr::copy_nonoverlapping(pixel.as_ptr(), map as *mut u8, 4);
+                libc::munmap(map, 4);
+                libc::close(fd);
+            }
+        }
+        let show = |vt: &mut Vt, name: &str| {
+            let name64 = base64::engine::general_purpose::STANDARD.encode(name);
+            vt.write(format!("\x1b_Ga=T,t=s,f=32,s=1,v=1,i=1,p=1,q=2;{name64}\x1b\\").as_bytes());
+            vt.frame();
+            vt.placements().len()
+        };
+        let name = format!("/herdr-vt-test-{}", std::process::id());
+
+        shared(&name, [0, 0, 255, 255]);
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        assert_eq!(show(&mut vt, &name), 0);
+
+        shared(&name, [0, 0, 255, 255]);
+        vt.allow_shared_memory_images();
+        assert_eq!(show(&mut vt, &name), 1);
+        assert_eq!(vt.image_bgra(&vt.placements()[0]).unwrap().2, [255, 0, 0, 255]);
+        unshare(&name);
     }
 
     #[test]
