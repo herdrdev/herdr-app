@@ -10,6 +10,7 @@ mod floats;
 mod movable;
 mod pane_drag;
 mod pane_size;
+mod projects;
 mod titlebar;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
@@ -374,6 +375,7 @@ struct Copy {
     /// Its number for commands (`mods::prepare_load`); 0 if it never loaded.
     id: u64,
     root: Option<Entity<ShellRoot>>,
+    project_pane: Option<FocusHandle>,
     _watch: Option<Watcher>,
     error: Option<String>,
 }
@@ -397,6 +399,8 @@ impl OverlayKind {
 
 struct Overlay {
     id: String,
+    project: Option<String>,
+    instance: Option<Instance>,
     kind: OverlayKind,
     slot: String,
     at: Point<Pixels>,
@@ -537,6 +541,7 @@ pub struct AppWindow {
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
+    projects: projects::Projects,
     toast_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
@@ -680,6 +685,7 @@ impl AppWindow {
             terms: HashMap::new(),
             copies: HashMap::new(),
             overlays: Vec::new(),
+            projects: Default::default(),
             toast_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
@@ -792,6 +798,7 @@ impl AppWindow {
         w.publish(cx);
         w.publish_layout_options();
         w.show_layout_notes(window, cx);
+        w.restore_projects(window, cx);
         if let Some((n, gone)) = missing {
             let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Herdr instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
@@ -1551,7 +1558,7 @@ impl AppWindow {
         }
         stacks(self.shown_chrome(), &mut mods);
         for n in visible_nodes(self.shown_chrome()) {
-            for f in n.floating.iter().filter(|f| !f.hidden) {
+            for f in n.floating.iter().filter(|f| !f.hidden && !matches!(&f.content, Content::Mod {name, ..} if !self.project_shown(name))) {
                 match &f.content {
                     Content::Mod { name, props } => mods.push(float_mod(&f.id, name, props)),
                     Content::Terminal { terminal } => terms.push((floats::slot(&f.id), terminal.clone())),
@@ -1578,9 +1585,9 @@ impl AppWindow {
                 }
             }
         }
-        for o in &self.overlays {
-            if let Some(c) = self.copies.get(&o.slot) {
-                mods.push((o.slot.clone(), c.inst.clone()));
+        for o in self.shown_overlays() {
+            if let Some(inst) = &o.instance {
+                mods.push((o.slot.clone(), inst.clone()));
             }
             if let Some(l) = &o.layout {
                 for n in l.visible_blocks() {
@@ -1640,8 +1647,8 @@ impl AppWindow {
             }
         }
         for o in &self.overlays {
-            if let Some(c) = self.copies.get(&o.slot) {
-                out.insert(o.slot.clone(), c.inst.clone());
+            if let Some(inst) = &o.instance {
+                out.insert(o.slot.clone(), inst.clone());
             }
             if let Some(l) = &o.layout {
                 for n in l.visible_blocks() {
@@ -1666,11 +1673,14 @@ impl AppWindow {
     }
 
     fn remove_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(copy) = self.copies.remove(slot)
-            && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
-        {
-            runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
-        }
+        if let Some(task) = self.close_copy(slot, window, cx) { task.detach(); }
+    }
+
+    fn close_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let copy = self.copies.remove(slot)?;
+        self.projects.inputs.remove(&projects::InputId::Mod(copy.id));
+        let root = copy.root?;
+        Some(self.runtime.as_ref()?.close(&root, Instant::now() + Duration::from_millis(250), window, cx))
     }
 
     pub(crate) fn close_mods_now(&self, deadline: std::time::Instant, window: &mut Window, cx: &mut Context<Self>) {
@@ -1904,8 +1914,8 @@ impl AppWindow {
         let want: HashMap<String, Instance> = mods_visible.into_iter().collect();
         for (slot, inst) in want {
             if !self.copies.contains_key(&slot) {
-                let copy = self.load(inst, window, cx);
-                if slot.starts_with("float:")
+                let copy = self.load(&slot, inst, window, cx);
+                if (slot.starts_with("float:") || self.overlays.iter().any(|o| o.slot == slot && o.fit))
                     && let Some(root) = &copy.root
                 {
                     root.update(cx, |r, cx| r.set_fit_content(true, cx));
@@ -1924,6 +1934,10 @@ impl AppWindow {
             model_pane.clone()
         };
         let pane_changed = focused != self.focused_pane;
+        let tab_shown = self.shows_tab();
+        if pane_changed || (self.tab_shown && !tab_shown) {
+            self.remember_project_input(window, cx);
+        }
         // A pane focused some other way, or the block leaving, ends it.
         if (pane_changed && self.focused_block != focused) || self.focused_block.as_ref().is_some_and(|b| !self.mod_block_shown(b)) {
             self.focused_block = None;
@@ -1937,10 +1951,9 @@ impl AppWindow {
         }
         self.synced_model_pane = model_pane;
         self.focused_pane = focused.clone();
-        let no_dialog = !self.overlays.iter().any(|o| o.kind.modal_keys());
+        let no_dialog = !self.shown_overlays().any(|o| o.kind.modal_keys());
         // The tab shown again (`layout.select` back from another stack child): its
         // focused pane gets the keyboard, which went to the window while it was hidden.
-        let tab_shown = self.shows_tab();
         let revealed = tab_shown && !self.tab_shown;
         self.tab_shown = tab_shown;
         if terminal_block(self.shown_chrome(), focused.as_deref()).is_some() {
@@ -2019,7 +2032,7 @@ impl AppWindow {
     /// reload), it goes to the top dialog, else the shown agent or focused pane,
     /// else the window, where the app's keys work.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
+        let dialog = self.shown_overlays().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
         if dialog.as_ref().is_some_and(|d| d.contains_focused(window, cx)) {
@@ -2116,7 +2129,7 @@ impl AppWindow {
     /// Gives the focused pane the keyboard, unless something other than the
     /// window holds it: a dialog, a mod block, an input.
     fn refocus_pane(&self, window: &mut Window, cx: &mut App) {
-        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
+        let dialog = self.shown_overlays().any(|o| o.kind.modal_keys());
         let window_holds_keys = window.focused(cx).is_none() || self.focus.is_focused(window);
         if dialog || self.focused_block.is_some() || !window_holds_keys {
             return;
@@ -2131,16 +2144,22 @@ impl AppWindow {
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
-        self.folders.get(name).filter(|folder| folder.has_view)
+        self.folders.get(name).or_else(|| self.project_folder(name)).filter(|folder| folder.has_view)
     }
 
-    fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
-        let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
+    fn load(&self, slot: &str, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
+        let project_pane = (self.project_folder(&inst.name).is_some() && self.model.tab_of(slot).is_some()
+            || self.overlays.iter().any(|o| o.project.is_some() && (o.slot == slot || o.layout.as_ref().is_some_and(|l| l.find(slot).is_some()))))
+            .then(|| cx.focus_handle());
+        let mut copy = Copy { inst, id: 0, root: None, project_pane, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
             return copy;
         };
-        copy.id = mods::prepare_load(&copy.inst);
+        let project = copy.inst.props.get("overlay").and_then(Value::as_str)
+            .and_then(|id| self.overlays.iter().find(|o| o.id == id)).and_then(|o| o.project.clone())
+            .or_else(|| self.project_owner(&copy.inst.name));
+        copy.id = mods::prepare_load(&copy.inst, project);
         self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(&folder.dir));
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
@@ -2652,7 +2671,7 @@ impl AppWindow {
                 self.alert(&addr, alert, looking, window, cx);
             }
         }
-        self.track_folders(cx);
+        self.track_folders(window, cx);
         for t in self.terms.values() {
             if self.live.get(&t.address).is_some_and(|r| r["pid"].as_u64().is_some()) {
                 t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
@@ -2805,7 +2824,7 @@ impl AppWindow {
     }
 
     /// Reads each terminal's live folder, and its repo and branch for mods.
-    fn track_folders(&mut self, cx: &mut Context<Self>) {
+    fn track_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let home = mods::home().to_string_lossy().into_owned();
         let mut todo: HashMap<(Option<String>, String), Vec<String>> = HashMap::new();
         let mut moved = false;
@@ -2838,6 +2857,8 @@ impl AppWindow {
         if moved {
             self.save();
         }
+        let check = self.focused_terminal(window, cx).is_some_and(|t| todo.values().any(|addrs| addrs.contains(&t.address)));
+        self.track_projects(window, cx, check);
         // Once per machine and folder, however many terminals are there.
         for ((on, cwd), addrs) in todo {
             let home = home.clone();
@@ -3433,7 +3454,7 @@ impl AppWindow {
             "pane.close" => Self::arg(&args, "pane").is_none(),
             _ => false,
         };
-        if implicit_close && self.overlays.iter().any(|o| o.kind.modal_keys())
+        if implicit_close && self.shown_overlays().any(|o| o.kind.modal_keys())
         {
             self.run("overlay.close", json!({}), window, cx);
         } else {
@@ -3824,7 +3845,7 @@ impl AppWindow {
                     self.focused_block = None;
                     self.focused_pane = Some(id.clone());
                     self.synced_model_pane = self.model.focused_pane();
-                    if !self.overlays.iter().any(|o| o.kind.modal_keys()) && let Some(f) = self.pane_focus(&id, cx) {
+                    if !self.shown_overlays().any(|o| o.kind.modal_keys()) && let Some(f) = self.pane_focus(&id, cx) {
                         f.focus(window, cx);
                     }
                     self.publish(cx);
@@ -4174,10 +4195,17 @@ impl AppWindow {
             "mod.open" => {
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let Some(f) = self.view_mod(name) else { return self.fail(format!("no mod folder {name:?}")) };
-                let mut spec = mod_overlay(&f.dir);
+                if !self.project_shown(name) {
+                    return self.fail(format!("{name} belongs to another project. Switch to that project first."));
+                }
+                let mut spec = self.overlay_defaults(name, f);
+                if self.project_owner(name).is_some() && spec["kind"].is_null() { spec["kind"] = json!("window"); }
                 spec["mod"] = json!(name);
                 // One popup per mod: running mod.open again toggles it, like app.settings.
-                let id = format!("mod-{name}");
+                let id = match &self.projects.opener {
+                    Some(owner) if self.project_owner(name).is_none() => format!("mod-{owner}/{name}"),
+                    _ => format!("mod-{name}"),
+                };
                 if self.overlays.iter().any(|o| o.id == id) {
                     self.close_overlay(&id, window, cx);
                 } else {
@@ -4185,7 +4213,7 @@ impl AppWindow {
                 }
             }
             "overlay.close" => {
-                let id = Self::owned(a, "id").or_else(|| self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.id.clone()));
+                let id = Self::owned(a, "id").or_else(|| self.shown_overlays().rev().find(|o| o.kind.modal_keys()).map(|o| o.id.clone()));
                 if let Some(id) = id {
                     self.close_overlay(&id, window, cx);
                 }
@@ -4205,7 +4233,7 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85 });
+                    let spec = json!({ "mod": "frame-palette", "props": {"projects": self.project_palette(window, cx)}, "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85 });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;
@@ -4321,6 +4349,11 @@ impl AppWindow {
             }
         }
         self.sync(window, cx);
+        // Selecting a particular tab or pane wins over a project window.
+        self.projects.selecting_space = matches!(name, "space.select" | "space.next" | "space.prev");
+        if self.projects.selecting_space || !self.projects.inputs.is_empty() {
+            self.track_projects(window, cx, false);
+        }
     }
 
     fn find_node_mut(&mut self, id: &str) -> Option<&mut Node> {
@@ -4368,7 +4401,7 @@ impl AppWindow {
         }
         self.focused_block = Some(id.to_owned());
         self.sync(window, cx);
-        if !self.overlays.iter().any(|o| o.kind.modal_keys()) {
+        if !self.shown_overlays().any(|o| o.kind.modal_keys()) {
             self.focus.focus(window, cx);
             self.hand_keyboard();
         }
@@ -4479,7 +4512,7 @@ impl AppWindow {
             tracing::warn!(mod_name = requested, "terminal menu mod not found; using menu");
             "menu"
         };
-        let defaults = self.view_mod(name).map(|f| mod_overlay(&f.dir)).unwrap_or_else(|| json!({}));
+        let defaults = self.view_mod(name).map(|f| self.overlay_defaults(name, f)).unwrap_or_else(|| json!({}));
         let spec = terminal_menu_spec(name, &defaults, tab, target);
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
@@ -4501,12 +4534,20 @@ impl AppWindow {
     }
 
     fn open_overlay(&mut self, id: String, spec: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let frame = spec["mod"].as_str().is_some_and(|name| name.starts_with("frame-"));
+        let project = if frame || id == "help" || id == "settings" {
+            None
+        } else {
+            self.projects.opener.clone().or_else(|| spec["mod"].as_str().and_then(|name| self.project_owner(name)))
+        };
+        let shown = project.as_ref().is_none_or(|owner| self.project_shown(owner));
         let kind = match spec.get("kind").and_then(Value::as_str) {
             Some("popup") => OverlayKind::Popup,
             Some("toast") => OverlayKind::Toast,
             Some("window") => OverlayKind::Window,
             _ => OverlayKind::Dialog,
         };
+        if kind == OverlayKind::Toast && !shown { return; }
         if kind == OverlayKind::Toast && self.person.notifications == settings::NotificationDelivery::System {
             let note = &spec["notification"];
             let tag = format!("{}{id}", self.notification_prefix);
@@ -4526,7 +4567,8 @@ impl AppWindow {
             });
             return;
         }
-        let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
+        let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window)
+            .map(|k| project.as_ref().map_or_else(|| k.to_owned(), |owner| format!("{owner}/{k}")));
         // One window per name: opening it again replaces it, in its place.
         let mut place = key.as_deref().and_then(movable::place_of);
         if let Some(k) = &key
@@ -4580,25 +4622,18 @@ impl AppWindow {
         let slot = format!("overlay:{id}");
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
-        if kind.modal_keys() || id == "settings" {
+        if shown && (kind.modal_keys() || id == "settings") {
             focus.focus(window, cx);
         }
-        if layout.is_none() {
-            let copy = self.load(Instance { name, props }, window, cx);
-            // Popups (menus) are as tall as what's in them; `height` is the most.
-            if fit
-                && let Some(root) = &copy.root
-            {
-                root.update(cx, |r, cx| r.set_fit_content(true, cx));
-            }
-            self.copies.insert(slot.clone(), copy);
-        }
+        let instance = layout.is_none().then_some(Instance { name, props });
         let first_term = layout.as_ref().and_then(|l| l.visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Terminal { .. }))).map(|n| n.id.clone()));
         let has_layout = layout.is_some();
         self.overlays.push(Overlay {
+            project: project.clone(),
+            instance: instance.clone(),
             id,
             kind,
-            slot,
+            slot: slot.clone(),
             at,
             size,
             expires: (kind == OverlayKind::Toast).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
@@ -4610,9 +4645,17 @@ impl AppWindow {
             bare: spec.get("frame").and_then(Value::as_str) == Some("none"),
             place,
             key: key.clone(),
-            frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
+            frame,
         });
-        if let Some(k) = &key {
+        if !shown { return; }
+        if let Some(inst) = instance {
+            let copy = self.load(&slot, inst, window, cx);
+            if fit && let Some(root) = &copy.root {
+                root.update(cx, |r, cx| r.set_fit_content(true, cx));
+            }
+            self.copies.insert(slot, copy);
+        }
+        if let Some(k) = &key && project.is_none() {
             if spec.get("keep").and_then(Value::as_bool) == Some(true) {
                 movable::keep(&self.layout_name, k, &spec);
             } else {
@@ -4687,7 +4730,8 @@ impl AppWindow {
             }
             self.bounds.borrow_mut().remove(&o.slot);
             self.remove_copy(&o.slot, window, cx);
-            if o.layout.is_some() {
+            if let Some(layout) = &o.layout {
+                for n in layout.terminals() { self.projects.inputs.remove(&projects::InputId::Terminal(n.id.clone())); }
                 self.sync(window, cx);
             } else {
                 self.publish_shown_copies();
@@ -4730,6 +4774,12 @@ impl AppWindow {
 
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
         match req {
+            Request::FromProject { owner, request } => {
+                if self.project_owner(&owner).is_none() { return; }
+                self.projects.opener = Some(owner);
+                self.handle(*request, window, cx);
+                self.projects.opener = None;
+            }
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
@@ -4787,7 +4837,7 @@ impl AppWindow {
                 "layout": self.layout_name,
                 "agent": self.shown_agent(),
                 "floats": self.float_status(),
-                "overlays": self.overlays.iter().map(|o| match &o.layout {
+                "overlays": self.shown_overlays().map(|o| match &o.layout {
                     Some(_) => Some("layout".to_owned()),
                     None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
                 }).collect::<Vec<_>>(),
@@ -5022,11 +5072,11 @@ impl AppWindow {
         // A failure in the fresh VM gets reported, not retried forever.
         self.restarting_mods = true;
         // The frame takes the keyboard first, as when it opened.
-        if let Some(focus) = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone()) {
+        if let Some(focus) = self.shown_overlays().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone()) {
             focus.focus(window, cx);
         }
         for (slot, inst, fit) in reopen {
-            let copy = self.load(inst, window, cx);
+            let copy = self.load(&slot, inst, window, cx);
             if fit
                 && let Some(root) = &copy.root
             {
@@ -5471,8 +5521,9 @@ impl AppWindow {
         // keyboard is its own (an editor, a board), like a terminal's.
         let in_pane = self.model.tab_of(slot).is_some();
         match self.copies.get(slot) {
-            Some(Copy { root: Some(root), inst, .. }) => div()
+            Some(Copy { root: Some(root), inst, project_pane, .. }) => div()
                 .size_full()
+                .when_some(project_pane.as_ref(), |d, focus| d.track_focus(focus))
                 .key_context(key_context("Mod", "mod", &inst.name))
                 .when(in_pane, |d| {
                     let id = slot.to_owned();
@@ -5489,8 +5540,10 @@ impl AppWindow {
                 // Bare layout clicks leave the keyboard with the pane, but an input
                 // or other focusable control owns the keyboard once it takes focus.
                 .when(!in_overlay && !in_pane, |d| {
-                    d.capture_any_mouse_down(cx.listener(|_, _, window, cx| {
-                        cx.defer_in(window, |this, window, cx| this.refocus_pane(window, cx));
+                    d.capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                        // The sidebar selects on release. Its background press blurs the input first.
+                        let input = this.project_input(window, cx);
+                        cx.defer_in(window, move |this, window, cx| this.refocus_after_press(input, window, cx));
                     }))
                 })
                 // Popups size to their content, up to the window: a column, so a mod
@@ -5699,7 +5752,7 @@ impl AppWindow {
         let mut toasts = Vec::new();
         let inset = settings::z(16.0);
         let gap = settings::z(8.0);
-        for o in &self.overlays {
+        for o in self.shown_overlays() {
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
@@ -5708,6 +5761,20 @@ impl AppWindow {
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
                 None => self.render_slot(&o.slot, cx),
+            };
+            // Keep the backdrop through mouse-up. The tabs underneath select on release.
+            let project_modal = o.kind.modal_keys() && o.project.is_some();
+            let backdrop = |cx: &mut Context<Self>| {
+                let id = id.clone();
+                div().absolute().inset_0().id(SharedString::from(format!("backdrop-{id}")))
+                    .when(project_modal || o.kind == OverlayKind::Dialog, |d| d.occlude())
+                    .when(!o.modal || o.kind == OverlayKind::Popup, |d| {
+                        if project_modal {
+                            d.on_click(cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx)))
+                        } else {
+                            d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx)))
+                        }
+                    })
             };
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
             let body = div()
@@ -5741,19 +5808,16 @@ impl AppWindow {
                     cx.stop_propagation();
                 })))
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                .when(project_modal, |d| d.on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                 .child(content);
             match o.kind {
                 OverlayKind::Window => windows.push(self.render_window(o, body, viewport, cx)),
                 OverlayKind::Dialog => overlays.push(
-                    div()
-                        .absolute()
-                        .inset_0()
+                    backdrop(cx)
                         .bg(hsla(0.0, 0.0, 0.0, 0.35))
-                        .occlude()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(!o.modal, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx))))
                         .child(body)
                         .into_any_element(),
                 ),
@@ -5764,10 +5828,7 @@ impl AppWindow {
                         None => o.at,
                     };
                     overlays.push(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx)))
+                        backdrop(cx)
                             .on_mouse_down(MouseButton::Right, cx.listener({
                                 let id = o.id.clone();
                                 move |this, _, w, cx| this.close_overlay(&id, w, cx)
@@ -5784,6 +5845,7 @@ impl AppWindow {
             }
         }
         let core = crate::update::core();
+        let (project_slot, project_card) = self.project_card(cx).map(|body| OverlaySlot::new(body, None)).unzip();
         let update_error = core.error.filter(|error| core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
             div().flex_none()
                 .max_w(settings::z(540.0)).p(settings::z(12.0)).rounded_lg().bg(c("popover"))
@@ -5805,6 +5867,7 @@ impl AppWindow {
             div().absolute().right(inset).bottom(inset)
                 .max_h((viewport.height - inset * 2.0).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
+                .children(project_slot)
                 .children(update_error_slot)
                 .when(!toasts.is_empty(), |layer| layer.child(
                     div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
@@ -5817,6 +5880,7 @@ impl AppWindow {
                 .into_any_element(),
         );
         windows.extend(overlays);
+        windows.extend(project_card);
         windows.extend(update_error);
         windows.extend(update_pill);
         windows
@@ -6478,6 +6542,7 @@ impl Render for AppWindow {
             self.synced_model_pane = self.model.focused_pane();
             self.publish(cx);
         }
+        self.track_projects(window, cx, false);
         self.publish_focused_selection(window, cx);
         self.tick_floats(window);
         self.apply_titlebar(window);
@@ -7321,6 +7386,266 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn project_input_survives_space_switches() {
+        in_own_process("project_input_focus");
+    }
+
+    #[gpui::test]
+    fn project_input_focus(cx: &mut gpui::TestAppContext) {
+        if !running_alone("project_input_focus") { return; }
+        use serde_json::json;
+        use super::Tab;
+        let home = crate::mods::app_dir();
+        let repo = home.join("repo");
+        let dir = repo.join(".herdr/mods/probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(crate::spawn::command("git").arg("init").arg(&repo).status().unwrap().success());
+        std::fs::write(dir.join("main.js"), r#"import { View, div } from "gpui-kit";
+            export default class extends View {
+                init(_, cx) { this.input = cx.focus_handle(); this.input.focus(); }
+                render() { return div().w(180).h(60).track_focus(this.input); }
+            }"#).unwrap();
+        let repo = crate::project_mods::main_checkout(repo.to_str().unwrap()).unwrap().unwrap();
+        let offer = crate::project_mods::offer(&repo, &Default::default()).unwrap().unwrap();
+        let (records, _) = offer.decide(&home, true).unwrap();
+        let id = crate::project_mods::views(&home, &records).into_keys().next().unwrap();
+        let sidebar = r#"import { View, div } from "gpui-kit";
+            import { run } from "herdr";
+            export default class extends View {
+                render() { return div().id("spaces").size_full().on_click(() => run("space.next")); }
+            }"#;
+        let (view, cx) = open_window(cx, "sidebar", sidebar, json!({
+            "id":"root", "type":"row", "children":[
+                {"id":"side","type":"block","size":{"px":80},"content":{"mod":"sidebar"}},
+                {"id":"center","type":"stack","active":"main","children":[
+                    {"id":"main","type":"block","content":{"tab":"active"}},
+                    {"id":"cover","type":"block","content":{"mod":"sidebar"}}
+                ]}
+            ]
+        }));
+        view.update_in(cx, |this, window, cx| {
+            let bindings = crate::keys::parse(r#"{"global":{"f6":"space.next"}}"#, cx).unwrap();
+            crate::keys::install(bindings, cx);
+            this.model.add_space("a", "A", &repo, Tab::new("ta", "", "pa", "t1"));
+            this.model.add_space_unshown("b", "B", home.to_str().unwrap(), Tab::new("tb", "", "pb", "t2"));
+            this.sync(window, cx);
+            this.track_projects(window, cx, true);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| this.run("mod.open", json!({"name":id}), window, cx));
+        cx.run_until_parked();
+        let (input, press) = view.update_in(cx, |this, window, cx| {
+            assert!(this.shown_overlays().any(|o| o.focus.contains_focused(window, cx)));
+            (window.focused(cx).unwrap(), this.project_input(window, cx))
+        });
+        // Clicks land below the title bar Windows draws at the top.
+        for (click, terminal) in [(false, false), (true, false), (true, true)] {
+            if terminal {
+                cx.simulate_click(gpui::point(gpui::px(110.), gpui::px(100.)), Default::default());
+            }
+            for space in ["b", "a"] {
+                if click {
+                    cx.simulate_click(gpui::point(gpui::px(20.), gpui::px(100.)), Default::default());
+                } else {
+                    cx.simulate_keystrokes("f6");
+                }
+                cx.run_until_parked();
+                view.update_in(cx, |this, window, _| {
+                    assert_eq!(this.model.active.as_deref(), Some(space));
+                    assert_eq!(input.is_focused(window), space == "a" && !terminal);
+                    if space == "a" && terminal { assert!(this.terms["pa"].focus.is_focused(window)); }
+                });
+            }
+        }
+        let run = |cx: &mut gpui::VisualTestContext, name: &str, args| {
+            view.update_in(cx, |this, window, cx| this.run(name, args, window, cx));
+            cx.run_until_parked();
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space_unshown("also", "Also", &repo, Tab::new("tc", "", "pc", "t3"));
+            input.focus(window, cx);
+        });
+        run(cx, "space.select", json!({"id":"also"}));
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.terms["pc"].focus.is_focused(window), "same project");
+            input.focus(window, cx);
+        });
+        run(cx, "space.select", json!({"id":"b"}));
+        view.update_in(cx, |this, window, cx| {
+            this.run("space.select", json!({"id":"also"}), window, cx);
+            assert!(input.is_focused(window), "focus must return before the next render");
+        });
+        cx.run_until_parked();
+        cx.simulate_click(gpui::point(gpui::px(110.), gpui::px(100.)), Default::default());
+        view.update_in(cx, |this, window, cx| {
+            this.cwds.insert("t3".into(), home.to_str().unwrap().into());
+            this.track_projects(window, cx, false);
+            assert!(!this.project_shown(&id));
+        });
+        run(cx, "space.select", json!({"id":"a"}));
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.terms["pa"].focus.is_focused(window), "cd out after returning");
+            input.focus(window, cx);
+        });
+        run(cx, "space.select", json!({"id":"b"}));
+        let source = std::fs::read_to_string(dir.join("main.js")).unwrap();
+        std::fs::write(dir.join("main.js"), source.replace("this.input.focus();", "")).unwrap();
+        let update = crate::project_mods::offer(&repo, &records[&repo]).unwrap().unwrap();
+        let (records, _) = update.decide(&home, true).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            let views = crate::project_mods::views(&home, &records);
+            for task in this.apply_projects(Some(&repo), records, views, window, cx) { task.detach(); }
+            this.run("space.select", json!({"id":"a"}), window, cx);
+            this.track_projects(window, cx, false);
+            assert!(this.terms["pa"].focus.is_focused(window), "the old input is still alive but its copy was replaced");
+            this.focus.focus(window, cx);
+            this.refocus_after_press(press, window, cx);
+            assert!(!input.is_focused(window), "deferred press cannot revive the old copy");
+        });
+        run(cx, "mod.open", json!({"name":id}));
+        view.update_in(cx, |this, window, cx| {
+            let pane = super::Node::block("probe", super::Content::Mod { name: id.clone(), props: json!({}) });
+            this.model.add_tab("a", Tab::with_pane("probe-tab", "", pane));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = view.update(cx, |this, _| this.bounds.borrow()["probe"].origin);
+        cx.simulate_click(at + gpui::point(gpui::px(30.), gpui::px(30.)), Default::default());
+        let pane_input = view.update_in(cx, |this, window, cx| {
+            assert!(this.project_input(window, cx).is_some());
+            window.focused(cx).unwrap()
+        });
+        run(cx, "pane.focus", json!({"pane":"pb"}));
+        view.update_in(cx, |this, window, _| assert!(this.terms["pb"].focus.is_focused(window)));
+        run(cx, "space.select", json!({"id":"a"}));
+        assert!(cx.update(|window, _| pane_input.is_focused(window)), "return after clicking an agent");
+        run(cx, "space.select", json!({"id":"b"}));
+        run(cx, "layout.select", json!({"stack":"center","child":"cover"}));
+        run(cx, "space.select", json!({"id":"a"}));
+        assert!(!cx.update(|window, _| pane_input.is_focused(window)));
+        run(cx, "layout.select", json!({"stack":"center","child":"main"}));
+        assert!(cx.update(|window, _| pane_input.is_focused(window)), "revealing a hidden tab");
+        view.update_in(cx, |this, window, cx| {
+            this.projects.opener = Some(id.clone());
+            this.open_overlay("shell".into(), json!({"kind":"window","layout":{
+                "id":"inner","type":"block","content":{"terminal":"t4"}
+            }}), window, cx);
+            this.projects.opener = None;
+            this.terms["ovshell/inner"].focus.focus(window, cx);
+        });
+        cx.run_until_parked();
+        run(cx, "space.select", json!({"id":"b"}));
+        view.update_in(cx, |this, window, cx| {
+            assert!(!this.terms.contains_key("ovshell/inner"));
+            this.run("space.select", json!({"id":"a"}), window, cx);
+            assert!(this.terms["ovshell/inner"].focus.is_focused(window), "recreated window terminal");
+        });
+    }
+
+    #[test]
+    fn project_switch_keeps_the_popup_alive() {
+        in_own_process("project_popup");
+    }
+
+    #[gpui::test]
+    fn project_popup(cx: &mut gpui::TestAppContext) {
+        if !running_alone("project_popup") { return; }
+        use super::{Node, Content, Tab, Request};
+        use serde_json::json;
+        let home = crate::mods::app_dir();
+        let repo = home.join("repo");
+        let dir = repo.join(".herdr/mods/probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(crate::spawn::command("git").arg("init").arg(&repo).status().unwrap().success());
+        std::fs::write(dir.join("main.js"), heavy_mod(0, 1)).unwrap();
+        let cwd = repo.to_str().unwrap();
+        let checkout = crate::project_mods::main_checkout(cwd).unwrap().unwrap();
+        let repo = checkout.as_str();
+        let offer = crate::project_mods::offer(repo, &Default::default()).unwrap().unwrap();
+        let (records, _) = offer.decide(&home, true).unwrap();
+        let id = crate::project_mods::views(&home, &records).into_keys().next().unwrap();
+        let (view, cx) = open_heavy(cx, 1);
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let pane = Node::block("p", Content::Mod { name: "heavy".into(), props: json!({}) });
+            this.model.add_space("s", "", home.to_str().unwrap(), Tab::new("tb", "", "shell", "t1"));
+            this.model.split_with("shell", super::Axis::Row, pane);
+            this.cwds.insert("t1".into(), cwd.into());
+            this.track_projects(window, cx, true);
+        }));
+        cx.run_until_parked();
+        let instance = cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert_eq!(this.project_palette(window, cx)[0]["id"], id);
+            this.run("mod.open", json!({"name":id}), window, cx);
+            assert!(this.shown_overlays().any(|o| o.kind == super::OverlayKind::Window));
+            this.handle(Request::FromProject {owner:id.clone(), request:Box::new(Request::OpenOverlay {
+                id:"layout".into(), spec:json!({"kind":"window","layout":{"type":"block","content":{"mod":"heavy"}}})
+            })}, window, cx);
+            let slot = format!("overlay:mod-{id}");
+            let instance = this.copies[&slot].id;
+            assert_ne!(instance, 0);
+            this.projects.opener = Some(id.clone());
+            this.run("app.settings", json!({}), window, cx);
+            this.run("app.help", json!({}), window, cx);
+            for key in ["settings", "help"] {
+                assert!(this.overlays.iter().any(|o| o.id == key && o.project.is_none()));
+                this.close_overlay(key, window, cx);
+            }
+            this.run("mod.open", json!({"name":"heavy"}), window, cx);
+            this.projects.opener = None;
+            this.cwds.insert("t1".into(), dir.to_str().unwrap().into());
+            this.model.focus_pane("shell");
+            this.track_projects(window, cx, true);
+            assert!(this.shown_overlays().any(|o| o.id == "layout"));
+            this.model.focus_pane("p");
+            this.track_projects(window, cx, true);
+            assert!(this.shown_overlays().any(|o| o.id == "layout"));
+            let other = Node::block("other", Content::Mod { name: "heavy".into(), props: json!({}) });
+            this.model.add_space("b", "", home.to_str().unwrap(), Tab::with_pane("other-tab", "", other));
+            this.track_projects(window, cx, true);
+            assert!(!this.shown_overlays().any(|o| o.id == "layout"));
+            this.run("mod.open", json!({"name":"heavy"}), window, cx);
+            assert!(this.shown_overlays().any(|o| o.id == "mod-heavy"));
+            assert!(this.overlays.iter().any(|o| o.id == format!("mod-{id}/heavy")));
+            this.close_overlay("mod-heavy", window, cx);
+            let denied = this.run_as("mod.open", json!({"name":id}), false, window, cx);
+            assert!(denied["error"].as_str().unwrap().contains("another project"));
+            this.handle(Request::FromProject {owner:id.clone(), request:Box::new(Request::OpenOverlay {
+                id:"hidden".into(), spec:json!({"kind":"popup","mod":"heavy"})
+            })}, window, cx);
+            assert!(!this.shown_overlays().any(|o| o.kind.modal_keys()));
+            assert!(!this.copies.contains_key("overlay:hidden"));
+            this.model.focus_pane("p");
+            this.track_projects(window, cx, true);
+            assert!(this.shown_overlays().any(|o| o.id == "layout"));
+            assert!(this.copies.contains_key("overlay:hidden"));
+            this.close_overlay("hidden", window, cx);
+            assert_eq!(this.copies[&slot].id, instance);
+            instance
+        }));
+        cx.run_until_parked();
+        std::fs::write(dir.join("main.js"), heavy_mod(1, 1)).unwrap();
+        let update = crate::project_mods::offer(repo, &records[repo]).unwrap().unwrap();
+        let (records, _) = update.decide(&home, true).unwrap();
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let views = crate::project_mods::views(&home, &records);
+            for task in this.apply_projects(Some(repo), records, views, window, cx) { task.detach(); }
+            assert_ne!(this.copies[&format!("overlay:mod-{id}")].id, instance);
+            let saved = Node::block("saved", Content::Mod { name: id.clone(), props: json!({}) });
+            this.model.add_tab_unselected("s", Tab::with_pane("saved-tab", "", saved));
+            for task in this.apply_projects(Some("another"), Default::default(), Default::default(), window, cx) { task.detach(); }
+            assert!(this.model.space_of("saved").is_some());
+            assert!(this.project_folder(&id).is_some());
+        }));
+        std::fs::write(dir.join("mod.json"), "{").unwrap();
+        for _ in 0..2 {
+            cx.update(|window, cx| view.update(cx, |this, cx| this.track_projects(window, cx, true)));
+            cx.run_until_parked();
+        }
+        assert_eq!(view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count()), 1);
     }
 
     #[test]

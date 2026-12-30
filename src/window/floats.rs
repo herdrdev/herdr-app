@@ -130,7 +130,7 @@ impl AppWindow {
     }
 
     pub(super) fn render_floats(&self, n: &Node, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        n.floating.iter().filter(|f| !f.hidden).map(|f| self.render_float(n, f, cx)).collect()
+        n.floating.iter().filter(|f| !f.hidden && !matches!(&f.content, Content::Mod {name, ..} if !self.project_shown(name))).map(|f| self.render_float(n, f, cx)).collect()
     }
 
     fn render_float(&self, owner: &Node, f: &Float, cx: &mut Context<Self>) -> AnyElement {
@@ -343,7 +343,7 @@ impl AppWindow {
 
     /// Gives the keyboard back to what the layout shows (a press on a mod takes it).
     fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlays.iter().any(|o| o.kind.modal_keys()) {
+        if self.shown_overlays().any(|o| o.kind.modal_keys()) {
             return;
         }
         let term = match self.agent_block() {
