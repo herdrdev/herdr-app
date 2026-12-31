@@ -727,8 +727,8 @@ shortcuts must then be added by hand.
   wins: `layout:terminals` over `global`, `terminal` over both.
 - An action is a command (`name`, or `name:value`: the value fills the
   command's first argument), `send:<text>` (types into the terminal),
-  `<mod>.<command>` (delivered to that mod's `nextCommand()`), or `terminal`
-  (the program gets the key).
+  `<mod>.<command>` (delivered to that mod's `nextCommand()`; a quiet no-op
+  when no shown copy is listening), or `terminal` (the program gets the key).
 - Named, typed command arguments use an object instead of a string:
   `"ctrl-shift-r": {"command": "layout.resize", "args": {"id": "sidebar", "px": 240}}`.
   `command` names an app command; `args` is an object (optional, defaults to `{}`).
