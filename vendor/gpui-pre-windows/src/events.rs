@@ -2107,7 +2107,7 @@ mod ime_end_composition_tests {
 
     #[test]
     fn ending_a_composition_clears_only_an_abandoned_preview() {
-        let texts = with_window(|window, hwnd, field| {
+        let (texts, end_first) = with_window(|window, hwnd, field| {
             let compose = |text: &str| {
                 send(hwnd, WM_IME_STARTCOMPOSITION);
                 window.with_input_handler(|input| {
@@ -2140,11 +2140,35 @@ mod ime_end_composition_tests {
             compose("hai");
             commit("hai");
             field.borrow_mut().selected = 0.."một".len();
-            [canceled, canceled_again, canceled_by_message, end()]
+            let committed = end();
+
+            // Committed as Korean IMEs can do it: the end arrives before the result. Try it
+            // with the cursor after, before and inside the existing text.
+            let end_first = ["một ba ".len(), 0, "một ".len()].map(|cursor| {
+                *field.borrow_mut() = Field {
+                    text: "một ba ".to_owned(),
+                    marked: None,
+                    selected: cursor..cursor,
+                };
+                compose("한");
+                let ended = end();
+                commit("한");
+                let field = field.borrow();
+                [ended, (field.text.clone(), field.marked.clone())]
+            });
+            (
+                [canceled, canceled_again, canceled_by_message, committed],
+                end_first,
+            )
         });
         assert_eq!(
             texts,
             ["một ba ", "một ba ", "một ba ", "một ba hai"].map(|text| (text.to_owned(), None))
+        );
+        assert_eq!(
+            end_first,
+            ["một ba 한", "한một ba ", "một 한ba "]
+                .map(|text| ["một ba ", text].map(|text| (text.to_owned(), None)))
         );
     }
 }
