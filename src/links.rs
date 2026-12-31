@@ -29,7 +29,18 @@ static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         "{rooted}(?:{dotted}{path_chars}+{dotted_spaces}{no_trailing_colon}|{undotted}{path_chars}+{any_spaces}{no_trailing_colon})"
     );
     let bare_path = format!(r"{dotted}(?<!\$\d*)(?<!\w)[\w][\w\-.]*\/{path_chars}+{no_trailing_colon}");
-    Regex::new(&format!("{scheme_url}|{rooted_path}|{bare_path}")).expect("link pattern")
+    let mut pattern = format!("{scheme_url}|{rooted_path}|{bare_path}");
+    // Ghostty doesn't run on Windows, so its pattern has no drive paths. On other
+    // systems a backslash is an escape. As in rooted paths, a dot ends the spaces.
+    if cfg!(windows) {
+        let drive_chars = r"[\w\-.~:\\\/?#@!$&*+;=%]";
+        let drive_spaces = format!(r"(?:(?<!:) (?!\w+:\/\/)(?![A-Za-z]:[\\\/]){drive_chars}+)*");
+        let drive_path = format!(
+            r"(?<!\w)[A-Za-z]:[\\\/](?:(?={drive_chars}*\.){drive_chars}+|{drive_chars}+{drive_spaces}){no_trailing_colon}"
+        );
+        pattern = format!("{scheme_url}|{drive_path}|{rooted_path}|{bare_path}");
+    }
+    Regex::new(&pattern).expect("link pattern")
 });
 
 /// The link in `text` that covers byte `at`.
@@ -971,6 +982,27 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn matches_windows_drive_paths() {
+        for (input, expect) in [
+            (r"open D:\Projects\app\docs\plan.md please", r"D:\Projects\app\docs\plan.md"),
+            ("open D:/Projects/app/docs/plan.md please", "D:/Projects/app/docs/plan.md"),
+            (r"C:\src/app\main.rs", r"C:\src/app\main.rs"),
+            (r"C:\Program Files\Git\bin\git.exe", r"C:\Program Files\Git\bin\git.exe"),
+            (r"C:\foo D:\bar", r"C:\foo"),
+            (r"src\main.rs C:\src\main.rs:42:7: error", r"C:\src\main.rs:42:7"),
+            (r#"File "C:\src\main.py", line 3"#, r"C:\src\main.py"),
+            (r"PS C:\Users\me> dir", r"C:\Users\me"),
+            ("file:///C:/Windows/System32/winver.exe", "file:///C:/Windows/System32/winver.exe"),
+        ] {
+            assert_eq!(first(input), Some(expect), "{input:?}");
+        }
+        for input in [r"src\main.rs", r"abc:\foo", "C:", r"C:\"] {
+            assert_eq!(first(input), None, "{input:?}");
+        }
+    }
+
     #[test]
     fn query_links_keep_their_full_target() {
         for url in ["https://example.com/?a=1&b=2", "https://localhost:17480/login?t=abc%3D%3D", "file:///C:/Windows/System32/winver.exe"] {
@@ -1078,6 +1110,12 @@ mod tests {
         assert_eq!(native_target("src/gone.rs", Some(&dir)), None);
         assert_eq!(native_target("src/main.rs", None), None);
         assert_eq!(native_target("https://a.com/x", None), Some(Target::Url("https://a.com/x".into())));
+        #[cfg(windows)]
+        {
+            let text = format!(r"error in {}\src\main.rs:42:7: oops", dir.display());
+            let range = find(&text, text.find("main.rs").unwrap()).unwrap();
+            assert_eq!(native_target(&text[range], None), Some(Target::File(dir.join(r"src\main.rs"))));
+        }
         #[cfg(unix)]
         {
             let dotted = dir.join("src/main.rs.");
