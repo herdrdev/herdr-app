@@ -162,10 +162,12 @@ fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
 /// the fallback may draw nothing.
 const RECORD: char = '\u{23FA}';
 
+const BRANCH: std::ops::RangeInclusive<char> = '\u{F5D0}'..='\u{F60D}';
+
 pub fn is_sprite(text: &str) -> bool {
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || c == RECORD,
+        (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || BRANCH.contains(&c) || c == RECORD,
         _ => false,
     }
 }
@@ -173,6 +175,26 @@ pub fn is_sprite(text: &str) -> bool {
 /// Paints `text` (one sprite character) into `cell`, snapped to device pixels.
 pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
     let Some(c) = text.chars().next() else { return };
+    // Kitty branch drawing, in the order of Ghostty's sprite/draw/branch.zig.
+    // A junction overlays ordinary box strokes in the same cell.
+    const TURNS: [&str; 24] = [
+        "╭", "╮", "╰", "╯", "│╰", "│╭", "╰╭", "│╯", "│╮", "╯╮",
+        "╮─", "╭─", "╭╮", "╯─", "╰─", "╰╯", "│╯╰", "│╮╭",
+        "─╮╯", "─╰╭", "│╯╭", "│╰╮", "─╯╭", "─╰╮",
+    ];
+    match c {
+        '\u{F5D0}' => paint_part('─', cell, color, window),
+        '\u{F5D1}' => paint_part('│', cell, color, window),
+        '\u{F5D6}'..='\u{F5ED}' => {
+            for part in TURNS[c as usize - 0xF5D6].chars() {
+                paint_part(part, cell, color, window);
+            }
+        }
+        _ => paint_part(c, cell, color, window),
+    }
+}
+
+fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
     let scale = window.scale_factor();
     let snap = |v: f32| (v * scale).round() / scale;
     let (x, y, w, h) = (f32::from(cell.origin.x), f32::from(cell.origin.y), f32::from(cell.size.width), f32::from(cell.size.height));
@@ -213,11 +235,52 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
     }
     let light = (w / 8.0).round().max(1.0 / scale);
     let (cx, cy) = (snap(x + w / 2.0), snap(y + h / 2.0));
+    // Center curves and nodes between the pixel-aligned edges of the solid arms.
+    let edges = |v| (snap(v - light / 2.0), snap(v + light / 2.0));
+    if matches!(c, '\u{F5D2}'..='\u{F5D5}' | '\u{F5EE}'..='\u{F60D}') {
+        use gpui::{BorderStyle, linear_color_stop, linear_gradient, outline};
+
+        let ((x0, x1), (y0, y1)) = (edges(cx), edges(cy));
+        let (left, right, top, bottom) = (snap(x), snap(x + w), snap(y), snap(y + h));
+        if c <= '\u{F5D5}' {
+            let angle = [90., 270., 180., 0.][c as usize - 0xF5D2];
+            let bounds = if c <= '\u{F5D3}' {
+                Bounds::new(point(px(left), px(y0)), size(px(right - left), px(y1 - y0)))
+            } else {
+                Bounds::new(point(px(x0), px(top)), size(px(x1 - x0), px(bottom - top)))
+            };
+            let clear = Hsla { a: 0., ..color };
+            window.paint_quad(fill(bounds, linear_gradient(angle, linear_color_stop(color, 0.), linear_color_stop(clear, 1.))));
+            return;
+        }
+
+        // Each set of arms has a filled node followed by a hollow one.
+        const ARMS: [&str; 16] = [
+            "", "r", "l", "rl", "d", "u", "ud", "rd",
+            "dl", "ur", "ul", "urd", "udl", "rdl", "url", "urdl",
+        ];
+        let index = c as usize - 0xF5EE;
+        let arms = ARMS[index / 2];
+        let (cx, cy) = ((x0 + x1) / 2., (y0 + y1) / 2.);
+        let r = (cx - left).min(right - cx).min(cy - top).min(bottom - cy);
+        if r <= 0. { return; }
+        let stroke = x1 - x0;
+        let join = (r - stroke / 2.).max(0.);
+        if arms.contains('u') { rect(x0, top, x1, cy - join, color); }
+        if arms.contains('r') { rect(cx + join, y0, right, y1, color); }
+        if arms.contains('d') { rect(x0, cy + join, x1, bottom, color); }
+        if arms.contains('l') { rect(left, y0, cx - join, y1, color); }
+        let bounds = Bounds::new(point(px(cx - r), px(cy - r)), size(px(2. * r), px(2. * r)));
+        let node = if index % 2 == 0 {
+            fill(bounds, color)
+        } else {
+            outline(bounds, color, BorderStyle::Solid).border_widths(px(stroke))
+        };
+        window.paint_quad(node.corner_radii(px(r)));
+        return;
+    }
     if let Some((sx, sy)) = arc(c) {
-        // Like Ghostty, center the stroke between its pixel-aligned edges.
-        // The solid arms snap both edges, not the path center.
-        let (x0, x1) = (snap(cx - light / 2.0), snap(cx + light / 2.0));
-        let (y0, y1) = (snap(cy - light / 2.0), snap(cy + light / 2.0));
+        let ((x0, x1), (y0, y1)) = (edges(cx), edges(cy));
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
         let ex = snap(if sx > 0.0 { x + w } else { x });
         let ey = snap(if sy > 0.0 { y + h } else { y });
@@ -414,6 +477,107 @@ mod tests {
                 }
             }).unwrap();
         }
+    }
+
+    #[test]
+    fn branch_sprites_cover_only_single_graph_characters() {
+        for c in '\u{F5D0}'..='\u{F60D}' {
+            assert!(is_sprite(&c.to_string()), "U+{:04X}", c as u32);
+        }
+        for text in ["\u{F5CF}", "\u{F60E}", "\u{F5D0}x"] {
+            assert!(!is_sprite(text));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rendered_branches_have_ink_and_mirrored_turns() {
+        use gpui::{prelude::*, *};
+
+        struct Graph;
+        impl Render for Graph {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().bg(rgb(0)).child(canvas(|_, _, _| {}, |_, _, window, _| {
+                    for (i, c) in BRANCH.enumerate() {
+                        let at = point(px((i % 16 * 8) as f32), px((i / 16 * 16) as f32));
+                        paint(&c.to_string(), Bounds::new(at, size(px(8.), px(16.))), rgb(0xffffff).into(), window);
+                    }
+                }).size_full())
+            }
+        }
+
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_platform::current_platform(true).text_system(),
+            std::sync::Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let handle = cx.open_window(size(px(128.), px(64.)), |_, cx| cx.new(|_| Graph)).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+            let image = window.render_to_image().unwrap();
+            let (w, h) = (image.width() / 16, image.height() / 4);
+            let ink = |code: u32, x, y| {
+                let i = code - 0xF5D0;
+                image.get_pixel(i % 16 * w + x, i / 16 * h + y).0[0]
+            };
+            const ARMS: [&str; 16] = [
+                "", "r", "l", "rl", "d", "u", "ud", "rd",
+                "dl", "ur", "ul", "urd", "udl", "rdl", "url", "urdl",
+            ];
+            for code in 0xF5D0..=0xF60D {
+                assert!((0..h).any(|y| (0..w).any(|x| ink(code, x, y) > 128)), "U+{code:04X}");
+                if code >= 0xF5EE {
+                    let arms = ARMS[((code - 0xF5EE) / 2) as usize];
+                    assert_eq!(ink(code, w / 2, h / 2) > 128, code % 2 == 0, "U+{code:04X}");
+                    assert_eq!(ink(code, w / 2, 0) > 128, arms.contains('u'), "U+{code:04X} up");
+                    assert_eq!(ink(code, w / 2, h - 1) > 128, arms.contains('d'), "U+{code:04X} down");
+                }
+            }
+            assert!(ink(0xF5D2, 1, h / 2) > ink(0xF5D2, w - 2, h / 2), "F5D2 fades right");
+            assert!(ink(0xF5D3, w - 2, h / 2) > ink(0xF5D3, 1, h / 2), "F5D3 fades left");
+            assert!(ink(0xF5D4, w / 2, 1) > ink(0xF5D4, w / 2, h - 2), "F5D4 fades down");
+            assert!(ink(0xF5D5, w / 2, h - 2) > ink(0xF5D5, w / 2, 1), "F5D5 fades up");
+            for (a, b) in [(0xF5D2, 0xF5D3), (0xF5D6, 0xF5D7), (0xF5DA, 0xF5DD), (0xF5EA, 0xF5EB)] {
+                for y in 0..h {
+                    for x in 0..w {
+                        assert!(ink(a, x, y).abs_diff(ink(b, w - 1 - x, y)) <= 24, "U+{a:04X} at {x},{y}");
+                    }
+                }
+            }
+        }).unwrap();
+
+        struct NodeChecks;
+        impl Render for NodeChecks {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().bg(rgb(0)).child(canvas(|_, _, _| {}, |_, _, window, _| {
+                    // Wide cells (12x6) leave space outside the circle for left/right arm checks.
+                    for (i, c) in ['\u{F5EE}', '\u{F5F0}', '\u{F5F2}', '\u{F5F4}'].into_iter().enumerate() {
+                        paint(&c.to_string(), Bounds::new(point(px((i * 12) as f32), px(0.)), size(px(12.), px(6.))), rgb(0xffffff).into(), window);
+                    }
+                    // Narrow cells (3.5x8) exercise 1-device-pixel strokes at 2x scale.
+                    for (i, c) in ['\u{F60C}', '\u{F60D}'].into_iter().enumerate() {
+                        paint(&c.to_string(), Bounds::new(point(px((i * 4) as f32), px(8.)), size(px(3.5), px(8.))), rgb(0xffffff).into(), window);
+                    }
+                }).size_full())
+            }
+        }
+        let handle = cx.open_window(size(px(48.), px(16.)), |_, cx| cx.new(|_| NodeChecks)).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+            let image = window.render_to_image().unwrap();
+            let scale = image.width() / 48;
+            let px_at = |x, y| image.get_pixel(x, y).0[0] > 128;
+            for (i, (left, right)) in [(false, false), (false, true), (true, false), (true, true)].into_iter().enumerate() {
+                let x0 = (i as u32) * 12 * scale;
+                let mid_y = 3 * scale;
+                assert_eq!(px_at(x0, mid_y), left, "wide node {i} left");
+                assert_eq!(px_at(x0 + 12 * scale - 1, mid_y), right, "wide node {i} right");
+            }
+            // 1px-stroke filled vs hollow node at (0, 8) and (4, 8)
+            let mid_y = 12 * scale;
+            assert!(px_at(2 * scale, mid_y), "1px-stroke filled node center");
+            assert!(!px_at(6 * scale, mid_y), "1px-stroke hollow node center");
+        }).unwrap();
     }
 
     #[test]

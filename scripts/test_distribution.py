@@ -38,13 +38,22 @@ class DistributionTests(unittest.TestCase):
             capture_output=True, text=True, check=False,
         )
 
-    def test_intel_mac_installer_stops_before_download(self):
+    def test_intel_mac_installer_selects_macos_x86_64(self):
         for arch in ("x86_64", "amd64"):
             with self.subTest(arch=arch):
+                self.stub("sysctl", "echo 0")
+                self.stub("curl", '''while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then
+    printf '%s' '{"version":"test","macos-x86_64":{"url":"test","sha256":"test"}}' > "$2"
+    exit 0
+  fi
+  shift
+done
+exit 97''')
                 result = self.run_script("distribution/install.sh", "Darwin", arch)
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("Intel Macs aren't supported; build from source", result.stderr)
-                self.assertNotIn("unexpected download", result.stderr)
+                self.assertIn("Installing Herdr test for macos-x86_64", result.stdout)
+                self.assertIn("download is damaged", result.stderr)
 
     def test_windows_shells_are_pointed_at_the_powershell_installer(self):
         for os_name in ("MINGW64_NT-10.0-26300", "MSYS_NT-10.0-26300", "CYGWIN_NT-10.0-26300"):
@@ -211,16 +220,15 @@ printf 'dev PATH added' >> "$3"''')
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[1].startswith("--verify --deep --strict "))
 
-    def test_intel_mac_package_stops_before_build(self):
+    def test_intel_mac_package_builds_x86_64(self):
         for args in ((), ("x86_64-apple-darwin",)):
             with self.subTest(args=args):
                 result = self.run_script("scripts/package", "Darwin", "x86_64", *args)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("Intel Macs aren't supported; build from source", result.stderr)
-                self.assertNotIn("unexpected build", result.stderr)
+                self.assertEqual(result.returncode, 97)
+                self.assertIn("unexpected build", result.stderr)
 
     def test_supported_installers_still_try_download(self):
-        for os_name, arch in (("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64")):
+        for os_name, arch in (("Darwin", "arm64"), ("Darwin", "x86_64"), ("Linux", "x86_64"), ("Linux", "aarch64")):
             with self.subTest(os=os_name, arch=arch):
                 result = self.run_script("distribution/install.sh", os_name, arch)
                 self.assertEqual(result.returncode, 1)
@@ -232,6 +240,7 @@ printf 'dev PATH added' >> "$3"''')
         for path in [
             "Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/package",
             "assets/icons/herdr-ui-icon-clean.svg", "assets/icons/Herdr.icns",
+            "distribution/uninstall.ps1",
         ]:
             destination = checkout / path
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -258,6 +267,11 @@ printf 'dev PATH added' >> "$3"''')
                             archive.extractfile(f"{prefix}/{name}").read(),
                             (ROOT / name).read_bytes(),
                         )
+                    if target == "windows-x86_64":
+                        self.assertEqual(
+                            archive.extractfile(f"{prefix}/uninstall.ps1").read(),
+                            (ROOT / "distribution/uninstall.ps1").read_bytes(),
+                        )
         self.stub("cargo", 'echo "unexpected build" >&2; exit 97')
         for name in ("LICENSE", "THIRD-PARTY-NOTICES"):
             notice = checkout / name
@@ -275,7 +289,7 @@ printf 'dev PATH added' >> "$3"''')
             notice.write_bytes(original)
 
     def test_supported_packages_still_try_build(self):
-        for os_name, arch in (("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64")):
+        for os_name, arch in (("Darwin", "arm64"), ("Darwin", "x86_64"), ("Linux", "x86_64"), ("Linux", "aarch64")):
             with self.subTest(os=os_name, arch=arch):
                 result = self.run_script("scripts/package", os_name, arch)
                 self.assertEqual(result.returncode, 97)
