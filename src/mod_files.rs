@@ -105,18 +105,34 @@ pub fn read_with(
 ) -> async_channel::Receiver<ReadResult> {
     let (tx, rx) = async_channel::bounded(1);
     let key = (on, path);
-    match READS.lock().unwrap().entry(key.clone()) {
-        Entry::Occupied(mut entry) => entry.get_mut().push(tx),
-        Entry::Vacant(entry) => {
-            entry.insert(vec![tx]);
-            std::thread::spawn(move || {
-                let result = read(key.0.as_deref(), &key.1);
-                let waiting = READS.lock().unwrap().remove(&key).unwrap_or_default();
-                for tx in waiting {
-                    let _ = tx.try_send(result.clone());
-                }
-            });
+    // Whoever registers the file first does the reading; the others wait on it.
+    let started = {
+        let mut reads = READS.lock().unwrap();
+        match reads.entry(key.clone()) {
+            Entry::Occupied(mut entry) => {
+                entry.get_mut().push(tx);
+                false
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(vec![tx]);
+                true
+            }
         }
+    };
+    if started {
+        let run = move || {
+            let result = read(key.0.as_deref(), &key.1);
+            let waiting = READS.lock().unwrap().remove(&key).unwrap_or_default();
+            for tx in waiting {
+                let _ = tx.try_send(result.clone());
+            }
+        };
+        #[cfg(not(test))]
+        std::thread::spawn(run);
+        // GPUI tests cannot be woken from a foreign thread. Queue the real result
+        // before polling the receiver, without changing production dispatch.
+        #[cfg(test)]
+        run();
     }
     rx
 }
@@ -202,19 +218,48 @@ mod tests {
 
     #[test]
     fn same_file_reads_share_outstanding_work_only_on_the_same_machine() {
+        let (began, started) = std::sync::mpsc::channel();
         let (release, blocked) = std::sync::mpsc::channel();
         let path = "duplicate-preview-test".to_string();
-        let first = read_with(None, path.clone(), move |_, _| {
-            blocked.recv().unwrap();
-            Ok(Some("first".into()))
-        });
+        // The first read stays outstanding while the others ask for the same file.
+        let first = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                read_with(None, path, move |_, _| {
+                    began.send(()).unwrap();
+                    blocked.recv().unwrap();
+                    Ok(Some("first".into()))
+                })
+            })
+        };
+        started.recv().unwrap();
         let second = read_with(None, path.clone(), |_, _| Ok(Some("duplicate".into())));
         let remote = read_with(Some("remote".into()), path.clone(), |_, _| Ok(Some("remote".into())));
         release.send(()).unwrap();
-        assert_eq!(first.recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
+        assert_eq!(first.join().unwrap().recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
         assert_eq!(second.recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
         assert_eq!(remote.recv_blocking().unwrap().unwrap().as_deref(), Some("remote"));
         let again = read_with(None, path, |_, _| Ok(Some("new".into())));
         assert_eq!(again.recv_blocking().unwrap().unwrap().as_deref(), Some("new"));
+    }
+
+    /// A read answers inside the app's own thread: the GPUI test scheduler treats
+    /// a wake from a foreign thread as non-determinism, so a read landing mid-test
+    /// failed the test that happened to be running (window::tests::system_notifications
+    /// did, on Windows, while a mod loaded its settings).
+    #[gpui::test]
+    fn a_read_answers_a_gpui_test_without_a_foreign_wake(cx: &mut gpui::TestAppContext) {
+        let path = crate::test_tmp().join(format!("read-answers-{}.txt", std::process::id()));
+        std::fs::write(&path, "hi").unwrap();
+        let owned = path.to_string_lossy().into_owned();
+        cx.update(|cx| {
+            cx.spawn(async move |_cx| {
+                let text = read_with(None, owned, |_, path| read(Path::new(path))).recv().await.unwrap().unwrap();
+                assert_eq!(text.as_deref(), Some("hi"));
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        std::fs::remove_file(&path).unwrap();
     }
 }

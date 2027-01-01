@@ -3,3 +3,6 @@
 /.brain
 /AGENTS.local.md
 /node_modules
+# `herdr-app check <mod>` writes these beside the mod it loads
+/defaults/**/gpui-kit.d.ts
+/defaults/**/jsconfig.json
