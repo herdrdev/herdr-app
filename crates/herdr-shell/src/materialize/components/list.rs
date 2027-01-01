@@ -53,6 +53,9 @@ const LIST_OVERDRAW: gpui::Pixels = px(160.);
 struct MeasuredItems {
     state: ListState,
     item_count: usize,
+    /// Whether `state` was told to measure every item, so a script that turns
+    /// `measure_all` on or off is followed.
+    measure_all: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -92,6 +95,12 @@ pub(in crate::materialize) fn list(
 
     match spec.kind() {
         ListKind::Uniform => {
+            if behavior.measure_all {
+                tracing::warn!(
+                    "measure_all is ignored on a uniform_list: it sizes every row by the one \
+                     it measures, so it never has unmeasured ones"
+                );
+            }
             let scroll = window
                 .use_keyed_state((identity.clone(), "uniform-list-scroll"), cx, |_, _| {
                     UniformListScrollHandle::new()
@@ -125,19 +134,46 @@ pub(in crate::materialize) fn list(
                      uniform_list that takes one"
                 );
             }
+            let measure_all = behavior.measure_all;
             let retained = window.use_keyed_state((identity.clone(), "list-state"), cx, |_, _| {
+                let state = ListState::new(item_count, ListAlignment::Top, LIST_OVERDRAW);
                 MeasuredItems {
-                    state: ListState::new(item_count, ListAlignment::Top, LIST_OVERDRAW),
+                    state: if measure_all {
+                        state.measure_all()
+                    } else {
+                        state
+                    },
                     item_count,
+                    measure_all,
                 }
             });
             let state = retained.update(cx, |retained, _| {
+                if retained.measure_all != measure_all {
+                    if measure_all {
+                        retained.state = retained.state.clone().measure_all();
+                    } else {
+                        // GPUI can switch a state to measuring everything but
+                        // not back, so turning it off starts from a fresh
+                        // state, and from the top.
+                        retained.state =
+                            ListState::new(item_count, ListAlignment::Top, LIST_OVERDRAW);
+                        retained.item_count = item_count;
+                    }
+                    retained.measure_all = measure_all;
+                }
                 if retained.item_count != item_count {
                     // Every item is a new one as far as the measurements go;
                     // what survives is the scroll position, which `reset`
                     // would throw away.
                     retained.state.splice(0..retained.item_count, item_count);
                     retained.item_count = item_count;
+                    if measure_all {
+                        // A splice leaves GPUI believing it has measured
+                        // everything, so the new items would count as zero
+                        // high until drawn. Remeasuring is what tells it to
+                        // measure them all again on the next layout.
+                        retained.state.remeasure_items(0..item_count);
+                    }
                 }
                 retained.state.clone()
             });
