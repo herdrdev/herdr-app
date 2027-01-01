@@ -287,6 +287,59 @@ test("unexpected transport failures clear the busy state", async () => {
   expect(view.reconnecting.cloud.error).toBe("offline");
 });
 
+// The harness stubs the periodic refresh away; these tests want the real one.
+const refreshMachines = (view: any, cx: any) => Object.getPrototypeOf(view).refreshMachines.call(view, cx);
+const listing = (machines: unknown[]) => ({ code: 0, stdout: JSON.stringify({ machines }), stderr: "" });
+// The target now reaches a core that is already saved under another name, so pairing can never succeed.
+const deadEnd = () => ({ machine: { ...machine, state: "unreachable" }, removed: true, busy: false, error: "host answers as other's core: it looks like a copy of other" });
+const flat = new Proxy({}, { get: () => "#000000" });
+
+test("a failed pairing is dropped once its core is connected again, under any name", async () => {
+  for (const restored of [{ name: "renamed", id: "old" }, { name: "cloud", id: "new" }]) {
+    const h = harness([listing([{ name: "other", id: "other", state: "connected" }, { ...restored, state: "connected" }])]);
+    h.view.reconnecting = { cloud: deadEnd() };
+    refreshMachines(h.view, h.cx);
+    await Promise.all(h.tasks);
+    expect(h.view.reconnecting).toEqual({});
+    expect(JSON.parse(h.storage.get("machines.reconnecting")!)).toEqual({});
+  }
+});
+
+test("a failed pairing stays while its core is away, while it is pairing, and when the list can't be read", async () => {
+  const away = listing([{ name: "other", id: "other", state: "connected" }, { name: "renamed", id: "old", state: "unreachable" }]);
+  const pairing = listing([{ name: "renamed", id: "old", state: "connected" }]);
+  for (const [reply, busy] of [[away, false], [pairing, true], [{ code: 1, stdout: "", stderr: "no core" }, false]] as const) {
+    const h = harness([reply]);
+    h.view.reconnecting = { cloud: { ...deadEnd(), busy } };
+    refreshMachines(h.view, h.cx);
+    await Promise.all(h.tasks);
+    expect(Object.keys(h.view.reconnecting)).toEqual(["cloud"]);
+    expect(h.storage.has("machines.reconnecting")).toBe(false);
+  }
+});
+
+test("a failed pairing the core no longer lists can be dismissed, but not while it is pairing", () => {
+  const h = orderedHarness([]);
+  h.view.machines = [];
+  h.view.reconnecting = { cloud: deadEnd() };
+  h.view.grouped(flat, false);
+  expect(h.labels).toContain("Connect");
+  expect(h.labels).toContain("×");
+  h.view.forget("cloud");
+  expect(h.view.reconnecting).toEqual({});
+  expect(JSON.parse(h.storage.get("machines.reconnecting")!)).toEqual({});
+  h.labels.length = 0;
+  h.view.grouped(flat, false);
+  expect(h.labels).not.toContain("Connect");
+
+  const busy = orderedHarness([]);
+  busy.view.machines = [];
+  busy.view.reconnecting = { cloud: { ...deadEnd(), busy: true } };
+  busy.view.grouped(flat, false);
+  expect(busy.labels).toContain("Connecting…");
+  expect(busy.labels).not.toContain("×");
+});
+
 function orderedHarness(ids: string[]) {
   const h = harness([], new Map(), ids.map(id => ({ id, name: id, folder: "/" + id })));
   h.view.git = {};
@@ -592,4 +645,37 @@ test("space rows keep the full label and omit matching git details after an emoj
   expect(rowLabels("🐼 Herdr-App")).toEqual(["🐼", "🐼 Herdr-App", "topic", "↑2"]);
   expect(rowLabels("✌🏻 topic")).toEqual(["✌🏻", "✌🏻 topic", "herdr-app", "↑2"]);
   expect(rowLabels("🐼 topic", "└─")).toEqual(["🐼 topic", "↑2"]);
+});
+
+// The sidebar sheet keeps its own copy of the machine list.
+async function sheetList(replies: unknown[], storage: Map<string, string>) {
+  const url = new URL("../defaults/mods/sheet-side/spaces.js", import.meta.url);
+  const sheet = (await readFile(url, "utf8")).replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  const tasks: Promise<unknown>[] = [];
+  const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
+  const SpaceList = new Function("hc", "localStorage", "spaces", "checking", `${sheet}; return SpaceList;`)(
+    async () => replies.shift(),
+    { setItem(key: string, value: string) { storage.set(key, value); }, getItem(key: string) { return storage.get(key) ?? null; } },
+    () => [], () => true,
+  );
+  return { list: new SpaceList(cx, true), tasks, cx };
+}
+
+test("the sidebar sheet drops a failed pairing once its core is connected under another name, and can dismiss one", async () => {
+  const storage = new Map([["machines.reconnecting", JSON.stringify({ cloud: deadEnd() })]]);
+  const away = await sheetList([listing([{ name: "other", id: "other", state: "connected" }])], storage);
+  away.list.refreshMachines(away.cx);
+  await Promise.all(away.tasks);
+  expect(Object.keys(away.list.reconnecting)).toEqual(["cloud"]);
+
+  const back = await sheetList([listing([{ name: "other", id: "other", state: "connected" }, { name: "renamed", id: "old", state: "connected" }])], storage);
+  back.list.refreshMachines(back.cx);
+  await Promise.all(back.tasks);
+  expect(back.list.reconnecting).toEqual({});
+  expect(JSON.parse(storage.get("machines.reconnecting")!)).toEqual({});
+
+  storage.set("machines.reconnecting", JSON.stringify({ cloud: deadEnd() }));
+  const dismissed = await sheetList([], storage);
+  dismissed.list.forget("cloud");
+  expect(JSON.parse(storage.get("machines.reconnecting")!)).toEqual({});
 });
