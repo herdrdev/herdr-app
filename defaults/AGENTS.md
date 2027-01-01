@@ -763,6 +763,10 @@ shortcuts must then be added by hand.
   has focus. Clicking the terminal puts typing, including Escape, back in the program;
   the bar and its matches stay.
   Each terminal keeps its own query, and reopening selects it so typing replaces it. Search covers the screen and scrollback without replacing text selection.
+- Tab history: `ctrl-cmd-left` / `ctrl-cmd-right` on macOS, `alt-shift-left` /
+  `alt-shift-right` on Linux and Windows, and mouse back/forward side buttons
+  move through visited tabs across spaces (ignoring presses while a modal
+  overlay is open).
 
 ## Commands
 
@@ -795,6 +799,9 @@ The main ones:
   closes its space and asks first unless confirmed),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
+  `tab.back`, `tab.forward`, `tab.history {index?, id?}` (no index: returns the
+  visit history snapshot; with index: jumps without truncating forward history,
+  optionally checking `id`),
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
 - New spaces and tabs are shown at once, unless the person moved to another
@@ -1438,7 +1445,8 @@ All of it is in `herdr.d.ts`. In short:
   `agents()` (status, app, space, tab, pinned, focused and `since`, which is
   null when the initial time is unknown and stays the same when looking at a
   "done" agent on any Herdr client turns it "idle"), `terminals()` (every core
-  terminal), `focused()`, `layout()`, `theme()` (every color by
+  terminal), `focused()`, `tabHistory()` (browser-style tab visit history for
+  this screen: `{ index, back, forward }`), `layout()`, `theme()` (every color by
   name: background (the terminals', cards), canvas (behind cards), chrome
   (sidebars, bars), surface, popover, raised, hover, selected, border,
   input (a stronger border), foreground, muted, dim, accent,

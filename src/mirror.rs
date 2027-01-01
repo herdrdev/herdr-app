@@ -48,6 +48,8 @@ pub struct View {
     tabs: BTreeMap<String, TabView>,
     recent: Vec<Recent>,
     attention: BTreeMap<String, Seen>,
+    #[serde(default)]
+    pub tab_history: crate::tab_history::TabHistory,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -155,6 +157,7 @@ impl View {
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
             tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled })).collect(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
+            tab_history: Default::default(),
         }
     }
 
@@ -370,5 +373,29 @@ mod tests {
     #[test]
     fn fresh_ids_are_not_a_per_screen_counter() {
         assert_ne!(Model::default().fresh_id("p"), Model::default().fresh_id("p"));
+    }
+
+    #[test]
+    fn legacy_view_without_tab_history_deserializes_empty_and_round_trips() {
+        let legacy = serde_json::json!({
+            "active": "s",
+            "spaces": { "s": "t" },
+            "tabs": { "t": { "focused": "p", "before": [], "zoomed": null, "settled": null } },
+            "recent": [],
+            "attention": {}
+        });
+        let view: View = serde_json::from_value(legacy).unwrap();
+        assert!(view.tab_history.is_empty());
+        assert_eq!(view.tab_history.index(), -1);
+
+        let mut view = view;
+        let live: std::collections::HashSet<&str> = ["t1", "t2"].into_iter().collect();
+        let ready: std::collections::HashSet<&str> = [""].into_iter().collect();
+        view.tab_history.sync(Some(("t1", "s1", None)), &live, &ready);
+        view.tab_history.sync(Some(("t2", "s1", None)), &live, &ready);
+
+        let encoded = serde_json::to_value(&view).unwrap();
+        let decoded: View = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.tab_history, view.tab_history);
     }
 }

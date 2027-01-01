@@ -10,6 +10,8 @@
     "ctrl-shift-tab": "tab.prev",
     "cmd-shift-]": "tab.next",
     "cmd-shift-[": "tab.prev",
+    "ctrl-cmd-left": "tab.back",
+    "ctrl-cmd-right": "tab.forward",
     "cmd-alt-]": "space.next",
     "cmd-alt-[": "space.prev",
     "cmd-]": "agent.next",

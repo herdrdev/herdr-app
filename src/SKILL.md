@@ -56,6 +56,12 @@ herdr-app do agent.select --index 3
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.
 
+`tab.back` and `tab.forward` move through visited tabs across spaces (also bound
+to `ctrl-cmd-left`/`ctrl-cmd-right` on macOS, `alt-shift-left`/`alt-shift-right`
+on Linux and Windows, and mouse side buttons). `tab.history` returns the visit
+history snapshot, or with `--index` (and optional `--id`) jumps to an entry
+without truncating forward history.
+
 For a remote space:
 
 ```sh

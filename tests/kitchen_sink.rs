@@ -244,6 +244,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "selection": null
             }),
         ),
+        ("tabHistory", json!({ "index": -1, "back": [], "forward": [] })),
         ("layout", json!({ "kind": "terminal" })),
         ("layoutOptions", json!({"compact": true})),
         ("layouts", json!(["main"])),

@@ -34,6 +34,7 @@ mod setup;
 mod sound;
 mod spawn;
 mod sprites;
+mod tab_history;
 mod telemetry;
 mod feedback;
 mod terminal;
