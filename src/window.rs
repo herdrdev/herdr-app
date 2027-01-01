@@ -7911,6 +7911,45 @@ export default class Probe extends View {
     }
 
     #[test]
+    fn a_picked_theme_stays_out_of_a_layout_handed_back() {
+        in_own_process("layout_set_keeps_the_files_theme");
+    }
+
+    #[gpui::test]
+    fn layout_set_keeps_the_files_theme(cx: &mut gpui::TestAppContext) {
+        use serde_json::{json, Value};
+        if !running_alone("layout_set_keeps_the_files_theme") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id":"root", "type":"row", "theme":"graphite",
+            "children":[{"id":"main","type":"block","content":{"tab":"active"}}]
+        }));
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(path).ok()
+            .map_or(Value::Null, |text| serde_json::from_str::<Value>(&text).unwrap());
+        view.update_in(cx, |this, window, cx| {
+            this.run("app.theme", json!({"name":"paper"}), window, cx);
+            let picked = this.picked_theme.clone().unwrap();
+            let mut tree = serde_json::to_value(&this.chrome).unwrap();
+            assert_ne!(tree["theme"], "graphite");
+
+            // Handed back with one field changed: the file keeps its own theme.
+            tree["background"] = json!("accent");
+            this.run("layout.set", json!({"layout":tree}), window, cx);
+            let file = read(super::layout_path("test"));
+            assert_eq!((&file["theme"], &file["background"]), (&json!("graphite"), &json!("accent")));
+            assert_eq!(read(super::state_path("test"))["theme"], serde_json::to_value(&picked).unwrap());
+            assert_eq!(this.chrome.look.theme.as_ref(), Some(&picked), "still shown");
+
+            // A theme set on purpose is written and ends the pick.
+            tree["theme"] = json!("graphite");
+            tree["background"] = json!("chrome");
+            this.run("layout.set", json!({"layout":tree}), window, cx);
+            assert_eq!(read(super::layout_path("test"))["theme"], "graphite");
+            assert!(this.picked_theme.is_none());
+            assert!(!super::state_path("test").exists());
+        });
+    }
+
+    #[test]
     fn layout_round_trips_match_set_free_layouts() {
         in_own_process("layout_set_uses_clicked_tree");
     }
