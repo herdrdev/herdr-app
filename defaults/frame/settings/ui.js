@@ -187,7 +187,8 @@ export const ui = {
         const selected = current === value;
         return div().id(`${id}-${label}`).px(10).h(24).flex().items_center().rounded(6)
           .text_size(12.5).font_medium().text_color(selected ? t.foreground : t.muted).cursor_pointer()
-          .when(selected, el => el.bg(t.control).border_1().border_color(t.border))
+          .border_1().border_color(selected ? t.accent : "#00000000")
+          .when(selected, el => el.bg(t.control))
           .hover(s => s.bg(t.controlHover).text_color(t.foreground))
           .on_click((_e, cx) => select(value, cx)).child(label);
       }));
