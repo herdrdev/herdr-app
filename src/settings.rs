@@ -419,6 +419,9 @@ pub struct Person {
     /// macOS Option sends Alt shortcuts, or follows the keyboard layout.
     #[serde(skip_serializing_if = "OptionAsAlt::is_auto")]
     pub option_as_alt: OptionAsAlt,
+    /// macOS window color space (`"srgb"` or `"display-p3"`).
+    #[serde(skip_serializing_if = "WindowColorspace::is_srgb")]
+    pub window_colorspace: WindowColorspace,
     /// Light or dark: the system's, or one always.
     #[serde(skip_serializing_if = "Appearance::is_system")]
     pub appearance: Appearance,
@@ -479,6 +482,24 @@ impl OptionAsAlt {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowColorspace {
+    #[default]
+    Srgb,
+    DisplayP3,
+}
+
+impl WindowColorspace {
+    fn is_srgb(&self) -> bool {
+        *self == Self::Srgb
+    }
+
+    pub fn use_display_p3(self) -> bool {
+        self == Self::DisplayP3
+    }
+}
+
 fn is_true(b: &bool) -> bool {
     *b
 }
@@ -507,6 +528,7 @@ impl Default for Person {
             pane_scrollbars: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
+            window_colorspace: WindowColorspace::Srgb,
             appearance: Appearance::System,
             updates: UpdateMode::Auto,
             theme: None,
@@ -1359,7 +1381,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, window_colorspace: WindowColorspace::DisplayP3, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
@@ -1378,6 +1400,23 @@ mod tests {
         let system = parse_person(r#"{"notifications":"system"}"#).unwrap();
         assert_eq!(system.notifications, NotificationDelivery::System);
         assert_eq!(serde_json::to_value(system).unwrap()["notifications"], "system");
+    }
+
+    #[test]
+    fn window_colorspace_defaults_to_srgb_and_round_trips() {
+        let default = parse_person("{}").unwrap();
+        assert_eq!(default.window_colorspace, WindowColorspace::Srgb);
+        assert!(!default.window_colorspace.use_display_p3());
+        assert_eq!(serde_json::to_value(default).unwrap().get("window_colorspace"), None);
+
+        let srgb = parse_person(r#"{"window_colorspace":"srgb"}"#).unwrap();
+        assert_eq!(srgb.window_colorspace, WindowColorspace::Srgb);
+        assert!(!srgb.window_colorspace.use_display_p3());
+
+        let p3 = parse_person(r#"{"window_colorspace":"display-p3"}"#).unwrap();
+        assert_eq!(p3.window_colorspace, WindowColorspace::DisplayP3);
+        assert!(p3.window_colorspace.use_display_p3());
+        assert_eq!(serde_json::to_value(p3).unwrap()["window_colorspace"], "display-p3");
     }
 
     #[test]
