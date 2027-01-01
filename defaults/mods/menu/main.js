@@ -21,7 +21,13 @@ async function checkout(folder, on) {
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
 }
 
-function items(p, git) {
+function mergeTarget(target) {
+  const space = spaces().find(s => s.active && s.id === target?.space);
+  if (!space?.tabs.some(tab => tab.id === target.id && !tab.active)) return null;
+  return space.tabs.find(tab => tab.active);
+}
+
+function items(p, git, current) {
   p = p ?? {};
   const tg = p.target ?? {};
   switch (p.tab) {
@@ -59,6 +65,10 @@ function items(p, git) {
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
+        ...(current ? [
+          ["Place on the right", "tab.merge", { id: tg.id, target: current.id, direction: "right" }],
+          ["Place below", "tab.merge", { id: tg.id, target: current.id, direction: "down" }],
+        ] : []),
         ["Close", "tab.close", { id: tg.id }],
       ];
     case "space":
@@ -81,7 +91,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : (command === "pane.split" || command === "tab.merge") ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -147,6 +157,8 @@ export default class Menu extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
+    // Keep Close in its original slot even if a tab disappears while the menu is open.
+    this.current = p?.tab === "tab" ? mergeTarget(p.target) : null;
     const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
     const folder = space && place(space);
     if (folder)
@@ -156,17 +168,18 @@ export default class Menu extends View {
       });
   }
 
-  choose(i, cx) {
-    const it = items(props(), this.git)[i];
+  choose(it) {
     if (!it) return;
-    closeOverlay(props()?.overlay);
+    const p = props();
+    closeOverlay(p?.overlay);
+    if (it[1] === "tab.merge" && mergeTarget(p.target)?.id !== it[2].target) return;
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
 
   render(cx) {
     const t = theme();
-    const list = items(props(), this.git);
+    const list = items(props(), this.git, this.current);
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -178,7 +191,7 @@ export default class Menu extends View {
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
-        else if (e.key === "enter") this.choose(this.at, cx);
+        else if (e.key === "enter") this.choose(list[this.at]);
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
         cx.notify();
@@ -186,6 +199,9 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
+            .when(it[1] === "tab.merge" && it[2].direction === "right", el => el.child(
+              div().px(9).pt(8).pb(4).text_size(11).text_color(t.muted).truncate()
+                .child(this.current.named ? `Merge into “${this.current.name}”` : "Merge into current tab")))
             .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
@@ -198,7 +214,7 @@ export default class Menu extends View {
             .text_color(t.foreground)
             .when(i === this.at, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.choose(i, cx))
+            .on_click(() => this.choose(it))
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().child(it[0]))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),

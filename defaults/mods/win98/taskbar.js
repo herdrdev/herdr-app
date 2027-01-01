@@ -275,7 +275,7 @@ export default class Taskbar {
 
   // ---- render
 
-  tabButton(u, t, all) {
+  tabButton(u, t, all, current) {
     const p = lead(all, t.id);
     const flash = t.status === "blocked";
     const pressed = t.active && !t.settled;
@@ -327,6 +327,10 @@ export default class Taskbar {
             { label: "Ma&ximize", act: { run: ["pane.zoom", {}] }, disabled: !t.active },
             { sep: true },
             { label: "Re&name...", act: { dialog: { kind: "prompt", title: "Rename", text: "Type a new name for this tab:", icon: "rename", value: t.name, command: { name: "tab.rename", args: { id: t.id } } } } },
+            ...(current && current.id !== t.id ? [
+              { label: "Merge side by side", act: { run: ["tab.merge", { id: t.id, target: current.id, direction: "right" }] } },
+              { label: "Merge top and bottom", act: { run: ["tab.merge", { id: t.id, target: current.id, direction: "down" }] } },
+            ] : []),
             { sep: true },
             { label: "&Close", bold: true, shortcut: "Alt+F4", act: { run: ["tab.close", { id: t.id }] } },
           ]),
@@ -456,7 +460,8 @@ export default class Taskbar {
     const s = this.space();
     const all = panes();
     const startOpen = Boolean(shared("win98.start"));
-    const tabs = (s?.tabs ?? []).map((t) => this.tabButton(u, t, all));
+    const current = s?.tabs.find((t) => t.active);
+    const tabs = (s?.tabs ?? []).map((t) => this.tabButton(u, t, all, current));
     const games = Object.entries(apps())
       .filter(([k]) => GAMES[k])
       .map(([k, v]) => this.gameButton(u, k, v));
