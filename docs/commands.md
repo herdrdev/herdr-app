@@ -357,6 +357,15 @@ Scroll a terminal's view of its history (default: the focused one). Give exactly
 | `to` | no |
 | `terminal` | no |
 
+## `terminal.wheel`
+
+Scroll a terminal (default: the focused one) as the mouse wheel does, by lines notches (a whole number; negative goes up): a program that takes the mouse gets wheel events, one on the alternate screen (such as vim or less) gets arrow keys, and otherwise Herdr's view of the history moves. The terminal must have a view to send to the program.
+
+| Argument | Required |
+|---|---|
+| `lines` | yes |
+| `terminal` | no |
+
 ## `terminal.send_key`
 
 Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the focused one). It uses the program's current keyboard mode and goes through the same connection as typing. The terminal must have a view.
