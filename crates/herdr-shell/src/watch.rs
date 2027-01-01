@@ -375,6 +375,7 @@ impl Watcher {
                 let reached = handle.update(cx, |_, window, cx| {
                     match reload(&runtime, &view, &directory, &entry, window, cx) {
                         Ok(()) => {
+                            runtime.collect_garbage();
                             tracing::info!("reloaded {}", directory.display());
                             retract_failure(handle, window, cx);
                         }
@@ -442,7 +443,8 @@ impl ShellRuntime {
     /// HERDR: reloads the application now, for a host that watches its files
     /// itself (one OS watcher for many applications instead of a polling loop
     /// each). Same rules as [`Self::watch`]: a failed reload keeps the last
-    /// good view and returns the error.
+    /// good view and returns the error. Call [`Self::collect_garbage`] once
+    /// after the last reload of a batch.
     pub fn reload_now(
         self: &Rc<Self>,
         root: &Entity<ShellRoot>,
