@@ -314,6 +314,9 @@ export default class KitchenSink extends View {
     this.editor.set_value("const x = 1;\n");
     this.editor.value();
     this.editor.on("change", (_ev, cx) => cx.notify());
+    this.editor.on("scroll", (_ev, cx) => cx.notify());
+    this.editor.set_scroll_top(this.editor.scroll_top());
+    this.editor.set_line_decorations([{ line: 0, kind: "changed" }]);
 
     this.slider = SliderState.new({ min: 0, max: 100, step: 5, scale: "linear", value: 40 });
     this.slider.set_value(50);
