@@ -120,6 +120,9 @@ fn from_host(value: &HostValue) -> Value {
         HostValue::Object(map) => {
             Value::Object(map.iter().map(|(k, v)| (k.clone(), from_host(v))).collect())
         }
+        HostValue::Bytes(bytes) => {
+            Value::Object(bytes.iter().enumerate().map(|(i, &n)| (i.to_string(), Value::from(n))).collect())
+        }
     }
 }
 
@@ -371,6 +374,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("knownAgents", json!([])),
         ("pickFolder", Value::Null),
         ("pickFiles", Value::Null),
+        ("setImage", json!(true)),
         ("feedbackPickImages", json!([])),
         ("sendFeedback", Value::Null),
         ("nextCommand", json!("focus")),

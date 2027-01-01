@@ -103,6 +103,7 @@ import {
   knownAgents,
   pickFolder,
   pickFiles,
+  setImage,
   playSound,
   run,
   machines,
@@ -494,6 +495,8 @@ export default class KitchenSink extends View {
       await knownAgents();
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });
+      await setImage("mods/kitchen-sink/frame", new Uint8Array([255, 0, 0]), { width: 1, height: 1, format: "rgb" });
+      await setImage("mods/kitchen-sink/frame", null);
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
       await nextCommand();
