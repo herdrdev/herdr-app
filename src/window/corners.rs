@@ -71,18 +71,114 @@ impl<'a> Scope<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct Cut {
-    radii: [f32; 4],
-    outside: Hsla,
+    pub(super) radii: [f32; 4],
+    pub(super) outside: Hsla,
 }
 
 impl Cut {
-    fn new(corners: &crate::layout::Corners) -> Option<Self> {
+    pub(super) fn new(corners: &crate::layout::Corners) -> Option<Self> {
         let outside = settings::try_color(&corners.outside)?;
         (outside.a == 1. && corners.radii.iter().any(|radius| *radius != 0.)).then_some(Self {
-            radii: corners.radii,
+            radii: clamp_radii(corners.radii),
             outside,
         })
     }
+}
+
+pub(super) fn clamp_radii(radii: [f32; 4]) -> [f32; 4] {
+    radii.map(|r| r.clamp(0., MAX_RADIUS))
+}
+
+pub(super) fn has_radii(radii: [f32; 4]) -> bool {
+    radii.iter().any(|r| *r > 0.)
+}
+
+pub(super) fn zoomed_corners(radii: [f32; 4], inset: f32) -> gpui::Corners<Pixels> {
+    let r = |v: f32| {
+        if v <= 0. {
+            px(0.)
+        } else {
+            px((f32::from(settings::z(v.min(MAX_RADIUS))) - inset).max(0.))
+        }
+    };
+    gpui::Corners {
+        top_left: r(radii[0]),
+        top_right: r(radii[1]),
+        bottom_right: r(radii[2]),
+        bottom_left: r(radii[3]),
+    }
+}
+
+/// Evaluates `node.corners` for acrylic mode (where `Scope` is disabled because the window is blurred).
+pub(super) fn acrylic_node_cut(node: &Node) -> Option<Cut> {
+    let corners = node.corners.as_ref()?;
+    if conflicting_look(node) {
+        return None;
+    }
+    Cut::new(corners)
+}
+
+/// Evaluates `style.corners` for panes inside a tab block in acrylic mode.
+pub(super) fn acrylic_pane_cut(node: &Node, tab: &Node, style: &PaneFrame) -> Option<Cut> {
+    let cut = style.corners.as_ref().and_then(Cut::new)?;
+    if solid_color(node.background.as_ref()) != Some(cut.outside)
+        || !matching_focus_background(node, cut.outside)
+        || style.radius.unwrap_or(0.) != 0.
+        || has_shadow(style.shadow.as_deref())
+    {
+        return None;
+    }
+    if tab.walk().into_iter().any(|node| {
+        node.corners.is_some()
+            || conflicting_look(node)
+            || node
+                .background
+                .as_ref()
+                .is_some_and(|bg| solid_color(Some(bg)) != Some(cut.outside))
+            || !matching_focus_background(node, cut.outside)
+    }) {
+        return None;
+    }
+    Some(cut)
+}
+
+/// Paints translucent outer corner spandrels behind a rounded container/pane in acrylic mode.
+/// `stroke` (in device pixels) shifts the inner edge radially inward while keeping the same corner
+/// circle center (e.g. `0.5` behind an opaque >=1px border for seamless anti-aliasing).
+pub(super) fn spandrel_canvas(radii: [f32; 4], outside: Hsla, stroke: f32) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let scale = window.scale_factor();
+            let bounds = snap_bounds(bounds, scale);
+            let max_radius = bounds.size.width.0.min(bounds.size.height.0) * 0.5;
+            let radii = radii.map(|r| {
+                if r <= 0. {
+                    0.
+                } else {
+                    (f32::from(settings::z(r.min(MAX_RADIUS))) * scale).min(max_radius)
+                }
+            });
+            for ((right, bottom), radius) in
+                [(false, false), (true, false), (true, true), (false, true)]
+                    .into_iter()
+                    .zip(radii)
+            {
+                if let Some(corner) = Corner::new(bounds, radius, right, bottom) {
+                    corner.paint(
+                        window,
+                        corner.tile,
+                        corner.radius.ceil() + 2.,
+                        stroke,
+                        outside,
+                    );
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 pub(super) struct Cover {
@@ -674,6 +770,34 @@ mod tests {
                 cut
             );
         }
+    }
+
+    #[test]
+    fn acrylic_corner_helpers_match_eligibility_and_inset() {
+        let ordinary = node(json!({}));
+        let cut = super::acrylic_node_cut(&ordinary).unwrap();
+        assert_eq!(cut.radii, [11., 11., 11., 11.]);
+        assert!(super::acrylic_node_cut(&node(json!({"radius": 8}))).is_none());
+        assert!(super::acrylic_node_cut(&node(json!({"shadow": "sm"}))).is_none());
+
+        let desk = node(json!({"background": "#101010"}));
+        let tab = node(json!({"corners": null}));
+        let frame: crate::layout::PaneFrame = serde_json::from_value(json!({
+            "border": {"width": 1, "color": "#2f3239"},
+            "corners": {"radii": [11, 11, 11, 11], "outside": "#101010"}
+        }))
+        .unwrap();
+        let pane_cut = super::acrylic_pane_cut(&desk, &tab, &frame).unwrap();
+        assert_eq!(pane_cut.radii, [11., 11., 11., 11.]);
+
+        let mismatched = node(json!({"background": "#202020"}));
+        assert!(super::acrylic_pane_cut(&mismatched, &tab, &frame).is_none());
+
+        let inner = super::zoomed_corners([11., 0., 20., 11.], 1.);
+        assert_eq!(inner.top_left, crate::settings::z(11.) - px(1.));
+        assert_eq!(inner.top_right, px(0.));
+        assert_eq!(inner.bottom_right, crate::settings::z(super::MAX_RADIUS) - px(1.));
+        assert_eq!(inner.bottom_left, crate::settings::z(11.) - px(1.));
     }
 
     struct Empty;

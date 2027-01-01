@@ -999,6 +999,10 @@ What's about the user, never a look:
   precedence as fonts.
 - `appearance`: `"light"` or `"dark"` always; absent, the system's. A layout
   with a light and a dark theme shows the matching one.
+- `window_acrylic`: off by default; set `true` to apply a translucent frosted
+  acrylic texture behind the window background.
+- `window_opacity`: window background opacity while `window_acrylic` is enabled
+  (default 0.7, 0..1). Change both live in Settings > Look.
 - `updates`: `"auto"` (default) checks hourly, downloads and stages app updates,
   and installs them on quit, on Restart to update, or on the next launch after
   a crash. The first launch after the swap updates herdr-core within the same

@@ -97,6 +97,20 @@ mock.module("gpui-base", () => ({
   h_flex: makeElement, v_flex: makeElement, TextView: {}, Popup: { new: makeElement },
   Scrollbar: { new: makeElement, vertical: makeElement },
   ScrollHandle: { new: () => ({ release() {} }) }, InputState: { new: makeElement }, Input: { new: makeElement },
+  SliderState: {
+    new: (opts?: { value?: number }) => {
+      let current = opts?.value ?? 0;
+      const listeners: Record<string, ((value: number, cx: unknown) => void)[]> = {};
+      return {
+        value: () => current,
+        set_value: (next: number) => { current = next; },
+        on: (event: string, fn: (value: number, cx: unknown) => void) => { (listeners[event] ??= []).push(fn); return true; },
+        emit: (event: string, value: number, cx: unknown) => { current = value; for (const fn of listeners[event] ?? []) fn(value, cx); },
+        release: () => true,
+      };
+    },
+  },
+  Slider: { new: makeElement }, SliderTrack: { new: makeElement }, SliderIndicator: { new: makeElement }, SliderThumb: { new: makeElement },
 }));
 mock.module("herdr", () => ({
   theme: () => ({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" }), themes: () => [], fonts: () => [], settings: () => ({ zoom: 1 }),
@@ -631,4 +645,38 @@ test("Add a machine closes Settings before opening the settings hand-off", () =>
       })],
     ]);
   } finally { Object.assign(globalThis, { window: previous }); }
+});
+
+test("Acrylic material toggle and background opacity slider save to settings.json", async () => {
+  const view = new Settings();
+  const tasks: Promise<unknown>[] = [];
+  const cx = {
+    notify() {},
+    spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); },
+  };
+  view.person = {};
+  view.handle = { focus() {} };
+  view.initLook();
+  resetDisk('{"appearance":"dark"}\n');
+  await view.load();
+  const t = palette({ background: "#17191d", foreground: "#eeeeef", border: "#ffffff18", blocked: "#f0705f" });
+  record = true;
+  try {
+    const tree = view.look(t, cx);
+    control(tree, "st-window-acrylic")!.click!(null, cx);
+    await Promise.all(tasks.splice(0));
+    expect(JSON.parse(disk.raw!)).toEqual({ appearance: "dark", window_acrylic: true });
+
+    view.opacitySlider.emit("release", 45, cx);
+    await Promise.all(tasks.splice(0));
+    expect(JSON.parse(disk.raw!)).toEqual({ appearance: "dark", window_acrylic: true, window_opacity: 0.45 });
+
+    // Restoring default 70% removes window_opacity; turning off acrylic removes window_acrylic.
+    view.opacitySlider.emit("release", 70, cx);
+    await Promise.all(tasks.splice(0));
+    const tree2 = view.look(t, cx);
+    control(tree2, "st-window-acrylic")!.click!(null, cx);
+    await Promise.all(tasks.splice(0));
+    expect(JSON.parse(disk.raw!)).toEqual({ appearance: "dark" });
+  } finally { record = false; }
 });

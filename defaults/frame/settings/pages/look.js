@@ -1,6 +1,7 @@
 import { div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Popup, SliderState, Slider, SliderTrack, SliderIndicator, SliderThumb } from "gpui-base";
 import { run, theme, themes, fonts, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile } from "herdr";
+import { MONO } from "../ui.js";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -14,6 +15,7 @@ const APPEARANCES = [
 // What the app uses when settings.json names no font (settings.rs).
 const DEFAULT_FONT = "JetBrains Mono";
 const DEFAULT_UI_FONT = "Geist";
+const DEFAULT_WINDOW_OPACITY = 0.7;
 
 export const lookPage = {
   initLook() {
@@ -21,8 +23,32 @@ export const lookPage = {
     this.previews = Object.create(null);
     this.previewsOf = "";
     this.layoutTitles = Object.create(null);
+    this.opacityDraft = null;
+    this.opacitySlider = SliderState.new({ min: 0, max: 100, step: 1, value: Math.round(DEFAULT_WINDOW_OPACITY * 100) });
+    this.opacitySlider.on("change", (value, cx) => {
+      const pct = Math.round(typeof value === "number" ? value : DEFAULT_WINDOW_OPACITY * 100);
+      this.opacityDraft = pct;
+      this.flushOpacity(pct, false, cx);
+      cx.notify();
+    });
+    this.opacitySlider.on("release", (value, cx) => {
+      const pct = Math.round(typeof value === "number" ? value : DEFAULT_WINDOW_OPACITY * 100);
+      this.opacityDraft = null;
+      this.flushOpacity(pct, true, cx);
+      cx.notify();
+    });
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
     this.fontInput.on("change", (_e, cx) => { this.filter = this.fontInput.value(); cx.notify(); });
+  },
+
+  flushOpacity(pct, final, cx) {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    const opacity = clamped / 100;
+    if (!final && this.pendingSave) return;
+    this.change((p) => {
+      if (Math.abs(opacity - DEFAULT_WINDOW_OPACITY) < 1e-4) delete p.window_opacity;
+      else p.window_opacity = opacity;
+    }, cx, "window_opacity");
   },
 
   // Each layout file may name itself and a picture of itself.
@@ -418,12 +444,55 @@ export const lookPage = {
       }),
       fontRow("ui_font", null, "Interface font", s.ui_font_family, DEFAULT_UI_FONT),
     ];
+    const acrylicOn = Boolean(p.window_acrylic);
+    const savedOpacityPct = Math.max(0, Math.min(100, Math.round((p.window_opacity ?? DEFAULT_WINDOW_OPACITY) * 100)));
+    const opacityPct = this.opacityDraft ?? savedOpacityPct;
+    if (this.opacityDraft === null && this.opacitySlider && Math.round(this.opacitySlider.value()) !== savedOpacityPct) {
+      this.opacitySlider.set_value(savedOpacityPct);
+    }
     return v_flex()
       .w_full()
       .gap(20)
       .child(this.layoutPicker(t, cx))
       .child(this.group(t, "Appearance", [
         this.row(t, "Color mode", "Applies across layouts.", this.appearancePicker(t), "appearance"),
+        this.row(
+          t,
+          "Acrylic material",
+          "Apply a translucent frosted texture to the window background.",
+          this.toggle(t, "st-window-acrylic", acrylicOn, (_e, cx) =>
+            this.change((q) => {
+              if (acrylicOn) delete q.window_acrylic;
+              else q.window_acrylic = true;
+            }, cx, "window_acrylic"),
+          ),
+          "window_acrylic",
+        ),
+        this.row(
+          t,
+          "Background opacity",
+          acrylicOn ? "Controls the translucency of the acrylic window background." : "Turn on Acrylic material to apply background opacity.",
+          h_flex()
+            .gap(10)
+            .items_center()
+            .when(!acrylicOn, (el) => el.opacity(0.55))
+            .child(
+              div().id("st-window-opacity").w(148).child(
+                Slider.new(this.opacitySlider).child(
+                  SliderTrack.new(this.opacitySlider).flex().items_center().h(24).w_full().cursor_pointer().child(
+                    SliderIndicator.new(this.opacitySlider)
+                      .relative().w_full().h(5).rounded(3).bg(t.switchOff)
+                      .range_style((fill) => fill.rounded(3).bg(t.accent))
+                      .child(SliderThumb.new(this.opacitySlider).id("st-window-opacity-thumb").size(16).rounded(8).bg(t.accent).ml(-8)),
+                  ),
+                ),
+              ),
+            )
+            .child(
+              div().w(40).text_right().text_size(12).font_family(MONO).text_color(t.foreground).child(`${opacityPct}%`),
+            ),
+          "window_opacity",
+        ),
       ]))
       .child(this.group(t, "Theme", [
         this.row(t, "Dark", null, this.themePicker(t, false)),

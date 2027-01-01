@@ -422,6 +422,12 @@ pub struct Person {
     /// Light or dark: the system's, or one always.
     #[serde(skip_serializing_if = "Appearance::is_system")]
     pub appearance: Appearance,
+    /// Apply a translucent frosted acrylic texture behind the window background.
+    #[serde(skip_serializing_if = "is_false")]
+    pub window_acrylic: bool,
+    /// Background opacity when `window_acrylic` is enabled, 0..1.
+    #[serde(skip_serializing_if = "is_default_window_opacity")]
+    pub window_opacity: f32,
     #[serde(skip_serializing_if = "UpdateMode::is_auto")]
     pub updates: UpdateMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -479,8 +485,18 @@ impl OptionAsAlt {
     }
 }
 
+pub const DEFAULT_WINDOW_OPACITY: f32 = 0.7;
+
 fn is_true(b: &bool) -> bool {
     *b
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_default_window_opacity(v: &f32) -> bool {
+    (*v - DEFAULT_WINDOW_OPACITY).abs() < 1e-4
 }
 
 impl Default for Person {
@@ -508,6 +524,8 @@ impl Default for Person {
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
             appearance: Appearance::System,
+            window_acrylic: false,
+            window_opacity: DEFAULT_WINDOW_OPACITY,
             updates: UpdateMode::Auto,
             theme: None,
             colors: BTreeMap::new(),
@@ -568,6 +586,10 @@ pub struct Settings {
     pub terminal_padding: [f32; 2],
     /// 0..1: below 1, what's behind a terminal shows through.
     pub terminal_opacity: f32,
+    /// Translucent frosted acrylic texture behind the window background.
+    pub window_acrylic: bool,
+    /// 0..1: window background opacity while `window_acrylic` is enabled.
+    pub window_opacity: f32,
     pub clipboard_write: bool,
     pub copy_on_select: bool,
     pub minimum_contrast: f32,
@@ -619,6 +641,8 @@ impl Default for Settings {
             pane_scrollbars: true,
             terminal_padding: [10.0, 6.0],
             terminal_opacity: 1.0,
+            window_acrylic: false,
+            window_opacity: DEFAULT_WINDOW_OPACITY,
             clipboard_write: true,
             copy_on_select: true,
             minimum_contrast: 1.0,
@@ -665,6 +689,8 @@ impl Settings {
             pane_scrollbars: person.pane_scrollbars,
             terminal_padding: look.terminal_padding.unwrap_or(d.terminal_padding),
             terminal_opacity: look.terminal_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
+            window_acrylic: person.window_acrylic,
+            window_opacity: person.window_opacity.clamp(0.0, 1.0),
             sounds: person.sounds.clone(),
             clipboard_write: person.clipboard_write,
             copy_on_select: person.copy_on_select,
@@ -725,6 +751,9 @@ impl Settings {
         }
         if !(6.0..=72.0).contains(&self.font_size) {
             out.push(format!("font_size {} is outside 6..72", self.font_size));
+        }
+        if !(0.0..=1.0).contains(&self.window_opacity) {
+            out.push(format!("window_opacity {} is outside 0..1", self.window_opacity));
         }
         out
     }
@@ -1359,12 +1388,33 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, window_acrylic: true, window_opacity: 0.5, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn window_acrylic_and_opacity_default_roundtrip_and_clamp() {
+        let default: Person = serde_json::from_str("{}").unwrap();
+        assert!(!default.window_acrylic);
+        assert!((default.window_opacity - DEFAULT_WINDOW_OPACITY).abs() < 1e-6);
+        let serialized = serde_json::to_value(&default).unwrap();
+        assert!(serialized.get("window_acrylic").is_none());
+        assert!(serialized.get("window_opacity").is_none());
+
+        let enabled: Person = serde_json::from_str(r#"{"window_acrylic":true,"window_opacity":0.55}"#).unwrap();
+        let composed = Settings::compose(&enabled, &crate::layout::Look::default(), true);
+        assert!(composed.window_acrylic);
+        assert!((composed.window_opacity - 0.55).abs() < 1e-6);
+        let roundtrip: Person = serde_json::from_value(serde_json::to_value(&enabled).unwrap()).unwrap();
+        assert_eq!(roundtrip, enabled);
+
+        let clamped_low = Settings::compose(&Person { window_opacity: -0.5, ..default.clone() }, &crate::layout::Look::default(), true);
+        let clamped_high = Settings::compose(&Person { window_opacity: 1.5, ..default }, &crate::layout::Look::default(), true);
+        assert_eq!((clamped_low.window_opacity, clamped_high.window_opacity), (0.0, 1.0));
     }
 
     #[test]
