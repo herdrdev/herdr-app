@@ -446,6 +446,16 @@ impl PointHandler {
     }
 }
 
+/// Let frames requesting the automatic colour scheme inherit both system appearances.
+/// Leave explicit light and dark choices alone.
+const FRAME_SCHEME_JS: &str = r#"(function () {
+    try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync('iframe[style*="color-scheme: auto"], iframe[style*="color-scheme:auto"] { color-scheme: light dark !important; }');
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    } catch (_) {}
+})();"#;
+
 /// Injected at document start: clear the tab's favicon as each navigation begins,
 /// so a page whose icon can't be fetched shows the globe rather than keeping the
 /// previous page's favicon. The document-end `FAVICON_JS` then posts the real one.
@@ -736,10 +746,50 @@ pub struct WebView {
     _point_handler: Retained<PointHandler>,
 }
 
+/// A standard edit command, as the Edit menu sends it.
+#[derive(Clone, Copy)]
+pub enum Edit {
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+}
+
+/// Accept regular HTML files in a directory narrower than the filesystem root.
+pub fn html_url(path: &str) -> Option<String> {
+    let input = std::path::Path::new(path);
+    if !input.is_absolute() || input.is_symlink() || !input.is_file() { return None; }
+    let file = input.canonicalize().ok()?;
+    file.parent()?.parent()?;
+    if !matches!(file.extension()?.to_str()?.to_ascii_lowercase().as_str(), "htm" | "html") { return None; }
+    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(file.to_str()?), false);
+    Some(url.absoluteString()?.to_string())
+}
+
 impl WebView {
+    /// Performs an edit command in the page if it has the keyboard. Undo and redo
+    /// are the window's own commands, found further along the responder chain.
+    pub fn edit(&self, edit: Edit, window: &Window, cx: &App) -> bool {
+        if !gpui::Focusable::focus_handle(&self.native, cx).is_focused(window) {
+            return false;
+        }
+        let command = match edit {
+            Edit::SelectAll => objc2::sel!(selectAll:),
+            Edit::Copy => objc2::sel!(copy:),
+            Edit::Cut => objc2::sel!(cut:),
+            Edit::Paste => objc2::sel!(paste:),
+            Edit::Undo => objc2::sel!(undo:),
+            Edit::Redo => objc2::sel!(redo:),
+        };
+        // SAFETY: main thread; each command takes one sender, which may be nil.
+        unsafe { self.webview.tryToPerform_with(command, None) }
+    }
+
     /// Create a `WKWebView`, hand it to GPUI as a native view, and load `url`.
     /// Returns `None` off the main thread or where native views aren't supported.
-    pub fn new(window: &mut Window, cx: &mut App, url: &str) -> Option<Self> {
+    pub fn new(window: &mut Window, cx: &mut App, url: &str, preview: bool) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
 
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
@@ -764,6 +814,12 @@ impl WebView {
                 WKUserScriptInjectionTime::AtDocumentStart,
                 true,
             );
+            let frame_scheme = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(FRAME_SCHEME_JS),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+            );
             // The favicon is refreshed in didFinishNavigation (so Back/Forward
             // bfcache restores update it too), not via a document-end user script.
             let finder = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
@@ -775,6 +831,7 @@ impl WebView {
             let ucc = config.userContentController();
             ucc.addUserScript(&script);
             ucc.addUserScript(&fav_clear);
+            ucc.addUserScript(&frame_scheme);
             ucc.addUserScript(&finder);
             let handler = ProtocolObject::from_ref(&*point_handler);
             // The picker runs in herdr's own content world, so only its script can
@@ -835,7 +892,7 @@ impl WebView {
             _nav_delegate: nav_delegate,
             _point_handler: point_handler,
         };
-        view.load(url);
+        view.load_page(url, preview);
         Some(view)
     }
 
@@ -1109,6 +1166,10 @@ impl WebView {
 
     /// Navigate to `url`.
     pub fn load(&self, url: &str) {
+        self.load_page(url, false);
+    }
+
+    fn load_page(&self, url: &str, preview: bool) {
         *self.last_load.borrow_mut() = Some(url.to_owned());
         self.error_for.replace(None);
         self.pending_error.replace(None);
@@ -1116,6 +1177,10 @@ impl WebView {
         // SAFETY: main thread; URL may be rejected (returns None) for bad input.
         unsafe {
             if let Some(nsurl) = NSURL::URLWithString(&s) {
+                if preview && nsurl.isFileURL() && let Some(folder) = nsurl.URLByDeletingLastPathComponent() {
+                    let _ = self.webview.loadFileURL_allowingReadAccessToURL(&nsurl, &folder);
+                    return;
+                }
                 let req = NSURLRequest::requestWithURL(&nsurl);
                 let _ = self.webview.loadRequest(&req);
             }

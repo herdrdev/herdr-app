@@ -197,6 +197,19 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Use the host and port as a fallback label, omitting credentials and paths.
+fn address_label(address: &str) -> String {
+    if let Some((scheme, rest)) = address.split_once("://")
+        && matches!(scheme, "http" | "https")
+    {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if let Some(host) = authority.rsplit('@').next().filter(|s| !s.is_empty()) {
+            return host.chars().take(120).collect();
+        }
+    }
+    "Browser".into()
+}
+
 /// The host part of a URL, for a short tab label (e.g. `https://a.b/c` -> `a.b`).
 fn web_host(url: &str) -> Option<String> {
     let u = url.trim();
@@ -900,6 +913,11 @@ pub struct AppWindow {
     /// Browser panes: one native WKWebView per web-pane id, synced to its rect.
     #[cfg(target_os = "macos")]
     webviews: HashMap<String, crate::webview::WebView>,
+    /// Only explicit previews may load sibling assets. Never infer this grant from a URL.
+    #[cfg(target_os = "macos")]
+    html_previews: HashMap<String, String>,
+    /// The title each browser pane last showed in the mod snapshot.
+    browser_titles: HashMap<String, String>,
     /// Current URL per web pane for this session, overriding the layout block's
     /// URL once the person navigates (via the toolbar). An empty or absent entry
     /// means the pane shows the start screen with no native view yet.
@@ -1025,6 +1043,9 @@ impl AppWindow {
             runtime,
             #[cfg(target_os = "macos")]
             webviews: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            html_previews: HashMap::new(),
+            browser_titles: HashMap::new(),
             web_urls: Rc::new(RefCell::new(HashMap::new())),
             web_inputs: HashMap::new(),
             web_tabs: HashMap::new(),
@@ -1435,6 +1456,11 @@ impl AppWindow {
                     match listed {
                         Some(v) => this.terminals_listed(v, window, cx),
                         None => this.tend_terminals(false, window, cx),
+                    }
+                    let titles = this.web_tabs.keys().map(|pane| (pane.clone(), this.browser_title(pane))).collect();
+                    if titles != this.browser_titles {
+                        this.browser_titles = titles;
+                        if !changed { this.publish_model(cx); }
                     }
                     if changed { this.sync(window, cx); }
                     this.fit_hidden_tabs(window, cx);
@@ -2618,7 +2644,7 @@ impl AppWindow {
     }
 
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
-        self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
+        self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx)).or_else(|| self.web_pane_focus.get(pane).cloned())
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -2736,7 +2762,7 @@ impl AppWindow {
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A web pane: a browser, no terminal; give its tab a globe icon.
                     if let Some(Content::Web { url }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "web": url, "tab": ctx.id, "title": "", "name": p.title,
+                        panes.push(json!({ "pane": p.id, "terminal": null, "web": url, "tab": ctx.id, "title": self.browser_title(&p.id), "name": p.title,
                             "program": { "icon": "icons/globe.svg", "tint": true },
                             "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         continue;
@@ -3691,8 +3717,56 @@ impl AppWindow {
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
         let (ctx, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-        self.add_new_tab(&space, Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Web { url: url.to_owned() })), true);
+        let block = self.browser_block(&pane, url);
+        self.add_new_tab(&space, Tab::with_pane(&ctx, name.trim(), block), true);
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
+    }
+
+    /// A browser pane for a tab, opening `url`. Its own id keys its web tabs, so the
+    /// pages follow it when it moves to another tab.
+    fn browser_block(&mut self, pane: &str, url: &str) -> Node {
+        self.web_urls.borrow_mut().insert(pane.to_owned(), url.to_owned());
+        self.web_tabs.insert(pane.to_owned(), vec![pane.to_owned()]);
+        self.web_active.insert(pane.to_owned(), pane.to_owned());
+        self.web_tab_scroll.insert(pane.to_owned(), ScrollHandle::new());
+        Node::block(pane.to_owned(), Content::Web { url: url.into() })
+    }
+
+    /// The browser panes in the selected tab, its focused one first.
+    fn tab_browsers(&self) -> Vec<String> {
+        let Some(tab) = self.model.active_tab() else { return vec![] };
+        let focused = tab.focused_pane();
+        let mut panes: Vec<String> = tab.root.panes().iter().map(|n| n.id.clone()).filter(|id| self.web_tabs.contains_key(id)).collect();
+        panes.sort_by_key(|id| focused.as_ref() != Some(id));
+        panes
+    }
+
+    /// Clicking a page or its toolbar selects its pane, as clicking a terminal does.
+    fn select_browser_pane(&mut self, pane: &str, cx: &mut Context<Self>) {
+        if self.focused_pane.as_deref() == Some(pane) || self.model.tab_of(pane).is_none() {
+            return;
+        }
+        self.model.focus_pane(pane);
+        self.focused_pane = Some(pane.to_owned());
+        self.synced_model_pane = self.model.focused_pane();
+        self.publish(cx);
+        self.save();
+        cx.notify();
+    }
+
+    /// The title of a browser pane's selected page, else its host and port.
+    fn browser_title(&self, pane: &str) -> String {
+        let Some(page) = self.web_active.get(pane) else { return address_label("") };
+        #[cfg(target_os = "macos")]
+        let (title, live) = self.webviews.get(page).map_or((None, None), |wv| (wv.title(), wv.current_url()));
+        #[cfg(not(target_os = "macos"))]
+        let (title, live): (Option<String>, Option<String>) = (None, None);
+        let title = title.unwrap_or_default();
+        let title = title.trim();
+        if title.is_empty() || title.contains("://") || title.starts_with("about:") {
+            return address_label(&live.or_else(|| self.web_urls.borrow().get(page).cloned()).unwrap_or_default());
+        }
+        title.chars().filter(|c| !c.is_control()).take(120).collect()
     }
 
     fn split_machine(&self, address: Option<&str>, space: &str) -> Option<String> {
@@ -4343,7 +4417,7 @@ impl AppWindow {
     /// Open a URL (a Cmd/Ctrl-clicked terminal link) in herdr's own browser
     /// panel: reveal it, select the browser pane, and navigate. Falls back to a
     /// new web tab if the layout has no browser pane.
-    fn open_in_browser_panel(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_in_browser_panel(&mut self, url: &str, a: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let web_id = self
             .shown_chrome()
             .walk()
@@ -4362,8 +4436,9 @@ impl AppWindow {
                 self.run_as("web.go", json!({ "id": tab, "url": url }), true, window, cx);
             }
             None => {
-                // No browser pane in this layout (unusual) — fall back to a new tab.
-                let _ = self.new_web_tab(None, "", url);
+                // Without a browser panel, put the page in its own tab.
+                let r = self.new_web_tab(Self::owned(a, "space"), Self::arg(a, "title").unwrap_or_default(), url);
+                self.answer(r);
             }
         }
     }
@@ -4400,6 +4475,9 @@ impl AppWindow {
     /// mirroring how the Files/Changes panels rebind to the focused tab's context.
     /// Falls back to the bare node id when no tab is active.
     fn web_pane_scope(&self, node_id: &str) -> String {
+        if self.model.tab_of(node_id).is_some() {
+            return node_id.to_string();
+        }
         match self.model.active_tab() {
             Some(t) => format!("{node_id}@{}", t.id),
             None => node_id.to_string(),
@@ -4719,6 +4797,8 @@ impl AppWindow {
     /// WebView/input/url/favicon/find/point/viewport/history/typed entry around.
     fn drop_web_tab_state(&mut self, tab: &str) {
         #[cfg(target_os = "macos")]
+        self.html_previews.remove(tab);
+        #[cfg(target_os = "macos")]
         self.webviews.remove(tab);
         self.web_inputs.remove(tab);
         self.web_urls.borrow_mut().remove(tab);
@@ -4736,13 +4816,13 @@ impl AppWindow {
 
     fn prune_dead_web_panes(&mut self) {
         let live: std::collections::HashSet<String> = self.model.tabs().map(|t| t.id.clone()).collect();
-        if live.is_empty() {
-            return;
-        }
         let dead: Vec<String> = self
             .web_tabs
             .keys()
-            .filter(|p| p.rsplit_once('@').is_some_and(|(_, tab)| !live.contains(tab)))
+            .filter(|p| self.model.tab_of(p).is_none() && match p.rsplit_once('@') {
+                Some((_, tab)) => !live.is_empty() && !live.contains(tab),
+                None => self.shown_chrome().find(p).is_none(),
+            })
             .cloned()
             .collect();
         for pane in dead {
@@ -4777,8 +4857,11 @@ impl AppWindow {
             .shown_chrome()
             .walk()
             .into_iter()
-            .find(|n| matches!(n.content(), Some(Content::Web { .. })))?;
-        let pane = self.web_pane_scope(&node.id);
+            .find(|n| matches!(n.content(), Some(Content::Web { .. })));
+        let pane = match node {
+            Some(node) => self.web_pane_scope(&node.id),
+            None => self.tab_browsers().into_iter().next()?,
+        };
         Some(self.web_active.get(&pane).cloned().unwrap_or(pane))
     }
 
@@ -4793,6 +4876,9 @@ impl AppWindow {
                 out.push((tab, eff));
             }
         }
+        for tab in self.web_tabs.iter().filter(|(pane, _)| self.model.tab_of(pane).is_some()).flat_map(|(_, tabs)| tabs) {
+            out.push((tab.clone(), self.web_urls.borrow().get(tab).cloned().unwrap_or_default()));
+        }
         out
     }
 
@@ -4806,7 +4892,7 @@ impl AppWindow {
         for (id, url) in self.web_tab_targets() {
             if !url.trim().is_empty()
                 && !self.webviews.contains_key(&id)
-                && let Some(wv) = crate::webview::WebView::new(window, cx, &url)
+                && let Some(wv) = crate::webview::WebView::new(window, cx, &url, self.html_previews.get(&id) == Some(&url))
             {
                 // Let the browser shortcuts fire before the native page eats the key.
                 let el = wv.element();
@@ -4945,7 +5031,13 @@ impl AppWindow {
         // let Esc reach the pane (render_block only has `&self`, so make them here).
         let panes: Vec<String> = self.web_tabs.keys().cloned().collect();
         for p in panes {
-            self.web_pane_focus.entry(p).or_insert_with(|| cx.focus_handle());
+            if self.web_pane_focus.contains_key(&p) {
+                continue;
+            }
+            let focus = cx.focus_handle();
+            let pane = p.clone();
+            cx.on_focus_in(&focus, window, move |this, _, cx| this.select_browser_pane(&pane, cx)).detach();
+            self.web_pane_focus.insert(p, focus);
         }
         // A freshly created tab asked for its address bar; focus + select it now
         // that its input exists.
@@ -5336,6 +5428,29 @@ impl AppWindow {
                 let r = self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus);
                 self.answer(r);
             }
+            "web.beside" => {
+                if !cfg!(target_os = "macos") { return self.fail("web.beside requires macOS"); }
+                let Some(url) = Self::arg(a, "url").map(str::trim) else { return self.fail("missing URL") };
+                if !(url.starts_with("https://") || url.starts_with("http://")) || web_host(url).is_none() {
+                    return self.fail("expected an HTTP or HTTPS address");
+                }
+                if !web_host_allowed(url) { return self.fail("this site is not in the browser's allowed sites"); }
+                let target = match Self::arg(a, "terminal") {
+                    Some(address) => self.model.pane_of(address),
+                    None => self.model.focused_pane(),
+                };
+                let Some(target) = target else { return self.fail("no pane to split") };
+                let Some(tab) = self.model.tab_of(&target).map(|t| t.id.clone()) else { return self.fail("missing tab") };
+                let machine = self.model.space_of(&target).and_then(|s| s.machine.clone());
+                if let Err(error) = self.require_document(machine.as_deref()) { return self.fail(error); }
+                let pane = self.model.fresh_id_on("p", machine.as_deref());
+                let block = self.browser_block(&pane, url);
+                if !self.model.split_with(&target, Axis::Row, block) {
+                    self.prune_dead_web_panes();
+                    return self.fail("cannot split the pane");
+                }
+                self.answer(Ok(json!({ "tab": tab, "pane": pane })));
+            }
             "web.open" => {
                 let raw = Self::arg(a, "url")
                     .or_else(|| Self::arg(a, "name"))
@@ -5348,8 +5463,27 @@ impl AppWindow {
                     self.web_blocked_toast(&url, window, cx);
                     return;
                 }
-                // Open in the browser panel (never as a space tab).
-                self.open_in_browser_panel(&url, window, cx);
+                // Prefer the browser panel when the layout provides one.
+                self.open_in_browser_panel(&url, a, window, cx);
+            }
+            "web.html" => {
+                #[cfg(not(target_os = "macos"))]
+                return self.fail("web.html requires macOS");
+                #[cfg(target_os = "macos")]
+                {
+                    let Some(path) = Self::arg(a, "path") else { return self.fail("missing HTML path") };
+                    let Some(url) = crate::webview::html_url(path) else {
+                        return self.fail("choose an absolute path to a local HTML file, not a link");
+                    };
+                    if let Some(space) = self.model.active_space().filter(|s| s.machine.is_some()) {
+                        return self.fail(format!("select a local space instead of {}", space.id));
+                    }
+                    let result = self.new_web_tab(None, Self::arg(a, "title").unwrap_or("Preview"), &url);
+                    if let Ok(value) = &result && let Some(id) = value["pane"].as_str() {
+                        self.html_previews.insert(id.to_owned(), url);
+                    }
+                    self.answer(result);
+                }
             }
             "web.go" => {
                 let raw = Self::arg(a, "url")
@@ -5425,6 +5559,10 @@ impl AppWindow {
                 let Some(i) = self.web_tabs.get(&pane).and_then(|l| l.iter().position(|t| *t == tab)) else {
                     return;
                 };
+                // A browser pane in a tab goes with its last page.
+                if self.model.tab_of(&pane).is_some() && self.web_tabs[&pane].len() == 1 {
+                    return self.dispatch("pane.close", &json!({ "pane": pane }), person, window, cx);
+                }
                 // Remember where the tab was, so ⌘⇧T can reopen it there (skip the
                 // empty start screen — nothing to restore). Cap the stack so it
                 // doesn't grow without bound over a long session.
@@ -8496,6 +8634,34 @@ impl AppWindow {
                             inp.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx); });
                         }
                     }))
+                    .map(|d| {
+                        #[cfg(target_os = "macos")]
+                        let d = {
+                            use crate::webview::Edit;
+                            use gpui_base::input;
+                            macro_rules! edits {
+                                ($d:expr, $($action:ty => $edit:expr),+ $(,)?) => {
+                                    $d$(.on_action(cx.listener({
+                                        let id = id.clone();
+                                        move |this, _: &$action, window, cx| {
+                                            if !this.webviews.get(&id).is_some_and(|wv| wv.edit($edit, window, cx)) {
+                                                cx.propagate();
+                                            }
+                                        }
+                                    })))+
+                                };
+                            }
+                            edits!(d,
+                                input::SelectAll => Edit::SelectAll,
+                                input::Copy => Edit::Copy,
+                                input::Cut => Edit::Cut,
+                                input::Paste => Edit::Paste,
+                                input::Undo => Edit::Undo,
+                                input::Redo => Edit::Redo,
+                            )
+                        };
+                        d
+                    })
                     .on_action(cx.listener(move |this, _: &WebReloadPage, _window, cx| {
                         this.web_nav(&k_reload, NavAct::Reload, cx);
                     }))

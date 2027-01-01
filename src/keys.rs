@@ -313,6 +313,14 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
         KeyBinding::new("cmd-l", crate::window::WebFocusAddress, Some("HerdrWeb")),
         KeyBinding::new("cmd-r", crate::window::WebReloadPage, Some("HerdrWeb")),
         KeyBinding::new("cmd-f", crate::window::WebFindPage, Some("HerdrWeb")),
+        // A web view leaves these to the Edit menu, which a global binding such
+        // as terminal.copy keeps them from. Not reserved: the page sees them first.
+        KeyBinding::new("cmd-a", gpui_base::input::SelectAll, Some("HerdrWeb")),
+        KeyBinding::new("cmd-c", gpui_base::input::Copy, Some("HerdrWeb")),
+        KeyBinding::new("cmd-x", gpui_base::input::Cut, Some("HerdrWeb")),
+        KeyBinding::new("cmd-v", gpui_base::input::Paste, Some("HerdrWeb")),
+        KeyBinding::new("cmd-z", gpui_base::input::Undo, Some("HerdrWeb")),
+        KeyBinding::new("cmd-shift-z", gpui_base::input::Redo, Some("HerdrWeb")),
         // History back / forward (Chrome/Safari ⌘[ ⌘]). Not ⌘← / ⌘→: those move the
         // caret to line start/end while typing in the address bar.
         KeyBinding::new("cmd-[", crate::window::WebBack, Some("HerdrWeb")),
