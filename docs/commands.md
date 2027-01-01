@@ -75,7 +75,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 
 ## `tab.close`
 
-Close a tab and end its terminals.
+Close a tab and end its terminals. The last tab of a space closes the space too, and asks like space.close. With keep_empty_spaces on, the space stays open with no tabs, and confirmed is not needed.
 
 | Argument | Required |
 |---|---|
