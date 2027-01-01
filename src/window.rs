@@ -3614,20 +3614,16 @@ impl AppWindow {
                 self.picked_theme = state.theme;
                 self.apply_look(window, cx);
             }
-            // A deliberate edit: the file becomes this tree. A tree read back
-            // from layout() carries the clicks and the picked theme; what it
-            // leaves as shown stays a click, not part of the file.
+            // A deliberate edit: the file becomes this tree, clicks start over.
             "layout.set" => match serde_json::from_value::<Node>(a.get("layout").cloned().unwrap_or_default()) {
                 Ok(mut n) => {
                     fill_ids(&mut n, &mut self.model);
-                    // A broken file's stand-in has no clicks to keep: the tree wins whole.
-                    let mut state = layout_sync::State::default();
+                    // A tree read back from layout() carries the picked theme; left as
+                    // shown, it stays picked instead of replacing the file's own.
+                    let picked = self.picked_theme.clone().filter(|_| self.layout_file_ok && n.look.theme == self.chrome.look.theme);
                     let shown = n.clone();
-                    if self.layout_file_ok {
-                        state = layout_sync::State::between(&self.file_chrome, &self.chrome);
-                        state.theme = self.picked_theme.clone();
-                        state.forget_edited(&self.chrome, &shown);
-                        n = layout_sync::keep_clicks_out(&self.file_chrome, &self.chrome, &shown);
+                    if picked.is_some() {
+                        n.look.theme = self.file_chrome.look.theme.clone();
                     }
                     let text = layout_sync::text_of(&n);
                     if !write_atomic(&layout_path(&self.layout_name), &text) {
@@ -3640,10 +3636,9 @@ impl AppWindow {
                     self.layout_file_ok = true;
                     self.reset_divider_interaction();
                     self.file_chrome = n;
-                    self.chrome = self.file_chrome.clone();
-                    state.apply(&mut self.chrome);
-                    self.picked_theme = state.theme.clone();
-                    self.write_state(&state);
+                    self.chrome = shown;
+                    self.write_state(&layout_sync::State { theme: picked.clone(), ..Default::default() });
+                    self.picked_theme = picked;
                     self.apply_look(window, cx);
                 }
                 Err(e) => return self.fail(format!("layout: {e}")),
