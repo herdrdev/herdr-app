@@ -191,6 +191,8 @@ struct Grid {
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
 }
 
+const HOVER_LINK_DELAY: Duration = Duration::from_millis(500);
+
 pub struct TerminalView {
     pub address: String,
     pub title: String,
@@ -209,8 +211,13 @@ pub struct TerminalView {
     /// The terminal's folder, for links to relative paths.
     pub cwd: Option<PathBuf>,
     pub link_handlers: Rc<RefCell<links::Handlers>>,
-    /// The link under the pointer while the link modifier is held.
+    /// The link under the pointer while highlighted (Cmd/Ctrl held, or macOS hover delay).
     link: Option<LinkTarget>,
+    /// True once the pointer has rested on the current cell for `HOVER_LINK_DELAY` (macOS).
+    hover_link_ready: bool,
+    hover_link_timer: Option<Task<()>>,
+    /// Starting cell of a left press that began on a hover-highlighted link (macOS).
+    hover_click_pending: Option<(u16, u16)>,
     link_cache: LinkCache,
     link_generation: Arc<AtomicU64>,
     link_resolver: Option<Task<()>>,
@@ -416,6 +423,9 @@ impl TerminalView {
             cwd: None,
             link_handlers: Rc::default(),
             link: None,
+            hover_link_ready: false,
+            hover_link_timer: None,
+            hover_click_pending: None,
             link_cache: LinkCache::default(),
             link_generation: Arc::new(AtomicU64::new(0)),
             link_resolver: None,
@@ -1419,6 +1429,31 @@ impl TerminalView {
 
     fn clear_link_query(&mut self) {
         if self.link_cache.request(None) { self.link_generation.fetch_add(1, Ordering::Relaxed); }
+    }
+
+    fn clear_hover_link(&mut self) {
+        self.hover_link_ready = false;
+        self.hover_link_timer = None;
+    }
+
+    fn cell_at(&self, pos: Point<Pixels>) -> (u16, u16) {
+        let g = self.grid.borrow();
+        let (x, y) = local(&g, pos);
+        ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16)
+    }
+
+    fn schedule_hover_link(&mut self, cx: &mut Context<Self>) {
+        self.hover_link_ready = false;
+        self.hover_link_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOVER_LINK_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.hover_link_timer = None;
+                if this.grid.borrow().hover.is_some() && !this.selecting && this.scrollbar_grab.is_none() {
+                    this.hover_link_ready = true;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
@@ -3338,7 +3373,10 @@ impl Render for TerminalView {
         let show_fit = self.grid.borrow().show_fit();
         let cell = cell_size(window);
         let hover = self.grid.borrow().hover;
-        let found = match hover.filter(|_| link_mods(&window.modifiers())) {
+        let found = match hover.filter(|_| {
+            link_mods(&window.modifiers())
+                || (cfg!(target_os = "macos") && self.hover_link_ready && !self.selecting && self.scrollbar_grab.is_none())
+        }) {
             Some(pos) => self.link_at(pos, cx),
             None => { self.clear_link_query(); None }
         };
@@ -3402,6 +3440,7 @@ impl Render for TerminalView {
             .when(self.link.is_some(), |d| d.cursor_pointer())
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
+                    this.clear_hover_link();
                     this.grid.borrow_mut().hover = None;
                     this.clear_link_query();
                     if this.link.is_some() {
@@ -3410,6 +3449,15 @@ impl Render for TerminalView {
                 }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                let hover_open = cfg!(target_os = "macos")
+                    && this.hover_link_ready
+                    && this.link.is_some()
+                    && !ev.modifiers.shift
+                    && !ev.modifiers.alt
+                    && !ev.modifiers.control
+                    && ev.click_count <= 1;
+                this.clear_hover_link();
+                this.hover_click_pending = None;
                 this.focus.focus(window, cx);
                 this.grid.borrow().request_fit();
                 cx.notify();
@@ -3433,6 +3481,9 @@ impl Render for TerminalView {
                     return;
                 }
                 drop(g);
+                if hover_open {
+                    this.hover_click_pending = Some(this.cell_at(ev.position));
+                }
                 if this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
                     // The program took the click: Herdr's old selection ends, so a copy can't repeat it.
                     this.clear_selection(cx);
@@ -3464,8 +3515,22 @@ impl Render for TerminalView {
                 }
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                this.grid.borrow_mut().hover = Some(ev.position);
-                if link_mods(&ev.modifiers) || this.link.is_some() {
+                let prev = this.grid.borrow_mut().hover.replace(ev.position);
+                let mut should_notify = link_mods(&ev.modifiers) || this.link.is_some();
+                if cfg!(target_os = "macos") {
+                    if this.selecting || this.scrollbar_grab.is_some() || ev.pressed_button.is_some() {
+                        this.clear_hover_link();
+                    } else {
+                        let moved_cell = prev.is_none_or(|p| this.cell_at(p) != this.cell_at(ev.position));
+                        if moved_cell || (!this.hover_link_ready && this.hover_link_timer.is_none()) {
+                            this.schedule_hover_link(cx);
+                        }
+                        if moved_cell && this.link.is_some() {
+                            should_notify = true;
+                        }
+                    }
+                }
+                if should_notify {
                     cx.notify();
                 }
                 if !this.selecting && ev.pressed_button.is_none() {
@@ -3508,6 +3573,9 @@ impl Render for TerminalView {
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
                                 let _ = view.update(cx, |this, cx| {
+                                    if this.hover_click_pending.is_some_and(|start| ev.pressed_button != Some(MouseButton::Left) || this.cell_at(ev.position) != start) {
+                                        this.hover_click_pending = None;
+                                    }
                                     if this.scrollbar_grab.is_some() {
                                         if ev.pressed_button != Some(MouseButton::Left) {
                                             this.scrollbar_grab = None;
@@ -3541,6 +3609,11 @@ impl Render for TerminalView {
                         window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
                                 let _ = selection_view.update(cx, |this, cx| {
+                                    let hover_click = if ev.button == MouseButton::Left {
+                                        this.hover_click_pending.take()
+                                    } else {
+                                        None
+                                    };
                                     if this.scrollbar_grab.is_some() {
                                         if ev.button == MouseButton::Left {
                                             this.scrollbar_grab = None;
@@ -3550,6 +3623,26 @@ impl Render for TerminalView {
                                     }
                                     if (!this.selecting || ev.button != MouseButton::Left) && this.grid.borrow().buttons_down.contains(&ev.button) {
                                         this.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, Some(ev.button), ev.position, ev.modifiers);
+                                    }
+                                    if let Some(start) = hover_click
+                                        && start == this.cell_at(ev.position)
+                                        && !this.selection().is_some_and(|s| s.start != s.end)
+                                        && this.click_link(ev.position, cx)
+                                    {
+                                        if this.selecting {
+                                            this.selecting = false;
+                                            this.extending = false;
+                                            this.selection_scroll = None;
+                                            let mut g = this.grid.borrow_mut();
+                                            g.buttons_down.retain(|b| *b != MouseButton::Left);
+                                            g.vt.clear_selection();
+                                            g.vt.reset_selection_gesture();
+                                            drop(g);
+                                            this.selection_changed(cx);
+                                            cx.notify();
+                                        }
+                                        cx.stop_propagation();
+                                        return;
                                     }
                                     if this.selecting && ev.button == MouseButton::Left {
                                         this.selection_scroll = None;
@@ -6814,5 +6907,117 @@ mod tests {
         assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0, "column 0 of the bottom row is logical column 3");
         assert_eq!(super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false), 5.0, "a blank row is unchanged");
         assert!(vt.viewport_row(2).is_none());
+    }
+
+    #[gpui::test]
+    fn delayed_link_hover_highlights_after_half_second_and_resets_on_move(cx: &mut gpui::TestAppContext) {
+        use crate::links;
+        use gpui::*;
+        use std::{cell::RefCell, rc::Rc, time::Duration};
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        cx.update(gpui_base::init);
+        let opened: Rc<RefCell<Vec<String>>> = Rc::default();
+        let opened_sub = opened.clone();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let terminal = cx.new(|cx| {
+                let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx);
+                let rules: Vec<links::Rule> = serde_json::from_value(json!([{"kind":"url","pattern":"."}])).unwrap();
+                terminal.link_handlers.borrow_mut().push(("viewer".into(), rules.into()));
+                terminal.grid.borrow_mut().vt.write(b"hi https://example.com");
+                terminal
+            });
+            cx.subscribe(&terminal, move |_, _, event: &super::TerminalEvent, _| {
+                if let super::TerminalEvent::Link(click) = event
+                    && let Some(raw) = click.handlers.first().and_then(|(_, data)| data["raw"].as_str())
+                {
+                    opened_sub.borrow_mut().push(raw.to_owned());
+                }
+            }).detach();
+            Root(terminal)
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("sentinel-clipboard".into()));
+        let at = |cx: &mut gpui::VisualTestContext, col: f32| root.read_with(cx, |root, cx| {
+            let g = root.0.read(cx).grid.borrow();
+            point(g.origin.x + g.cell.width * (col + 0.5), g.origin.y + g.cell.height * 0.5)
+        });
+        let plain = at(cx, 0.5);
+        let link_a = at(cx, 8.0);
+        let link_b = at(cx, 12.0);
+        let state = |cx: &mut gpui::VisualTestContext| root.read_with(cx, |r, cx| {
+            let t = r.0.read(cx);
+            (t.link.is_some(), !t.grid.borrow().link_spans.is_empty())
+        });
+
+        // No immediate highlight without Cmd/Ctrl, and plain click does not open before 500ms.
+        cx.simulate_mouse_move(link_a, None, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), (false, false));
+        cx.simulate_mouse_down(link_a, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(link_a, MouseButton::Left, Modifiers::default());
+        assert!(opened.borrow().is_empty());
+
+        // 499ms is still too early.
+        cx.simulate_mouse_move(link_a, None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_millis(499));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (false, false));
+
+        // Moving to another cell restarts the 500ms timer.
+        cx.simulate_mouse_move(link_b, None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (false, false));
+
+        // Reaching 500ms on the same cell highlights on macOS (unchanged elsewhere).
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (cfg!(target_os = "macos"), cfg!(target_os = "macos")));
+
+        // On macOS, clicking after the hover highlight appears opens once and skips copy_on_select.
+        cx.simulate_mouse_down(link_b, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(link_b, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        if cfg!(target_os = "macos") {
+            assert_eq!(*opened.borrow(), vec!["https://example.com"]);
+            assert_eq!(cx.read_from_clipboard().and_then(|i| i.text()).as_deref(), Some("sentinel-clipboard"));
+            assert!(root.read_with(cx, |r, cx| r.0.read(cx).selection().is_none()));
+        } else {
+            assert!(opened.borrow().is_empty());
+        }
+
+        // Dragging off the starting cell and back must NOT open the link.
+        if cfg!(target_os = "macos") {
+            cx.simulate_mouse_move(link_a, None, Modifiers::default());
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+            assert_eq!(state(cx), (true, true));
+            cx.simulate_mouse_down(link_a, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(plain, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_move(link_a, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(link_a, MouseButton::Left, Modifiers::default());
+            assert_eq!(opened.borrow().len(), 1, "dragging away and back must not open link");
+        }
+
+        // Moving onto plain text immediately clears the highlight.
+        cx.simulate_mouse_move(plain, None, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), (false, false));
+
+        // Holding the link modifier highlights immediately without waiting.
+        let link_mod = Modifiers {
+            platform: cfg!(target_os = "macos"),
+            control: !cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        cx.simulate_mouse_move(link_a, None, link_mod);
+        cx.run_until_parked();
+        assert_eq!(state(cx), (true, true));
     }
 }
