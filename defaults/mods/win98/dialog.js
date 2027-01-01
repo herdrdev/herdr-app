@@ -13,7 +13,7 @@
 //   screen    the full-window shutdown / restart screens
 
 import { div, svg, image } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import {
   props, closeOverlay, run, shared, setShared, terminals, spaces, agents, updates, hc, layout, openOverlay, home, settings,
 } from "herdr";
@@ -50,7 +50,8 @@ export default class Dialog {
     this.focus = cx.focus_handle();
     this.focus.focus();
     this.text = p.value ?? "";
-    this.fresh = true;
+    this.chipHandles = [];
+    this.inputFocused = false;
     this.choice = 0;
     this.sel = 0;
     this.page = 0;
@@ -60,6 +61,18 @@ export default class Dialog {
       const hist = shared("win98.run") ?? [];
       this.text = hist[0] ?? "";
     }
+    if (this.kind === "prompt" || this.kind === "run") {
+      // A real text input (not hand-appended key_char), so the OS input method can compose: Korean, Japanese, Chinese.
+      this.inp = InputState.new({ value: this.text });
+      this.selectAll();
+      this.inp.on("change", (_e, cx) => { this.text = this.inp.value(); cx.notify(); });
+      this.inp.on("submit", () => this.ok());
+      this.inputFocused = true;
+      this.inp.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
+      this.inp.on("blur", (_e, cx) => { this.inputFocused = false; cx.notify(); });
+      this.inp.focus();
+      cx.timer.after(600, () => { if (!this.chipsFocused()) this.inp.focus(); });
+    }
     if (this.kind === "confirm" || this.kind === "message") sfx(p.icon === "error" ? "chord" : p.icon === "question" ? "ding" : "ding");
     if (this.kind === "shutdown" || this.kind === "logoff") sfx("ding");
     if ((this.kind === "prompt" && p.machines) || this.kind === "network")
@@ -67,6 +80,7 @@ export default class Dialog {
         try {
           const r = await hc(["machine", "ls", "--json"]);
           this.machines = r.code === 0 ? (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary) : [];
+          this.chipHandles = this.machines.length ? [null, ...this.machines].map(() => cx.focus_handle()) : [];
         } catch {}
         cx.notify();
       });
@@ -152,26 +166,17 @@ export default class Dialog {
   // ---- keys
 
   key(e, cx) {
-    const m = e.modifiers;
     if (this.kind === "screen") return cx.stop_propagation();
     if (e.key === "escape") {
       this.close();
       return cx.stop_propagation();
     }
-    if (e.key === "enter" && this.kind !== "welcome") {
+    if (e.key === "enter" && this.kind !== "welcome" && !this.inputFocused) {
       this.ok();
       return cx.stop_propagation();
     }
     if (this.kind === "prompt" || this.kind === "run") {
-      if (e.key === "backspace") this.text = this.fresh ? "" : this.text.slice(0, -1);
-      else if (m.control && e.key === "u") this.text = "";
-      else if (m.control && e.key === "w") this.text = this.text.replace(/\S+\s*$/, "");
-      else if (m.control && e.key === "a") this.fresh = true;
-      else if (e.key_char && !m.control && !m.platform) this.text = (this.fresh ? "" : this.text) + e.key_char;
-      else if (e.key === "left" && this.machines.length) this.pickMachine(-1);
-      else if (e.key === "right" && this.machines.length) this.pickMachine(1);
-      else return;
-      if (!(m.control && e.key === "a")) this.fresh = false;
+      return;
     } else if (this.kind === "shutdown" || this.kind === "taskman") {
       const n = this.kind === "shutdown" ? 4 : this.tasks().length;
       if (e.key === "down") (this.kind === "shutdown" ? (this.choice = (this.choice + 1) % n) : (this.sel = Math.min(n - 1, this.sel + 1)));
@@ -180,6 +185,26 @@ export default class Dialog {
     } else return;
     cx.stop_propagation();
     cx.notify();
+  }
+
+  selectAll() {
+    if (this.inp && this.text) this.inp.set_selected_range({ start: 0, end: this.text.length });
+  }
+
+  setText(text) {
+    this.text = text;
+    this.inp.set_value(text);
+    this.selectAll();
+  }
+
+  chipsFocused() {
+    return this.chipHandles.some((h) => h.is_focused());
+  }
+
+  // Tab reaches the selected radio only; the arrows then select and focus the next one.
+  pickChip(d) {
+    this.pickMachine(d);
+    this.chipHandles[[null, ...this.machines.map((x) => x.name)].indexOf(this.machine)]?.focus();
   }
 
   pickMachine(d) {
@@ -272,19 +297,18 @@ export default class Dialog {
       .children(list);
   }
 
-  input(u, value) {
+  input(u) {
     return field(
       u,
       h_flex()
         .h(u(15))
         .items_center()
         .overflow_hidden()
-        .child(div().when(this.fresh && Boolean(value), (el) => el.bg(C.select).text_color(C.selectText)).child(value))
-        .child(div().w(u(1)).h(u(13)).bg(C.text).loop("opacity", { from: 0, to: 1, period: 1060 })),
+        .child(Input.new(this.inp).w_full().h(u(15)).text_color(C.text)),
     ).w_full();
   }
 
-  radio(u, id, text, on, fn) {
+  radio(u, id, text, on, fn, handle) {
     const dot = image(`${ASSETS}/icons/radio-${on ? "on" : "off"}.svg`).flex_none().w(u(12)).h(u(12));
     return h_flex()
       .id(`radio-${id}`)
@@ -294,6 +318,20 @@ export default class Dialog {
         fn();
         cx.notify();
       })
+      .when(Boolean(handle), (el) =>
+        el
+          .track_focus(handle)
+          .tab_stop(on)
+          .border_1()
+          .border_color(C.face)
+          .focus((f) => f.border_color(C.text))
+          .on_key_down((e, cx) => {
+            if (e.key !== "left" && e.key !== "right") return;
+            this.pickChip(e.key === "left" ? -1 : 1);
+            cx.stop_propagation();
+            cx.notify();
+          }),
+      )
       .child(dot)
       .child(label(text));
   }
@@ -341,7 +379,7 @@ export default class Dialog {
               .gap(u(10))
               .flex_wrap()
               .children([null, ...this.machines.map((m) => m.name)].map((m, i) =>
-                this.radio(u, `m${i}`, m ?? "This computer", this.machine === m, () => (this.machine = m)),
+                this.radio(u, `m${i}`, m ?? "This computer", this.machine === m, () => (this.machine = m), this.chipHandles[i]),
               )),
           )
       : null;
@@ -353,7 +391,7 @@ export default class Dialog {
           .gap(u(12))
           .items_start()
           .child(icon(u, p.icon ?? "folder", 32))
-          .child(v_flex().flex_1().gap(u(8)).child(v_flex().children(lines(p.text))).child(this.input(u, this.text))),
+          .child(v_flex().flex_1().gap(u(8)).child(v_flex().children(lines(p.text))).child(this.input(u))),
       )
       .when(Boolean(chips), (el) => el.child(div().pl(u(44)).child(chips)))
       .child(this.buttons(u, [this.btn(u, "ok", "OK", () => this.ok(), { default: true }), this.btn(u, "cancel", "Cancel", () => this.close())], "end"));
@@ -404,12 +442,12 @@ export default class Dialog {
           .child(
             h_flex()
               .flex_1()
-              .child(div().flex_1().child(this.input(u, this.text)))
+              .child(div().flex_1().child(this.input(u)))
               .child(button(u, "dlg-hist", svg(`${ASSETS}/icons/arrow-down.svg`).w(u(7)).h(u(4)).text_color(C.text), () => {
                 const hist = shared("win98.run") ?? [];
                 const i = hist.indexOf(this.text);
-                this.text = hist[(i + 1) % Math.max(1, hist.length)] ?? "";
-                this.fresh = true;
+                this.setText(hist[(i + 1) % Math.max(1, hist.length)] ?? "");
+                this.inp.focus();
               }, { w: 16, h: 21, pad: [0, 0] })),
           ),
       )
