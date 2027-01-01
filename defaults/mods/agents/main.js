@@ -306,20 +306,21 @@ export default class Agents extends View {
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       if (collapsed) {
-        return h_flex()
+        // Centered, so the wider macOS rail keeps the status clear of the scrollbar.
+        return h_flex().flex_none().px(6).justify_center().child(h_flex()
           .id(`ag-${a.address}`)
+          .flex_1()
+          .max_w(40)
           .h(26)
-          .mx(6)
           .px(2)
           .rounded(6)
-          .flex_none()
           .items_center()
           .gap(4)
           .when(a.focused, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
-          .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
+          .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true))));
       }
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
