@@ -80,7 +80,9 @@ export default class Tabs extends View {
   hidden() {
     const off = this.scroll.offset().x, view = this.scroll.viewport_size().width;
     const left = [], right = [];
-    if (view <= 0) return { left, right };
+    // The counts can take all the room: keep them until the tabs or the row change,
+    // or they'd make room for the strip, come back and flicker.
+    if (view <= 0) return this.measured === this.shape ? this.edges : { left, right };
     let x = 0;
     for (const { id } of this.shown) {
       const w = this.widths.get(id);
@@ -89,6 +91,7 @@ export default class Tabs extends View {
       else if (x + w > off + view + 1) right.push(id);
       x += w;
     }
+    this.measured = this.shape;
     return { left, right };
   }
 

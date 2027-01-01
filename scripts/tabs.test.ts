@@ -283,6 +283,33 @@ test("an empty or collapsed strip leaves no retry timer and measures again when 
   expect(sheet.pending.size).toBe(0);
 });
 
+test("counts that take the whole strip stay until the tabs change", () => {
+  const sheet = sheetTabs(["a", "b", "c"]);
+  const root = sheet.render();
+  for (const id of ["a", "b", "c"]) {
+    const handler = root.findById(`tab-slot-${id}`)!.calls.on_size_change[0] as (size: { width: number }, cx: unknown) => void;
+    handler({ width: 100 }, sheet.cx);
+  }
+  // The strip has 60 px, and none while a count shows.
+  const settle = (tabs?: string[]) => {
+    const row = sheet.render(tabs);
+    const counts = ["left", "right"].filter(side => row.findById(`more-${side}`));
+    sheet.viewport.width = counts.length ? 0 : 60;
+    const resized = row.findById("tab-scroll")!.calls.on_size_change[0] as (size: { width: number }, cx: unknown) => void;
+    resized({ width: sheet.viewport.width }, sheet.cx);
+    sheet.measureOnce();
+    return counts;
+  };
+  settle();
+  expect([settle(), settle(), settle()]).toEqual([["right"], ["right"], ["right"]]);
+
+  // Closing tabs looks again: what's left may fit without counts.
+  sheet.render(["a"]).findById("tab-slot-a")!.calls.on_size_change.forEach(handler =>
+    (handler as (size: { width: number }, cx: unknown) => void)({ width: 50 }, sheet.cx));
+  settle(["a"]);
+  expect([settle(), settle(), settle()]).toEqual([[], [], []]);
+});
+
 test("a long overflow menu scrolls to the keyboard selection in both directions", () => {
   const ids = Array.from({ length: 12 }, (_, i) => `tab-${i}`);
   const sheet = sheetTabs(ids, ids);
