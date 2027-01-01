@@ -2618,7 +2618,7 @@ impl AppWindow {
     }
 
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
-        self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
+        self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx)).or_else(|| self.web_pane_focus.get(pane).cloned())
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -3691,8 +3691,41 @@ impl AppWindow {
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
         let (ctx, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-        self.add_new_tab(&space, Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Web { url: url.to_owned() })), true);
+        let block = self.browser_block(&pane, url);
+        self.add_new_tab(&space, Tab::with_pane(&ctx, name.trim(), block), true);
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
+    }
+
+    /// A browser pane for a tab, opening `url`. Its own id keys its web tabs, so the
+    /// pages follow it when it moves to another tab.
+    fn browser_block(&mut self, pane: &str, url: &str) -> Node {
+        self.web_urls.borrow_mut().insert(pane.to_owned(), url.to_owned());
+        self.web_tabs.insert(pane.to_owned(), vec![pane.to_owned()]);
+        self.web_active.insert(pane.to_owned(), pane.to_owned());
+        self.web_tab_scroll.insert(pane.to_owned(), ScrollHandle::new());
+        Node::block(pane.to_owned(), Content::Web { url: url.into() })
+    }
+
+    /// The browser panes in the selected tab, its focused one first.
+    fn tab_browsers(&self) -> Vec<String> {
+        let Some(tab) = self.model.active_tab() else { return vec![] };
+        let focused = tab.focused_pane();
+        let mut panes: Vec<String> = tab.root.panes().iter().map(|n| n.id.clone()).filter(|id| self.web_tabs.contains_key(id)).collect();
+        panes.sort_by_key(|id| focused.as_ref() != Some(id));
+        panes
+    }
+
+    /// Clicking a page or its toolbar selects its pane, as clicking a terminal does.
+    fn select_browser_pane(&mut self, pane: &str, cx: &mut Context<Self>) {
+        if self.focused_pane.as_deref() == Some(pane) || self.model.tab_of(pane).is_none() {
+            return;
+        }
+        self.model.focus_pane(pane);
+        self.focused_pane = Some(pane.to_owned());
+        self.synced_model_pane = self.model.focused_pane();
+        self.publish(cx);
+        self.save();
+        cx.notify();
     }
 
     fn split_machine(&self, address: Option<&str>, space: &str) -> Option<String> {
@@ -4343,7 +4376,7 @@ impl AppWindow {
     /// Open a URL (a Cmd/Ctrl-clicked terminal link) in herdr's own browser
     /// panel: reveal it, select the browser pane, and navigate. Falls back to a
     /// new web tab if the layout has no browser pane.
-    fn open_in_browser_panel(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_in_browser_panel(&mut self, url: &str, a: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let web_id = self
             .shown_chrome()
             .walk()
@@ -4362,8 +4395,9 @@ impl AppWindow {
                 self.run_as("web.go", json!({ "id": tab, "url": url }), true, window, cx);
             }
             None => {
-                // No browser pane in this layout (unusual) — fall back to a new tab.
-                let _ = self.new_web_tab(None, "", url);
+                // Without a browser panel, put the page in its own tab.
+                let r = self.new_web_tab(Self::owned(a, "space"), Self::arg(a, "title").unwrap_or_default(), url);
+                self.answer(r);
             }
         }
     }
@@ -4400,6 +4434,9 @@ impl AppWindow {
     /// mirroring how the Files/Changes panels rebind to the focused tab's context.
     /// Falls back to the bare node id when no tab is active.
     fn web_pane_scope(&self, node_id: &str) -> String {
+        if self.model.tab_of(node_id).is_some() {
+            return node_id.to_string();
+        }
         match self.model.active_tab() {
             Some(t) => format!("{node_id}@{}", t.id),
             None => node_id.to_string(),
@@ -4736,13 +4773,13 @@ impl AppWindow {
 
     fn prune_dead_web_panes(&mut self) {
         let live: std::collections::HashSet<String> = self.model.tabs().map(|t| t.id.clone()).collect();
-        if live.is_empty() {
-            return;
-        }
         let dead: Vec<String> = self
             .web_tabs
             .keys()
-            .filter(|p| p.rsplit_once('@').is_some_and(|(_, tab)| !live.contains(tab)))
+            .filter(|p| self.model.tab_of(p).is_none() && match p.rsplit_once('@') {
+                Some((_, tab)) => !live.is_empty() && !live.contains(tab),
+                None => self.shown_chrome().find(p).is_none(),
+            })
             .cloned()
             .collect();
         for pane in dead {
@@ -4777,8 +4814,11 @@ impl AppWindow {
             .shown_chrome()
             .walk()
             .into_iter()
-            .find(|n| matches!(n.content(), Some(Content::Web { .. })))?;
-        let pane = self.web_pane_scope(&node.id);
+            .find(|n| matches!(n.content(), Some(Content::Web { .. })));
+        let pane = match node {
+            Some(node) => self.web_pane_scope(&node.id),
+            None => self.tab_browsers().into_iter().next()?,
+        };
         Some(self.web_active.get(&pane).cloned().unwrap_or(pane))
     }
 
@@ -4792,6 +4832,9 @@ impl AppWindow {
                 let eff = self.web_urls.borrow().get(&tab).cloned().unwrap_or(base);
                 out.push((tab, eff));
             }
+        }
+        for tab in self.web_tabs.iter().filter(|(pane, _)| self.model.tab_of(pane).is_some()).flat_map(|(_, tabs)| tabs) {
+            out.push((tab.clone(), self.web_urls.borrow().get(tab).cloned().unwrap_or_default()));
         }
         out
     }
@@ -4945,7 +4988,13 @@ impl AppWindow {
         // let Esc reach the pane (render_block only has `&self`, so make them here).
         let panes: Vec<String> = self.web_tabs.keys().cloned().collect();
         for p in panes {
-            self.web_pane_focus.entry(p).or_insert_with(|| cx.focus_handle());
+            if self.web_pane_focus.contains_key(&p) {
+                continue;
+            }
+            let focus = cx.focus_handle();
+            let pane = p.clone();
+            cx.on_focus_in(&focus, window, move |this, _, cx| this.select_browser_pane(&pane, cx)).detach();
+            self.web_pane_focus.insert(p, focus);
         }
         // A freshly created tab asked for its address bar; focus + select it now
         // that its input exists.
@@ -5348,8 +5397,8 @@ impl AppWindow {
                     self.web_blocked_toast(&url, window, cx);
                     return;
                 }
-                // Open in the browser panel (never as a space tab).
-                self.open_in_browser_panel(&url, window, cx);
+                // Prefer the browser panel when the layout provides one.
+                self.open_in_browser_panel(&url, a, window, cx);
             }
             "web.go" => {
                 let raw = Self::arg(a, "url")
@@ -5425,6 +5474,10 @@ impl AppWindow {
                 let Some(i) = self.web_tabs.get(&pane).and_then(|l| l.iter().position(|t| *t == tab)) else {
                     return;
                 };
+                // A browser pane in a tab goes with its last page.
+                if self.model.tab_of(&pane).is_some() && self.web_tabs[&pane].len() == 1 {
+                    return self.dispatch("pane.close", &json!({ "pane": pane }), person, window, cx);
+                }
                 // Remember where the tab was, so ⌘⇧T can reopen it there (skip the
                 // empty start screen — nothing to restore). Cap the stack so it
                 // doesn't grow without bound over a long session.
