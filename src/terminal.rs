@@ -645,6 +645,11 @@ impl TerminalView {
         (grid.vt.cols, grid.vt.rows)
     }
 
+    #[cfg(test)]
+    pub(crate) fn fitted_dimensions(&self) -> (u16, u16) {
+        self.grid.borrow().fitted
+    }
+
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }

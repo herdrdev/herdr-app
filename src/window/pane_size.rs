@@ -302,6 +302,18 @@ impl AppWindow {
                 return;
             }
         }
+        self.fit_hidden_panes(cell, window, cx);
+    }
+
+    pub(super) fn fit_settled_hidden_tabs(&self, window: &Window, cx: &App) {
+        let Some((_, area)) = self.context_area() else { return };
+        let cell = crate::terminal::cell_size(window);
+        if matches!(self.hidden_fit, HiddenFit::Done(g) if g == (area, cell)) {
+            self.fit_hidden_panes(cell, window, cx);
+        }
+    }
+
+    fn fit_hidden_panes(&self, cell: Size<Pixels>, window: &Window, cx: &App) {
         let scale = window.scale_factor();
         let active = self.model.active_tab().map(|t| t.id.clone());
         for tab in self.model.tabs().filter(|t| Some(&t.id) != active.as_ref()) {

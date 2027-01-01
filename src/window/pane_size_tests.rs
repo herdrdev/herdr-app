@@ -235,3 +235,78 @@ fn hidden_tabs_follow(cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(dims(cx), with_gap, "hidden tabs must have been sized as their panes draw them");
 }
+
+#[test]
+fn splitting_or_closing_in_a_hidden_tab_sizes_its_panes() {
+    in_own_process("hidden_tab_split_size");
+}
+
+#[gpui::test]
+fn hidden_tab_split_size(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("hidden_tab_split_size") { return; }
+    let plain = json!({"id": "context", "type": "block", "content": {"tab": "active"}});
+    let (view, cx) = open_window(cx, "size-probe", "export default () => null;", plain);
+    let (send, requests) = std::sync::mpsc::channel();
+    let mut channel = 0;
+    let mut core = crate::hc::with_test_rpc(move |request| {
+        Some(Ok(match request["method"].as_str() {
+            Some("terminal.run") => {
+                send.send(("run", request["params"].clone())).unwrap();
+                json!({"address": "probe-a2"})
+            }
+            Some("terminal.attach") => {
+                send.send(("attach", request["params"].clone())).unwrap();
+                channel += 1;
+                json!({"channel": channel, "size_control": true})
+            }
+            _ => json!({}),
+        }))
+    });
+    std::sync::Arc::get_mut(&mut core).unwrap().hello = json!({"features": ["size_control"]});
+
+    view.update_in(cx, |this, window, cx| {
+        this.core = core;
+        this.documents.entry(String::new()).or_default().available = true;
+        this.folders.retain(|id, _| id == "size-probe");
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("ta", "", "a", "probe-a"));
+        this.model.add_tab("space", super::Tab::new("tb", "", "b", "probe-b"));
+        this.sync(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    cx.run_until_parked();
+    while requests.try_recv().is_ok() {}
+
+    let lone = view.update(cx, |this, cx| this.terms["a"].view.read(cx).fitted_dimensions());
+    let (new_pane, expected_split) = view.update_in(cx, |this, window, cx| {
+        let launch = this.prepare_split(Some("a".into()), super::Axis::Row, None, None, window).unwrap();
+        let expected = launch.size.expect("hidden split must predict initial size");
+        let new_pane = launch.pane.clone();
+        this.start_launch(launch, "pane.split", None, window, cx);
+        (new_pane, expected)
+    });
+    cx.run_until_parked();
+
+    let events: Vec<_> = requests.try_iter().collect();
+    let run_req = &events.iter().find(|(k, _)| *k == "run").expect("terminal.run").1;
+    assert_eq!((run_req["size"]["cols"].as_u64().unwrap() as u16, run_req["size"]["rows"].as_u64().unwrap() as u16), expected_split);
+    let attach_req = &events.iter().find(|(k, p)| *k == "attach" && p["terminal"] == "probe-a2").expect("immediate attach without 100ms timeout").1;
+    assert_eq!((attach_req["cols"].as_u64().unwrap() as u16, attach_req["rows"].as_u64().unwrap() as u16), expected_split);
+
+    let (split_a, split_a2) = view.update(cx, |this, cx| (
+        this.terms["a"].view.read(cx).fitted_dimensions(),
+        this.terms[&new_pane].view.read(cx).fitted_dimensions(),
+    ));
+    assert!(split_a.0 < lone.0 && split_a.1 == lone.1, "existing pane in hidden tab must shrink to split width");
+    assert_eq!(split_a2, expected_split);
+
+    view.update_in(cx, |this, window, cx| {
+        this.model.remove_pane(&new_pane);
+        this.sync(window, cx);
+    });
+    let restored_a = view.update(cx, |this, cx| this.terms["a"].view.read(cx).fitted_dimensions());
+    assert_eq!(restored_a, lone, "closing the split in a hidden tab must restore the remaining pane's width");
+}
