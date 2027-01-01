@@ -24,7 +24,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui::{AnyElement, App, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 
 use crate::{
     engine::{ShellRuntime, ViewObject},
@@ -32,6 +32,7 @@ use crate::{
     policy::Policy,
     runtime::{error_banner, error_overlay},
     snapshot::RenderSnapshot,
+    spec::Component,
 };
 
 pub struct ScriptView {
@@ -186,6 +187,26 @@ impl ScriptView {
     /// because the absence is the symptom and this is the cause.
     pub fn build_error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// HERDR: why this view, or any view nested or docked in it, last failed to
+    /// build: every error banner it shows.
+    pub fn build_errors(&self, cx: &App) -> Vec<String> {
+        let mut errors: Vec<String> = self.error.iter().cloned().collect();
+        let Some(snapshot) = &self.current else { return errors };
+        for node in (0..snapshot.len() as u32).filter_map(|id| snapshot.arena().node(id)) {
+            match node.component() {
+                Some(Component::ChildView(child)) => errors.extend(child.view().read(cx).build_errors(cx)),
+                Some(Component::DockArea(handle)) => {
+                    let Some(area) = self.runtime.entities().dock(*handle) else { continue };
+                    for view in crate::dock::script_views(area.read(cx), cx) {
+                        errors.extend(view.read(cx).build_errors(cx));
+                    }
+                }
+                _ => {}
+            }
+        }
+        errors
     }
 
     pub fn snapshot(&self) -> Option<&RenderSnapshot> {
