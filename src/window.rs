@@ -5652,6 +5652,42 @@ impl AppWindow {
         sep.into_any_element()
     }
 
+    /// Follows a pressed divider anywhere in the window, also over what blocks
+    /// the mouse. Always there: a press doesn't draw a frame before the first move.
+    fn divider_tracker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let t = this.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = t.update(cx, |this, cx| {
+                            if this.drag.is_none() {
+                                return;
+                            }
+                            if ev.pressed_button != Some(MouseButton::Left) {
+                                this.finish_divider_drag(window, cx);
+                                return;
+                            }
+                            this.drag_to(ev.position);
+                            cx.notify();
+                        });
+                    }
+                });
+                let t = this.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                        let _ = t.update(cx, |this, cx| this.finish_divider_drag(window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
     fn finish_divider_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.drag.take().is_some() {
             self.save();
@@ -6569,6 +6605,7 @@ impl Render for AppWindow {
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
+        let divider_tracker = self.divider_tracker(cx);
         let pane_drag = self.pane_drag_layer(cx);
         div()
             .id("herdr")
@@ -6627,30 +6664,14 @@ impl Render for AppWindow {
                 }
             }))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                this.drag_window(ev, window);
-                if this.drag.is_none() {
-                    return;
-                }
-                if ev.pressed_button != Some(MouseButton::Left) {
-                    this.finish_divider_drag(window, cx);
-                    return;
-                }
-                this.drag_to(ev.position);
-                cx.notify();
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.drag_from = None;
-                this.finish_divider_drag(window, cx);
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.finish_divider_drag(window, cx);
-            }))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| this.drag_window(ev, window)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag_from = None))
             .child(tree)
             .children(overlays)
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
+            .child(divider_tracker)
             .child(crate::bench::frame_end())
     }
 }
@@ -10284,6 +10305,50 @@ export default class SystemToast extends View {
         let (id, name) = notify(cx);
         assert_eq!(name, "toast");
         assert!(shown(&id, cx), "an unknown mod falls back to the shipped toast, which stays");
+    }
+
+    #[test]
+    fn a_divider_drag_follows_the_pointer_over_a_window() {
+        in_own_process("divider_drag_over_window");
+    }
+
+    /// A floating window blocks the mouse for what is under it. A divider
+    /// pressed beside it still follows the pointer onto it, and lets go there.
+    #[gpui::test]
+    fn divider_drag_over_window(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        use serde_json::json;
+        if !running_alone("divider_drag_over_window") {
+            return;
+        }
+        let block = |id: &str| json!({ "id": id, "type": "block", "content": { "mod": "plain" } });
+        let source = "import { View, div } from \"gpui-kit\";\nexport default class extends View { render() { return div().size_full(); } }\n";
+        let (view, cx) = open_window(cx, "plain", source, json!({ "id": "root", "type": "row", "children": [block("a"), block("b")] }));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let left = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.bounds.borrow()["a"]);
+        let start = left(cx);
+        let press = point(start.right(), start.center().y);
+        let over = press + point(px(100.0), px(0.0));
+        view.update_in(cx, |this, window, cx| this.open_overlay("w".into(), json!({
+            "kind": "window", "frame": "none", "mod": "plain", "width": 100, "height": 100,
+            "at": { "x": f32::from(over.x) - 50.0, "y": f32::from(over.y) - 50.0 },
+        }), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+        assert!(view.update(cx, |this, _| this.drag.is_some()), "the press is on the divider");
+        cx.simulate_mouse_move(over, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let moved = f32::from(left(cx).right() - start.right());
+        assert!((moved - 100.0).abs() < 2.0, "the divider moved {moved} px of 100");
+        cx.simulate_mouse_up(over, MouseButton::Left, Modifiers::default());
+        assert!(view.update(cx, |this, _| this.drag.is_none()), "the release ends the drag");
+        let dropped = left(cx);
+        cx.simulate_mouse_move(press, None, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(left(cx), dropped, "the divider stays where it was dropped");
     }
 
     #[test]
