@@ -264,8 +264,12 @@ export class AgentList {
       if (!families.has(k.parent)) families.set(k.parent, []);
       families.get(k.parent).push(k);
     }
+    // rows() applied pendingPins to `list` above: this is the set after the overlay.
+    // A pinned kept sub-agent walks its own subtree under Pinned, so skip it in each
+    // parent's tree; without this, it (and its descendants) render twice.
+    const pinnedAddrs = new Set(list.filter(a => a.pinned).map(a => a.address));
     const tree = (parent, lead = []) => {
-      const members = families.get(parent) ?? [];
+      const members = (families.get(parent) ?? []).filter(k => !pinnedAddrs.has(k.address));
       return members.flatMap((k, i) => {
         const last = i === members.length - 1;
         const status = listed.get(k.address) ?? (k.status === "error" ? "blocked" : k.status === "done" ? "idle" : k.status);

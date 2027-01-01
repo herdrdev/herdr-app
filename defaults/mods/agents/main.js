@@ -171,8 +171,10 @@ export default class Agents extends View {
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
+  // A pinned kept sub-agent walks its own subtree under Pinned, so stop at it here:
+  // without this, its parent's tree draws it (and its descendants) a second time.
   tree(all, addr, lead = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
+    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.pinnedAddrs?.has(k.address));
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
@@ -231,6 +233,9 @@ export default class Agents extends View {
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
+    // agents() carries `pinned`; terminals (what tree() walks) do not. Build the set
+    // here so tree() can stop at pinned kept sub-agents (their subtree renders under Pinned).
+    this.pinnedAddrs = new Set(list.filter((a) => a.pinned).map((a) => a.address));
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
