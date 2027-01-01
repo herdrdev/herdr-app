@@ -6,6 +6,7 @@ const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
 const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
 export const groupedBySpace = () => shared("agents.sort") === "grouped";
+const sameLabel = (a, b) => Boolean(a?.trim() && b?.trim() && a.trim() === b.trim());
 
 // Keep the same title rules as the shipped Agents list.
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
@@ -195,11 +196,13 @@ export class AgentList {
     const pic = appIcon(a.program, 15, t);
     const full = byPriority || a.pinned;
     const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
+    const shownDetail = full && detail && !sameLabel(title, detail) ? detail : null;
+    const tipDetail = detail && !sameLabel(a.space_name, detail) ? detail : null;
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
     return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
-      .tooltip([a.space_name, detail, machine].filter(Boolean).join(" · "))
+      .tooltip([a.space_name, tipDetail, machine].filter(Boolean).join(" · "))
       .on_hover((over, cx) => {
         if (over) this.hovered = a.address;
         else if (this.hovered === a.address) this.hovered = null;
@@ -209,8 +212,8 @@ export class AgentList {
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(title))
-        .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
+        .child(div().min_w(0).max_w(shownDetail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(title))
+        .when(Boolean(shownDetail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${shownDetail}`))))
       .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
         .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
@@ -291,7 +294,7 @@ export class AgentList {
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
     if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
       .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-      .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
+      .tooltip([a.space_name, sameLabel(a.space_name, a.tab_name) ? null : a.tab_name].filter(Boolean).join(" · ")).on_click(() => run("pane.focus", { pane: a.pane }))
       .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
       .child(mark(t, a.status, true))));
 
