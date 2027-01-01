@@ -2631,6 +2631,11 @@ impl AppWindow {
         }
         self.live = live;
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
+        // A disconnected machine's terminals aren't listed, but may still run.
+        self.model.forget_agents(|addr| {
+            let machine = addr.split_once('/').map_or("", |(m, _)| m);
+            self.live.contains_key(addr) || self.documents.get(machine).is_some_and(|s| !s.connected)
+        });
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
         self.tend_terminals(true, window, cx);
@@ -8956,6 +8961,36 @@ export default class extends View {
                 assert!(reply.get("error").is_some(), "{reply}");
                 assert_eq!(this.model.focused_pane().as_deref(), Some("p1"), "invalid index {index} leaves focus alone");
             }
+        }));
+    }
+
+    #[test]
+    fn ended_terminals_leave_the_saved_view() {
+        in_own_process("ended_terminals_are_forgotten");
+    }
+
+    #[gpui::test]
+    fn ended_terminals_are_forgotten(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("ended_terminals_are_forgotten") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model = crate::model::Model::default();
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "in-pane"));
+            this.documents.entry(String::new()).or_default().connection(true, None, None);
+            this.documents.entry("up".into()).or_default().connection(true, None, None);
+            this.documents.entry("down".into()).or_default().connection(false, None, None);
+            for addr in ["in-pane", "live", "ended", "up/ended", "down/unlisted", "gone/ended"] {
+                this.model.set_word(addr, Some("idle".into()), None, false);
+            }
+            this.terminals_listed(json!({ "terminals": [{ "address": "live", "state": "live" }] }), window, cx);
+            let mut kept: Vec<_> = this.model.agents.keys().map(String::as_str).collect();
+            kept.sort();
+            assert_eq!(kept, ["down/unlisted", "in-pane", "live"]);
         }));
     }
 

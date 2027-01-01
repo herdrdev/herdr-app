@@ -198,7 +198,9 @@ impl View {
         let unloaded = |id: &str| !loaded(id.split_once('/').map(|(m, _)| m));
         self.spaces.extend(saved.spaces.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.tabs.extend(saved.tabs.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
-        self.attention.extend(saved.attention.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
+        // A seen terminal without a word is what a missing entry means too: dropping
+        // it keeps machines that never come back from filling the file.
+        self.attention.extend(saved.attention.iter().filter(|(id, v)| unloaded(id) && (v.word.is_some() || !v.seen)).map(|(id, v)| (id.clone(), v.clone())));
     }
 
     pub fn apply(&self, model: &mut Model) {
@@ -316,6 +318,16 @@ mod tests {
         m.set_word("t1", Some("working".into()), None, false);
         saved.apply_machine(&mut m, None);
         assert!(m.agents["t1"].seen);
+    }
+    #[test]
+    fn an_unloaded_machine_keeps_only_attention_that_says_something() {
+        let mut m = model();
+        m.set_word("mac/agent", Some("idle".into()), None, false);
+        m.set_word("mac/shell", None, None, false);
+        let saved = View::capture(&m);
+        let mut view = View::default();
+        view.preserve_unloaded(&saved, |machine| machine.is_none());
+        assert_eq!(view.attention.keys().collect::<Vec<_>>(), ["mac/agent"]);
     }
     /// A newer build may add fields to a space or tab (#718's `floating`): this
     /// build writes them back as they were, so a mixed-version machine keeps them.

@@ -6,7 +6,7 @@
 use crate::layout::{Axis, Content, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A named piece of work in a space: its terminals and how they're split.
 #[derive(Clone, Debug)]
@@ -556,6 +556,13 @@ impl Model {
         a.seq = self.seq;
         a.since = now_ms();
         true
+    }
+
+    /// Forgets terminals that no pane shows and `known` doesn't claim, or
+    /// every terminal ever listed would stay in view.json.
+    pub fn forget_agents(&mut self, known: impl Fn(&str) -> bool) {
+        let shown: HashSet<String> = self.all_addresses().into_iter().collect();
+        self.agents.retain(|address, _| shown.contains(address) || known(address));
     }
 
     /// Herdr's attention rule for a change of 7501 word: needing you always
