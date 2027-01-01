@@ -347,6 +347,33 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// What shows behind the window (the root node says).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "window_blur must be true, false or a whole number from 0 to 100")]
+pub enum WindowBlur {
+    /// The system's own blur, or none and a solid window.
+    Switch(bool),
+    /// See-through, blurred this much: 0 (sharp) to 100.
+    Radius(#[serde(deserialize_with = "blur_radius")] u8),
+}
+
+impl Default for WindowBlur {
+    fn default() -> Self {
+        Self::Switch(false)
+    }
+}
+
+impl WindowBlur {
+    pub fn is_off(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn blur_radius<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let radius = u8::deserialize(deserializer)?;
+    if radius > 100 { Err(serde::de::Error::custom("over 100")) } else { Ok(radius) }
+}
+
 /// Who draws the window's title bar (the root node says).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -590,9 +617,10 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "is_false")]
     pub window_drag: bool,
     /// Root only: blur what's behind the window where the system can, so
-    /// colors with alpha show the desktop through frosted glass.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub window_blur: bool,
+    /// colors with alpha show the desktop through frosted glass. A number
+    /// sets how much, 0 for none.
+    #[serde(default, skip_serializing_if = "WindowBlur::is_off")]
+    pub window_blur: WindowBlur,
 }
 
 impl Serialize for Node {
@@ -654,7 +682,7 @@ impl Node {
             link_handlers: Vec::new(),
             toast: None,
             window_drag: false,
-            window_blur: false,
+            window_blur: WindowBlur::default(),
         }
     }
 
@@ -1184,10 +1212,29 @@ mod tests {
             { "id": "main", "type": "block", "content": {"tab": "active"} } ] }"#;
         let n: Node = serde_json::from_str(json).unwrap();
         assert_eq!(n.find("sidebar").unwrap().size, Some(Size::Px { px: 260.0 }));
-        assert!(n.window_blur && !n.find("sidebar").unwrap().window_blur);
+        assert!(!n.window_blur.is_off() && n.find("sidebar").unwrap().window_blur.is_off());
         assert_eq!(n.find("main").unwrap().content(), Some(&Content::Context { tab: "active".into(), pane: None }));
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
+    }
+
+    #[test]
+    fn window_blur_takes_a_switch_or_a_strength() {
+        use serde_json::json;
+
+        let root = |blur: Value| json!({"id": "root", "type": "row", "children": [], "window_blur": blur});
+        for blur in [json!(true), json!(0), json!(10), json!(100)] {
+            let node: Node = serde_json::from_value(root(blur.clone())).unwrap();
+            assert_eq!(serde_json::to_value(&node).unwrap()["window_blur"], blur);
+        }
+        let off: Node = serde_json::from_value(root(json!(false))).unwrap();
+        let missing: Node = serde_json::from_value(json!({"id": "root", "type": "row", "children": []})).unwrap();
+        assert_eq!(off, missing);
+        assert!(serde_json::to_value(&off).unwrap().get("window_blur").is_none());
+        for bad in [json!(-1), json!(101), json!(1.5), json!("10")] {
+            let error = serde_json::from_value::<Node>(root(bad.clone())).unwrap_err().to_string();
+            assert!(error.contains("window_blur must be true, false or a whole number from 0 to 100"), "{bad}: {error}");
+        }
     }
 
     #[test]

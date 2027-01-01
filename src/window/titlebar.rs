@@ -14,7 +14,8 @@
 //! with `none`, mods draw the buttons, as on Linux.
 
 use super::*;
-use crate::layout::Titlebar;
+use crate::layout::{Titlebar, WindowBlur};
+use gpui::WindowBackgroundAppearance;
 
 /// How far the pointer moves before a press on a drag node moves the window.
 const DRAG_START: f32 = 4.0;
@@ -62,14 +63,21 @@ impl AppWindow {
         });
     }
 
-    /// The root's `window_blur`: frosted glass behind the window, else opaque.
+    /// The root's `window_blur`: frosted or clear glass behind the window, else opaque.
     pub(super) fn apply_blur(&mut self, window: &mut Window) {
         let want = self.chrome.window_blur;
         if self.blur_applied == want {
             return;
         }
         self.blur_applied = want;
-        window.set_background_appearance(if want { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque });
+        // Below macOS 26 GPUI leaves the radius alone, so clear ours first.
+        #[cfg(target_os = "macos")]
+        mac::set_blur_radius(window, 0);
+        window.set_background_appearance(background_appearance(want));
+        #[cfg(target_os = "macos")]
+        if let WindowBlur::Radius(radius) = want {
+            mac::set_blur_radius(window, radius);
+        }
     }
 
     /// What mods know about the window: `window()`.
@@ -224,6 +232,42 @@ impl AppWindow {
     }
 }
 
+/// Only macOS takes a radius (`mac::set_blur_radius`); elsewhere any blur is the system's.
+fn background_appearance(blur: WindowBlur) -> WindowBackgroundAppearance {
+    match blur {
+        WindowBlur::Switch(false) => WindowBackgroundAppearance::Opaque,
+        WindowBlur::Radius(0) => WindowBackgroundAppearance::Transparent,
+        WindowBlur::Radius(_) if cfg!(target_os = "macos") => WindowBackgroundAppearance::Transparent,
+        _ => WindowBackgroundAppearance::Blurred,
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use objc2::{msg_send, runtime::AnyObject};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+
+    // Private, but the only way to pick a radius; GPUI blurs with it too.
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSMainConnectionID() -> *mut c_void;
+        fn CGSSetWindowBackgroundBlurRadius(connection: *mut c_void, window: isize, radius: i64) -> i32;
+    }
+
+    pub(super) fn set_blur_radius(window: &Window, radius: u8) {
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+        // SAFETY: The view is live and in its window while GPUI renders it.
+        unsafe {
+            let ns_window: *mut AnyObject = msg_send![handle.ns_view.as_ptr().cast::<AnyObject>(), window];
+            let number: isize = msg_send![ns_window, windowNumber];
+            CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), number, radius.into());
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -286,5 +330,28 @@ mod win {
             .child(button("win-max", if maximized { include_bytes!("../../defaults/mods/tabs/win-restore.svg") } else { include_bytes!("../../defaults/mods/tabs/win-max.svg") }, WindowControlArea::Max, c("raised"), c("foreground")))
             .child(button("win-close", include_bytes!("../../defaults/mods/tabs/win-close.svg"), WindowControlArea::Close, red, gpui::white()))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: GPUI's `test` would shadow `#[test]`.
+    use super::{WindowBackgroundAppearance, WindowBlur, background_appearance};
+
+    #[test]
+    fn window_blur_picks_what_shows_behind_the_window() {
+        use WindowBackgroundAppearance::{Blurred, Opaque, Transparent};
+
+        // macOS blurs a see-through window itself, by the radius.
+        let strength = if cfg!(target_os = "macos") { Transparent } else { Blurred };
+        for (blur, want) in [
+            (WindowBlur::Switch(false), Opaque),
+            (WindowBlur::Switch(true), Blurred),
+            (WindowBlur::Radius(0), Transparent),
+            (WindowBlur::Radius(1), strength),
+            (WindowBlur::Radius(100), strength),
+        ] {
+            assert_eq!(background_appearance(blur), want, "{blur:?}");
+        }
     }
 }

@@ -327,7 +327,10 @@ Properties any node can have:
   system can (macOS, Windows, some Wayland compositors). Colors with alpha
   then show the desktop through frosted glass: make `background` and
   `canvas` transparent and give the sidebar a translucent `chrome`
-  (`"#0b102466"`). Nodes with solid colors stay solid.
+  (`"#0b102466"`). Nodes with solid colors stay solid. A whole number from
+  0 to 100 instead of `true` sets how strong the blur is: `0` shows the
+  desktop sharp, and on macOS 26 and later `true` is 50. Only macOS has
+  strengths; elsewhere 1 to 100 act like `true`.
 - Root only: `"title"` is the name Settings shows for this layout (else its file name).
 - Root only: `"preview": "layouts/<name>.svg"` (or png): the picture the
   settings screen shows for this layout. Draw one when you make a layout;
