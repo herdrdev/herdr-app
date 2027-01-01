@@ -310,10 +310,16 @@ export default class KitchenSink extends View {
     this.editor.set_soft_wrap(true);
     this.editor.set_selected_range({ start: 0, end: 0 });
     this.editor.selected_range();
+    this.editor.set_selected_ranges([
+      { start: 0, end: 1 },
+      { start: 6, end: 7 },
+    ]);
+    this.editor.selected_ranges();
     this.editor.replace("// ");
     this.editor.set_value("const x = 1;\n");
     this.editor.value();
     this.editor.on("change", (_ev, cx) => cx.notify());
+    this.editor.on("selection", (_ev, cx) => cx.notify());
 
     this.slider = SliderState.new({ min: 0, max: 100, step: 5, scale: "linear", value: 40 });
     this.slider.set_value(50);

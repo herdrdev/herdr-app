@@ -537,6 +537,26 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         ),
     )?;
 
+    let ranges_editor = runtime.clone();
+    globals.set(
+        "__editor_set_ranges",
+        Func::from(
+            move |ctx: Ctx<'_>,
+                  handle: EntityHandle,
+                  starts: Vec<f64>,
+                  ends: Vec<f64>|
+                  -> JsResult<()> {
+                refuse_mutation_in_render(&ctx, "set_selected_ranges")?;
+                let state = live_editor(&ctx, &ranges_editor, handle)?;
+                scope::with_current(|_, cx| {
+                    crate::input_tokens::set_editor_ranges(&state, &starts, &ends, cx)
+                })
+                .ok_or_else(|| needs_call(&ctx, "set_selected_ranges(...)"))?
+                .map_err(|e| super::state_operation_error(&ctx, e))
+            },
+        ),
+    )?;
+
     let focus_editor = runtime.clone();
     globals.set(
         "__editor_focus",

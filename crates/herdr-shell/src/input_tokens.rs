@@ -143,6 +143,20 @@ fn rope_range_data(text: &Rope, range: std::ops::Range<usize>) -> Data {
     ])
 }
 
+/// The same checks as [`byte_offset`] without a walk through the text: there can be many.
+fn rope_byte_offset(text: &Rope, offset: f64) -> Result<usize> {
+    let end = text.offset_to_offset_utf16(text.len());
+    if !(0. ..=end as f64).contains(&offset) || offset.fract() != 0. {
+        return Err(InlineTokenError::InvalidRange.into());
+    }
+    let byte = text.offset_utf16_to_offset(offset as usize);
+    // Inside a surrogate pair.
+    if text.offset_to_offset_utf16(byte) != offset as usize {
+        return Err(InlineTokenError::InvalidBoundary.into());
+    }
+    Ok(byte)
+}
+
 /// Plain JS renderer context. Range coordinates follow JavaScript strings.
 pub fn inline_token_context_data(token: &InlineTokenContext, text: &Rope) -> Data {
     object([
@@ -311,6 +325,7 @@ state_binding!(TextareaState, invoke_textarea, textarea_token_state_methods);
 pub(crate) const EDITOR_METHODS: &[(&str, bool)] = &[
     ("selected_range", true),
     ("set_selected_range", false),
+    ("selected_ranges", true),
     ("replace", false),
 ];
 pub(crate) fn invoke_editor(
@@ -330,6 +345,16 @@ pub(crate) fn invoke_editor(
             entity.update(cx, |state, cx| state.set_selected_range(range, cx));
             Ok(Data::Null)
         }
+        ("selected_ranges", []) => {
+            let state = entity.read(cx);
+            Ok(Data::Array(
+                state
+                    .selected_ranges()
+                    .into_iter()
+                    .map(|range| rope_range_data(state.text(), range))
+                    .collect(),
+            ))
+        }
         ("replace", [text]) => {
             let text = string(text)?;
             entity.update(cx, |state, cx| state.replace(text, window, cx));
@@ -337,6 +362,39 @@ pub(crate) fn invoke_editor(
         }
         _ => bail!("invalid arguments for editor state operation `{name}`"),
     }
+}
+
+/// Selects several ranges at once, UTF-16 `starts` and `ends` in pairs. Not one of
+/// [`EDITOR_METHODS`]: their arguments are limited to fewer ranges than an editor can have.
+pub(crate) fn set_editor_ranges(
+    entity: &Entity<EditorState>,
+    starts: &[f64],
+    ends: &[f64],
+    cx: &mut App,
+) -> Result<()> {
+    // All are checked before any is set: a bad one leaves the selections as they were.
+    let text = entity.read(cx).text();
+    let ranges = starts
+        .iter()
+        .zip(ends)
+        .map(|(start, end)| {
+            let range = rope_byte_offset(text, *start)?..rope_byte_offset(text, *end)?;
+            if range.start > range.end {
+                return Err(InlineTokenError::InvalidRange.into());
+            }
+            Ok(range)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let Some((first, rest)) = ranges.split_first() else {
+        bail!("set_selected_ranges needs at least one range");
+    };
+    entity.update(cx, |state, cx| {
+        state.set_selected_range(first.clone(), cx);
+        for range in rest {
+            state.add_selection(range.clone(), cx);
+        }
+    });
+    Ok(())
 }
 
 /// Script callbacks for one input's tokens, adapted to the native
