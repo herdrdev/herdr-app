@@ -90,6 +90,12 @@ herdr-app do pane.split '{"direction":"right","pane":"p12"}'
 section, it selects that page. Escape backs out of the current picker, edit,
 or device page before it closes Settings.
 
+Settings > Alerts saves two confirmation preferences in `settings.json`.
+`confirm_close_last_tab` controls closing the last tab by click or shortcut.
+`confirm_close_space` controls choosing Close space directly. Both close
+the space and end its terminals. Scripts must pass `--confirmed true` to
+`herdr-app do space.close` or to `herdr-app do tab.close` for the last tab.
+
 `pane.swap {pane?, direction | target}` trades the places of `pane` (default:
 the focused one) and its neighbor in a direction, or `target`, another pane of
 the same tab. Give `direction` or `target`, not both. Focus stays with the same pane:
