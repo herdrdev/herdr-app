@@ -828,14 +828,14 @@ impl Node {
     /// Removes the node `id`. A row/column left with one child is replaced by
     /// that child (which takes its slot's size); stacks are kept even empty.
     pub fn remove(&mut self, id: &str) -> Option<Node> {
-        let removed = remove_inner(self, id)?;
+        let removed = remove_inner(self, id, true)?;
         collapse(self);
         Some(removed)
     }
 
     /// Removes a composition slot without simplifying the authored layout.
     pub fn remove_slot(&mut self, id: &str) -> Option<Node> {
-        let removed = remove_inner(self, id)?;
+        let removed = remove_inner(self, id, false)?;
         if let Some(options) = &mut self.options {
             for node in removed.walk() {
                 for entry in &mut options.0 {
@@ -855,18 +855,8 @@ impl Node {
         {
             let c = p.children_mut().unwrap();
             let i = c.iter().position(|n| n.id == target).unwrap();
-            // The new pane takes half of the target's share.
-            let share = match c[i].size {
-                Some(Size::Weight { weight }) => weight,
-                None => 1.0,
-                Some(Size::Px { .. }) => 1.0,
-            };
-            if !matches!(c[i].size, Some(Size::Px { .. })) {
-                c[i].size = Some(Size::Weight { weight: share / 2.0 });
-            }
-            let mut new = new;
-            new.size = Some(Size::Weight { weight: share / 2.0 });
             c.insert(i + 1, new);
+            even_out(c);
             return true;
         }
         let Some(t) = self.find_mut(target) else { return false };
@@ -925,13 +915,22 @@ fn active_child<'a>(children: &'a [Node], active: Option<&str>) -> Option<&'a No
     active.and_then(|a| visible().find(|c| c.id == a)).or_else(|| visible().next())
 }
 
-fn remove_inner(node: &mut Node, id: &str) -> Option<Node> {
+/// Every flexible slot along the axis gets an equal share; fixed-px slots keep theirs.
+fn even_out(c: &mut [Node]) {
+    for n in c.iter_mut().filter(|n| !matches!(n.size, Some(Size::Px { .. }))) {
+        n.size = Some(Size::Weight { weight: 1.0 });
+    }
+}
+
+/// `even`: a closed pane evens out its row; an authored slot hands its share to a neighbor.
+fn remove_inner(node: &mut Node, id: &str, even: bool) -> Option<Node> {
     let c = node.children_mut()?;
     if let Some(i) = c.iter().position(|n| n.id == id) {
         let removed = c.remove(i);
-        // Its share goes back to the neighbor it was split from (the one
-        // before it, else the next), not spread over everyone.
-        if matches!(node.kind, Kind::Row { .. } | Kind::Column { .. }) {
+        if even && matches!(node.kind, Kind::Row { .. } | Kind::Column { .. }) {
+            even_out(node.children_mut().unwrap());
+        } else if matches!(node.kind, Kind::Row { .. } | Kind::Column { .. }) {
+            // Its share goes back to the neighbor before it, else the next.
             let weight = |s: Option<Size>| match s {
                 Some(Size::Weight { weight }) => Some(weight),
                 None => Some(1.0),
@@ -953,7 +952,7 @@ fn remove_inner(node: &mut Node, id: &str) -> Option<Node> {
         }
         return Some(removed);
     }
-    c.iter_mut().find_map(|n| remove_inner(n, id))
+    c.iter_mut().find_map(|n| remove_inner(n, id, even))
 }
 
 fn collapse(node: &mut Node) {
@@ -1223,24 +1222,47 @@ mod tests {
     }
 
     #[test]
-    fn closing_a_split_gives_its_share_back_to_the_pane_it_came_from() {
-        let w = |n: &Node, id: &str| match n.find(id).and_then(|x| x.size) {
-            Some(Size::Weight { weight }) => weight,
-            _ => 1.0,
-        };
+    fn splitting_evens_out_the_row_but_keeps_fixed_slots() {
+        let w = |n: &Node, id: &str| n.find(id).and_then(|x| x.size);
         let mut a = term("a");
         a.size = Some(Size::Weight { weight: 0.7 });
         let mut b = term("b");
         b.size = Some(Size::Weight { weight: 0.3 });
-        let mut n = Node::container("tab", Axis::Row, vec![a, b]);
-        // b split the same way: c takes half of b's share; closing c gives it back.
+        let mut side = term("side");
+        side.size = Some(Size::Px { px: 240.0 });
+        let mut n = Node::container("tab", Axis::Row, vec![a, b, side]);
         n.split("b", Axis::Row, term("c"), "unused".into());
+        let even = Some(Size::Weight { weight: 1.0 });
+        assert_eq!((w(&n, "a"), w(&n, "b"), w(&n, "c")), (even, even, even));
+        assert_eq!(w(&n, "side"), Some(Size::Px { px: 240.0 }));
+    }
+
+    #[test]
+    fn closing_a_pane_evens_out_the_row_but_removing_a_slot_hands_its_share_on() {
+        let w = |n: &Node, id: &str| n.find(id).and_then(|x| x.size);
+        let weighted = |id: &str, weight: f32| {
+            let mut t = term(id);
+            t.size = Some(Size::Weight { weight });
+            t
+        };
+        let mut side = term("side");
+        side.size = Some(Size::Px { px: 240.0 });
+        let row = || Node::container("tab", Axis::Row, vec![weighted("a", 0.7), weighted("b", 0.3), weighted("c", 2.0)]);
+
+        let mut n = row();
+        n.children_mut().unwrap().push(side.clone());
         n.remove("c");
-        assert_eq!((w(&n, "a"), w(&n, "b")), (0.7, 0.3));
-        // Closing the first one hands its share to the next.
-        n.split("a", Axis::Row, term("d"), "unused".into());
-        n.remove("a");
-        assert_eq!((w(&n, "d"), w(&n, "b")), (0.7, 0.3));
+        let even = Some(Size::Weight { weight: 1.0 });
+        assert_eq!((w(&n, "a"), w(&n, "b")), (even, even));
+        assert_eq!(w(&n, "side"), Some(Size::Px { px: 240.0 }));
+
+        // An authored slot: its share goes to the one before it, else the next.
+        let mut n = row();
+        n.remove_slot("c");
+        assert_eq!((w(&n, "a"), w(&n, "b")), (Some(Size::Weight { weight: 0.7 }), Some(Size::Weight { weight: 2.3 })));
+        let mut n = row();
+        n.remove_slot("a");
+        assert_eq!((w(&n, "b"), w(&n, "c")), (Some(Size::Weight { weight: 1.0 }), Some(Size::Weight { weight: 2.0 })));
     }
 
     #[test]
