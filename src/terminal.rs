@@ -4645,6 +4645,20 @@ mod tests {
             assert!(terminal.search_open);
             assert!(terminal.typed_at.get().is_some(), "text did not reach the program once the terminal held the keys");
         });
+
+        // An input method that cancels replaces its composition with nothing.
+        cx.update(|window, app| {
+            root.update(app, |root, app| {
+                root.0.update(app, |terminal, cx| {
+                    terminal.typed_at.set(None);
+                    gpui::EntityInputHandler::replace_and_mark_text_in_range(terminal, None, "hai", None, window, cx);
+                    assert_eq!(gpui::EntityInputHandler::marked_text_range(terminal, window, cx), Some(0..3));
+                    gpui::EntityInputHandler::replace_and_mark_text_in_range(terminal, None, "", None, window, cx);
+                    assert!(terminal.grid.borrow().marked.is_none(), "canceled composition still previewed");
+                    assert!(terminal.typed_at.get().is_none(), "canceled composition reached the program");
+                });
+            });
+        });
     }
 
     #[gpui::test]
