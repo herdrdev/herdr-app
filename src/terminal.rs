@@ -187,6 +187,8 @@ struct Grid {
     track: Option<Bounds<Pixels>>,
     /// Each row's drawing, kept while the row is the same `Rc`, wherever it moved.
     painted: Vec<PaintedRow>,
+    /// The rows `upright_row` turned back in the last paint: the row as sent, and as shown.
+    upright: HashMap<usize, (Rc<Vec<vt::Cell>>, Rc<Vec<vt::Cell>>, BidiRow)>,
     /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
 }
@@ -309,6 +311,37 @@ impl Grid {
             if let Some(facts) = facts {
                 self.core.facts(chan, &facts);
             }
+        }
+    }
+
+    /// How a row shows its cells, when that is not the order they are in.
+    fn visual_row(&self, row: u16) -> Option<BidiRow> {
+        if crate::settings::get().terminal_rtl {
+            return bidi_row(&self.vt.viewport_row(row)?);
+        }
+        self.upright.get(&(row as usize)).map(|(_, _, visual)| visual.clone())
+    }
+
+    /// Turns back the rows Claude Code laid out from the right (see `upright_row`).
+    fn turn_back_rows(&mut self, frame: &mut vt::Frame) {
+        // By the row as sent, so a row that only scrolled keeps its drawing.
+        let mut last: HashMap<_, _> = std::mem::take(&mut self.upright).into_values().map(|row| (Rc::as_ptr(&row.0), row)).collect();
+        if crate::settings::get().terminal_rtl {
+            return;
+        }
+        // The line being typed stays as the program shows it.
+        let typing = frame.cursor_cell.map(|(_, y)| y as usize);
+        for y in (0..frame.rows.len()).filter(|y| Some(*y) != typing) {
+            let Some(visual) = upright_row(&frame.rows, y) else { continue };
+            let sent = frame.rows[y].clone();
+            let shown = match last.remove(&Rc::as_ptr(&sent)) {
+                Some((_, shown, was)) if was.map == visual.map => shown,
+                _ => Rc::new(visual.cells.clone()),
+            };
+            self.upright.insert(y, (sent, shown, visual));
+        }
+        for (&y, (_, shown, _)) in &self.upright {
+            frame.rows[y] = shown.clone();
         }
     }
 
@@ -446,6 +479,7 @@ impl TerminalView {
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
+                upright: HashMap::new(),
                 painted_with: (0, Size::default(), font(""), 0, 0, false, false),
             })),
             focus: cx.focus_handle(),
@@ -1355,10 +1389,8 @@ impl TerminalView {
         });
         let ((mut x, y), size) = mouse_at(&g, pos);
         // The program reports cells as it laid them out, not as they show reordered.
-        if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row((y / size.3) as u16)
-        {
-            x = bidi_shift_x(&cells, x, size.2, false);
+        if let Some(visual) = g.visual_row((y / size.3) as u16) {
+            x = bidi_shift_x(&visual, x, size.2, false);
         }
         let any = !g.buttons_down.is_empty();
         let bytes = g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
@@ -1484,9 +1516,7 @@ impl TerminalView {
         let (x, y) = local(&g, pos);
         let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
         // The link is in logical columns, the pointer in visual ones.
-        if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row(row)
-            && let Some(visual) = bidi_row(&cells)
+        if let Some(visual) = g.visual_row(row)
             && let Some(&logical) = visual.map.get(col as usize)
         {
             col = logical as u16;
@@ -1587,10 +1617,8 @@ impl TerminalView {
         // A right-to-left row shows its cells reordered: the pointer is over a visual
         // column, the selection wants the logical cell shown there. The row is read
         // from the screen now, as the autoscroll tick has just moved it.
-        let x = if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1)))
-        {
-            bidi_shift_x(&cells, x, cw, true)
+        let x = if let Some(visual) = g.visual_row(row.min(g.vt.rows.saturating_sub(1))) {
+            bidi_shift_x(&visual, x, cw, true)
         } else {
             x
         };
@@ -2381,6 +2409,7 @@ fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowText
     (line.width() > width).then(|| size * f32::from(width) / f32::from(line.width()))
 }
 
+#[derive(Clone)]
 struct BidiRow {
     cells: Vec<vt::Cell>,
     map: Vec<usize>,
@@ -2393,6 +2422,11 @@ struct BidiRow {
 /// base direction (as WezTerm's AutoLeftToRight), and those runs never move, so
 /// table frames keep their columns. A wide character moves with its tail cell.
 fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
+    bidi_row_from(row, Some(unicode_bidi::Level::ltr()))
+}
+
+/// The same with the base direction the caller knows, or each paragraph's own for `None`.
+fn bidi_row_from(row: &[vt::Cell], base: Option<unicode_bidi::Level>) -> Option<BidiRow> {
     if !row.iter().any(|c| c.text.chars().any(|ch| !ch.is_ascii() && starts_right_to_left(ch))) {
         return None;
     }
@@ -2410,7 +2444,7 @@ fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
         while end < row.len() && !is_box_drawing(&row[end]) {
             end += 1;
         }
-        changed |= reorder_paragraph(row, &mut cells, start..end, &mut map, &mut rtl);
+        changed |= reorder_paragraph(row, base, &mut cells, start..end, &mut map, &mut rtl);
         start = end;
     }
     if !changed && !rtl.contains(&true) {
@@ -2423,7 +2457,7 @@ fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
 /// Resolves one paragraph of `row`: mirrors single brackets at right-to-left
 /// levels in `cells`, and writes its visual order and directions. Returns
 /// whether the displayed cells changed.
-fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::Range<usize>, map: &mut [usize], rtl: &mut [bool]) -> bool {
+fn reorder_paragraph(row: &[vt::Cell], base: Option<unicode_bidi::Level>, cells: &mut [vt::Cell], range: std::ops::Range<usize>, map: &mut [usize], rtl: &mut [bool]) -> bool {
     // Each unit is the cell range of one grapheme; a wide tail joins its head.
     let mut units: Vec<(usize, usize)> = Vec::new();
     let mut offsets = Vec::new();
@@ -2440,7 +2474,7 @@ fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::
         text.push_str(if row[index].text.is_empty() { " " } else { &row[index].text });
     }
 
-    let info = unicode_bidi::ParagraphBidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
+    let info = unicode_bidi::ParagraphBidiInfo::new(&text, base);
     if !info.has_rtl() {
         return false;
     }
@@ -2506,12 +2540,11 @@ fn mirrored_bracket(c: char) -> Option<char> {
 /// Moves a pointer's x (in any unit; `cell_w` is one cell) from the visual column
 /// it is over to the logical cell shown there. Selection reflects the offset
 /// in RTL cells because their leading and trailing edges swap.
-fn bidi_shift_x(row: &[vt::Cell], x: f32, cell_w: f32, mirror_fraction: bool) -> f32 {
+fn bidi_shift_x(visual: &BidiRow, x: f32, cell_w: f32, mirror_fraction: bool) -> f32 {
     if cell_w <= 0.0 || x < 0.0 {
         return x;
     }
     let col = (x / cell_w) as usize;
-    let Some(visual) = bidi_row(row) else { return x };
     let Some(&logical) = visual.map.get(col) else { return x };
     if mirror_fraction && visual.rtl[col] {
         let offset = x - col as f32 * cell_w;
@@ -2547,6 +2580,138 @@ fn bidi_visual_runs(map: &[usize], from: usize, to: usize) -> Vec<(usize, usize)
         runs.push((from, to));
     }
     runs
+}
+
+/// Claude Code on Windows orders right-to-left text itself, and a line that starts
+/// with it is laid out from the right as a whole: its Latin words, its full stop and
+/// its table borders change sides. This gives such a line back from the left.
+/// The program doesn't say which lines it turned, so only clear signs count.
+fn upright_row(rows: &[Rc<Vec<vt::Cell>>], y: usize) -> Option<BidiRow> {
+    let row = rows[y].as_slice();
+    if !row.iter().any(is_rtl_letter) {
+        return None;
+    }
+    let blank = |c: &vt::Cell| c.text.trim().is_empty();
+    let mut start = row.iter().position(|c| !blank(c))?;
+    if matches!(row[start].text.as_str(), "●" | "⏺" | "❯" | ">") {
+        start += 1 + row[start + 1..].iter().position(|c| !blank(c))?;
+    }
+    // Claude Code lays out the text of a list item without its marker.
+    let item = list_marker(row, start);
+    start = item.map_or(start, |end| end + 1);
+    let mut end = row.iter().rposition(|c| !blank(c))? + 1;
+    end += usize::from(row[end - 1].wide && end < row.len());
+    let turned = || {
+        let order = unturn(row, start..end);
+        let cells: Vec<_> = order.iter().map(|&x| row[x].clone()).collect();
+        // The letters were sent as they show: no cell's edges swap.
+        let rtl = vec![false; row.len()];
+        // From the left even if it starts with Arabic: that is what turned it.
+        match bidi_row_from(&cells, Some(unicode_bidi::Level::ltr())) {
+            Some(shown) => BidiRow { cells: shown.cells, map: shown.map.iter().map(|&x| order[x]).collect(), rtl },
+            None => BidiRow { cells, map: order, rtl },
+        }
+    };
+    let borders = |cells: &[vt::Cell]| -> Vec<usize> { (0..cells.len()).filter(|&x| cells[x].text == "│").collect() };
+    let columns = borders(row);
+    if columns.len() > 1 {
+        let frame = table_frame(rows[..y].iter().rev()).or_else(|| table_frame(rows[y + 1..].iter()))?;
+        let shown = turned();
+        if borders(&shown.cells) != frame {
+            return None;
+        }
+        // With columns that match both ways, the padding tells: Claude Code pads on the right.
+        let flush_right = || {
+            let pads = columns.windows(2).filter_map(|c| {
+                let inside = &row[c[0] + 1..c[1]];
+                Some((inside.iter().position(|c| !blank(c))?, inside.iter().rev().position(|c| !blank(c))?))
+            });
+            pads.clone().all(|(_, right)| right == 1) && pads.clone().any(|(left, _)| left > 1)
+        };
+        return (columns != frame || flush_right()).then_some(shown);
+    }
+    let line = &row[start..end];
+    let last = line.iter().rposition(|c| is_rtl_letter(c) || c.text.starts_with(char::is_alphabetic))?;
+    let latin = line.iter().filter(|c| !is_rtl_letter(c) && c.text.starts_with(char::is_alphabetic)).count();
+    // A mostly right-to-left line belongs on the right.
+    if !is_rtl_letter(&line[last]) || latin * 2 < line.iter().filter(|c| is_rtl_letter(c)).count() || in_typed_order(line) {
+        return None;
+    }
+    let tail: String = line[last + 1..].iter().map(|c| if c.text.is_empty() { " " } else { &c.text }).collect();
+    let bullet = matches!(tail.as_str(), " -" | " •") || tail.strip_prefix(" .").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let head = line.iter().find(|c| !blank(c))?;
+    let stop_first = matches!(head.text.as_str(), "." | "," | ";" | ":" | "!" | "?" | "…" | ")" | "»");
+    let small = head.text.starts_with(char::is_lowercase);
+    let small_start = item.is_none() && y > 0 && rows[y - 1].iter().all(blank) && small;
+    // The space at the end of a wrapped item comes first.
+    let space_first = item.is_some() && blank(&line[0]);
+    // "5 ,كلمة": the comma after the Arabic word is before it, with the space on its wrong side.
+    let comma_before = line.windows(4).any(|w| !blank(&w[0]) && !is_rtl_letter(&w[0]) && blank(&w[1]) && matches!(w[2].text.as_str(), "," | ".") && is_rtl_letter(&w[3]));
+    // "**كلمة** its meaning": the bold term comes first in an item.
+    let bold_term = item.is_some() && small && line[last].bold && !head.bold;
+    (bullet || stop_first || small_start || space_first || comma_before || bold_term).then(turned)
+}
+
+/// The end of a list marker ("-", "•", "12.") that starts at `start`, with a blank behind it.
+fn list_marker(row: &[vt::Cell], start: usize) -> Option<usize> {
+    let end = start + row[start..].iter().position(|c| c.text.trim().is_empty())?;
+    let text: String = row[start..end].iter().map(|c| c.text.as_str()).collect();
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (matches!(text.as_str(), "-" | "•") || text.strip_suffix('.').is_some_and(number)).then_some(end)
+}
+
+/// The border columns of the nearest frame line of a table, read outwards from one of its rows.
+fn table_frame<'a>(rows: impl Iterator<Item = &'a Rc<Vec<vt::Cell>>>) -> Option<Vec<usize>> {
+    for row in rows {
+        let joints: Vec<_> = (0..row.len()).filter(|&x| matches!(row[x].text.as_str(), "┌" | "┬" | "┐" | "├" | "┼" | "┤" | "└" | "┴" | "┘")).collect();
+        if !joints.is_empty() {
+            return Some(joints);
+        }
+        if !row.iter().any(|c| c.text == "│") {
+            return None;
+        }
+    }
+    None
+}
+
+/// The columns of `row` in the order they were written, for a line in `range` shown
+/// from the right: all of it is reversed, but left-to-right stretches are not.
+fn unturn(row: &[vt::Cell], range: std::ops::Range<usize>) -> Vec<usize> {
+    let mut line: Vec<usize> = range.clone().rev().collect();
+    let ltr = |x: usize| row[x].wide || row[x].text.starts_with(|c: char| c.is_alphanumeric()) && !is_rtl_letter(&row[x]);
+    let mut at = 0;
+    while at < line.len() {
+        let mut from = at;
+        at += 1;
+        // A wide character's tail comes before it here; it goes with it.
+        let tail = |x: usize| x > 0 && row[x - 1].wide && row[x].text.is_empty();
+        if !ltr(line[from]) && !tail(line[from]) {
+            continue;
+        }
+        while let Some(next) = line[at..].iter().position(|&x| ltr(x) || is_rtl_letter(&row[x])).filter(|n| ltr(line[at + n])) {
+            at += next + 1;
+        }
+        // The bracket that closes one opened in the stretch is part of it: "abc (41)".
+        let count = |text: &str| line[from..at].iter().filter(|&&x| row[x].text == text).count();
+        if from > 0 && row[line[from - 1]].text == ")" && count("(") > count(")") {
+            from -= 1;
+        }
+        line[from..at].reverse();
+    }
+    (0..range.start).chain(line).chain(range.end..row.len()).collect()
+}
+
+/// Whether the Arabic words read left to right in the cells, as a program that leaves
+/// the order to the terminal sends them. The article starts a word; ة and ى end one.
+fn in_typed_order(line: &[vt::Cell]) -> bool {
+    let mut typed = 0;
+    for word in line.split(|c| !is_rtl_letter(c)).filter(|w| w.len() > 2) {
+        let word: Vec<char> = word.iter().filter_map(|c| c.text.chars().next()).collect();
+        let score = |w: [char; 3]| i32::from(w[0] == 'ا' && w[1] == 'ل') + i32::from(matches!(w[2], 'ة' | 'ى'));
+        let n = word.len();
+        typed += score([word[0], word[1], word[n - 1]]) - score([word[n - 1], word[n - 2], word[0]]);
+    }
+    typed > 0
 }
 
 /// A cell holding only right-to-left letters (Hebrew, Arabic), which a shaper
@@ -2935,7 +3100,9 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     // Rows rarely fill the height exactly: split what's left above and below.
     let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
-    let frame = frame.unwrap_or_else(|| g.vt.frame());
+    let mut frame = frame.unwrap_or_else(|| g.vt.frame());
+    g.turn_back_rows(&mut frame);
+    let upright: HashMap<usize, BidiRow> = g.upright.iter().map(|(&y, (_, _, visual))| (y, visual.clone())).collect();
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
@@ -3058,7 +3225,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
     // Cells and columns in the frame are logical; a right-to-left row shows them reordered.
     let visual_row = |y: usize| {
-        if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
+        if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { upright.get(&y).cloned() }
     };
     let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|visual| visual.map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
     for selected in [false, true] {
@@ -6628,15 +6795,130 @@ mod tests {
         text.chars().map(|c| bidi_cell(&c.to_string())).collect()
     }
 
+    fn bidi_shift_x(row: &[crate::vt::Cell], x: f32, cell_w: f32, mirror_fraction: bool) -> f32 {
+        super::bidi_row(row).map_or(x, |visual| super::bidi_shift_x(&visual, x, cell_w, mirror_fraction))
+    }
+
+    /// What each line shows, from the cells Claude Code sends.
+    fn upright(lines: &[&str]) -> Vec<String> {
+        let width = lines.iter().map(|l| l.chars().count()).max().unwrap() + 3;
+        let rows: Vec<_> = lines.iter().map(|l| {
+            let mut row = bidi_cells(l);
+            row.resize(width, bidi_cell(""));
+            std::rc::Rc::new(row)
+        }).collect();
+        (0..rows.len()).map(|y| {
+            let visual = super::upright_row(&rows, y);
+            if let Some(visual) = &visual {
+                let mut map = visual.map.clone();
+                map.sort_unstable();
+                assert!(map.iter().copied().eq(0..width), "every cell shows once");
+            }
+            let cells = visual.map_or(rows[y].to_vec(), |v| v.cells);
+            cells.iter().map(|c| if c.text.is_empty() { " " } else { &c.text }).collect::<String>().trim_end().to_owned()
+        }).collect()
+    }
+
+    /// Arabic as its cells hold it, last letter first.
+    fn ar(text: &str) -> String {
+        text.chars().rev().collect()
+    }
+
+    #[test]
+    fn upright_rows_give_back_claude_codes_tables() {
+        // As Claude Code 2.1.358 sends it on Windows.
+        let sent = [
+            "● ┌─────────────────────────────────┬───────────────────┐",
+            "  │             Phrase              │ Sens mis en avant │",
+            "  ├─────────────────────────────────┼───────────────────┤",
+            "  │            marche │           ملسلا ةبترم لجرلا دعص │",
+            "  ├─────────────────────────────────┼───────────────────┤",
+            "  │       rang, degré │ ملعلا يف ةيلاع ةبترم ملاعلا غلب │",
+            "  └─────────────────────────────────┴───────────────────┘",
+        ];
+        let (first, second) = (ar("صعد الرجل مرتبة السلم"), ar("بلغ العالم مرتبة عالية في العلم"));
+        let shown = upright(&sent);
+        assert_eq!(shown[3], format!("  │ {first}           │ marche            │"));
+        assert_eq!(shown[5], format!("  │ {second} │ rang, degré       │"));
+        for y in [0, 1, 2, 4, 6] {
+            assert_eq!(shown[y], sent[y]);
+        }
+        assert_eq!(upright(&shown.iter().map(String::as_str).collect::<Vec<_>>()), shown, "a row in place stays");
+    }
+
+    #[test]
+    fn upright_rows_tell_equal_columns_by_their_padding() {
+        let word = ar("سلام");
+        let table = |row: String| ["┌────────┬────────┐".to_owned(), row, "└────────┴────────┘".to_owned()];
+        let show = |row: String| upright(&table(row).iter().map(String::as_str).collect::<Vec<_>>())[1].clone();
+        assert_eq!(show(format!("│   paix │   {word} │")), format!("│ {word}   │ paix   │"));
+        assert_eq!(show(format!("│ paix   │ {word}   │")), format!("│ paix   │ {word}   │"));
+    }
+
+    #[test]
+    fn upright_rows_give_back_sentences_that_start_with_arabic() {
+        let word = ar("نبوة");
+        let show = |line: String| upright(&["", &line])[1].clone();
+        assert_eq!(show(format!("  .» affiche « prophétie {word}")), format!("  {word} affiche « prophétie »."));
+        assert_eq!(show(format!("  prophétie : {word} -")), format!("  - {word} : prophétie"));
+        assert_eq!(show(format!("  prophétie : {word} .12")), format!("  12. {word} : prophétie"));
+        assert_eq!(show(format!("● prophétie : {word}")), format!("● {word} : prophétie"));
+    }
+
+    #[test]
+    fn upright_rows_give_back_list_items_without_their_marker() {
+        // As Claude Code sends them on Windows: only the text behind the marker is turned.
+        let show = |line: String| upright(&["", &line])[1].clone();
+        let (a, b) = (ar("تقديم"), ar("المقدمة الثانية"));
+        assert_eq!(show(format!("- présentation de l'éditeur : 5 ,{a}")), format!("- {a}, présentation de l'éditeur : 5"));
+        assert_eq!(show(format!("  - : fondements du droit (uṣūl al-fiqh), 20 chapitres ,{b}")), format!("  - {b}, fondements du droit (uṣūl al-fiqh), 20 chapitres :"));
+        assert_eq!(show(format!("-  ; purification, 163 : purification 163 ; essuyage 317 ,{a}")), format!("- {a}, purification, 163 : purification 163 ; essuyage 317 ;"));
+        assert_eq!(show(format!("- mérite de la science (41) et ses convenances (47) ,{b}")), format!("- {b}, mérite de la science (41) et ses convenances (47)"));
+        assert_eq!(show(format!("12. mérite de la science (41) ,{a}")), format!("12. {a}, mérite de la science (41)"));
+        // Terms in bold, without a comma.
+        let (c, d) = (ar("الدعاوي"), ar("الأيمان"));
+        let line = format!("- serments judiciaires 45, dont le refus 76 {d} ; actions en justice 5 {c}");
+        let mut row = bidi_cells(&line);
+        assert!(super::upright_row(&[std::rc::Rc::new(row.clone())], 0).is_none(), "nothing tells without the bold");
+        for cell in row.iter_mut().filter(|c| super::is_rtl_letter(c)) {
+            cell.bold = true;
+        }
+        let shown = super::upright_row(&[std::rc::Rc::new(row)], 0).unwrap();
+        let text: String = shown.cells.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(text, format!("- {c} actions en justice 5 ; {d} serments judiciaires 45, dont le refus 76"));
+        // An Arabic phrase with a comma of its own ends this one.
+        let line = format!("- Il dit : {} ,{a}", ar("كتاب"));
+        assert_eq!(show(line.clone()), line);
+    }
+
+    #[test]
+    fn upright_rows_leave_other_lines_alone() {
+        let word = ar("نبوة");
+        for line in [
+            format!("  Le mot {word} affiche « prophétie »."),
+            format!("  Le mot affiché est {word}"),
+            format!("  - prophétie : {word}"),
+            format!(".{} Claude {}", ar("جميل جدا"), ar("هذا البرنامج")),
+            format!(".{}", ar("هذا كتاب")),
+            "  prophétie : نبوة".to_owned(),
+            "  Rien d'arabe ici.".to_owned(),
+        ] {
+            assert_eq!(upright(&["", &line])[1], line);
+        }
+        // Mid-paragraph, nothing tells the two orders apart.
+        let line = format!("  affiche le mot {word}");
+        assert_eq!(upright(&["  Le dictionnaire", &line])[1], line);
+    }
+
     #[test]
     fn bidi_shift_x_maps_the_pointer_to_the_logical_cell() {
         // "אבגד" shows as "דגבא": visual column 0 holds logical column 3.
         let row = bidi_cells("אבגד");
-        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0);
-        assert_eq!(super::bidi_shift_x(&row, 35.0, 10.0, false), 5.0);
+        assert_eq!(bidi_shift_x(&row, 5.0, 10.0, false), 35.0);
+        assert_eq!(bidi_shift_x(&row, 35.0, 10.0, false), 5.0);
         // The place inside the cell is kept, up to its last pixel (no clamping needed).
-        assert_eq!(super::bidi_shift_x(&row, 9.75, 10.0, false), 39.75);
-        assert_eq!(super::bidi_shift_x(&row, 39.75, 10.0, false), 9.75);
+        assert_eq!(bidi_shift_x(&row, 9.75, 10.0, false), 39.75);
+        assert_eq!(bidi_shift_x(&row, 39.75, 10.0, false), 9.75);
     }
 
     #[test]
@@ -6645,16 +6927,16 @@ mod tests {
         vt.write("SEL: אבגדה וזחטי כלמנס".as_bytes());
         let row = vt.viewport_row(0).unwrap();
         for (step, x) in [(super::Select::Press, 208.0), (super::Select::Drag, 182.0)] {
-            let x = super::bidi_shift_x(&row, x, 10.0, true);
+            let x = bidi_shift_x(&row, x, 10.0, true);
             vt.select(step, (x / 10.0) as u16, 0, x, 5.0, 10.0, 10.0);
         }
         assert_eq!(vt.selection_text().as_deref(), Some("בגד"));
 
         // An RTL cell can keep its column and still have reversed edges.
         let row = bidi_cells("a א b");
-        assert_eq!(super::bidi_shift_x(&row, 22.0, 10.0, true), 28.0);
-        assert_eq!(super::bidi_shift_x(&row, 30.0, 10.0, true), 30.0);
-        assert!(super::bidi_shift_x(&row, 20.0, 10.0, true) < 30.0);
+        assert_eq!(bidi_shift_x(&row, 22.0, 10.0, true), 28.0);
+        assert_eq!(bidi_shift_x(&row, 30.0, 10.0, true), 30.0);
+        assert!(bidi_shift_x(&row, 20.0, 10.0, true) < 30.0);
     }
 
     #[test]
@@ -6662,16 +6944,16 @@ mod tests {
         let row = bidi_cells("אבגדהוזחטי");
         let cell_w = 8.4_f32;
         // Visual column 5 holds logical column 4 at this exact pixel boundary.
-        let x = super::bidi_shift_x(&row, 42.0, cell_w, true);
+        let x = bidi_shift_x(&row, 42.0, cell_w, true);
         assert_eq!((x / cell_w) as usize, 4);
     }
 
     #[test]
     fn bidi_shift_x_leaves_other_pointers_alone() {
-        assert_eq!(super::bidi_shift_x(&bidi_cells("abcd"), 5.0, 10.0, false), 5.0);
+        assert_eq!(bidi_shift_x(&bidi_cells("abcd"), 5.0, 10.0, false), 5.0);
         // Past the last cell of a Hebrew row (padding) nothing maps.
-        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), 45.0, 10.0, false), 45.0);
-        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), -1.0, 10.0, false), -1.0);
+        assert_eq!(bidi_shift_x(&bidi_cells("אבגד"), 45.0, 10.0, false), 45.0);
+        assert_eq!(bidi_shift_x(&bidi_cells("אבגד"), -1.0, 10.0, false), -1.0);
     }
 
     /// Lays out `input` (one cell per char) and returns the visual text, after
@@ -6762,10 +7044,10 @@ mod tests {
         wide.wide = true;
         let row = vec![bidi_cell("א"), wide, bidi_cell(""), bidi_cell("ב")];
         // Visual order is ב, wide head, wide tail, א: the tail stays right of its head.
-        assert_eq!(super::bidi_shift_x(&row, 15.0, 10.0, false), 15.0, "the wide head");
-        assert_eq!(super::bidi_shift_x(&row, 25.0, 10.0, false), 25.0, "the wide tail");
-        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0);
-        assert_eq!(super::bidi_shift_x(&row, 35.0, 10.0, false), 5.0);
+        assert_eq!(bidi_shift_x(&row, 15.0, 10.0, false), 15.0, "the wide head");
+        assert_eq!(bidi_shift_x(&row, 25.0, 10.0, false), 25.0, "the wide tail");
+        assert_eq!(bidi_shift_x(&row, 5.0, 10.0, false), 35.0);
+        assert_eq!(bidi_shift_x(&row, 35.0, 10.0, false), 5.0);
     }
 
     #[test]
@@ -6811,8 +7093,8 @@ mod tests {
         let row = vt.viewport_row(1).expect("row 1 exists");
         assert_eq!(row.len(), 10);
         assert_eq!(bidi_texts(&row[..4]), vec!["א", "ב", "ג", "ד"]);
-        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0, "column 0 of the bottom row is logical column 3");
-        assert_eq!(super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false), 5.0, "a blank row is unchanged");
+        assert_eq!(bidi_shift_x(&row, 5.0, 10.0, false), 35.0, "column 0 of the bottom row is logical column 3");
+        assert_eq!(bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false), 5.0, "a blank row is unchanged");
         assert!(vt.viewport_row(2).is_none());
     }
 }
