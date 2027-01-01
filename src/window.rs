@@ -506,6 +506,7 @@ pub struct AppWindow {
     runtime: Option<Rc<ShellRuntime>>,
     restarting_mods: bool,
     load_recovery: Option<Instant>,
+    last_runtime_oom: Option<Instant>,
     failed_loads: HashSet<String>,
     mod_stamps: RefCell<HashMap<String, crate::files::ModStamp>>,
     chrome: Node,
@@ -661,6 +662,7 @@ impl AppWindow {
             runtime,
             restarting_mods: false,
             load_recovery: None,
+            last_runtime_oom: None,
             failed_loads: HashSet::new(),
             mod_stamps: RefCell::new(HashMap::new()),
             chrome: default_layout("main"),
@@ -4892,6 +4894,19 @@ impl AppWindow {
     // ---- mods on disk ----------------------------------------------------
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Render and timer callbacks cannot tear down their own VM. Coalesce
+        // failures on the current VM and share the load/reload cooldown.
+        if self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+            && self.runtime.as_ref().is_some_and(|runtime| runtime.take_runtime_oom())
+        {
+            // Re-arm only after a quiet interval. A mod that exhausts every
+            // replacement keeps extending this interval, even if startup fails.
+            let previous = self.last_runtime_oom.replace(Instant::now());
+            if previous.is_none_or(|last| last.elapsed() >= Duration::from_secs(300)) {
+                self.load_recovery = Some(Instant::now());
+                self.restart_mods(window, cx);
+            }
+        }
         self.flush_documents(false, window, cx);
         let ready = Self::update_label();
         if ready != self.update_ready {
@@ -8331,6 +8346,80 @@ export default class TestSettings extends Settings {
         assert!(first.upgrade().is_none(), "the replaced VM, with its code cache, is freed");
         let share = view.update(cx, |this, _| this.runtime.as_ref().unwrap().memory_share());
         assert!(share < super::RESTART_MODS_AT, "the current VM has room: {share}");
+    }
+
+    #[test]
+    fn runtime_oom_restarts_once_for_a_failing_timer() {
+        in_own_process("runtime_oom_timer");
+    }
+
+    #[gpui::test]
+    fn runtime_oom_timer(cx: &mut gpui::TestAppContext) {
+        if !running_alone("runtime_oom_timer") { return; }
+        let (view, cx) = open_window(cx, "heavy", r#"
+            import { View, div } from "gpui-kit";
+            export default class extends View {
+                init(_, cx) { cx.timer.every(10, () => { new ArrayBuffer(300 * 1024 * 1024); }); }
+                render() { return div(); }
+            }"#, serde_json::json!({"id":"heavy","type":"block","content":{"mod":"heavy"}}));
+        cx.run_until_parked();
+        let first = view.update(cx, |this, _| this.runtime.clone().unwrap());
+        let tick = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+            cx.executor().advance_clock(std::time::Duration::from_millis(410));
+            cx.run_until_parked();
+        };
+        tick(cx);
+        let fresh = view.update(cx, |this, _| this.runtime.clone().unwrap());
+        assert!(!std::rc::Rc::ptr_eq(&first, &fresh));
+        drop(first);
+        tick(cx);
+        view.update(cx, |this, _| {
+            assert!(std::rc::Rc::ptr_eq(&fresh, this.runtime.as_ref().unwrap()));
+            this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        });
+        tick(cx);
+        view.update(cx, |this, _| {
+            assert!(std::rc::Rc::ptr_eq(&fresh, this.runtime.as_ref().unwrap()));
+            this.last_runtime_oom = Some(std::time::Instant::now() - std::time::Duration::from_secs(301));
+        });
+        tick(cx);
+        assert!(!view.update(cx, |this, _| std::rc::Rc::ptr_eq(&fresh, this.runtime.as_ref().unwrap())));
+    }
+
+    #[test]
+    fn runtime_oom_restarts_for_null_render_under_pressure() {
+        in_own_process("runtime_oom_render");
+    }
+
+    #[gpui::test]
+    fn runtime_oom_render(cx: &mut gpui::TestAppContext) {
+        if !running_alone("runtime_oom_render") { return; }
+        let (view, cx) = open_window(cx, "heavy", r#"
+            import { View } from "gpui-kit";
+            export default class extends View {
+                init(_, cx) {
+                    cx.timer.after(20, cx => {
+                        this.kept = new ArrayBuffer(200 * 1024 * 1024);
+                        cx.notify();
+                    });
+                }
+                render() { throw null; }
+            }"#, serde_json::json!({"id":"heavy","type":"block","content":{"mod":"heavy"}}));
+        cx.run_until_parked();
+        let first = view.update(cx, |this, _| {
+            assert!(this.last_runtime_oom.is_none(), "ordinary throw null is not an OOM");
+            this.runtime.clone().unwrap()
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(30));
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(410));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(this.last_runtime_oom.is_some());
+            assert!(!std::rc::Rc::ptr_eq(&first, this.runtime.as_ref().unwrap()));
+        });
     }
 
     #[test]
