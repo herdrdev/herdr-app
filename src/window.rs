@@ -10073,6 +10073,27 @@ mod tests {
         assert_eq!(super::reconnect_wait(None, 100), (Duration::from_secs(1), None));
     }
 
+    #[test]
+    fn address_label_keeps_host_and_port_but_drops_credentials_and_paths() {
+        use super::address_label;
+        // Host (and port) survive; path, query and fragment are dropped.
+        assert_eq!(address_label("https://example.com/a/b?q=1#frag"), "example.com");
+        assert_eq!(address_label("http://a.b:8080/x"), "a.b:8080");
+        // Credentials in the authority are never exposed in the label.
+        assert_eq!(address_label("https://user:secret@example.com/path"), "example.com");
+        assert_eq!(address_label("https://token@host.dev"), "host.dev");
+        // An authority that is only credentials (no host) yields no usable label.
+        assert_eq!(address_label("https://bob@"), "Browser");
+        // Non-HTTP(S) addresses fall back to a constant, never leaking a local path.
+        assert_eq!(address_label("file:///Users/me/secret.html"), "Browser");
+        assert_eq!(address_label("about:blank"), "Browser");
+        assert_eq!(address_label("ftp://host/x"), "Browser");
+        assert_eq!(address_label(""), "Browser");
+        // The label is capped so a hostile host can't blow up the tab or mod UI.
+        let long = format!("https://{}", "a".repeat(200));
+        assert_eq!(address_label(&long).chars().count(), 120);
+    }
+
     use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
     use gpui::prelude::*;
 

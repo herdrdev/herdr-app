@@ -1187,3 +1187,95 @@ impl WebView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::html_url;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// A fresh, uniquely named directory nested well below the filesystem root,
+    /// so accepted files always have a grandparent for the read-access grant.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("herdr-html-url-{}", std::process::id()))
+            .join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn accepts_an_absolute_html_file_and_returns_a_file_url() {
+        let dir = scratch("accepts");
+        let file = dir.join("index.html");
+        fs::write(&file, "<h1>hi</h1>").unwrap();
+        let url = html_url(file.to_str().unwrap()).expect("a valid html file");
+        assert!(url.starts_with("file://"), "{url}");
+        assert!(url.ends_with("index.html"), "{url}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn accepts_htm_and_uppercase_extensions() {
+        let dir = scratch("ext");
+        for leaf in ["page.htm", "PAGE.HTML", "mixed.HtMl"] {
+            let file = dir.join(leaf);
+            fs::write(&file, "x").unwrap();
+            assert!(html_url(file.to_str().unwrap()).is_some(), "{leaf}");
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rejects_relative_paths() {
+        assert_eq!(html_url("index.html"), None);
+        assert_eq!(html_url("./index.html"), None);
+        assert_eq!(html_url("../index.html"), None);
+    }
+
+    #[test]
+    fn rejects_a_missing_file() {
+        let dir = scratch("missing");
+        assert_eq!(html_url(dir.join("nope.html").to_str().unwrap()), None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rejects_a_directory() {
+        let dir = scratch("adir");
+        assert_eq!(html_url(dir.to_str().unwrap()), None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rejects_non_html_extensions_even_with_html_content() {
+        let dir = scratch("notes");
+        let txt = dir.join("notes.txt");
+        fs::write(&txt, "<html></html>").unwrap();
+        assert_eq!(html_url(txt.to_str().unwrap()), None);
+        let script = dir.join("evil.sh");
+        fs::write(&script, "<html></html>").unwrap();
+        assert_eq!(html_url(script.to_str().unwrap()), None);
+        let bare = dir.join("index");
+        fs::write(&bare, "<html></html>").unwrap();
+        assert_eq!(html_url(bare.to_str().unwrap()), None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rejects_a_symlink_but_accepts_its_target() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("symlink");
+        let target = dir.join("real.html");
+        fs::write(&target, "<h1>hi</h1>").unwrap();
+        let link = dir.join("link.html");
+        symlink(&target, &link).unwrap();
+        // A symlink is refused even though it points at a real HTML file, so a
+        // preview can't be aimed through a link at a file elsewhere.
+        assert_eq!(html_url(link.to_str().unwrap()), None);
+        // The real file itself is still accepted.
+        assert!(html_url(target.to_str().unwrap()).is_some());
+        fs::remove_dir_all(&dir).ok();
+    }
+}
