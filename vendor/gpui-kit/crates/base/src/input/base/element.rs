@@ -1517,12 +1517,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 let newline = is_last && range.start <= end && range.end > end;
                 if start_ix < end_ix || newline {
                     let row_x = line.row_x(row, last_layout.content_width);
-                    let left = row_x + shaped.x_for_index(start_ix.min(end) - offset);
+                    let (left, right) =
+                        shaped.extent(start_ix.min(end) - offset..end_ix - offset);
+                    let left = row_x + left;
                     let right = row_x
                         + if newline {
                             shaped.width + last_layout.space_width
                         } else {
-                            shaped.x_for_index(end_ix - offset)
+                            right
                         };
                     corners.push(Corners {
                         top_left: point(left, y),
