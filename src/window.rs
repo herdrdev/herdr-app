@@ -900,6 +900,9 @@ pub struct AppWindow {
     /// Browser panes: one native WKWebView per web-pane id, synced to its rect.
     #[cfg(target_os = "macos")]
     webviews: HashMap<String, crate::webview::WebView>,
+    /// Only explicit previews may load sibling assets. Never infer this grant from a URL.
+    #[cfg(target_os = "macos")]
+    html_previews: HashMap<String, String>,
     /// Current URL per web pane for this session, overriding the layout block's
     /// URL once the person navigates (via the toolbar). An empty or absent entry
     /// means the pane shows the start screen with no native view yet.
@@ -1025,6 +1028,8 @@ impl AppWindow {
             runtime,
             #[cfg(target_os = "macos")]
             webviews: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            html_previews: HashMap::new(),
             web_urls: Rc::new(RefCell::new(HashMap::new())),
             web_inputs: HashMap::new(),
             web_tabs: HashMap::new(),
@@ -4756,6 +4761,8 @@ impl AppWindow {
     /// WebView/input/url/favicon/find/point/viewport/history/typed entry around.
     fn drop_web_tab_state(&mut self, tab: &str) {
         #[cfg(target_os = "macos")]
+        self.html_previews.remove(tab);
+        #[cfg(target_os = "macos")]
         self.webviews.remove(tab);
         self.web_inputs.remove(tab);
         self.web_urls.borrow_mut().remove(tab);
@@ -4849,7 +4856,7 @@ impl AppWindow {
         for (id, url) in self.web_tab_targets() {
             if !url.trim().is_empty()
                 && !self.webviews.contains_key(&id)
-                && let Some(wv) = crate::webview::WebView::new(window, cx, &url)
+                && let Some(wv) = crate::webview::WebView::new(window, cx, &url, self.html_previews.get(&id) == Some(&url))
             {
                 // Let the browser shortcuts fire before the native page eats the key.
                 let el = wv.element();
@@ -5422,6 +5429,25 @@ impl AppWindow {
                 }
                 // Prefer the browser panel when the layout provides one.
                 self.open_in_browser_panel(&url, a, window, cx);
+            }
+            "web.html" => {
+                #[cfg(not(target_os = "macos"))]
+                return self.fail("web.html requires macOS");
+                #[cfg(target_os = "macos")]
+                {
+                    let Some(path) = Self::arg(a, "path") else { return self.fail("missing HTML path") };
+                    let Some(url) = crate::webview::html_url(path) else {
+                        return self.fail("choose an absolute path to a local HTML file, not a link");
+                    };
+                    if let Some(space) = self.model.active_space().filter(|s| s.machine.is_some()) {
+                        return self.fail(format!("select a local space instead of {}", space.id));
+                    }
+                    let result = self.new_web_tab(None, Self::arg(a, "title").unwrap_or("Preview"), &url);
+                    if let Ok(value) = &result && let Some(id) = value["pane"].as_str() {
+                        self.html_previews.insert(id.to_owned(), url);
+                    }
+                    self.answer(result);
+                }
             }
             "web.go" => {
                 let raw = Self::arg(a, "url")

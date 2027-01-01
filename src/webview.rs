@@ -747,6 +747,17 @@ pub enum Edit {
     Redo,
 }
 
+/// Accept regular HTML files in a directory narrower than the filesystem root.
+pub fn html_url(path: &str) -> Option<String> {
+    let input = std::path::Path::new(path);
+    if !input.is_absolute() || input.is_symlink() || !input.is_file() { return None; }
+    let file = input.canonicalize().ok()?;
+    file.parent()?.parent()?;
+    if !matches!(file.extension()?.to_str()?.to_ascii_lowercase().as_str(), "htm" | "html") { return None; }
+    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(file.to_str()?), false);
+    Some(url.absoluteString()?.to_string())
+}
+
 impl WebView {
     /// Performs an edit command in the page if it has the keyboard. Undo and redo
     /// are the window's own commands, found further along the responder chain.
@@ -768,7 +779,7 @@ impl WebView {
 
     /// Create a `WKWebView`, hand it to GPUI as a native view, and load `url`.
     /// Returns `None` off the main thread or where native views aren't supported.
-    pub fn new(window: &mut Window, cx: &mut App, url: &str) -> Option<Self> {
+    pub fn new(window: &mut Window, cx: &mut App, url: &str, preview: bool) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
 
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
@@ -864,7 +875,7 @@ impl WebView {
             _nav_delegate: nav_delegate,
             _point_handler: point_handler,
         };
-        view.load(url);
+        view.load_page(url, preview);
         Some(view)
     }
 
@@ -1138,6 +1149,10 @@ impl WebView {
 
     /// Navigate to `url`.
     pub fn load(&self, url: &str) {
+        self.load_page(url, false);
+    }
+
+    fn load_page(&self, url: &str, preview: bool) {
         *self.last_load.borrow_mut() = Some(url.to_owned());
         self.error_for.replace(None);
         self.pending_error.replace(None);
@@ -1145,6 +1160,10 @@ impl WebView {
         // SAFETY: main thread; URL may be rejected (returns None) for bad input.
         unsafe {
             if let Some(nsurl) = NSURL::URLWithString(&s) {
+                if preview && nsurl.isFileURL() && let Some(folder) = nsurl.URLByDeletingLastPathComponent() {
+                    let _ = self.webview.loadFileURL_allowingReadAccessToURL(&nsurl, &folder);
+                    return;
+                }
                 let req = NSURLRequest::requestWithURL(&nsurl);
                 let _ = self.webview.loadRequest(&req);
             }
