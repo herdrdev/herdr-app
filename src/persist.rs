@@ -38,6 +38,9 @@ pub fn write_atomic(path: &Path, body: impl AsRef<[u8]>) -> std::io::Result<()> 
             Err(e) => return Err(e),
         }
         file.write_all(body.as_ref())?;
+        // Flush data to disk before rename so a reboot or power cut cannot
+        // leave the destination pointing at a zeroed file (especially on NTFS).
+        file.sync_all()?;
         drop(file);
         std::fs::rename(&tmp, path)
     })();
@@ -45,6 +48,35 @@ pub fn write_atomic(path: &Path, body: impl AsRef<[u8]>) -> std::io::Result<()> 
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(test)]
+mod common_tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_creates_replaces_and_leaves_no_tmp() {
+        let root = std::env::temp_dir().join(format!(
+            "herdr-persist-common-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("shared.json");
+        write_atomic(&file, "{\"v\":1}").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"v\":1}");
+        write_atomic(&file, "{\"v\":2}").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"v\":2}");
+        let entries: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [std::ffi::OsStr::new("shared.json")]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(all(test, unix))]
