@@ -679,6 +679,29 @@ fn test_core(closed: bool) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
     (core, frames)
 }
 
+/// Every attach succeeds as channel 7, and what is typed into it comes out of the receiver.
+#[cfg(test)]
+pub fn with_test_input() -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
+    let (core, frames) = test_core(false);
+    // Weak: if this thread freed the streams, it would wake the test's tasks off its thread.
+    let routes = Arc::downgrade(&core.routes);
+    let (typed, input) = mpsc::channel();
+    std::thread::spawn(move || {
+        for frame in frames {
+            if frame[..5] == [7, 0, 0, 0, DATA] {
+                let _ = typed.send(frame[HEADER..].to_vec());
+            } else if frame[..5] == [0, 0, 0, 0, DATA] {
+                let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+                let reply = routes.upgrade().and_then(|routes| routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()));
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(json!({"channel": 7, "terminal": {}})));
+                }
+            }
+        }
+    });
+    (core, input)
+}
+
 #[cfg(test)]
 pub fn with_test_rpc(mut rpc: impl FnMut(Value) -> Option<std::result::Result<Value, Value>> + Send + 'static) -> Arc<Core> {
     let (core, frames) = test_core(false);
