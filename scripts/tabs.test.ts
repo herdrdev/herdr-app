@@ -293,3 +293,223 @@ test("a long overflow menu scrolls to the keyboard selection in both directions"
   expect(sheet.scrolledTo).toEqual([11, 0, 1, 0, 11]);
   expect(sheet.picked).toEqual(["tab-11"]);
 });
+
+// Exercise sheet-tabs with laid-out pill slots, zoom scaling, and two-frame reveals.
+function liveSheet(initTabs: { id: string; w: number; active?: boolean }[], initStrip: number, opts?: {
+  zoom?: number; deferReveal?: boolean; pillW?: (side: "left" | "right", n: number) => number;
+}) {
+  const zoom = opts?.zoom ?? 1, snap = (n: number) => Math.round(n * zoom);
+  const px = (n: number) => Math.round((n / zoom) * 100) / 100;
+  const pillW = opts?.pillW ?? ((side, n) => (side === "left" ? 29 : 35) + String(n).length * 7);
+  let tabs = initTabs, strip = initStrip, space = "s1", offPx = 0, viewPx = 0, maxPx = 0;
+  let queued: number | null = null, nextReveal: number | null = null, dirty = true;
+  const sizes = new Map<string, number>(), scrolledTo: number[] = [], pills: [string | null, string | null][] = [];
+  const timers = new Set<{ at: number; fire: () => void }>();
+  const scroll = {
+    scroll_to_item: (i: number) => { scrolledTo.push(i); queued = i; },
+    offset: () => ({ x: Math.max(0, px(offPx)) }),
+    viewport_size: () => ({ width: px(viewPx) }),
+    content_size: () => ({ width: px(viewPx + maxPx) }),
+  };
+  const path = { move_to: () => path, line_to: () => path, close: () => path, build() {} };
+  const globals = {
+    ...values, v_flex: element, settings: () => ({ zoom }), props: () => ({}), closeOverlay() {}, openOverlay() {},
+    spaces: () => tabs.length ? [{ id: space, active: true, tabs: tabs.map(t => ({ id: t.id, named: true, name: t.id, active: Boolean(t.active) })) }] : [],
+    run: (cmd: string, args?: { id?: string }) => {
+      if (cmd === "tab.prev" || cmd === "tab.next") {
+        commands.push(cmd);
+        const i = tabs.findIndex(t => t.active);
+        if (i >= 0) {
+          const next = (i + (cmd === "tab.next" ? 1 : tabs.length - 1)) % tabs.length;
+          tabs = tabs.map((t, ix) => ({ ...t, active: ix === next }));
+          dirty = true;
+        }
+      } else if (cmd === "tab.select" && args?.id) {
+        tabs = tabs.map(t => ({ ...t, active: t.id === args.id }));
+        dirty = true;
+      }
+    },
+    ScrollHandle: { new: () => scroll }, PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
+    globalThis: { window: { paint_path: element } }, SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
+  };
+  const SheetTabs = new Function(...Object.keys(globals), sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
+  const view = new SheetTabs();
+  const cx = {
+    focus_handle: () => ({ focus() {} }), notify() { dirty = true; }, stop_propagation() {},
+    timer: { after(ms: number, cb: (c: unknown) => void) {
+      const t = { at: now + ms, fire: () => { timers.delete(t); cb(cx); } };
+      timers.add(t);
+      return { cancel: () => timers.delete(t) };
+    } },
+  };
+  view.init(undefined, cx);
+  let root: Element;
+  const tag = (side: string) => (root.findById(`more-${side}`)?.calls.accessibility_label?.[0] as string | undefined) ?? null;
+  const reveal = (ix: number, widths: number[]) => {
+    let left = 0;
+    for (let i = 0; i < ix; i++) left += widths[i];
+    const w = widths[ix] ?? 0;
+    if (w > viewPx || left < offPx) offPx = left;
+    else if (left + w > offPx + viewPx) offPx = left + w - viewPx;
+  };
+  const frame = () => {
+    dirty = false;
+    root = view.render(cx);
+    const lTag = tag("left"), rTag = tag("right");
+    const lMin = (root.findById("more-left-slot")?.calls.min_w?.[0] as number | undefined) ?? 0;
+    const rMin = (root.findById("more-right-slot")?.calls.min_w?.[0] as number | undefined) ?? 0;
+    const lPx = lTag ? snap(Math.max(lMin, pillW("left", parseInt(lTag, 10)))) : 0;
+    const rPx = rTag ? snap(Math.max(rMin, pillW("right", parseInt(rTag, 10)))) : 0;
+    const budgetPx = snap(strip), slotPx = tabs.map(t => snap(t.w)), totalPx = slotPx.reduce((a, b) => a + b, 0);
+    viewPx = Math.min(totalPx, Math.max(0, budgetPx - lPx - rPx));
+    maxPx = Math.max(0, totalPx - viewPx);
+    if (opts?.deferReveal) {
+      if (nextReveal !== null) { reveal(nextReveal, slotPx); nextReveal = null; }
+      if (queued !== null) { nextReveal = queued; queued = null; }
+    } else if (queued !== null) { reveal(queued, slotPx); queued = null; }
+    offPx = Math.max(0, Math.min(offPx, maxPx));
+    const next: [string, number][] = [
+      ...(lTag ? [["more-left-slot", lPx] as [string, number]] : []),
+      ...tabs.map((t, i): [string, number] => [`tab-slot-${t.id}`, slotPx[i]]),
+      ["tab-scroll", viewPx],
+      ...(rTag ? [["more-right-slot", rPx] as [string, number]] : []),
+      ["tab-strip", Math.min(totalPx + lPx + rPx, budgetPx)],
+      ["sheet-tab-row", budgetPx + 120],
+    ];
+    for (const k of [...sizes.keys()]) if (!next.some(([id]) => id === k)) sizes.delete(k);
+    for (const [id, width] of next) if (sizes.get(id) !== width) {
+      sizes.set(id, width);
+      (root.findById(id)?.calls.on_size_change?.[0] as ((s: { width: number }, c: unknown) => void) | undefined)?.({ width }, cx);
+    }
+    pills.push([lTag, rTag]);
+  };
+  const flush = (ms = 30) => {
+    now += ms; setSystemTime(new Date(now));
+    let ran = false;
+    for (const t of [...timers]) if (t.at <= now) { t.fire(); ran = true; }
+    return ran;
+  };
+  const settle = () => { for (let i = 0; i < 12; i++) if (dirty || nextReveal !== null) frame(); else if (!flush(30) || !dirty) break; };
+  const swipe = (dx: number, dy: number, phase = "moved", ms = 12, lines?: { x: number; y: number }) => {
+    now += ms; setSystemTime(new Date(now));
+    const move = lines ? lines.x * 20 || lines.y * 20 : dx || dy;
+    if (phase !== "ended" && phase !== "cancelled" && move) offPx = Math.max(0, Math.min(maxPx, offPx - move * zoom));
+    (root.calls.on_scroll_wheel[0] as (e: unknown, c: unknown) => void)({ delta: { x: dx, y: dy }, delta_lines: lines, touch_phase: phase }, cx);
+  };
+  settle();
+  return {
+    get off() { return px(offPx); }, get max() { return px(maxPx); }, get timers() { return timers.size; },
+    get root() { return root; }, cx, view, scrolledTo, pills, frame, flush, settle, swipe,
+    update(nextTabs = tabs, nextStrip = strip, nextSpace = space) { tabs = nextTabs; strip = nextStrip; space = nextSpace; dirty = true; },
+  };
+}
+
+test("a sideways swipe with macOS zero-delta start, drift, and momentum never switches tabs", () => {
+  const s = liveSheet([{ id: "a", w: 120, active: true }, { id: "b", w: 120 }, { id: "c", w: 120 }, { id: "d", w: 120 }], 300);
+  s.swipe(0, 0, "started");
+  s.swipe(-0.5, 2, "moved");
+  for (let i = 0; i < 15; i++) s.swipe(-18, 6);
+  s.swipe(0, 0, "ended");
+  for (let i = 0; i < 8; i++) s.swipe(-2, 4);
+  s.swipe(-20, 0, "moved", 20, { x: -1, y: 0.2 });
+  expect(commands).toEqual([]);
+
+  // Reversing right after an exact 20 px step switches back, and a post-step diagonal keeps followActive.
+  s.swipe(0, 0, "started", 400);
+  s.swipe(0, -20);
+  s.frame();
+  s.swipe(0, 25, "moved", 110);
+  s.frame();
+  s.swipe(-20, 2, "moved", 16);
+  expect(commands).toEqual(["tab.next", "tab.prev"]);
+  expect(s.view.followActive).toBe(true);
+});
+
+test("sideways scrolling never snaps back on pill resizes or later off-screen tab growth", () => {
+  const s = liveSheet([
+    { id: "t0", w: 100 }, { id: "t1", w: 100 }, { id: "t2", w: 90, active: true }, { id: "t3", w: 180 }, { id: "t4", w: 180 },
+  ], 340);
+  s.scrolledTo.length = 0;
+  s.swipe(0, 0, "started");
+  for (let i = 0; i < 20; i++) s.swipe(-25, 3, "moved", 40);
+  s.settle();
+  expect(s.off).toBe(s.max);
+  expect(s.scrolledTo).toEqual([]);
+
+  // >1 s later an off-screen agent tab grows (even while active tab is visible); the strip stays put.
+  s.flush(2000);
+  s.update([{ id: "t0", w: 205 }, { id: "t1", w: 180 }, { id: "t2", w: 90, active: true }, { id: "t3", w: 45 }, { id: "t4", w: 55 }]);
+  s.settle();
+  expect(s.scrolledTo).toEqual([]);
+
+  // Clicking a clipped active tab or switching spaces re-arms followActive and reveals cleanly.
+  s.swipe(140, 0, "started", 400);
+  s.settle();
+  (s.root.findById("tab-t2")!.calls.on_mouse_up[1] as (e: unknown, c: unknown) => void)({}, s.cx);
+  s.settle();
+  expect(s.scrolledTo).toContain(2);
+  s.update([{ id: "s2-a", w: 90 }, { id: "s2-b", w: 90, active: true }], 340, "s2");
+  s.settle();
+  expect(s.pills.at(-1)).toEqual([null, null]);
+
+  // Sub-threshold vertical drift (even with tiny initial transverse wobble) defers reveal, then restores once idle.
+  const v = liveSheet([{ id: "a", w: 100 }, { id: "b", w: 100 }, { id: "c", w: 100 }, { id: "d", w: 100, active: true }], 340);
+  v.scrolledTo.length = 0;
+  v.swipe(0, 0, "started");
+  v.swipe(1, 0.25);
+  v.swipe(0, 13);
+  v.flush(30);
+  v.frame();
+  expect(v.scrolledTo).toEqual([]);
+  v.flush(260);
+  v.settle();
+  expect(v.scrolledTo).toContain(3);
+});
+
+test("reaching either end settles pill counts in one step without flashes or zoom 1.1 oscillation", () => {
+  const s = liveSheet(["a", "b", "c", "d", "e"].map((id, i) => ({ id, w: 100, active: i === 2 })), 345);
+  s.swipe(0, 0, "started");
+  s.swipe(-120, 0);
+  s.settle();
+  s.pills.length = 0;
+  s.swipe(-200, 0);
+  s.settle();
+  expect(s.pills.some(([l, r]) => l === "3 more tabs" && r === null)).toBe(false);
+  expect(s.pills.at(-1)).toEqual(["2 more tabs", null]);
+
+  s.pills.length = 0;
+  s.swipe(300, 0);
+  s.settle();
+  expect(s.pills.map(([, r]) => r)).not.toContain("3 more tabs");
+  expect(s.pills.at(-1)).toEqual([null, "2 more tabs"]);
+
+  // Fractional zoom and proportional digit widths ("4 ›" wider than "5 ›", and 2-digit far-edge jumps) stay still.
+  const z = liveSheet(Array.from({ length: 7 }, (_, i) => ({ id: `t${i}`, w: 100, active: i === 0 })), 342, {
+    zoom: 1.1, pillW: (_side, n) => n === 4 ? 46 : n === 5 ? 43 : 44,
+  });
+  z.pills.length = 0;
+  for (let i = 0; i < 6; i++) z.flush(30);
+  expect(z.pills).toEqual([]);
+
+  const far = liveSheet(Array.from({ length: 14 }, (_, i) => ({ id: `t${i}`, w: 39, active: i === 0 })), 194, {
+    pillW: (side, n) => (side === "left" ? 27 : 33) + String(n).length * 5.5,
+  });
+  far.swipe(-60, 0, "started");
+  far.settle();
+  far.pills.length = 0;
+  far.swipe(-500, 0);
+  far.settle();
+  expect(far.pills.some(([l, r]) => l === "11 more tabs" && r === null)).toBe(false);
+  expect(far.pills.at(-1)).toEqual(["10 more tabs", null]);
+});
+
+test("a delayed two-frame reveal still refreshes overflow pills once it lands", () => {
+  const s = liveSheet(Array.from({ length: 8 }, (_, i) => ({ id: `t${i}`, w: 100, active: i === 0 })), 340, { deferReveal: true });
+  s.update(Array.from({ length: 8 }, (_, i) => ({ id: `t${i}`, w: 100, active: i === 5 })));
+  s.frame();
+  s.flush(30);
+  expect(s.timers).toBe(1);
+  s.settle();
+  expect(s.pills.at(-1)).toEqual(["4 more tabs", "2 more tabs"]);
+  expect(s.timers).toBe(0);
+});
