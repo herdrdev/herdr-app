@@ -567,6 +567,79 @@ test("Escape dismisses the picker, confirm strip, and device page before closing
   expect(overlayChanges).toEqual([["close", "settings"]]);
 });
 
+test("Leave this herd explains who can remove this computer", () => {
+  const view = new Settings();
+  view.person = {};
+  const description = (admin: boolean, others: boolean[]) => {
+    view.herd = { joined: true, admin, members: [
+      { is_self: true, admin }, ...others.map(admin => ({ admin, blocked: true })),
+    ] };
+    return Array.from(renderedItems(view.machines({})));
+  };
+  record = true;
+  try {
+    expect(description(true, [true])).toContain("This computer will remove itself from your herd and need a new invite to rejoin.");
+    expect(description(true, [false])).toContain("This computer is the last admin. Make another device an admin first, or leave locally.");
+    expect(description(false, [true])).toContain("This computer will lose access to your herd. An admin will still need to remove it from the herd.");
+    expect(description(true, [])).toContain("This computer will lose access to your herd and need a new invite to rejoin.");
+  } finally { record = false; }
+});
+
+test("only a failed leave offers to forget this computer locally", async () => {
+  const view = new Settings();
+  view.refreshMachines = async () => {};
+  let task: Promise<void> | undefined;
+  const cx = { notify() {}, spawn(run: (cx: any) => Promise<void>) { task = run(cx); } };
+  const calls: string[][] = [];
+  herdHc = async args => {
+    calls.push(args);
+    return args.includes("--local-only") ? { code: 0, stdout: "{}", stderr: "" }
+      : { code: 1, stdout: "", stderr: "Offline" };
+  };
+  const render = (args = ["network", "leave"]) => view.herdDanger({}, "Leave", "", args);
+  const confirm = async (args?: string[]) => {
+    control(render(args), "st-herd-danger")!.click!(null, cx);
+    control(render(args), "st-herd-confirm-confirm")!.click!(null, cx);
+    await task;
+  };
+  const fallback = "st-herd-leave-local";
+  record = true;
+  try {
+    expect(control(render(), fallback)).toBeUndefined();
+    await confirm();
+    expect(Array.from(renderedItems(render()))).toContain("Offline");
+    const stale = control(render(), fallback)!.click!;
+    expect(view.cancelHerdEdit()).toBe(true);
+    expect(control(render(), fallback)).toBeUndefined();
+    stale(null, cx);
+    expect(calls).toEqual([["--json", "network", "leave"]]);
+    await confirm();
+    view.leaveHerd();
+    expect(control(render(), fallback)).toBeUndefined();
+    const pending = confirm();
+    view.leaveHerd();
+    await pending;
+    expect(control(render(), fallback)).toBeUndefined();
+    view.stack = [];
+    view.handle = { focus() {} };
+    const leaving = confirm();
+    view.pushDevice({ key: "desktop", name: "Desktop" }, cx);
+    await leaving;
+    view.dismiss(cx);
+    expect(view.stack).toHaveLength(0);
+    expect(control(render(), fallback)).toBeUndefined();
+    await confirm();
+    control(render(), fallback)!.click!(null, cx);
+    await task;
+    expect(calls.at(-1)).toEqual(["--json", "network", "leave", "--local-only"]);
+    expect(control(render(), fallback)).toBeUndefined();
+    const remove = ["machine", "rm", "desktop"];
+    await confirm(remove);
+    expect(calls.at(-1)).toEqual(["--json", ...remove]);
+    expect(control(render(remove), fallback)).toBeUndefined();
+  } finally { record = false; herdHc = undefined; }
+});
+
 test("leaving the herd requires a separate confirmation control", () => {
   const view = new Settings();
   const cx = { notify() {} };
