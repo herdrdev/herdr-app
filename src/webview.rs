@@ -446,6 +446,16 @@ impl PointHandler {
     }
 }
 
+/// Let frames requesting the automatic colour scheme inherit both system appearances.
+/// Leave explicit light and dark choices alone.
+const FRAME_SCHEME_JS: &str = r#"(function () {
+    try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync('iframe[style*="color-scheme: auto"], iframe[style*="color-scheme:auto"] { color-scheme: light dark !important; }');
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    } catch (_) {}
+})();"#;
+
 /// Injected at document start: clear the tab's favicon as each navigation begins,
 /// so a page whose icon can't be fetched shows the globe rather than keeping the
 /// previous page's favicon. The document-end `FAVICON_JS` then posts the real one.
@@ -804,6 +814,12 @@ impl WebView {
                 WKUserScriptInjectionTime::AtDocumentStart,
                 true,
             );
+            let frame_scheme = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(FRAME_SCHEME_JS),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+            );
             // The favicon is refreshed in didFinishNavigation (so Back/Forward
             // bfcache restores update it too), not via a document-end user script.
             let finder = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
@@ -815,6 +831,7 @@ impl WebView {
             let ucc = config.userContentController();
             ucc.addUserScript(&script);
             ucc.addUserScript(&fav_clear);
+            ucc.addUserScript(&frame_scheme);
             ucc.addUserScript(&finder);
             let handler = ProtocolObject::from_ref(&*point_handler);
             // The picker runs in herdr's own content world, so only its script can
