@@ -4213,7 +4213,13 @@ impl AppWindow {
                 }
             }
             "overlay.close" => {
-                let id = Self::owned(a, "id").or_else(|| self.shown_overlays().rev().find(|o| o.kind.modal_keys()).map(|o| o.id.clone()));
+                let id = match Self::owned(a, "id") {
+                    Some(id) => match self.overlay_id(&id) {
+                        Some(id) => Some(id),
+                        None => return self.fail(format!("no overlay {id:?}: `herdr-app status` names the open ones")),
+                    },
+                    None => self.shown_overlays().rev().find(|o| o.kind.modal_keys()).map(|o| o.id.clone()),
+                };
                 if let Some(id) = id {
                     self.close_overlay(&id, window, cx);
                 }
@@ -4705,6 +4711,24 @@ impl AppWindow {
         self.notification_actions.remove(index).map(|(_, action)| action)
     }
 
+    /// What `status` calls an overlay: its mod, or "layout" for one made of blocks.
+    fn overlay_name(&self, o: &Overlay) -> Option<String> {
+        match &o.layout {
+            Some(_) => Some("layout".to_owned()),
+            None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
+        }
+    }
+
+    /// The overlay `overlay.close {id}` means: the one with that id, else the
+    /// topmost one `status` lists under that name. An alert the system shows has
+    /// only its id.
+    fn overlay_id(&self, id: &str) -> Option<String> {
+        if id == "core-update-error" || self.overlays.iter().any(|o| o.id == id) || self.notification_actions.iter().any(|(alert, _)| alert == id) {
+            return Some(id.to_owned());
+        }
+        self.shown_overlays().rev().find(|o| self.overlay_name(o).as_deref() == Some(id)).map(|o| o.id.clone())
+    }
+
     /// Closes an overlay; a kept window stays closed on the next start too.
     fn close_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.take_notification_action(id).is_some() {
@@ -4837,10 +4861,7 @@ impl AppWindow {
                 "layout": self.layout_name,
                 "agent": self.shown_agent(),
                 "floats": self.float_status(),
-                "overlays": self.shown_overlays().map(|o| match &o.layout {
-                    Some(_) => Some("layout".to_owned()),
-                    None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
-                }).collect::<Vec<_>>(),
+                "overlays": self.shown_overlays().map(|o| self.overlay_name(o)).collect::<Vec<_>>(),
                 "errors": errors,
             });
         }
@@ -7613,6 +7634,9 @@ mod tests {
             this.close_overlay("mod-heavy", window, cx);
             let denied = this.run_as("mod.open", json!({"name":id}), false, window, cx);
             assert!(denied["error"].as_str().unwrap().contains("another project"));
+            let hidden = this.run_as("overlay.close", json!({"id":id}), false, window, cx);
+            assert!(hidden["error"].as_str().unwrap().contains(&id), "a name `status` doesn't list matches nothing: {hidden}");
+            assert!(this.overlays.iter().any(|o| o.id == format!("mod-{id}")));
             this.handle(Request::FromProject {owner:id.clone(), request:Box::new(Request::OpenOverlay {
                 id:"hidden".into(), spec:json!({"kind":"popup","mod":"heavy"})
             })}, window, cx);
@@ -10595,6 +10619,64 @@ export default class Probe extends View { render() { return div().child("probe")
             let predicate = gpui::KeyBindingContextPredicate::Equal(kind.into(), value.into());
             assert!(bindings.iter().any(|binding| binding.predicate().as_deref() == Some(&predicate)));
         }
+    }
+
+    #[test]
+    fn overlay_close_takes_the_name_status_lists() {
+        in_own_process("overlay_close_by_name");
+    }
+
+    /// `overlay.close {id}` closes the overlay with that id or the one `status`
+    /// lists under that name, and fails on an id that matches neither. Without
+    /// an id it leaves a window alone.
+    #[gpui::test]
+    fn overlay_close_by_name(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("overlay_close_by_name") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "notes", "", json!({ "id": "root", "type": "row", "children": [] }));
+        let open = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| {
+                this.sync_folders(window, cx);
+                let id = crate::mods::new_overlay_id();
+                this.open_overlay(id.clone(), json!({ "mod": "notes", "kind": "window", "width": 300, "height": 200 }), window, cx);
+                id
+            })
+        };
+        let close = |args: serde_json::Value, cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, window, cx| this.run_as("overlay.close", args, false, window, cx));
+        let listed = |cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, window, cx| this.control(json!({ "status": true }), window, cx)["overlays"].clone());
+
+        let id = open(cx);
+        assert_eq!(listed(cx), json!(["notes"]));
+        assert_eq!(close(json!({}), cx), json!({ "ok": true }));
+        assert_eq!(listed(cx), json!(["notes"]), "no id: the top dialog or popup, never a window");
+        let missing = close(json!({ "id": "no-such-overlay" }), cx);
+        assert!(missing["error"].as_str().is_some_and(|e| e.contains("no-such-overlay")), "{missing}");
+        assert_eq!(listed(cx), json!(["notes"]));
+        assert_eq!(close(json!({ "id": "notes" }), cx), json!({ "ok": true }));
+        assert_eq!(listed(cx), json!([]), "closed by the name status lists");
+
+        let id2 = open(cx);
+        assert_ne!(id, id2);
+        assert_eq!(close(json!({ "id": id2 }), cx), json!({ "ok": true }));
+        assert_eq!(listed(cx), json!([]), "closed by its id");
+
+        let (below, top) = (open(cx), open(cx));
+        assert_eq!(listed(cx), json!(["notes", "notes"]));
+        assert_eq!(close(json!({ "id": "notes" }), cx), json!({ "ok": true }));
+        let left = view.update_in(cx, |this, _, _| this.overlays.iter().map(|o| o.id.clone()).collect::<Vec<_>>());
+        assert_eq!(left, [below], "several under one name: the topmost ({top}) closes");
+
+        // An alert the system shows isn't in that list. Its id still withdraws it.
+        view.update_in(cx, |this, window, cx| {
+            cx.set_app_identity("dev.herdr.test", "Herdr");
+            this.person.notifications = crate::settings::NotificationDelivery::System;
+            this.open_overlay("alert".into(), json!({ "kind": "toast", "notification": { "title": "Done" } }), window, cx);
+        });
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
+        assert_eq!(close(json!({ "id": "alert" }), cx), json!({ "ok": true }));
+        assert!(cx.delivered_system_notifications().is_empty());
     }
 
     #[test]
