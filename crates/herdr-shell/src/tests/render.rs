@@ -5791,6 +5791,10 @@ export default class Code extends View {
         })
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
+    // Copy is cmd-c on macOS and ctrl-c elsewhere (gpui-base's input bindings).
+    #[cfg(target_os = "macos")]
+    context.simulate_keystrokes("cmd-c");
+    #[cfg(not(target_os = "macos"))]
     context.simulate_keystrokes("ctrl-c");
     context.update(|_, cx| {
         assert_eq!(
