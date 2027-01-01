@@ -235,3 +235,77 @@ fn hidden_tabs_follow(cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(dims(cx), with_gap, "hidden tabs must have been sized as their panes draw them");
 }
+
+#[test]
+fn tabs_covered_by_a_stack_follow_resizes() {
+    in_own_process("covered_stack_tabs_follow");
+}
+
+#[gpui::test]
+fn covered_stack_tabs_follow(cx: &mut gpui::TestAppContext) {
+    if !running_alone("covered_stack_tabs_follow") { return; }
+    let layout = serde_json::json!({
+        "id": "root",
+        "type": "row",
+        "children": [
+            {
+                "id": "center",
+                "type": "stack",
+                "active": "main",
+                "children": [
+                    {
+                        "id": "main",
+                        "type": "block",
+                        "border": { "width": 2, "color": "border" },
+                        "padding": 4,
+                        "content": { "tab": "active", "pane": { "gap": 6 } }
+                    },
+                    {
+                        "id": "page",
+                        "type": "block",
+                        "content": { "mod": "size-probe" }
+                    }
+                ]
+            },
+            {
+                "id": "side",
+                "type": "block",
+                "hidden": true,
+                "size": { "px": 300 },
+                "content": { "mod": "size-probe" }
+            }
+        ]
+    });
+    let (view, cx) = open_window(cx, "size-probe", "export default () => null;", layout);
+    view.update_in(cx, |this, window, cx| {
+        this.folders.retain(|id, _| id == "size-probe");
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("ta", "", "a", "probe-a"));
+        this.model.add_tab("space", super::Tab::new("tb", "", "b", "probe-b"));
+        this.sync(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    let dims = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, cx| ["a", "b"].map(|p| this.terms[p].view.read(cx).dimensions()))
+    };
+    let before = dims(cx);
+    view.update_in(cx, |this, window, cx| {
+        this.run("layout.select", serde_json::json!({"stack": "center", "child": "page"}), window, cx);
+        this.run("layout.show", serde_json::json!({"id": "side"}), window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    let covered = dims(cx);
+    assert!(
+        covered[0].0 < before[0].0 && covered[1].0 < before[1].0,
+        "covered tabs must resize while another stack child hides them (before={before:?}, covered={covered:?})"
+    );
+    view.update_in(cx, |this, window, cx| {
+        this.run("layout.select", serde_json::json!({"stack": "center", "child": "main"}), window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(dims(cx), covered, "showing the tab block must keep the pre-fitted size with no jump");
+}
