@@ -1,6 +1,6 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, terminals, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -8,17 +8,37 @@ import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarM
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
 
+function isGenericCommand(live, lead) {
+  if (!live || lead?.program?.key !== "antigravity") return false;
+  const lower = live.toLowerCase();
+  return lower === "agy" || lower.startsWith("agy ") || lower === "antigravity" || lower.startsWith("antigravity ");
+}
+
+function reportTitle(msg) {
+  if (typeof msg !== "string") return "";
+  const trimmed = msg.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return "";
+  return clean(trimmed);
+}
+
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
-function label(tab, lead) {
+function label(tab, lead, reportMsg) {
   const prog = lead?.program?.name;
   const base = tab.named ? tab.name : prog ?? "Terminal";
   if (!lead?.program?.agent) return base;
+  const isTelling = (raw, cleaned) => Boolean(cleaned)
+    && cleaned !== lead.terminal
+    && cleaned !== prog
+    // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
+    && !/^[~/]|^[A-Za-z]:\\/.test((raw ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""))
+    && !cleaned.includes("@")
+    && cleaned.toLowerCase() !== lead.program.key
+    && !isGenericCommand(cleaned, lead);
   const live = clean(lead.title);
-  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
-  const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
-  return (tab.name === prog || !tab.named) && telling ? live : base;
+  const fallback = lead.program.key === "antigravity" ? reportTitle(reportMsg) : "";
+  const chosen = isTelling(lead.title, live) ? live : isTelling(reportMsg, fallback) ? fallback : "";
+  return (tab.name === prog || !tab.named) && chosen ? chosen : base;
 }
 
 // Black or white text, whichever reads better on a program's background.
@@ -188,6 +208,7 @@ export default class Tabs extends View {
   renderMenu(t) {
     const close = () => closeOverlay(props().overlay);
     const allPanes = panes();
+    const reports = new Map((typeof terminals === "function" ? terminals() : []).map(term => [term.address, term.report?.msg]));
     const tabs = (spaces().find(s => s.active)?.tabs ?? []).filter(tab => this.menu.ids.includes(tab.id));
     const pick = tab => { close(); run("tab.select", { id: tab.id }); };
     return v_flex().id("hidden-tabs").track_focus(this.menu.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
@@ -210,7 +231,7 @@ export default class Tabs extends View {
           .text_color(t.foreground).when(i === this.menu.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click(() => pick(tab))
           .child(div().size(14).flex_none().when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))))
-          .child(div().flex_1().min_w(0).truncate().child(label(tab, lead)))
+          .child(div().flex_1().min_w(0).truncate().child(label(tab, lead, reports.get(lead?.terminal))))
           .when(tab.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
           .when(tab.status === "blocked" || tab.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[tab.status])));
       }));
@@ -269,10 +290,11 @@ export default class Tabs extends View {
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
     const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
+    const reports = new Map((typeof terminals === "function" ? terminals() : []).map(term => [term.address, term.report?.msg]));
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
       const program = lead?.program;
-      const name = label(c, lead);
+      const name = label(c, lead, reports.get(lead?.terminal));
       const programSheet = c.active && sheetColor;
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;

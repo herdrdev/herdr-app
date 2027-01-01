@@ -344,3 +344,37 @@ test("a title's leading emoji stays, a status glyph before it goes", () => {
   expect(row("🔴")).toBe("🔴");
   expect(row("🔴 claude")).toBe("🔴 claude");
 });
+
+test("antigravity falls back to OSC 7501 report.msg when terminal title is generic, and prefers real OSC 2 title", async () => {
+  const title = new Function("View", "localStorage", "props", "run", `${source}; return title;`)(class {}, {}, () => ({}), () => {});
+  const agy = { terminal: "t1", program: { name: "Antigravity", key: "antigravity" }, title: "agy" };
+
+  // Generic launch commands and shell prompts fall back to report.msg.
+  expect(title({ name: "1", named: false }, agy, "My renamed conversation")).toBe("My renamed conversation");
+  expect(title({ name: "Antigravity", named: true }, { ...agy, title: "agy --resume f61828a6" }, "API Usage Review")).toBe("API Usage Review");
+  expect(title({ name: "1", named: false }, { ...agy, title: "user@host: ~" }, "API Usage Review")).toBe("API Usage Review");
+
+  // A real OSC 2 title (e.g. from Antigravity's built-in title command) always wins over report.msg.
+  expect(title({ name: "1", named: false }, { ...agy, title: "Custom OSC Title" }, "Fallback Summary")).toBe("Custom OSC Title");
+  // A user-named tab stays.
+  expect(title({ name: "my tab", named: true }, agy, "API Usage Review")).toBe("my tab");
+  // Multi-line or empty report.msg is ignored rather than replacing the tab name.
+  expect(title({ name: "Antigravity", named: true }, agy, "line 1\nline 2")).toBe("Antigravity");
+  expect(title({ name: "Antigravity", named: true }, agy, "")).toBe("Antigravity");
+  // Other agents do not treat report.msg as a title.
+  const claude = { terminal: "t2", program: { name: "Claude Code", key: "claude" }, title: "claude" };
+  expect(title({ name: "1", named: false }, claude, "Working on tests")).toBe("1");
+
+  // Sheet-side agents mod applies the same fallback from terminals().
+  const sheetSource = (await readFile(new URL("../defaults/mods/sheet-side/agents.js", import.meta.url), "utf8"))
+    .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  const labelsFor = new Function("panes", "spaces", `${sheetSource}; return labelsFor;`)(
+    () => [{ tab: "tab-1", terminal: "t1", program: { name: "Antigravity", key: "antigravity", agent: true }, title: "agy --resume 123" }],
+    () => [{ id: "s1", tabs: [{ id: "tab-1", name: "Antigravity", named: true }] }],
+  );
+  const labels = labelsFor(
+    [{ address: "t1", tab: "tab-1", space_name: "dotai", program: { name: "Antigravity", key: "antigravity", agent: true }, title: "agy --resume 123" }],
+    new Map([["t1", "API Usage Review"]]),
+  );
+  expect(labels.get("t1").label).toBe("API Usage Review");
+});

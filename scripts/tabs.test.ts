@@ -293,3 +293,19 @@ test("a long overflow menu scrolls to the keyboard selection in both directions"
   expect(sheet.scrolledTo).toEqual([11, 0, 1, 0, 11]);
   expect(sheet.picked).toEqual(["tab-11"]);
 });
+
+test("antigravity tabs fall back to OSC 7501 report.msg when OSC 2 title is generic", async () => {
+  const agy = { terminal: "t1", program: { name: "Antigravity", key: "antigravity", agent: true }, title: "agy" };
+  expect(label({ name: "1", named: false }, agy, "My renamed conversation")).toBe("My renamed conversation");
+  expect(label({ name: "Antigravity", named: true }, { ...agy, title: "agy --resume abc" }, "API Usage Review")).toBe("API Usage Review");
+  expect(label({ name: "Antigravity", named: true }, { ...agy, title: "user@host: ~" }, "API Usage Review")).toBe("API Usage Review");
+  expect(label({ name: "1", named: false }, { ...agy, title: "Explicit OSC Title" }, "Fallback")).toBe("Explicit OSC Title");
+  expect(label({ name: "my tab", named: true }, agy, "API Usage Review")).toBe("my tab");
+  expect(label({ name: "Antigravity", named: true }, agy, "line 1\nline 2")).toBe("Antigravity");
+
+  const sheetSource = (await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8"))
+    .replace(/^import .*;\n/gm, "").replace("export default class Tabs", "class Tabs");
+  const sheetLabel = new Function("View", `${sheetSource}; return label;`)(class {});
+  expect(sheetLabel({ name: "Antigravity", named: true }, agy, "API Usage Review")).toBe("API Usage Review");
+  expect(sheetLabel({ name: "Antigravity", named: true }, { ...agy, title: "Explicit OSC Title" }, "Fallback")).toBe("Explicit OSC Title");
+});
