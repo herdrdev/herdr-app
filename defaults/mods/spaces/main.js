@@ -310,23 +310,39 @@ export default class Spaces extends View {
       && this.ordering.machines.every(name => machines().some(m => m.name === name && m.layout === "ready"));
   }
 
-  // Spaces in order, each worktree space moved under its main checkout's.
+  // Spaces in order, each worktree space moved under its main checkout's: the
+  // space it was opened from, else the first on that checkout.
   ordered() {
     const sp = spaces(), ps = panes();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
-    const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
+    const byId = new Map(list.map((r) => [r.w.id, r]));
+    const mains = new Map(); // repo -> the first space on its main checkout
+    for (const r of list) if (r.g && !r.g.linked && !mains.has(r.g.repo)) mains.set(r.g.repo, r);
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
+    const from = shared("worktree.from") ?? {}; // written by the worktree dialog
+    const parent = (k) => {
+      // A worktree opened from another worktree's space goes where that one goes.
+      const seen = new Set();
+      let r = k;
+      while (r?.g?.linked && r.g.repo === k.g.repo && !seen.has(r)) {
+        seen.add(r);
+        r = byId.get(from[JSON.stringify([r.w.machine ?? null, r.w.folder])]);
+      }
+      return r?.g && !r.g.linked && r.g.repo === k.g.repo ? r : mains.get(k.g.repo);
+    };
+    const kids = new Map(); // main checkout's space -> its worktrees
+    for (const k of list) {
+      if (!nested(k)) continue;
+      const p = parent(k);
+      kids.set(p, [...(kids.get(p) ?? []), k]);
+    }
     const out = [];
-    const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
     for (const r of list) {
       if (nested(r)) continue;
       out.push({ ...r, tree: null });
-      if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
-      placed.add(r.g.repo);
-      const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
-      kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
+      (kids.get(r) ?? []).forEach((k, n, all) => out.push({ ...k, tree: n === all.length - 1 ? "└─" : "├─" }));
     }
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.

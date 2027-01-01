@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, shared, setShared } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all = panes()) {
@@ -69,6 +69,15 @@ function spaceOf(path, all, on, spaceList, paneList) {
     if (!at || !inside(at, path)) return false;
     return !all.some((c) => c.path !== path && c.path.length > path.length && inside(at, c.path));
   })());
+}
+
+// Remembers which space a checkout is opened from, so the `spaces` sidebar can
+// nest it there: shared "worktree.from", [machine, folder] -> space id.
+function openedFrom(space, folder, on) {
+  if (!space) return;
+  const open = new Set(spaces().map((s) => s.id));
+  const kept = Object.entries(shared("worktree.from") ?? {}).filter(([, id]) => open.has(id));
+  setShared("worktree.from", { ...Object.fromEntries(kept), [JSON.stringify([on ?? null, folder])]: space });
 }
 
 async function git(cwd, args, on, timeout) {
@@ -218,6 +227,7 @@ export default class Worktree extends View {
     const r = await git(this.repo.top, add, this.on, 600_000);
     if (!r.ok) return r.err || "git worktree add failed.";
     const p = props();
+    openedFrom(p.space, path, this.on);
     // Leave spaces unnamed so they follow the checkout folder and nest under the repo.
     run("space.new", { folder: path, machine: this.on ?? "", tab: p.tab, argv: p.argv });
     return "";
@@ -230,10 +240,14 @@ export default class Worktree extends View {
 
   open(c) {
     if (!c) return;
+    const from = props()?.space;
     this.close();
     const s = spaceOf(c.path, this.list, this.on, spaces(), panes());
     if (s) run("space.select", { id: s.id });
-    else run("space.new", { folder: c.path, machine: this.on ?? "" });
+    else {
+      openedFrom(from, c.path, this.on);
+      run("space.new", { folder: c.path, machine: this.on ?? "" });
+    }
   }
 
   async remove(cx) {
