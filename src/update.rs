@@ -524,7 +524,7 @@ fn unpack(url: &str, sha: &str, work: &Path) -> Result<PathBuf, String> {
     if sha256(&bytes) != sha.to_ascii_lowercase() {
         return Err("the download is damaged (checksum mismatch)".into());
     }
-    run(crate::spawn::command(system("tar")).arg("-xzf").arg(&tarball).arg("-C").arg(work))?;
+    untar(work)?;
     let app = work.join(PACKED);
     if cfg!(target_os = "macos") {
         // Authority is absent at -dv, even for a Developer ID release.
@@ -532,6 +532,12 @@ fn unpack(url: &str, sha: &str, work: &Path) -> Result<PathBuf, String> {
         prepare_macos_bundle(&app, &signature)?;
     }
     Ok(app)
+}
+
+/// Unpacks `app.tar.gz` from inside `work`: Windows' tar reads its arguments in the
+/// ANSI code page, so an absolute path fails for a user name with letters outside it.
+fn untar(work: &Path) -> Result<(), String> {
+    run(crate::spawn::command(system("tar")).current_dir(work).args(["-xzf", "app.tar.gz"]))
 }
 
 fn prepare_macos_bundle(app: &Path, signature: &std::process::Output) -> Result<(), String> {
@@ -949,6 +955,21 @@ mod tests {
             .args(["-c", "printf '#!/bin/sh\\necho herdr-app %s\\n' \"$2\" > \"$1\" && chmod +x \"$1\"", "sh"])
             .arg(exe)
             .arg(version)).unwrap();
+    }
+
+    #[test]
+    fn update_unpacks_under_a_user_name_outside_the_ansi_code_page() {
+        let work = std::env::temp_dir().join(format!("herdr-untar-\u{10d}\u{65e5}-{}", std::process::id()));
+        let packed = work.join(PACKED);
+        std::fs::create_dir_all(&packed).unwrap();
+        std::fs::write(packed.join("app"), "new build").unwrap();
+        run(Command::new(system("tar")).current_dir(&work).args(["-czf", "app.tar.gz", PACKED])).unwrap();
+        std::fs::remove_dir_all(&packed).unwrap();
+
+        // As in find_root: on Windows this adds the \\?\ prefix.
+        untar(&work.canonicalize().unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(packed.join("app")).unwrap(), "new build");
+        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]
