@@ -20,9 +20,11 @@ export default class WhatsNew extends View {
 
   releaseNotes(t) {
     const body = v_flex().gap(18);
-    for (const note of this.notes) {
+    for (const [i, note] of this.notes.entries()) {
       const current = updates().notes?.find(n => n.version === note.version) ?? note;
-      const entry = v_flex().gap(16)
+      const entry = v_flex().gap(16);
+      if (i > 0) entry.mt(10).pt(26).border_t(1).border_color(t.border);
+      entry
         .child(versionHeader(t, note))
         .child(releaseItems(t, current, { width: this.notesWidth, onSizeChange: (size, cx) => { this.notesWidth = size.width; cx.notify(); } }));
       body.child(entry);

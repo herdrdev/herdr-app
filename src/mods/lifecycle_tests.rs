@@ -210,7 +210,7 @@ export default class extends View {
         assert_eq!(*notes.borrow(), vec![4, 2, 0], "{overflow}: the first child must be visible again");
         let delta = if horizontal { gpui::point(gpui::px(-80.), gpui::px(0.)) } else { gpui::point(gpui::px(0.), gpui::px(-80.)) };
         visual.simulate_mouse_move(position(20.), None, Default::default());
-        visual.simulate_event(gpui::ScrollWheelEvent {
+        visual.simulate_event(gpui::ScrollEvent {
             position: position(20.),
             delta: gpui::ScrollDelta::Pixels(delta),
             ..Default::default()
@@ -627,7 +627,7 @@ export default class extends View {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = seen.clone();
     herdr_shell::policy::set_default(Policy::new()
-        .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0)).unwrap()
+        .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0, None)).unwrap()
         .with_host_module(HostModule::new("fixture").function("note", move |a| {
             calls.borrow_mut().push(a.string(0)?.to_owned());
             Ok(HostValue::Null)
@@ -667,7 +667,7 @@ export default class extends View {
     let notes = Rc::new(RefCell::new(Vec::new()));
     let calls = notes.clone();
     herdr_shell::policy::set_default(Policy::new()
-        .with_host_module(module(Instance { name: "focus-test".into(), props: Value::Null }, 42)).unwrap()
+        .with_host_module(module(Instance { name: "focus-test".into(), props: Value::Null }, 42, None)).unwrap()
         .with_host_module(HostModule::new("fixture").function("note", move |a| {
             calls.borrow_mut().push(a.string(0)?.to_owned());
             Ok(HostValue::Null)
@@ -700,7 +700,7 @@ export default class extends View {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = seen.clone();
     herdr_shell::policy::set_default(Policy::new()
-        .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0)).unwrap()
+        .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0, None)).unwrap()
         .with_host_module(HostModule::new("fixture").function("note", move |a| {
             calls.borrow_mut().push(a.string(0)?.to_owned());
             Ok(HostValue::Null)
@@ -857,7 +857,7 @@ export default class extends View {
     let reading = Rc::new(Cell::new(false));
     let started = reading.clone();
     herdr_shell::policy::set_default(Policy::new().with_capabilities(capabilities())
-        .with_host_module(module(Instance { name: "read-test".into(), props: Value::Null }, 44)).unwrap()
+        .with_host_module(module(Instance { name: "read-test".into(), props: Value::Null }, 44, None)).unwrap()
         .with_host_module(HostModule::new("fixture").function("noteRead", move |_| {
             started.set(true);
             Ok(HostValue::Null)
