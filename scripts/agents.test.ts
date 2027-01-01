@@ -344,3 +344,34 @@ test("a title's leading emoji stays, a status glyph before it goes", () => {
   expect(row("🔴")).toBe("🔴");
   expect(row("🔴 claude")).toBe("🔴 claude");
 });
+
+for (const mod of ["agents", "sheet-side"]) for (const sort of ["priority", "grouped"]) test(`${mod}, ${sort}: a tab someone named with digits keeps its name, an unnamed tab's number stays hidden`, async () => {
+  const program = { name: "Claude", key: "claude", agent: true };
+  const list = [{ tab: "1772", title: "Fix login", space: "Project" }, { tab: "2", title: "Claude", space: "Other" }].map((agent, i) => ({
+    ...agent, address: `t${i}`, pane: `p${i}`, space_name: agent.space, program, status: "working", seq: i,
+  }));
+  const globals = {
+    agents: () => list, terminals: () => list.map(a => ({ ...a, state: "live", labels: {} })),
+    panes: () => list.map(a => ({ ...a, terminal: a.address })), focused: () => null,
+    spaces: () => [{ tabs: list.map(({ tab }) => ({ id: tab, name: tab, named: tab === "1772" })) }],
+    layout: () => ({ id: "sidebar", size: { px: 268 } }), layoutOptions: () => ({}), shared: () => sort,
+    theme: () => ({}), setAgentOrder() {},
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  };
+  const rows = new Map<string, string>();
+  const walk = (node: any) => {
+    if (/^(ag|agent)-t\d$/.test(node?.id)) rows.set(node.id.split("-")[1], textOf(node));
+    (node?.children ?? []).forEach(walk);
+  };
+  if (mod === "agents") walk(harness([], globals).agents.render({}).node);
+  else {
+    const side = (await readFile(new URL("../defaults/mods/sheet-side/agents.js", import.meta.url), "utf8"))
+      .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+    const AgentList = new Function("localStorage", ...Object.keys(globals), `${side}; return AgentList;`)({ getItem: () => null }, ...Object.values(globals));
+    for (const el of new AgentList({}, false).rows({}, false)) walk(el.node);
+  }
+  expect(rows.get("t0")).toContain("1772");
+  expect(rows.get("t0")).not.toContain("Fix login");
+  expect(rows.get("t1")).toContain(sort === "grouped" ? "Claude" : "Other");
+  expect(rows.get("t1")).not.toContain("2");
+});
