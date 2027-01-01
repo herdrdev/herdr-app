@@ -1579,7 +1579,10 @@ impl AppWindow {
                 {
                     mods.push(pane_header_mod(n, name, props));
                 }
-                visit(n, &mut terms, &mut mods);
+                match n.content() {
+                    Some(Content::Mod { name, props }) => mods.push(pane_mod(n, name, props)),
+                    _ => visit(n, &mut terms, &mut mods),
+                }
                 if let Some(a) = self.swapped.get(&n.id) {
                     terms.push((format!("{}{SWAP}", n.id), a.clone()));
                 }
@@ -1636,7 +1639,8 @@ impl AppWindow {
         for c in self.model.tabs() {
             for n in c.root.walk() {
                 if let Some(Content::Mod { name, props }) = n.content() {
-                    out.insert(n.id.clone(), inst(name, props));
+                    let (slot, i) = pane_mod(n, name, props);
+                    out.insert(slot, i);
                 }
                 if let Some((name, props)) = &header
                     && n.is_pane()
@@ -2263,8 +2267,8 @@ impl AppWindow {
                     let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A mod pane: what it shows, no terminal.
-                    if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                    if let Some(Content::Mod { name, props }) = p.content() {
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "props": props, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -6294,6 +6298,14 @@ fn pane_header_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
     (format!("{}#frame", n.id), Instance { name: name.to_owned(), props })
 }
 
+/// A mod pane's slot and copy (it's told which pane it sits in). `visible` and
+/// `owned_mods` must build the same, or a kept copy is dropped.
+fn pane_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
+    let mut props = if props.is_object() { props.clone() } else { json!({}) };
+    props["pane"] = json!(n.id);
+    (n.id.clone(), Instance { name: name.to_owned(), props })
+}
+
 /// Every node shown on screen (hidden ones and inactive stack children skipped).
 fn visible_nodes(n: &Node) -> Vec<&Node> {
     if n.hidden {
@@ -9028,6 +9040,83 @@ export default class extends View {
             let r = this.run_as("pane.resize", json!({ "direction": "left" }), false, window, cx);
             assert!(r.get("error").is_none(), "the focused pane, with nothing beside it: nothing to move, {r}");
         });
+    }
+
+    #[test]
+    fn mod_panes_receive_pane_id_and_expose_props() {
+        in_own_process("mod_panes_receive_pane_id_and_expose_props_inner");
+    }
+
+    #[gpui::test]
+    fn mod_panes_receive_pane_id_and_expose_props_inner(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("mod_panes_receive_pane_id_and_expose_props_inner") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", r#"import { View, div } from "gpui-kit";
+            export default class extends View { render() { return div().size_full(); } }"#, json!({
+            "id": "root",
+            "type": "row",
+            "children": [
+                { "id": "chrome_mod", "type": "block", "size": { "px": 40 }, "content": { "mod": "board", "props": { "role": "chrome" } } },
+                { "id": "main", "type": "block", "content": { "tab": "active" } }
+            ]
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            let split_obj = this.run_as("pane.split", json!({ "direction": "right", "mod": "board", "props": { "pane": "caller", "topic": "notes" } }), false, window, cx);
+            assert!(split_obj.get("error").is_none(), "{split_obj}");
+            let split_id = split_obj["pane"].as_str().unwrap().to_owned();
+            let tab_null = this.run_as("tab.new", json!({ "space": "sp1", "mod": "board", "props": null, "focus": true }), false, window, cx);
+            assert!(tab_null.get("error").is_none(), "{tab_null}");
+            let tab_null_id = tab_null["pane"].as_str().unwrap().to_owned();
+            let tab_arr = this.run_as("tab.new", json!({ "space": "sp1", "mod": "board", "props": ["x"], "focus": false }), false, window, cx);
+            assert!(tab_arr.get("error").is_none(), "{tab_arr}");
+            let tab_arr_id = tab_arr["pane"].as_str().unwrap().to_owned();
+
+            this.sync(window, cx);
+            this.publish(cx);
+
+            let check_pair = |this: &super::AppWindow, id: &str, expected: serde_json::Value, must_be_visible: bool| {
+                let owned = this.owned_mods();
+                let owned_inst = owned.get(id).unwrap_or_else(|| panic!("missing owned mod {id}"));
+                assert_eq!(owned_inst.props, expected, "owned props for {id}");
+                if must_be_visible {
+                    let (_, vis) = this.visible();
+                    let vis_inst = vis.iter().find(|(s, _)| s == id).map(|(_, i)| i).unwrap_or_else(|| panic!("missing visible mod {id}"));
+                    assert_eq!(vis_inst, owned_inst, "visible and owned must match for {id}");
+                }
+            };
+
+            // Active tab has null caller props normalized to {"pane": id}.
+            check_pair(this, &tab_null_id, json!({ "pane": tab_null_id }), true);
+            // Non-object array props normalize to {"pane": id} in owned_mods.
+            check_pair(this, &tab_arr_id, json!({ "pane": tab_arr_id }), false);
+            // Caller-supplied props.pane is overridden by Herdr's pane id in both visible() and owned_mods().
+            assert!(this.model.select_tab("tb1"));
+            check_pair(this, &split_id, json!({ "pane": split_id, "topic": "notes" }), true);
+
+            // Chrome Content::Mod blocks do not receive props.pane.
+            let (_, vis) = this.visible();
+            let chrome_vis = vis.iter().find(|(s, _)| s == "chrome_mod").map(|(_, i)| i).expect("chrome_mod visible");
+            assert_eq!(chrome_vis.props, json!({ "role": "chrome" }));
+            let chrome_owned = this.owned_mods();
+            assert_eq!(chrome_owned["chrome_mod"].props, json!({ "role": "chrome" }));
+
+            // panes() includes stored props on mod panes and omits it on terminal panes.
+            let panes = crate::mods::panes_snapshot();
+            let list = panes.as_array().expect("panes array");
+            let term = list.iter().find(|p| p["pane"] == "p1").expect("terminal pane");
+            assert!(term.get("props").is_none(), "terminal pane must omit props: {term}");
+            let mod_split = list.iter().find(|p| p["pane"] == split_id).expect("split mod pane");
+            assert_eq!(mod_split["props"], json!({ "pane": "caller", "topic": "notes" }));
+            let mod_null = list.iter().find(|p| p["pane"] == tab_null_id).expect("null mod pane");
+            assert!(mod_null.get("props").is_some(), "mod pane must include props key: {mod_null}");
+            assert_eq!(mod_null["props"], serde_json::Value::Null);
+            let mod_arr = list.iter().find(|p| p["pane"] == tab_arr_id).expect("array mod pane");
+            assert_eq!(mod_arr["props"], json!(["x"]));
+        }));
     }
 
     #[test]
