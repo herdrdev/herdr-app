@@ -91,6 +91,7 @@ function diffRows(lines) {
 export default class Changes extends View {
   init(_props, cx) {
     this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
+    this.remembered = new Map();
     this.input = InputState.new({ placeholder: "Commit message" });
     this.input.on("change", (_e, cx) => {
       const hadMessage = Boolean(this.message.trim());
@@ -136,6 +137,15 @@ export default class Changes extends View {
     });
   }
 
+  // The list, the picked file and its diff of the folder being left, for its next visit.
+  remember() {
+    const { context, root, on, hasHead, files, limited, open, closed, rows, longest, gutterChars } = this;
+    if (!context || !root) return;
+    this.remembered.delete(context.key);
+    this.remembered.set(context.key, { root, on, hasHead, files, limited, open, closed, rows, longest, gutterChars });
+    if (this.remembered.size > 8) this.remembered.delete(this.remembered.keys().next().value);
+  }
+
   // One visit to a folder: results from an earlier visit to the same folder are stale too.
   current(context) {
     return this.context === context && key() === context.key;
@@ -146,9 +156,16 @@ export default class Changes extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();
+      this.remember();
       this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.open = null;
       this.setLines([]); this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.closed = false; this.limited = false;
       this.loading = false;
+      // Coming back shows what was there, until the new scan replaces it.
+      const back = this.remembered.get(next);
+      if (back) {
+        this.remembered.delete(next);
+        Object.assign(this, back);
+      }
     }
     // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
     const context = this.context;

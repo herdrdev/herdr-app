@@ -245,3 +245,64 @@ test("Files and Changes space out watch scans, pause while unfocused and catch u
   await h.poll();
   expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
 });
+
+test("Changes shows the file you picked in a repo again, at once, when you come back to it", async () => {
+  const rescan = held();
+  const h = await panel(
+    { "/repo-a": [{ files: ["x.txt", "y.txt"] }, { files: ["x.txt", "y.txt"], wait: rescan.wait }] },
+    { "/repo-a/y.txt": [{ text: "why\n" }, { text: "why\n" }] },
+  );
+  expect(h.view.open).toBe("x.txt");
+  h.view.pick("y.txt", h.cx);
+  await settled();
+  expect(h.preview()).toEqual(["@@ -0,0 +1,1 @@", "why"]);
+  await h.show("/repo-b");
+  expect(h.paths()).toEqual(["b.txt"]);
+  expect(h.view.open).toBe("b.txt");
+  await h.show("/repo-a");
+  // The scan of repo-a is still running: its last list and diff show meanwhile.
+  expect(h.paths()).toEqual(["x.txt", "y.txt"]);
+  expect(h.view.open).toBe("y.txt");
+  expect(h.preview()).toEqual(["@@ -0,0 +1,1 @@", "why"]);
+  rescan.release();
+  await settled();
+  await h.wait(50);
+  expect(h.view.open).toBe("y.txt");
+  expect(h.preview()).toEqual(["@@ -0,0 +1,1 @@", "why"]);
+});
+
+test("Changes keeps a diff you closed in a repo closed when you come back", async () => {
+  const h = await panel({ "/repo-a": [{ files: ["x.txt", "y.txt"] }, { files: ["x.txt", "y.txt"] }] });
+  h.view.pick("x.txt", h.cx);
+  await settled();
+  expect(h.view.open).toBe(null);
+  await h.show("/repo-b");
+  await h.show("/repo-a");
+  expect(h.paths()).toEqual(["x.txt", "y.txt"]);
+  expect(h.view.open).toBe(null);
+  expect(h.preview()).toEqual([]);
+});
+
+test("Changes falls back to the first file when the one you picked is no longer changed", async () => {
+  const h = await panel({ "/repo-a": [{ files: ["x.txt", "y.txt"] }, { files: ["x.txt"] }] });
+  h.view.pick("y.txt", h.cx);
+  await settled();
+  await h.show("/repo-b");
+  await h.show("/repo-a");
+  expect(h.paths()).toEqual(["x.txt"]);
+  expect(h.view.open).toBe("x.txt");
+  expect(h.preview()).toEqual(["@@ -0,0 +1,1 @@", "text"]);
+});
+
+// A folder inside a repo is a folder of its own: /repo-a/dir0, /repo-a/dir1, ...
+test.each([
+  [7, "y.txt"],
+  [8, "x.txt"],
+])("Changes remembers the file you picked in a folder after %i others, up to 8 folders left", async (others, open) => {
+  const h = await panel({ "/repo-a": Array.from({ length: 40 }, () => ({ files: ["x.txt", "y.txt"] })) });
+  h.view.pick("y.txt", h.cx);
+  await settled();
+  for (const folder of ["/repo-b", ...Array.from({ length: others - 1 }, (_, i) => `/repo-a/dir${i}`)]) await h.show(folder);
+  await h.show("/repo-a");
+  expect(h.view.open).toBe(open);
+});
