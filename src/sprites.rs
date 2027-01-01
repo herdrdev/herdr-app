@@ -233,7 +233,7 @@ fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         }
         return;
     }
-    let light = (w / 8.0).round().max(1.0 / scale);
+    let light = (w * scale / 6.0).round().max(1.0) / scale;
     let (cx, cy) = (snap(x + w / 2.0), snap(y + h / 2.0));
     // Center curves and nodes between the pixel-aligned edges of the solid arms.
     let edges = |v| (snap(v - light / 2.0), snap(v + light / 2.0));
