@@ -1040,3 +1040,71 @@ export default class extends View {
     cx.run_until_parked();
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
 }
+
+#[gpui::test]
+fn closing_another_mod_never_steals_pending_init_or_render_tasks(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let closing = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+export default class extends View {
+  render() { return div(); }
+}"#);
+    let surviving = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+import { wait, note } from "fixture";
+export default class extends View {
+  init(_props, cx) {
+    this.rendered = false;
+    cx.spawn(async () => {
+      await Promise.resolve();
+      await wait();
+      note("init");
+    });
+  }
+  render() {
+    if (!this.rendered) {
+      this.rendered = true;
+      Promise.resolve().then(async () => {
+        await wait();
+        note("render");
+      });
+    }
+    return div();
+  }
+}"#);
+    let seen = Rc::new(RefCell::new(Vec::<String>::new()));
+    let calls = seen.clone();
+    herdr_shell::policy::set_default(Policy::new().with_host_module(
+        HostModule::new("fixture")
+            .async_function("wait", |_| Ok(async {
+                std::thread::sleep(Duration::from_millis(20));
+                Ok(HostValue::Null)
+            }))
+            .function("note", move |a| {
+                calls.borrow_mut().push(a.string(0)?.to_owned());
+                Ok(HostValue::Null)
+            })
+    ).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| {
+        let closing_root = runtime.try_load(&closing.0, window, cx).unwrap();
+        let surviving_root = runtime.try_load(&surviving.0, window, cx).unwrap();
+        let _ = closing_root;
+        Mounted(surviving_root)
+    });
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    let closing_root = visual.update(|window, cx| runtime.try_load(&closing.0, window, cx).unwrap());
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        runtime.close(&closing_root, Instant::now() + Duration::from_millis(50), window, cx).detach();
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while seen.borrow().len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        visual.run_until_parked();
+    }
+    let mut labels = seen.borrow().clone();
+    labels.sort();
+    assert_eq!(labels, vec!["init".to_owned(), "render".to_owned()]);
+    visual.update(|window, _| window.remove_window());
+}

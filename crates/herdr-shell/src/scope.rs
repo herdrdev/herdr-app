@@ -262,6 +262,13 @@ fn enter_with_runtime_opt(
     runtime: Option<&Rc<ShellRuntime>>,
     application: Option<Rc<ApplicationGeneration>>,
 ) -> (CallScopeGuard, u64) {
+    #[cfg(feature = "quickjs")]
+    if let Some(runtime) = runtime
+        && !matches!(phase, ScopePhase::Render | ScopePhase::Layout)
+        && current_generation().is_none()
+    {
+        crate::engine::quickjs::flush_deferred_render_drain(runtime, window, app);
+    }
     let generation = NEXT_GENERATION.with(|next| {
         let value = next.get();
         next.set(value + 1);

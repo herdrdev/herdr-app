@@ -6559,7 +6559,10 @@ import { View } from "gpui-kit";
 
 export default class Panel extends View {
   init(_props, cx) {
-    this.task = cx.spawn(async () => {});
+    cx.spawn(async (cx) => {
+      await Promise.resolve();
+      await cx.sleep(1);
+    });
   }
   render() {
     return "started";
@@ -6572,7 +6575,7 @@ export default class Panel extends View {
     let before = crate::engine::quickjs::task_count();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    context.update(|window, cx| {
+    let _view = context.update(|window, cx| {
         let policy = Rc::new(Policy::default());
         let (_scope, _) = crate::scope::enter_with_runtime(
             &runtime,
@@ -6590,8 +6593,17 @@ export default class Panel extends View {
 
     assert_eq!(
         crate::engine::quickjs::task_count(),
-        before + 1,
-        "work started from init must reach the scheduler"
+        before + 2,
+        "the spawned task must reach its sleep before init returns"
+    );
+    context
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(5));
+    context.run_until_parked();
+    assert_eq!(
+        crate::engine::quickjs::task_count(),
+        before,
+        "both the sleep and the spawned task must finish"
     );
 
     let _ = std::fs::remove_dir_all(directory);

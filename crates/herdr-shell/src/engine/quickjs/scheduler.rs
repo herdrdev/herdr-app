@@ -52,7 +52,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     future::Future,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Duration,
 };
 
@@ -284,22 +284,84 @@ pub(crate) fn drain_jobs_transactionally(
 /// rendering when it was queued. A notify from there marks the view for the
 /// *next* frame, which is exactly right: the snapshot just published is not
 /// invalidated by work that had not finished when it was built.
+struct PendingRenderDrain {
+    runtime: Weak<ShellRuntime>,
+    view: WeakEntity<ScriptView>,
+    policy: Rc<Policy>,
+    application: Option<Rc<ApplicationGeneration>>,
+}
+
+thread_local! {
+    static PENDING_RENDER_DRAIN: RefCell<Option<PendingRenderDrain>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn flush_deferred_render_drain(
+    runtime: &Rc<ShellRuntime>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let pending = PENDING_RENDER_DRAIN.with_borrow_mut(|slot| {
+        let matches = slot
+            .as_ref()
+            .and_then(|entry| entry.runtime.upgrade())
+            .is_some_and(|entry_runtime| Rc::ptr_eq(&entry_runtime, runtime));
+        if matches { slot.take() } else { None }
+    });
+    let Some(pending) = pending else {
+        return;
+    };
+    if runtime.job_queue_error().is_some() || !runtime.js_runtime.is_job_pending() {
+        return;
+    }
+    if pending
+        .application
+        .as_ref()
+        .is_some_and(|application| !application.is_active())
+    {
+        return;
+    }
+    let Some(view) = pending.view.upgrade() else {
+        return;
+    };
+    let (guard, _) = scope::enter_with_application(
+        runtime,
+        window,
+        cx,
+        ScopePhase::Task,
+        Some(view),
+        pending.policy,
+        pending.application,
+    );
+    drain_runtime_jobs(runtime, window, cx);
+    drop(guard);
+}
+
 pub fn drain_after_render(
     runtime: &Rc<ShellRuntime>,
     view: Entity<ScriptView>,
     policy: Rc<Policy>,
+    application: Option<Rc<ApplicationGeneration>>,
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) {
-    // A quarantined runtime deliberately keeps its opaque unfinished queue
-    // untouched until drop. Do not register a fresh scheduler task merely
-    // because that terminal queue is still observably non-empty.
     if runtime.job_queue_error().is_some() || !runtime.js_runtime.is_job_pending() {
         return;
     }
 
+    PENDING_RENDER_DRAIN.with_borrow_mut(|slot| {
+        if slot.is_none() {
+            *slot = Some(PendingRenderDrain {
+                runtime: Rc::downgrade(runtime),
+                view: view.downgrade(),
+                policy: policy.clone(),
+                application: application.clone(),
+            });
+        }
+    });
+
     let mut task = TaskState::new("deferred render drain", Some(view.downgrade()), None);
     task.policy.replace(Some(policy));
+    task.application = application;
     task.runtime = Rc::downgrade(runtime);
     let task = match try_register(task) {
         Ok(task) => task,
@@ -321,13 +383,23 @@ pub fn drain_after_render(
                     tracing::debug!("deferred drain dropped: its owner or policy was cancelled");
                     return;
                 };
-                let (guard, _) = scope::enter_with_runtime(
+                PENDING_RENDER_DRAIN.with_borrow_mut(|slot| {
+                    if slot
+                        .as_ref()
+                        .and_then(|entry| entry.runtime.upgrade())
+                        .is_some_and(|entry_runtime| Rc::ptr_eq(&entry_runtime, &runtime))
+                    {
+                        *slot = None;
+                    }
+                });
+                let (guard, _) = scope::enter_with_application(
                     &runtime,
                     window,
                     cx,
                     ScopePhase::Task,
                     Some(view),
                     task.policy(),
+                    task.application.clone(),
                 );
                 drain_runtime_jobs(&runtime, window, cx);
                 drop(guard);
@@ -351,6 +423,11 @@ pub fn drain_after_render(
 #[allow(dead_code)]
 pub fn shutdown(runtime: &ShellRuntime) {
     let runtime = runtime as *const ShellRuntime;
+    PENDING_RENDER_DRAIN.with_borrow_mut(|slot| {
+        if slot.as_ref().is_some_and(|entry| entry.runtime.as_ptr() == runtime) {
+            *slot = None;
+        }
+    });
     TASKS.with_borrow_mut(|tasks| {
         let owned: Vec<_> = tasks
             .values()
@@ -373,6 +450,11 @@ pub fn shutdown(runtime: &ShellRuntime) {
 /// Plugin unload uses this before dropping its view so owner-less timers and
 /// host operations cannot retain or exercise the unloaded plugin's authority.
 pub(crate) fn cancel_policy(policy: &Rc<Policy>) {
+    PENDING_RENDER_DRAIN.with_borrow_mut(|slot| {
+        if slot.as_ref().is_some_and(|entry| Rc::ptr_eq(&entry.policy, policy)) {
+            *slot = None;
+        }
+    });
     TASKS.with_borrow_mut(|tasks| {
         let owned: Vec<_> = tasks
             .values()
@@ -398,6 +480,16 @@ pub(crate) fn cancel_policy(policy: &Rc<Policy>) {
 /// Cancels work owned by exactly one evaluated application incarnation.
 pub(crate) fn cancel_application_generation(generation: &Rc<ApplicationGeneration>) {
     generation.retire();
+    PENDING_RENDER_DRAIN.with_borrow_mut(|slot| {
+        if slot.as_ref().is_some_and(|entry| {
+            entry
+                .application
+                .as_ref()
+                .is_some_and(|candidate| Rc::ptr_eq(candidate, generation))
+        }) {
+            *slot = None;
+        }
+    });
     // A pending sleep or awaited task of this generation will never settle
     // now. Naming them before the drop turns a silent starvation into a log
     // line; the application re-registers its background work from init().
@@ -430,6 +522,13 @@ pub(crate) fn cancel_application_generation(generation: &Rc<ApplicationGeneratio
 /// are only App-local while this registry is shared across the thread.
 pub(crate) fn cancel_view(runtime: &Rc<ShellRuntime>, entity_id: EntityId) {
     let runtime = Rc::as_ptr(runtime);
+    PENDING_RENDER_DRAIN.with_borrow_mut(|slot| {
+        if slot.as_ref().is_some_and(|entry| {
+            entry.runtime.as_ptr() == runtime && entry.view.entity_id() == entity_id
+        }) {
+            *slot = None;
+        }
+    });
     cancel_where(|task| {
         task.runtime.as_ptr() == runtime
             && task
@@ -2079,7 +2178,7 @@ mod tests {
         let policy = Rc::new(Policy::default());
 
         context.update(|window, cx| {
-            drain_after_render(&runtime, view.clone(), policy.clone(), window, cx)
+            drain_after_render(&runtime, view.clone(), policy.clone(), None, window, cx)
         });
         cancel_policy(&policy);
         drop(view);
