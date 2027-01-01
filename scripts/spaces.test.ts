@@ -13,7 +13,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
   const handlers: Record<string, (...args: any[]) => void> = {};
-  const env = { layout: null as unknown };
+  const env = { layout: null as unknown, shared: {} as Record<string, unknown> };
   // The list's scroll position: the requests the view makes are what the sidebar would scroll by.
   const ScrollHandle = { new: () => ({ calls: [] as number[], scroll_to_item(index: number) { this.calls.push(index); } }) };
   const theme = () => new Proxy({}, { get: () => "#000000" });
@@ -40,7 +40,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
       expect(name).toBe("space.move");
       moves.push(args);
     },
-    ...Array(4).fill(() => element), () => null, () => availability, execGit, () => ({ active: true }), watch,
+    ...Array(4).fill(() => element), (key: string) => env.shared[key] ?? null, () => availability, execGit, () => ({ active: true }), watch,
     ScrollHandle, theme, () => env.layout, () => {},
   );
   const view = new Spaces();
@@ -349,6 +349,44 @@ test("machines and duplicate main-checkout spaces keep their own order", () => {
   expect(h.order()).toEqual(["main", "a", "main2", "remote-main", "remote-a"]);
   expect(h.rows().filter((r: any) => r.tree).map((r: any) => r.w.id)).toEqual(["a", "remote-a"]);
   expect(h.moves).toEqual([]);
+});
+
+test("a worktree nests under the main-checkout space it was opened from", () => {
+  const h = orderedHarness(["main", "main2", "a", "b", "c"]);
+  for (const id of ["main", "main2"]) h.git(id, "repo", false);
+  for (const id of ["a", "b", "c"]) h.git(id, "repo", true);
+  const from = (entries: Record<string, string>) => {
+    h.env.shared["worktree.from"] = Object.fromEntries(Object.entries(entries).map(([id, opener]) => [JSON.stringify([null, "/" + id]), opener]));
+  };
+  const tree = () => h.rows().map((r: any) => [r.w.id, r.tree]);
+  from({ b: "main2" });
+  expect(tree()).toEqual([["main", null], ["a", "├─"], ["c", "└─"], ["main2", null], ["b", "└─"]]);
+  h.flush();
+  expect(h.order()).toEqual(["main", "a", "c", "main2", "b"]);
+  h.rows();
+  expect(h.moves).toEqual([]);
+  // Opened from a worktree's space: it goes where that one goes.
+  from({ b: "main2", c: "b" });
+  expect(tree()).toEqual([["main", null], ["a", "└─"], ["main2", null], ["c", "├─"], ["b", "└─"]]);
+});
+
+test("a worktree without a usable opener stays under the repo's first space", () => {
+  const h = orderedHarness(["main", "main2", "elsewhere", "a", "b"]);
+  for (const id of ["main", "main2"]) h.git(id, "repo", false);
+  h.git("elsewhere", "other-repo", false);
+  for (const id of ["a", "b"]) h.git(id, "repo", true);
+  const key = (id: string, machine: string | null = null) => JSON.stringify([machine, "/" + id]);
+  const first = ["main", "a", "b", "main2", "elsewhere"];
+  for (const saved of [
+    undefined, "damaged",
+    { [key("a")]: "closed" }, // its space is gone
+    { [key("a")]: "elsewhere" }, // that space is in another repo now
+    { [key("a", "cloud")]: "main2" }, // the same folder on another machine
+    { [key("a")]: "b", [key("b")]: "a" }, // opened from each other
+  ]) {
+    h.env.shared["worktree.from"] = saved;
+    expect(h.rows().map((r: any) => r.w.id)).toEqual(first);
+  }
 });
 
 test("dragging a main checkout moves the right id and its children follow", () => {

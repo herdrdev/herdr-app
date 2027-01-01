@@ -98,6 +98,30 @@ test("open clicks read fresh snapshots once and select an existing space or crea
   expect(reads).toEqual({ spaces: 3, panes: 3 });
 });
 
+test("New and Open worktree remember the space they were opened from", async () => {
+  const saved: Record<string, any> = { "worktree.from": { '[null,"/old"]': "closed", '[null,"/kept"]': "other" } };
+  const order: string[] = [];
+  const { worktree, snapshot } = harness(null, null, {
+    props: () => ({ overlay: "overlay", space: "opener" }),
+    shared: (key: string) => saved[key] ?? null,
+    setShared: (key: string, value: unknown) => { order.push("remember"); saved[key] = value; },
+    run: (command: string) => { order.push(command); },
+  });
+  snapshot([{ id: "opener", tabs: [] }, { id: "other", tabs: [] }], []);
+  Object.assign(worktree, { text: "feature", repo: { name: "repo", main: "/repo", top: "/repo" }, list: [] });
+  expect(await worktree.create()).toBe("");
+  worktree.on = "server";
+  worktree.open({ path: "/repo/existing" });
+  // Known before the space appears, so the sidebar places it once.
+  expect(order).toEqual(["remember", "space.new", "remember", "space.new"]);
+  // Openers that were closed are forgotten.
+  expect(saved["worktree.from"]).toEqual({
+    '[null,"/kept"]': "other",
+    '[null,"/home/user/.herdr/worktrees/repo/feature"]': "opener",
+    '["server","/repo/existing"]': "opener",
+  });
+});
+
 for (const on of [undefined, null, "server"]) {
   for (const focused of [null, "server"]) {
     test(`create and open stay on ${on ?? "local"} while ${focused ?? "local"} is focused`, async () => {
