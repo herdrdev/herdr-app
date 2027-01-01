@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Slider, SliderTrack, SliderIndicator, SliderThumb } from "gpui-base";
 
 export const MONO = "JetBrains Mono";
 
@@ -169,6 +169,16 @@ export const ui = {
       .child(div().w(54).text_size(12).font_family(MONO).text_color(t.foreground)
         .border_x(1).border_color(t.subtleBorder).flex().justify_center().child(value))
       .child(button("plus", "+", onPlus));
+  },
+
+  slider(t, state, label) {
+    return h_flex().items_center().gap(10)
+      .child(Slider.new(state).w(150)
+        .child(SliderTrack.new(state).flex().items_center().h(24).w_full().cursor_pointer()
+          .child(SliderIndicator.new(state).relative().w_full().h(4).rounded(2).bg(t.switchOff)
+            .range_style((fill) => fill.rounded(2).bg(t.accent))
+            .child(SliderThumb.new(state).size(14).rounded_full().bg("#ffffff").border_1().border_color(t.accent).ml(-7).mt(-5)))))
+      .child(div().w(54).text_size(12).font_family(MONO).text_color(t.foreground).child(label));
   },
 
   toggle(t, id, on, onClick) {

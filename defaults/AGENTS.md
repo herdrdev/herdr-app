@@ -956,11 +956,18 @@ What's about the user, never a look:
   Updating, resetting or re-syncing the layout keeps these settings.
 - `zoom` scales the whole app: terminals, mods, the layout's px sizes
   (0.5 to 3; the zoom keys change it). Write sizes as designed at zoom 1.
-- `sounds`: `{ "enabled": true, "done": "<file>", "blocked": "<file>" }`.
+- `sounds`: `{ "enabled": true, "volume": 0.5, "done": "<file>", "blocked": "<file>" }`.
   When an agent needs the person, or finishes while they aren't looking at
   it, Herdr plays a sound and (unless they're looking) posts a notification
   that goes there when clicked. `done` / `blocked` replace the bundled MP3s
-  (path absolute or relative to `~/.config/herdr-app`). Changes apply live,
+  (path absolute or relative to `~/.config/herdr-app`). `volume` runs from
+  0 (silent) to 1 (full) and applies to every sound, including `playSound()`;
+  values outside that range are limited to it. Any value, also 1, is passed to
+  the player, which overrides a level PipeWire or PulseAudio stored for it.
+  The level is not stored for other programs. `paplay`, `pw-play`, `mpg123`, `ffplay` and `mpv` give
+  the same loudness for one value (a cubic scale, as desktop sliders use).
+  Without `volume`, the player's own level applies. Settings > Alerts has a
+  Volume slider in 5% steps; it shows 100% while there is no `volume` key. Changes apply live,
   including the Play buttons in Settings > Alerts.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.
