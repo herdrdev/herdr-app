@@ -9,6 +9,8 @@ use html5ever::tendril::TendrilSink;
 use html5ever::{LocalName, ParseOpts, local_name, parse_document};
 use markup5ever_rcdom::{Node, NodeData, RcDom};
 
+use super::html5minify::is_block_element_name;
+use super::markdown::MAX_DEPTH;
 use crate::text::document::ParsedDocument;
 use crate::text::node::{
     self, BlockNode, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Span,
@@ -105,6 +107,7 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
         .from_utf8()
         .read_from(&mut cursor)
         .map_err(|e| SharedString::from(format!("{:?}", e)))?;
+    limit_depth(&dom.document);
 
     let mut paragraph = HtmlParagraph::default();
     // NOTE: The outer paragraph is not used.
@@ -116,6 +119,48 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
         source: source.to_string().into(),
         blocks: Arc::new(vec![node]),
     })
+}
+
+/// HERDR: show what `document` holds beyond `MAX_DEPTH` as its text, with a space where
+/// a block or a line ended.
+pub(super) fn limit_depth(document: &Rc<Node>) {
+    let mut nodes = vec![(document.clone(), 0)];
+    while let Some((node, depth)) = nodes.pop() {
+        // A table shows only cells and a list only items, so the cut comes inside those.
+        // A cell is at most three levels into its table, but `<svg>` nests rows freely.
+        let holds_items = matches!(&node.data, NodeData::Element { name, .. }
+            if matches!(&*name.local, "table" | "thead" | "tbody" | "tfoot" | "tr" | "ul" | "ol"));
+        if depth < MAX_DEPTH || holds_items && depth < MAX_DEPTH + 3 {
+            let children = node.children.borrow();
+            nodes.extend(children.iter().map(|child| (child.clone(), depth + 1)));
+            continue;
+        }
+        let mut text = String::new();
+        let mut rest = node.children.take();
+        rest.reverse();
+        while let Some(node) = rest.pop() {
+            match &node.data {
+                NodeData::Text { contents } => text.push_str(&contents.borrow()),
+                NodeData::Element { name, .. } if matches!(&*name.local, "style" | "script") => {}
+                NodeData::Element { name, .. }
+                    if is_block_element_name(&name.local)
+                        || BLOCK_ELEMENTS.contains(&&*name.local) =>
+                {
+                    text.push(' ');
+                    let contents = RefCell::new(" ".into());
+                    rest.push(Node::new(NodeData::Text { contents }));
+                    rest.extend(node.children.take().into_iter().rev());
+                }
+                _ => rest.extend(node.children.take().into_iter().rev()),
+            }
+        }
+        if !text.is_empty() {
+            let contents = RefCell::new(text.into());
+            node.children
+                .borrow_mut()
+                .push(Node::new(NodeData::Text { contents }));
+        }
+    }
 }
 
 fn cleanup_html(source: &str) -> Vec<u8> {
