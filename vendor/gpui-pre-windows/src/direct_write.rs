@@ -1369,6 +1369,27 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                             .select_and_cache_font(context.components, &font)
                             .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
                     };
+                    // HERDR: the lookup by name can return another face of the family
+                    // (a slanted Regular for a real Oblique), whose glyph ids differ.
+                    // Draw with the face DirectWrite shaped with.
+                    let fonts = &mut context.text_system.fonts;
+                    let selected = &fonts[font_id.0];
+                    let same_face = font_face
+                        .cast::<IDWriteFontFace5>()
+                        .is_ok_and(|face| unsafe { face.Equals(&selected.font_face) }.as_bool());
+                    let font_id = if same_face {
+                        font_id
+                    } else {
+                        let info = FontInfo {
+                            font_family_h: selected.font_family_h.clone(),
+                            font_face: font_face.clone(),
+                            features: selected.features.clone(),
+                            fallbacks: selected.fallbacks.clone(),
+                            font_collection: selected.font_collection.clone(),
+                        };
+                        fonts.push(info);
+                        FontId(fonts.len() - 1)
+                    };
                     context
                         .text_system
                         .font_info_cache
@@ -1827,7 +1848,10 @@ mod tests {
     use super::DirectWriteTextSystem;
     use crate::direct_write::ClusterAnalyzer;
     use anyhow::Result;
-    use gpui::{Font, FontWeight, PlatformTextSystem, TextRun, TextSystem, WindowTextSystem, px};
+    use gpui::{
+        Font, FontRun, FontStyle, FontWeight, PlatformTextSystem, TextRun, TextSystem,
+        WindowTextSystem, px,
+    };
     use std::sync::Arc;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
 
@@ -2076,6 +2100,41 @@ mod tests {
         assert!(text_system.glyph_for_char(font_id, 'M').is_some());
         for ch in ['\u{f115}', '\u{f090}', '\u{f08b}', '\u{10ffff}'] {
             assert_eq!(text_system.glyph_for_char(font_id, ch), None);
+        }
+        Ok(())
+    }
+
+    // HERDR: glyph ids only mean something in the face that shaped them. Fails without
+    // the fix where Windows falls back to a family whose oblique files number glyphs
+    // differently from its upright ones (Sarasa UI TC); passes elsewhere.
+    #[test]
+    fn fallback_glyphs_belong_to_the_face_that_draws_them() -> Result<()> {
+        let text_system = DirectWriteTextSystem::new()?;
+        let text = "目標是支自己帳";
+        for style in [FontStyle::Normal, FontStyle::Italic] {
+            let font_id = text_system.font_id(&Font {
+                family: "Consolas".into(),
+                style,
+                ..Default::default()
+            })?;
+            let runs = [FontRun {
+                len: text.len(),
+                font_id,
+            }];
+            let line = text_system.layout_line(text, px(16.0), &runs);
+            for run in &line.runs {
+                for glyph in &run.glyphs {
+                    let ch = text[glyph.index..].chars().next().unwrap();
+                    // No CJK font installed: nothing to compare.
+                    if glyph.id.0 != 0 {
+                        assert_eq!(
+                            text_system.glyph_for_char(run.font_id, ch),
+                            Some(glyph.id),
+                            "{ch} {style:?}"
+                        );
+                    }
+                }
+            }
         }
         Ok(())
     }
