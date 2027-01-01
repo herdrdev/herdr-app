@@ -5385,6 +5385,29 @@ impl AppWindow {
                 let r = self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus);
                 self.answer(r);
             }
+            "web.beside" => {
+                if !cfg!(target_os = "macos") { return self.fail("web.beside requires macOS"); }
+                let Some(url) = Self::arg(a, "url").map(str::trim) else { return self.fail("missing URL") };
+                if !(url.starts_with("https://") || url.starts_with("http://")) || web_host(url).is_none() {
+                    return self.fail("expected an HTTP or HTTPS address");
+                }
+                if !web_host_allowed(url) { return self.fail("this site is not in the browser's allowed sites"); }
+                let target = match Self::arg(a, "terminal") {
+                    Some(address) => self.model.pane_of(address),
+                    None => self.model.focused_pane(),
+                };
+                let Some(target) = target else { return self.fail("no pane to split") };
+                let Some(tab) = self.model.tab_of(&target).map(|t| t.id.clone()) else { return self.fail("missing tab") };
+                let machine = self.model.space_of(&target).and_then(|s| s.machine.clone());
+                if let Err(error) = self.require_document(machine.as_deref()) { return self.fail(error); }
+                let pane = self.model.fresh_id_on("p", machine.as_deref());
+                let block = self.browser_block(&pane, url);
+                if !self.model.split_with(&target, Axis::Row, block) {
+                    self.prune_dead_web_panes();
+                    return self.fail("cannot split the pane");
+                }
+                self.answer(Ok(json!({ "tab": tab, "pane": pane })));
+            }
             "web.open" => {
                 let raw = Self::arg(a, "url")
                     .or_else(|| Self::arg(a, "name"))

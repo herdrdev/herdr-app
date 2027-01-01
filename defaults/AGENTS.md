@@ -801,6 +801,8 @@ The main ones:
   Cmd+Shift+B). Without a browser panel this opens a new tab instead.
   `web.go {url, id?}` navigates a pane's tab (`id`: a specific tab,
   else the shown pane's active tab; a non-URL becomes a web search).
+  `web.beside {url, terminal?}` splits the focused pane to the right with an HTTP(S)
+  page. Pass a terminal address to split that terminal even in a background tab.
   `web.back {id?}`, `web.forward {id?}`, `web.reload {id?}` walk history / reload.
   Tabs live in the pane: `web.tab.new {pane}`, `web.tab.select {pane, tab}`,
   `web.tab.close {pane, tab}`. While a web pane is focused: ⌘L address bar,

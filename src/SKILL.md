@@ -49,6 +49,7 @@ even when the tab bar shows the program or its session title.
 herdr-app do space.new --name api --folder /path/to/api
 herdr-app do tab.new --name "fix login" --argv '["claude"]' --task "Look at the login bug"
 herdr-app do web.open --url https://example.org  # macOS, opens a tab if there is no browser panel
+herdr-app do web.beside --url https://example.org  # macOS, optional --terminal address
 herdr-app do pane.split --direction right --pane p12
 herdr-app do agent.focus --terminal t7
 herdr-app do agent.select --index 3
