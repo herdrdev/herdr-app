@@ -224,9 +224,12 @@ export interface PaneScroll {
 export interface PaneInfo {
   pane: string;
   /** null for a mod pane (`pane.split {mod}`): then `mod` names it, and only
-   *  pane, mod, tab, title, name, focused and zoomed are set. */
+   *  pane, mod, props, tab, title, name, focused, zoomed and movable are set. */
   terminal: string | null;
   mod?: string;
+  /** Stored props given when a mod pane was opened (`tab.new` / `pane.split {mod, props}`).
+   *  Omitted for terminal panes. */
+  props?: any;
   tab: string;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;
@@ -250,7 +253,7 @@ export interface PaneInfo {
   program_background: string | null;
 }
 
-/** Every pane in every tab. A pane header mod finds its own with
+/** Every pane in every tab. A pane header mod or mod pane finds its own with
  *  `panes().find((p) => p.pane === props().pane)`. Live. */
 export function panes(): PaneInfo[];
 
@@ -534,6 +537,8 @@ export interface LinkClick {
 export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"handled" | "pass">;
 
 /** The props this copy of the mod was given in the layout (or overlay).
+ *  Mod panes opened with `tab.new {mod, props}` or `pane.split {mod, props}`
+ *  receive `props().pane` matching `PaneInfo.pane` (non-object props become `{}`).
  *  A layout's terminal_menu mod gets {tab: "pane", target: {pane: string, terminal: string}, overlay: string}.
  *  Target names the clicked pane/terminal, not necessarily the focused one; pass it to actions.
  *  Close the popup with closeOverlay(props().overlay). */
