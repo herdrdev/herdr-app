@@ -92,6 +92,14 @@ export default class Tabs extends View {
     return { left, right };
   }
 
+  // Selecting a tab can put its close button under the pointer: the second click
+  // of a double click on the tab renames it, as elsewhere on the tab.
+  close(id, e) {
+    const onTab = e.click_count > 1 && this.clicked === id;
+    this.clicked = null;
+    run(onTab ? "tab.rename" : "tab.close", { id });
+  }
+
   savePanel(space, value) {
     const panels = savedPanels();
     if (checking() || panels[space] === value) return;
@@ -285,7 +293,7 @@ export default class Tabs extends View {
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
           if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
-          else run("tab.select", { id: c.id });
+          else { this.clicked = c.id; run("tab.select", { id: c.id }); }
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
@@ -296,7 +304,7 @@ export default class Tabs extends View {
         .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])))
         .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
           .accessibility_label("Close tab").tooltip("Close tab")
-          .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
+          .on_mouse_down("left", stop).on_click((e, cx) => { cx.stop_propagation(); this.close(c.id, e); }).child(svg("mods/pane/close.svg").size(12))));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))
         // A rename or status dot on this or an earlier tab can push the active one out.

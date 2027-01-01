@@ -9293,6 +9293,74 @@ export default class extends View {
     }
 
     #[test]
+    fn double_clicking_a_tab_never_closes_it() {
+        in_own_process("tab_double_click");
+    }
+
+    /// Selecting a tab puts its close button where the pointer may be: the
+    /// second click of a double click must not land on it.
+    #[gpui::test]
+    fn tab_double_click(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+        use serde_json::json;
+        if !running_alone("tab_double_click") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "root", "type": "column", "children": [
+            { "id": "sheet", "type": "block", "size": { "px": 46 }, "content": { "mod": "sheet-tabs" } },
+            { "id": "classic", "type": "block", "size": { "px": 46 }, "content": { "mod": "tabs" } },
+            { "id": "main", "type": "block", "content": { "tab": "active" } },
+        ] }));
+        let settle = |cx: &mut gpui::VisualTestContext| for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.executor().advance_clock(std::time::Duration::from_millis(40));
+        };
+        let reset = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| {
+                this.documents.entry(String::new()).or_default().available = true;
+                this.model = Default::default();
+                this.model.add_space("s", "s", "", crate::model::Tab::new("one", "first tab", "p1", "t1"));
+                this.model.add_tab_unselected("s", crate::model::Tab::new("two", "second tab", "p2", "t2"));
+                this.model.add_tab_unselected("s", crate::model::Tab::new("three", "third tab", "p3", "t3"));
+                this.overlays.clear();
+                this.sync(window, cx);
+            });
+            settle(cx);
+        };
+        let click = |position, click_count, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_move(position, None, Default::default());
+            cx.simulate_event(MouseDownEvent { position, modifiers: Default::default(), button: MouseButton::Left, click_count, first_mouse: false });
+            cx.simulate_event(MouseUpEvent { position, modifiers: Default::default(), button: MouseButton::Left, click_count });
+            settle(cx);
+            view.update(cx, |this, _| (this.model.tabs().count(), this.model.active_tab().map(|t| t.id.clone())))
+        };
+        cx.run_until_parked();
+        let (mut selected, mut closed, mut close_buttons) = (0, Vec::new(), 0);
+        for bar in ["sheet", "classic"] {
+            for x in (10..400).step_by(4) {
+                reset(cx);
+                let bounds = view.update(cx, |this, _| this.bounds.borrow()[bar]);
+                let position = point(bounds.left() + px(x as f32), bounds.top() + px(28.0));
+                let (tabs, active) = click(position, 1, cx);
+                if tabs < 3 {
+                    // The shown tab's close button. Clicking on closes more tabs, however fast.
+                    close_buttons += 1;
+                    reset(cx);
+                    assert_eq!(click(position, 2, cx).0, 2, "{bar} {x}: a quick click on a close button closes");
+                    continue;
+                }
+                selected += usize::from(active.as_deref() != Some("one"));
+                if click(position, 2, cx).0 < 3 {
+                    closed.push((bar, x));
+                }
+            }
+        }
+        assert!(selected > 20 && close_buttons > 3, "the clicks reach tabs and close buttons: {selected}, {close_buttons}");
+        assert_eq!(closed, [], "a double click here closed the tab it selected");
+    }
+
+    #[test]
     fn new_tabs_without_focus_leave_the_shown_tab() {
         in_own_process("tab_new_without_focus");
     }
