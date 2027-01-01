@@ -736,7 +736,36 @@ pub struct WebView {
     _point_handler: Retained<PointHandler>,
 }
 
+/// A standard edit command, as the Edit menu sends it.
+#[derive(Clone, Copy)]
+pub enum Edit {
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+}
+
 impl WebView {
+    /// Performs an edit command in the page if it has the keyboard. Undo and redo
+    /// are the window's own commands, found further along the responder chain.
+    pub fn edit(&self, edit: Edit, window: &Window, cx: &App) -> bool {
+        if !gpui::Focusable::focus_handle(&self.native, cx).is_focused(window) {
+            return false;
+        }
+        let command = match edit {
+            Edit::SelectAll => objc2::sel!(selectAll:),
+            Edit::Copy => objc2::sel!(copy:),
+            Edit::Cut => objc2::sel!(cut:),
+            Edit::Paste => objc2::sel!(paste:),
+            Edit::Undo => objc2::sel!(undo:),
+            Edit::Redo => objc2::sel!(redo:),
+        };
+        // SAFETY: main thread; each command takes one sender, which may be nil.
+        unsafe { self.webview.tryToPerform_with(command, None) }
+    }
+
     /// Create a `WKWebView`, hand it to GPUI as a native view, and load `url`.
     /// Returns `None` off the main thread or where native views aren't supported.
     pub fn new(window: &mut Window, cx: &mut App, url: &str) -> Option<Self> {

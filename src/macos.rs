@@ -98,6 +98,10 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Close Space", "space.close"),
         ]),
         Menu::new("Edit").items([
+            MenuItem::os_action("Undo", gpui_base::input::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", gpui_base::input::Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", gpui_base::input::Cut, OsAction::Cut),
             MenuItem::os_action("Copy", ShellAction::new("terminal.copy"), OsAction::Copy),
             MenuItem::os_action("Paste", ShellAction::new("terminal.paste"), OsAction::Paste),
             MenuItem::os_action("Select All", ShellAction::new("terminal.select_all"), OsAction::SelectAll),
@@ -191,6 +195,10 @@ mod tests {
         assert_eq!(key("Settings…").as_deref(), Some("cmd-,"));
         assert_eq!(key("Quit Herdr").as_deref(), Some("cmd-q"));
         assert_eq!(key("Copy").as_deref(), Some("cmd-c"));
+        // The Edit menu has these for fields and web pages; keys.json does not name them.
+        for title in ["Undo", "Redo", "Cut"] {
+            assert!(items.iter().any(|(name, _)| name == title), "{title}");
+        }
         assert_eq!(key("Toggle Sidebar").as_deref(), Some("cmd-b"));
         assert_eq!(key("Minimize").as_deref(), Some("cmd-m"));
     }

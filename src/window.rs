@@ -8549,6 +8549,34 @@ impl AppWindow {
                             inp.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx); });
                         }
                     }))
+                    .map(|d| {
+                        #[cfg(target_os = "macos")]
+                        let d = {
+                            use crate::webview::Edit;
+                            use gpui_base::input;
+                            macro_rules! edits {
+                                ($d:expr, $($action:ty => $edit:expr),+ $(,)?) => {
+                                    $d$(.on_action(cx.listener({
+                                        let id = id.clone();
+                                        move |this, _: &$action, window, cx| {
+                                            if !this.webviews.get(&id).is_some_and(|wv| wv.edit($edit, window, cx)) {
+                                                cx.propagate();
+                                            }
+                                        }
+                                    })))+
+                                };
+                            }
+                            edits!(d,
+                                input::SelectAll => Edit::SelectAll,
+                                input::Copy => Edit::Copy,
+                                input::Cut => Edit::Cut,
+                                input::Paste => Edit::Paste,
+                                input::Undo => Edit::Undo,
+                                input::Redo => Edit::Redo,
+                            )
+                        };
+                        d
+                    })
                     .on_action(cx.listener(move |this, _: &WebReloadPage, _window, cx| {
                         this.web_nav(&k_reload, NavAct::Reload, cx);
                     }))
