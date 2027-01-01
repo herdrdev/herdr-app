@@ -1,6 +1,6 @@
 //! Asynchronous text files for mods. Writes reject a stale editor snapshot.
 use herdr_shell::{HostError, HostValue};
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
@@ -105,18 +105,20 @@ pub fn read_with(
 ) -> async_channel::Receiver<ReadResult> {
     let (tx, rx) = async_channel::bounded(1);
     let key = (on, path);
-    match READS.lock().unwrap().entry(key.clone()) {
-        Entry::Occupied(mut entry) => entry.get_mut().push(tx),
-        Entry::Vacant(entry) => {
-            entry.insert(vec![tx]);
-            std::thread::spawn(move || {
-                let result = read(key.0.as_deref(), &key.1);
-                let waiting = READS.lock().unwrap().remove(&key).unwrap_or_default();
-                for tx in waiting {
-                    let _ = tx.try_send(result.clone());
-                }
-            });
-        }
+    let first = {
+        let mut reads = READS.lock().unwrap();
+        let waiting = reads.entry(key.clone()).or_default();
+        waiting.push(tx);
+        waiting.len() == 1
+    };
+    if first {
+        crate::mods::off_ui_thread(move || {
+            let result = read(key.0.as_deref(), &key.1);
+            let waiting = READS.lock().unwrap().remove(&key).unwrap_or_default();
+            for tx in waiting {
+                let _ = tx.try_send(result.clone());
+            }
+        });
     }
     rx
 }
@@ -139,7 +141,7 @@ pub fn write_text(
     expected: Option<String>,
 ) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
-    std::thread::spawn(move || {
+    crate::mods::off_ui_thread(move || {
         // Guest writes must retain POSIX permissions; do not save through UNC.
         let _ = tx.send_blocking(write_in_namespace(Path::new(&path), &text, expected.as_deref(), crate::wsl::active()));
     });
@@ -200,18 +202,40 @@ mod tests {
         assert_eq!(result.unwrap().unwrap_err(), "Not a regular file");
     }
 
+    /// A thread that answers while a GPUI test runs makes that test fail now and then.
+    #[test]
+    fn tests_have_a_files_text_before_they_wait_for_it() {
+        let read = read_with(None, "slow-read-test".into(), |_, _| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Ok(None)
+        });
+        assert_eq!(read.try_recv(), Ok(Ok(None)));
+        let path = crate::test_tmp().join(format!("herdr-app-write-{}", std::process::id()));
+        let written = write_text(path.to_string_lossy().into_owned(), "text".into(), None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "text");
+        drop(written);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn same_file_reads_share_outstanding_work_only_on_the_same_machine() {
         let (release, blocked) = std::sync::mpsc::channel();
         let path = "duplicate-preview-test".to_string();
-        let first = read_with(None, path.clone(), move |_, _| {
-            blocked.recv().unwrap();
-            Ok(Some("first".into()))
+        let (started, running) = std::sync::mpsc::channel();
+        let slow = path.clone();
+        // On a thread of its own: tests read before `read_with` returns.
+        let first = std::thread::spawn(move || {
+            read_with(None, slow, move |_, _| {
+                started.send(()).unwrap();
+                blocked.recv().unwrap();
+                Ok(Some("first".into()))
+            })
         });
+        running.recv().unwrap();
         let second = read_with(None, path.clone(), |_, _| Ok(Some("duplicate".into())));
         let remote = read_with(Some("remote".into()), path.clone(), |_, _| Ok(Some("remote".into())));
         release.send(()).unwrap();
-        assert_eq!(first.recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
+        assert_eq!(first.join().unwrap().recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
         assert_eq!(second.recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
         assert_eq!(remote.recv_blocking().unwrap().unwrap().as_deref(), Some("remote"));
         let again = read_with(None, path, |_, _| Ok(Some("new".into())));

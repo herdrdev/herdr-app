@@ -1360,6 +1360,16 @@ fn read_remote_with(
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
 }
 
+/// Runs `work`, which sends its result on a channel, on a thread of its own.
+pub(crate) fn off_ui_thread(work: impl FnOnce() + Send + 'static) {
+    #[cfg(not(test))]
+    std::thread::spawn(work);
+    // GPUI tests cannot be woken from a foreign thread. Queue the real result
+    // before polling the receiver, without changing production dispatch.
+    #[cfg(test)]
+    work();
+}
+
 fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
@@ -1369,12 +1379,7 @@ fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Opti
         };
         let _ = tx.send_blocking(r);
     };
-    #[cfg(not(test))]
-    std::thread::spawn(run);
-    // GPUI tests cannot be woken from a foreign thread. Queue the real result
-    // before polling the receiver, without changing production dispatch.
-    #[cfg(test)]
-    run();
+    off_ui_thread(run);
     async move {
         let (code, stdout, stderr) = rx.recv().await.map_err(|_| HostError::new("the command was lost"))?.map_err(HostError::new)?;
         Ok(HostObject::new().field("code", code as f64).field("stdout", stdout).field("stderr", stderr).into())
