@@ -4120,6 +4120,13 @@ impl AppWindow {
             "layout.set" => match serde_json::from_value::<Node>(a.get("layout").cloned().unwrap_or_default()) {
                 Ok(mut n) => {
                     fill_ids(&mut n, &mut self.model);
+                    // A tree read back from layout() carries the picked theme; left as
+                    // shown, it stays picked instead of replacing the file's own.
+                    let picked = self.picked_theme.clone().filter(|_| self.layout_file_ok && n.look.theme == self.chrome.look.theme);
+                    let shown = n.clone();
+                    if picked.is_some() {
+                        n.look.theme = self.file_chrome.look.theme.clone();
+                    }
                     let text = layout_sync::text_of(&n);
                     if !write_atomic(&layout_path(&self.layout_name), &text) {
                         return self.fail(format!("cannot write layouts/{}.json", self.layout_name));
@@ -4130,11 +4137,11 @@ impl AppWindow {
                     self.written_layout = text;
                     self.layout_file_ok = true;
                     self.reset_divider_interaction();
-                    self.report_skipped_layout_options(&n);
-                    self.file_chrome = n.clone();
-                    *self.chrome_mut() = n;
-                    self.picked_theme = None;
-                    self.write_state(&layout_sync::State::default());
+                    self.report_skipped_layout_options(&shown);
+                    self.file_chrome = n;
+                    *self.chrome_mut() = shown;
+                    self.write_state(&layout_sync::State { theme: picked.clone(), ..Default::default() });
+                    self.picked_theme = picked;
                     self.apply_look(window, cx);
                 }
                 Err(e) => return self.fail(format!("layout: {e}")),
@@ -7900,6 +7907,45 @@ export default class Probe extends View {
             let shown = serde_json::to_value(this.shown_chrome()).unwrap();
             assert_eq!(shown["background"], "chrome");
             assert_eq!(shown["font_size"], Value::Null);
+        });
+    }
+
+    #[test]
+    fn a_picked_theme_stays_out_of_a_layout_handed_back() {
+        in_own_process("layout_set_keeps_the_files_theme");
+    }
+
+    #[gpui::test]
+    fn layout_set_keeps_the_files_theme(cx: &mut gpui::TestAppContext) {
+        use serde_json::{json, Value};
+        if !running_alone("layout_set_keeps_the_files_theme") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id":"root", "type":"row", "theme":"graphite",
+            "children":[{"id":"main","type":"block","content":{"tab":"active"}}]
+        }));
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(path).ok()
+            .map_or(Value::Null, |text| serde_json::from_str::<Value>(&text).unwrap());
+        view.update_in(cx, |this, window, cx| {
+            this.run("app.theme", json!({"name":"paper"}), window, cx);
+            let picked = this.picked_theme.clone().unwrap();
+            let mut tree = serde_json::to_value(&this.chrome).unwrap();
+            assert_ne!(tree["theme"], "graphite");
+
+            // Handed back with one field changed: the file keeps its own theme.
+            tree["background"] = json!("accent");
+            this.run("layout.set", json!({"layout":tree}), window, cx);
+            let file = read(super::layout_path("test"));
+            assert_eq!((&file["theme"], &file["background"]), (&json!("graphite"), &json!("accent")));
+            assert_eq!(read(super::state_path("test"))["theme"], serde_json::to_value(&picked).unwrap());
+            assert_eq!(this.chrome.look.theme.as_ref(), Some(&picked), "still shown");
+
+            // A theme set on purpose is written and ends the pick.
+            tree["theme"] = json!("graphite");
+            tree["background"] = json!("chrome");
+            this.run("layout.set", json!({"layout":tree}), window, cx);
+            assert_eq!(read(super::layout_path("test"))["theme"], "graphite");
+            assert!(this.picked_theme.is_none());
+            assert!(!super::state_path("test").exists());
         });
     }
 
