@@ -921,7 +921,8 @@ The main ones:
   machines, and outbound-only members under Other devices. Those devices stay
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
   member, Switch to herd removes only the SSH entry.
-- Window: `window.minimize`, `window.maximize` (or back), `window.close`.
+- Window: `window.minimize`, `window.maximize` (or back), `window.close`
+  (on macOS Herdr keeps running; the Dock icon opens the window again).
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
 When the user runs a command without a required name (a key, a click), Herdr
