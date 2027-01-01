@@ -35,6 +35,19 @@ export const alertsPage = {
         ),
         this.row(
           t,
+          "Position",
+          "The window corner in-app notifications stack in.",
+          this.segmented(t, "st-toast-position", [
+            ["bottom-right", "Bottom right"], ["bottom-left", "Bottom left"],
+            ["top-right", "Top right"], ["top-left", "Top left"],
+          ], this.person.toast_position ?? "bottom-right", (value, cx) => this.change((p) => {
+            if (value === "bottom-right") delete p.toast_position;
+            else p.toast_position = value;
+          }, cx, "toast_position")),
+          "toast_position",
+        ),
+        this.row(
+          t,
           "Send a test notification",
           window()?.platform === "macos"
             ? "macOS may ask for permission the first time."
