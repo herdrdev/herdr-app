@@ -1,19 +1,25 @@
 import { test, expect } from "bun:test";
+import * as nodeFs from "node:fs/promises";
 import { readFile, mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const source = await readFile(new URL("../defaults/mods/files/main.js", import.meta.url), "utf8");
 const directorySource = source.slice(source.indexOf("async function directory("), source.indexOf("\nexport default class"));
-const loadDirectory = (exec: Function, platform: string, settings = {}) => new Function("exec", "window", "settings", `${directorySource}; return directory;`)(exec, () => ({ platform }), () => settings);
+const loadDirectory = (exec: Function, platform: string, settings = {}, fs: unknown = nodeFs) => new Function("exec", "window", "settings", "fs", `${directorySource}; return directory;`)(exec, () => ({ platform }), () => settings, fs);
+// What fs.readdir does for a folder outside the home folder: the shell listings below are what these tests check.
+const outsideHome = { readdir: async () => { throw new Error("outside the home folder"); } };
+const spawn = async (command: string, args: string[]) => {
+  // Hidden like the app's spawns: a visible console would give PowerShell UTF-8 and hide code page bugs.
+  const p = Bun.spawn([command, ...args], { stdout: "pipe", stderr: "pipe", windowsHide: true });
+  const [code, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  return { code, stdout, stderr };
+};
 const directory = loadDirectory(
-  async (command: string, args: string[]) => {
-    // Hidden like the app's spawns: a visible console would give PowerShell UTF-8 and hide code page bugs.
-    const p = Bun.spawn([command, ...args], { stdout: "pipe", stderr: "pipe", windowsHide: true });
-    const [code, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
-    return { code, stdout, stderr };
-  },
+  spawn,
   process.platform === "win32" ? "windows" : process.platform,
+  {},
+  outsideHome,
 );
 
 test("Files previews guest files under / without constructing a UNC path", async () => {
@@ -140,6 +146,63 @@ test("Files follows directory links one level at a time", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Files lists a local Windows folder in-process, without starting PowerShell", async () => {
+  const root = await mkdtemp(join(process.platform === "linux" ? "/var/tmp" : tmpdir(), "herdr-files-local-"));
+  try {
+    const list = loadDirectory(async () => { throw new Error("no process should start"); }, "windows");
+    await mkdir(join(root, "child"));
+    await mkdir(join(root, ".git"));
+    await writeFile(join(root, "hello.txt"), "hello");
+    const entries = await list(root, null);
+    expect(entries).toHaveLength(2);
+    expect(entries).toContainEqual({ name: "child", dir: true });
+    expect(entries).toContainEqual({ name: "hello.txt", dir: false });
+    for (let i = 0; i < 510; i++) await writeFile(join(root, `file-${i}`), "");
+    expect(await list(root, null)).toHaveLength(501);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Files lists links to folders as folders in-process, as the PowerShell listing does", async () => {
+  const root = await mkdtemp(join(process.platform === "linux" ? "/var/tmp" : tmpdir(), "herdr-files-local-links-"));
+  try {
+    const list = loadDirectory(async () => { throw new Error("no process should start"); }, "windows");
+    const windows = process.platform === "win32";
+    await mkdir(join(root, "versions"));
+    await writeFile(join(root, "ordinary.txt"), "ordinary");
+    if (windows) {
+      // Junctions need no symlink privilege.
+      await symlink(join(root, "versions"), join(root, "folder-link"), "junction");
+      await mkdir(join(root, "gone"));
+      await symlink(join(root, "gone"), join(root, "dangling"), "junction");
+      await rm(join(root, "gone"), { recursive: true });
+    } else {
+      await symlink("versions", join(root, "folder-link"), "dir");
+      await symlink(join(root, "ordinary.txt"), join(root, "file-link"), "file");
+      await symlink(join(root, "missing"), join(root, "dangling"), "dir");
+    }
+    const entries = await list(root, null);
+    expect(entries).toContainEqual({ name: "versions", dir: true });
+    expect(entries).toContainEqual({ name: "folder-link", dir: true });
+    expect(entries).toContainEqual({ name: "ordinary.txt", dir: false });
+    expect(entries).toContainEqual({ name: "dangling", dir: false });
+    if (!windows) expect(entries).toContainEqual({ name: "file-link", dir: false });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Files falls back to PowerShell for a Windows folder it cannot read in-process", async () => {
+  const calls: string[] = [];
+  const list = loadDirectory(async (command: string) => {
+    calls.push(command);
+    return { code: 0, stdout: '[{"name":"note.txt","dir":false}]', stderr: "" };
+  }, "windows", {}, outsideHome);
+  expect(await list("D:/work", null)).toEqual([{ name: "note.txt", dir: false }]);
+  expect(calls).toEqual(["powershell"]);
 });
 
 test("Files uses guest shell only for WSL or remote folders on Windows", async () => {
