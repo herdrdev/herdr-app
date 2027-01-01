@@ -609,6 +609,8 @@ pub struct AppWindow {
     drag_from: Option<Point<Pixels>>,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
     blur_applied: bool,
+    #[cfg(windows)]
+    dwm_dark_applied: Option<bool>,
     focused_pane: Option<String>,
     /// The mod block holding the keyboard for directional navigation.
     focused_block: Option<String>,
@@ -739,6 +741,8 @@ impl AppWindow {
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
             blur_applied: false,
+            #[cfg(windows)]
+            dwm_dark_applied: None,
             focused_pane: None,
             focused_block: None,
             synced_model_pane: None,
@@ -5223,21 +5227,48 @@ impl AppWindow {
 
     /// A pane in its frame: the look, and the header mod above or below it
     /// (on hover: drawn over the terminal, so it never resizes).
-    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, scope: corners::Scope<'_>, cx: &mut Context<Self>) -> AnyElement {
+    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, scope: corners::Scope<'_>, acrylic: Option<AcrylicBg<'_>>, terminal_paints_bg: bool, cx: &mut Context<Self>) -> AnyElement {
         let own_cover = scope.pane_cover();
         let cover = own_cover.as_ref().or_else(|| scope.active());
         let line = frame.border(on);
         let f = frame.style;
+        let (pane_radii, own_spandrel, head_corners, body_corners) =
+            acrylic_pane_geometry(n, f, line, acrylic);
+        let has_pane_radii = corners::has_radii(pane_radii);
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
             el = el.rounded(settings::z(r));
+        } else if has_pane_radii {
+            el = apply_radii(el, pane_radii, 0.);
         }
-        if let Some(bg) = &f.background {
-            el = paint(el, bg);
+        let pane_bg = f.background.as_ref().map(BgRef::Paint).or_else(|| acrylic.and_then(|ac| ac.inherited));
+        match acrylic {
+            Some(_) if terminal_paints_bg => {
+                // Terminal body paints its own translucent background once; the header paints below.
+            }
+            Some(ac) => {
+                if let Some(bg) = pane_bg {
+                    el = paint_bg(el, bg, ac.opacity);
+                }
+            }
+            None => {
+                if let Some(bg) = &f.background {
+                    el = paint(el, bg);
+                }
+            }
         }
+        let mut border_color = None;
         if let Some(l) = line {
-            el = el.border(settings::z(l.width)).border_color(c(&l.color));
+            let mut color = c(&l.color);
+            if let Some(ac) = acrylic
+                && f.border.as_ref() == Some(l)
+                && matches!(&f.background, Some(Paint::Color(bg)) if *bg == l.color)
+            {
+                color = color.opacity(color.a * ac.opacity);
+            }
+            border_color = Some(color);
+            el = el.border(settings::z(l.width)).border_color(color);
         }
         // A resting border in the frame's own opaque color is spacing, not a line. While a
         // program colors the header, that strip takes the program's color too, so nothing
@@ -5265,6 +5296,16 @@ impl AppWindow {
                         let scale = window.scale_factor();
                         // GPUI's own border rounding, so the strip is exactly the border.
                         let w = gpui::px((corners::stroke_pixels(settings::z(width), scale) / scale).min(f32::from(b.size.width) / 2.));
+                        if has_pane_radii {
+                            let outer = corners::zoomed_corners(pane_radii, 0.);
+                            let col = hsla(color);
+                            window.paint_quad(gpui::quad(b, outer, col.opacity(0.), w, col, BorderStyle::default()));
+                            if let Some(v) = veil {
+                                let dim = hsla(crate::vt::theme().bg).opacity(v);
+                                window.paint_quad(gpui::quad(b, outer, dim.opacity(0.), w, dim, BorderStyle::default()));
+                            }
+                            return;
+                        }
                         let edges = [
                             gpui::Bounds::new(b.origin, gpui::size(b.size.width, w)),
                             gpui::Bounds::new(gpui::point(b.origin.x, b.origin.y + b.size.height - w), gpui::size(b.size.width, w)),
@@ -5281,6 +5322,17 @@ impl AppWindow {
                 ).absolute().inset_0()),
                 None => el,
             };
+            if let Some(outside) = own_spandrel {
+                let opaque_border = line.is_some_and(|l| l.width >= 1.)
+                    && border_color.is_some_and(|col| col.a >= 1.);
+                let stroke = if opaque_border { 0.5 } else { 0.0 };
+                return div()
+                    .size_full()
+                    .relative()
+                    .child(corners::spandrel_canvas(pane_radii, outside, stroke))
+                    .child(el)
+                    .into_any_element();
+            }
             match own_cover {
                 Some(cover) => cover.wrap(el),
                 None => el.into_any_element(),
@@ -5290,12 +5342,22 @@ impl AppWindow {
         let mut body = div().flex_1().min_h_0().flex().relative().child(inner);
         // No listeners, so no hitbox: clicks still reach the terminal below.
         // Use the terminal's opaque theme color even for transparent layouts.
-        let veil_layer = |v| div().absolute().inset_0().bg(crate::terminal::hsla(crate::vt::theme().bg).opacity(v));
+        let veil_layer = |v| apply_corners(div().absolute().inset_0().bg(crate::terminal::hsla(crate::vt::theme().bg).opacity(v)), body_corners);
         if let Some(v) = veil {
             body = body.child(veil_layer(v));
         }
         let Some(h) = &f.header else { return finish(el.child(body)) };
         let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
+        if has_pane_radii {
+            head = apply_corners(head, head_corners);
+        }
+        if let Some(ac) = acrylic
+            && terminal_paints_bg
+            && !h.hover()
+            && let Some(bg) = pane_bg
+        {
+            head = paint_bg(head, bg, ac.opacity);
+        }
         if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
             && let Some(term) = self.pane_term(&n.id)
         {
@@ -5314,9 +5376,9 @@ impl AppWindow {
                 move |bounds, color, window, _| {
                     if let Some(color) = color {
                         use crate::terminal::hsla;
-                        window.paint_quad(gpui::fill(bounds, hsla(color)));
+                        window.paint_quad(gpui::fill(bounds, hsla(color)).corner_radii(head_corners));
                         if let Some(v) = veil {
-                            window.paint_quad(gpui::fill(bounds, hsla(crate::vt::theme().bg).opacity(v)));
+                            window.paint_quad(gpui::fill(bounds, hsla(crate::vt::theme().bg).opacity(v)).corner_radii(head_corners));
                         }
                     }
                 },
@@ -5348,14 +5410,110 @@ impl AppWindow {
     }
 
     /// `frame`: how panes are wrapped here (inside a framed tab), else None.
-    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, scope: corners::Scope<'_>, acrylic: Option<AcrylicBg<'_>>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         let own_cover = corners::Cover::new(n, scope);
         let scope = own_cover.as_ref().map_or_else(|| scope.below(n), corners::Scope::Active);
         let mut el = div().relative().overflow_hidden().size_full().flex();
         let bounds_map = self.bounds.clone();
         let id = n.id.clone();
         el = el.child(canvas(move |b, _, _| { bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
-        el = apply_look(el, n, focused.contains(&n.id));
+        let is_focused = focused.contains(&n.id);
+        let mut own_acrylic_cut = None;
+        let child_acrylic = acrylic.map(|ac| {
+            let own_bg = n.focus.as_ref().filter(|_| is_focused)
+                .and_then(|f| f.background.as_deref())
+                .map(BgRef::Color)
+                .or_else(|| n.background.as_ref().map(BgRef::Paint));
+            let radii = if !corners::has_radii(ac.radii)
+                && let Some(cut) = corners::acrylic_node_cut(n)
+            {
+                own_acrylic_cut = Some(cut);
+                cut.radii
+            } else if n.radius.is_some_and(|r| r != 0.) {
+                [0.; 4]
+            } else {
+                ac.radii
+            };
+            AcrylicBg {
+                opacity: ac.opacity,
+                inherited: own_bg.or(ac.inherited),
+                radii,
+                pane_corners: if own_acrylic_cut.is_some() || n.radius.is_some_and(|r| r != 0.) {
+                    None
+                } else {
+                    ac.pane_corners
+                },
+            }
+        });
+        if let (Some(ac), Some(cut)) = (child_acrylic, own_acrylic_cut) {
+            el = el.child(corners::spandrel_canvas(
+                cut.radii,
+                cut.outside.opacity(ac.opacity),
+                0.0,
+            ));
+        }
+        let block_terminal_paints = match &n.kind {
+            Kind::Block { content: Content::Terminal { .. } } => self.pane_term(&n.id).is_some(),
+            Kind::Block { content: Content::Agent { .. } } => self.shown_agent().and_then(|addr| self.agent_view(&n.id, &addr)).is_some(),
+            _ => false,
+        };
+        let mut children_acrylic = child_acrylic;
+        if let Some(ac) = child_acrylic {
+            let paints_self = match &n.kind {
+                Kind::Row { children } | Kind::Column { children } => !children.iter().any(|c| !c.hidden),
+                Kind::Stack { .. } => n.active_child().is_none(),
+                Kind::Block { content } => match content {
+                    Content::Context { .. } => self.model.active_tab().is_none() && self.documents.get("").is_some_and(|s| s.layout() == "loading"),
+                    Content::Terminal { .. } | Content::Agent { .. } => !block_terminal_paints && !(n.is_pane() && frame.is_some()),
+                    Content::Mod { .. } => !(n.is_pane() && frame.is_some()),
+                },
+            };
+            if paints_self {
+                if let Some(bg) = ac.inherited {
+                    el = paint_bg(el, bg, ac.opacity);
+                }
+                if corners::has_radii(ac.radii) && n.radius.unwrap_or(0.) == 0. {
+                    el = apply_radii(el, ac.radii, 0.);
+                }
+            } else if n.padding.is_some()
+                && let Some(bg) = ac.inherited
+            {
+                let (py_raw, px_raw) = pane_size::padding(n);
+                let (py, px) = (settings::z(py_raw), settings::z(px_raw));
+                if corners::has_radii(ac.radii) && n.radius.unwrap_or(0.) == 0.
+                    && let Some(col) = bg_solid_color(bg)
+                {
+                    let mut ring = apply_radii(div().absolute().inset_0(), ac.radii, 0.)
+                        .border_color(col.opacity(col.a * ac.opacity));
+                    if py > gpui::px(0.) {
+                        ring = ring.border_t(py).border_b(py);
+                    }
+                    if px > gpui::px(0.) {
+                        ring = ring.border_l(px).border_r(px);
+                    }
+                    el = el.child(ring);
+                    let inset = py_raw.max(px_raw);
+                    children_acrylic = Some(AcrylicBg {
+                        radii: ac.radii.map(|r| if r > 0. { (r - inset).max(0.) } else { 0. }),
+                        ..ac
+                    });
+                } else {
+                    if py > gpui::px(0.) {
+                        el = el
+                            .child(paint_bg(div().absolute().top_0().left_0().right_0().h(py), bg, ac.opacity))
+                            .child(paint_bg(div().absolute().bottom_0().left_0().right_0().h(py), bg, ac.opacity));
+                    }
+                    if px > gpui::px(0.) {
+                        el = el
+                            .child(paint_bg(div().absolute().top(py).bottom(py).left_0().w(px), bg, ac.opacity))
+                            .child(paint_bg(div().absolute().top(py).bottom(py).right_0().w(px), bg, ac.opacity));
+                    }
+                }
+            }
+            el = apply_look_without_bg(el, n, is_focused);
+        } else {
+            el = apply_look(el, n, is_focused);
+        }
         if let Some(cover) = scope.active()
             && corners::conflicting_look(n)
         {
@@ -5366,10 +5524,19 @@ impl AppWindow {
         }
         let el = match &n.kind {
             Kind::Block { content } => {
-                let inner = self.render_block(n, content, focused, scope, rendered_dividers, cx);
+                let terminal_radii = if n.is_pane() && let Some(f) = frame {
+                    acrylic_pane_geometry(n, f.style, f.border(is_focused), children_acrylic).3
+                } else if let Some(ac) = children_acrylic
+                    && n.radius.unwrap_or(0.) == 0.
+                {
+                    corners::zoomed_corners(ac.radii, 0.)
+                } else {
+                    gpui::Corners::default()
+                };
+                let inner = self.render_block(n, content, focused, scope, children_acrylic, terminal_radii, rendered_dividers, cx);
                 if n.is_pane() {
                     match frame {
-                        Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope, cx)),
+                        Some(f) => el.child(self.frame_pane(n, f, is_focused, inner, scope, children_acrylic, block_terminal_paints, cx)),
                         None => el.child(match scope.pane_cover() {
                             Some(cover) => cover.wrap(inner),
                             None => inner,
@@ -5390,14 +5557,19 @@ impl AppWindow {
                     .map(|c| pane_size::weight(c))
                     .sum::<f32>()
                     .max(f32::EPSILON);
+                let count = shown.len();
                 for (i, child) in shown.iter().enumerate() {
                     if i > 0 {
-                        el = el.child(self.separator(n, axis, gap, i - 1, rendered_dividers, cx));
+                        el = el.child(self.separator(n, axis, gap, i - 1, children_acrylic, rendered_dividers, cx));
                     }
+                    let slot_acrylic = children_acrylic.map(|ac| AcrylicBg {
+                        radii: split_axis_radii(ac.radii, axis, i == 0, i + 1 == count),
+                        ..ac
+                    });
                     // No clipping here: a child's shadow may fall outside it (the child clips itself).
                     let mut slot = div().relative().flex().min_w_0().min_h_0();
                     slot = sized(slot, child, axis, total);
-                    el = el.child(slot.child(self.render_node(child, focused, frame, scope, rendered_dividers, cx)));
+                    el = el.child(slot.child(self.render_node(child, focused, frame, scope, slot_acrylic, rendered_dividers, cx)));
                 }
                 el
             }
@@ -5409,10 +5581,29 @@ impl AppWindow {
                         HeaderContent::Mod { .. } => self.render_slot(&format!("{}#header", n.id), cx),
                         HeaderContent::Builtin(_) => self.builtin_tabs(n, cx),
                     };
-                    (h.bottom(), div().flex_none().h(settings::z(height)).w_full().flex().child(head))
+                    let mut strip = div().flex_none().h(settings::z(height)).w_full().flex();
+                    if let Some(ac) = children_acrylic {
+                        if let Some(bg) = ac.inherited {
+                            strip = paint_bg(strip, bg, ac.opacity);
+                        }
+                        let strip_radii = if h.bottom() {
+                            [0., 0., ac.radii[2], ac.radii[3]]
+                        } else {
+                            [ac.radii[0], ac.radii[1], 0., 0.]
+                        };
+                        if corners::has_radii(strip_radii) {
+                            strip = apply_radii(strip, strip_radii, 0.);
+                        }
+                    }
+                    (h.bottom(), strip.child(head))
+                });
+                let body_acrylic = children_acrylic.map(|ac| match header.as_ref() {
+                    Some(h) if h.bottom() => AcrylicBg { radii: [ac.radii[0], ac.radii[1], 0., 0.], ..ac },
+                    Some(_) => AcrylicBg { radii: [0., 0., ac.radii[2], ac.radii[3]], ..ac },
+                    None => ac,
                 });
                 let body = match n.active_child() {
-                    Some(child) => self.render_node(child, focused, frame, scope, rendered_dividers, cx),
+                    Some(child) => self.render_node(child, focused, frame, scope, body_acrylic, rendered_dividers, cx),
                     None => div().into_any_element(),
                 };
                 let body = div().flex_1().min_h_0().flex().child(body);
@@ -5431,10 +5622,13 @@ impl AppWindow {
         }
     }
 
-    fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, acrylic: Option<AcrylicBg<'_>>, terminal_radii: gpui::Corners<Pixels>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
             Content::Terminal { .. } => match self.pane_term(&n.id) {
                 Some(t) => {
+                    if t.view.read(cx).set_corner_radii(terminal_radii) {
+                        t.view.update(cx, |_, cx| cx.notify());
+                    }
                     let id = n.id.clone();
                     div()
                         .size_full()
@@ -5459,7 +5653,12 @@ impl AppWindow {
             Content::Mod { .. } => self.render_slot(&n.id, cx),
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
-                    Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),
+                    Some(t) => {
+                        if t.view.read(cx).set_corner_radii(terminal_radii) {
+                            t.view.update(cx, |_, cx| cx.notify());
+                        }
+                        div().size_full().child(shown_terminal(&t.view, cx)).into_any_element()
+                    }
                     None => div().into_any_element(),
                 },
                 None => div()
@@ -5480,7 +5679,18 @@ impl AppWindow {
                             (Some(pane), Some(style)) if std::ptr::eq(pane, style) => scope.for_tab(n, &tab.root, style),
                             _ => scope,
                         };
-                        self.render_node(tab.shown(), focused, frame, tab_scope, rendered_dividers, cx)
+                        let tab_acrylic = acrylic.map(|ac| {
+                            let pane_corners = if !corners::has_radii(ac.radii)
+                                && let (Some(pane), Some(style)) = (pane.as_ref(), style)
+                                && std::ptr::eq(pane, style)
+                            {
+                                corners::acrylic_pane_cut(n, &tab.root, style)
+                            } else {
+                                ac.pane_corners
+                            };
+                            AcrylicBg { pane_corners, ..ac }
+                        });
+                        self.render_node(tab.shown(), focused, frame, tab_scope, tab_acrylic, rendered_dividers, cx)
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
@@ -5490,17 +5700,44 @@ impl AppWindow {
                                 |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
                             );
                         let surface = c("surface");
-                        let opacity = settings::get().terminal_opacity;
+                        let opacity = match acrylic {
+                            Some(ac) => (settings::get().terminal_opacity * ac.opacity).clamp(0.0, 1.0),
+                            None => settings::get().terminal_opacity,
+                        };
                         let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
-                        div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
+                        let mut card = div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity));
+                        let mut empty_spandrel = None;
+                        if let Some(ac) = acrylic
+                            && pane.as_ref().and_then(|frame| frame.radius).unwrap_or(0.) == 0.
+                        {
+                            if corners::has_radii(ac.radii) {
+                                card = apply_radii(card, ac.radii, 0.);
+                            } else if let Some(cut) = pane.as_ref().and_then(|f| f.corners.as_ref()).and_then(corners::Cut::new) {
+                                card = apply_radii(card, cut.radii, 0.);
+                                empty_spandrel = Some((cut.radii, cut.outside.opacity(ac.opacity)));
+                            } else {
+                                card = card.rounded(radius);
+                            }
+                        } else {
+                            card = card.rounded(radius);
+                        }
+                        let card = card
                             .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
                                 .flex().flex_col().items_center().gap(settings::z(8.0))
                                 .p(settings::z(12.0)).text_center().whitespace_normal()
-                                .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
+                                .when(opacity < 1.0 && acrylic.is_none(), |d| d.bg(surface).rounded(radius))
                                 .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c("foreground")).child("No space open"))
-                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
-                            .into_any_element()
+                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)));
+                        match empty_spandrel {
+                            Some((radii, outside)) => div()
+                                .size_full()
+                                .relative()
+                                .child(corners::spandrel_canvas(radii, outside, 0.0))
+                                .child(card)
+                                .into_any_element(),
+                            None => card.into_any_element(),
+                        }
                     }
                 };
                 if let Some(cover) = scope.active()
@@ -5589,7 +5826,7 @@ impl AppWindow {
         row.into_any_element()
     }
 
-    fn separator(&self, n: &Node, axis: Axis, gap: f32, index: usize, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn separator(&self, n: &Node, axis: Axis, gap: f32, index: usize, acrylic: Option<AcrylicBg<'_>>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         let row = axis == Axis::Row;
         let zoom = settings::zoom();
         let resizable = self.resizable_divider(n, index).is_some();
@@ -5602,12 +5839,21 @@ impl AppWindow {
         let width = pane_size::separator_width(n, gap) * zoom;
         let mut sep = div().flex_none().relative().flex().items_center().justify_center();
         sep = if row { sep.w(px(width)).h_full() } else { sep.h(px(width)).w_full() };
+        if let Some(ac) = acrylic
+            && let Some(bg) = ac.inherited
+        {
+            sep = paint_bg(sep, bg, ac.opacity);
+        }
         if let Some((w, color)) = line {
             let top = traffic_light_divider_inset(n, axis, index, cfg!(target_os = "macos"), zoom) * zoom;
             if top > 0.0
                 && let Some(Paint::Color(background)) = n.children().iter().filter(|child| !child.hidden).nth(index).and_then(|child| child.background.as_ref())
             {
-                sep = sep.bg(c(background));
+                let col = c(background);
+                sep = sep.bg(match acrylic {
+                    Some(ac) => col.opacity(col.a * ac.opacity),
+                    None => col,
+                });
             }
             sep = sep.child(separator_line(row, w, color, top));
         }
@@ -5759,7 +6005,7 @@ impl AppWindow {
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
-                Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
+                Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, None, rendered_dividers, cx),
                 None => self.render_slot(&o.slot, cx),
             };
             // Keep the backdrop through mouse-up. The tabs underneath select on release.
@@ -6465,6 +6711,100 @@ fn program_of(report: &Value, argv: Option<&Value>) -> Value {
     crate::programs::of(app, &argv)
 }
 
+#[derive(Clone, Copy)]
+enum BgRef<'a> {
+    Paint(&'a Paint),
+    Color(&'a str),
+}
+
+#[derive(Clone, Copy)]
+struct AcrylicBg<'a> {
+    opacity: f32,
+    inherited: Option<BgRef<'a>>,
+    radii: [f32; 4],
+    pane_corners: Option<corners::Cut>,
+}
+
+fn bg_solid_color(bg: BgRef<'_>) -> Option<Hsla> {
+    match bg {
+        BgRef::Color(name) => Some(c(name)),
+        BgRef::Paint(Paint::Color(name)) => Some(c(name)),
+        _ => None,
+    }
+}
+
+fn split_axis_radii(radii: [f32; 4], axis: Axis, is_first: bool, is_last: bool) -> [f32; 4] {
+    match axis {
+        Axis::Row => [
+            if is_first { radii[0] } else { 0. },
+            if is_last { radii[1] } else { 0. },
+            if is_last { radii[2] } else { 0. },
+            if is_first { radii[3] } else { 0. },
+        ],
+        Axis::Column => [
+            if is_first { radii[0] } else { 0. },
+            if is_first { radii[1] } else { 0. },
+            if is_last { radii[2] } else { 0. },
+            if is_last { radii[3] } else { 0. },
+        ],
+    }
+}
+
+fn apply_corners(mut el: Div, c: gpui::Corners<Pixels>) -> Div {
+    if c.top_left > gpui::px(0.) { el = el.rounded_tl(c.top_left); }
+    if c.top_right > gpui::px(0.) { el = el.rounded_tr(c.top_right); }
+    if c.bottom_right > gpui::px(0.) { el = el.rounded_br(c.bottom_right); }
+    if c.bottom_left > gpui::px(0.) { el = el.rounded_bl(c.bottom_left); }
+    el
+}
+
+fn apply_radii(el: Div, radii: [f32; 4], inset: f32) -> Div {
+    apply_corners(el, corners::zoomed_corners(radii, inset))
+}
+
+fn acrylic_pane_geometry(
+    n: &Node,
+    f: &PaneFrame,
+    line: Option<&Line>,
+    acrylic: Option<AcrylicBg<'_>>,
+) -> ([f32; 4], Option<Hsla>, gpui::Corners<Pixels>, gpui::Corners<Pixels>) {
+    let Some(ac) = acrylic else {
+        return ([0.; 4], None, gpui::Corners::default(), gpui::Corners::default());
+    };
+    if f.radius.unwrap_or(0.) != 0. || n.radius.unwrap_or(0.) != 0. {
+        return ([0.; 4], None, gpui::Corners::default(), gpui::Corners::default());
+    }
+    let (radii, own_spandrel) = if corners::has_radii(ac.radii) {
+        (ac.radii, None)
+    } else if let Some(cut) = ac.pane_corners {
+        (cut.radii, Some(cut.outside.opacity(ac.opacity)))
+    } else {
+        return ([0.; 4], None, gpui::Corners::default(), gpui::Corners::default());
+    };
+    let bw = line.map_or(0., |l| f32::from(settings::z(l.width)));
+    let inner = corners::zoomed_corners(radii, bw);
+    let (head, body) = match &f.header {
+        Some(h) if !h.hover() && !h.bottom() => (
+            gpui::Corners { top_left: inner.top_left, top_right: inner.top_right, bottom_right: gpui::px(0.), bottom_left: gpui::px(0.) },
+            gpui::Corners { top_left: gpui::px(0.), top_right: gpui::px(0.), bottom_right: inner.bottom_right, bottom_left: inner.bottom_left },
+        ),
+        Some(h) if !h.hover() && h.bottom() => (
+            gpui::Corners { top_left: gpui::px(0.), top_right: gpui::px(0.), bottom_right: inner.bottom_right, bottom_left: inner.bottom_left },
+            gpui::Corners { top_left: inner.top_left, top_right: inner.top_right, bottom_right: gpui::px(0.), bottom_left: gpui::px(0.) },
+        ),
+        Some(h) if h.hover() && !h.bottom() => (
+            gpui::Corners { top_left: inner.top_left, top_right: inner.top_right, bottom_right: gpui::px(0.), bottom_left: gpui::px(0.) },
+            inner,
+        ),
+        Some(h) if h.hover() && h.bottom() => (
+            gpui::Corners { top_left: gpui::px(0.), top_right: gpui::px(0.), bottom_right: inner.bottom_right, bottom_left: inner.bottom_left },
+            inner,
+        ),
+        _ => (gpui::Corners::default(), inner),
+    };
+    (radii, own_spandrel, head, body)
+}
+
 fn apply_look(el: Div, n: &Node, focused: bool) -> Div {
     let mut el = el;
     let focus = n.focus.as_ref().filter(|_| focused);
@@ -6473,6 +6813,11 @@ fn apply_look(el: Div, n: &Node, focused: bool) -> Div {
     } else if let Some(bg) = &n.background {
         el = paint(el, bg);
     }
+    apply_look_without_bg(el, n, focused)
+}
+
+fn apply_look_without_bg(el: Div, n: &Node, focused: bool) -> Div {
+    let mut el = el;
     if let Some(line) = pane_size::node_border(n, focused) {
         el = el.border(settings::z(line.width)).border_color(c(&line.color));
     }
@@ -6499,6 +6844,29 @@ fn paint(el: Div, bg: &Paint) -> Div {
             };
             el.child(img(mods::app_dir().join(image)).absolute().top_0().left_0().size_full().object_fit(fit))
         }
+    }
+}
+
+fn paint_bg(el: Div, bg: BgRef<'_>, opacity: f32) -> Div {
+    match bg {
+        BgRef::Color(name) => {
+            let col = c(name);
+            el.bg(col.opacity(col.a * opacity))
+        }
+        BgRef::Paint(Paint::Color(name)) => {
+            let col = c(name);
+            el.bg(col.opacity(col.a * opacity))
+        }
+        BgRef::Paint(Paint::Gradient { gradient: [a, b], angle }) => {
+            let ca = c(a);
+            let cb = c(b);
+            el.bg(linear_gradient(
+                *angle,
+                linear_color_stop(ca.opacity(ca.a * opacity), 0.),
+                linear_color_stop(cb.opacity(cb.a * opacity), 1.),
+            ))
+        }
+        BgRef::Paint(image @ Paint::Image { .. }) => paint(el, image),
     }
 }
 
@@ -6560,9 +6928,17 @@ impl Render for AppWindow {
         }
         let focused = self.focused_path(window, cx);
         let mut rendered_dividers = HashSet::new();
+        let current = settings::get();
         let background = c("background");
-        let scope = corners::Scope::root(self.chrome.window_blur, background);
-        let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
+        let blur = self.chrome.window_blur || current.window_acrylic;
+        let root_acrylic = current.window_acrylic.then_some(AcrylicBg {
+            opacity: current.window_opacity,
+            inherited: Some(BgRef::Color("background")),
+            radii: [0.; 4],
+            pane_corners: None,
+        });
+        let scope = corners::Scope::root(blur, background);
+        let tree = self.render_node(self.shown_chrome(), &focused, None, scope, root_acrylic, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
@@ -6577,9 +6953,9 @@ impl Render for AppWindow {
             .key_context(key_context("Herdr", "layout", &self.layout_name))
             .size_full()
             .relative()
-            .bg(background)
+            .when(!current.window_acrylic, |d| d.bg(background))
             .text_color(c("foreground"))
-            .font_family(settings::get().ui_font_family.clone())
+            .font_family(current.ui_font_family.clone())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
                 #[cfg(any(target_os = "macos", test))]
                 if matches!(a.id(), "terminal.copy" | "terminal.paste")

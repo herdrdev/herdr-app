@@ -23,6 +23,15 @@ use std::sync::Arc;
 
 const OUTPUT_TIME_PER_TURN: Duration = Duration::from_millis(6);
 
+fn effective_terminal_opacity() -> f32 {
+    let s = crate::settings::get();
+    if s.window_acrylic {
+        (s.terminal_opacity * s.window_opacity).clamp(0.0, 1.0)
+    } else {
+        s.terminal_opacity
+    }
+}
+
 fn output_turn(
     first: Stream,
     rx: &async_channel::Receiver<Stream>,
@@ -189,6 +198,8 @@ struct Grid {
     painted: Vec<PaintedRow>,
     /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    /// Per-corner radii applied to the terminal's background quad in acrylic mode.
+    corner_radii: Corners<Pixels>,
 }
 
 pub struct TerminalView {
@@ -322,7 +333,7 @@ impl Grid {
         padding.choice = frame.alt_screen.then(|| padding_background(&frame, padding.choice)).flatten();
         padding.background = match padding.choice {
             Some(Some(color)) => Some(color),
-            Some(None) if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. => Some(frame.bg),
+            Some(None) if frame.bg != vt::theme().bg && effective_terminal_opacity() == 1. => Some(frame.bg),
             _ => None,
         };
         Some(frame)
@@ -447,6 +458,7 @@ impl TerminalView {
                 track: None,
                 painted: Vec::new(),
                 painted_with: (0, Size::default(), font(""), 0, 0, false, false),
+                corner_radii: Corners::default(),
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -830,6 +842,15 @@ impl TerminalView {
     /// The window puts this terminal on screen in the frame it's building.
     pub fn mark_shown(&self) {
         self.shown_in.set(FRAME.load(Ordering::Relaxed));
+    }
+
+    pub(crate) fn set_corner_radii(&self, radii: Corners<Pixels>) -> bool {
+        let mut g = self.grid.borrow_mut();
+        if g.corner_radii == radii {
+            return false;
+        }
+        g.corner_radii = radii;
+        true
     }
 
     /// A hidden pane cannot render its focus loss.
@@ -2919,7 +2940,7 @@ fn paint_size_hatch(pane: Bounds<Pixels>, content: Bounds<Pixels>, window: &mut 
     }
 }
 
-fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) {
+fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, corner_radii: Corners<Pixels>, window: &mut Window, cx: &mut App) {
     #[derive(PartialEq)]
     enum ImageLayer {
         BelowBackground,
@@ -2974,7 +2995,9 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let marked = g.marked.clone();
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+    window.paint_quad(
+        fill(bounds, hsla(frame.bg).opacity(effective_terminal_opacity())).corner_radii(corner_radii),
+    );
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -3373,7 +3396,10 @@ impl Render for TerminalView {
             .size_full()
             .relative()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
-            .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
+            // Under acrylic, the terminal canvas paints the single translucent background layer.
+            .when(!crate::settings::get().window_acrylic, |d| {
+                d.bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
+            })
             .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, window, cx| {
                 if this.find_field_focused(window, cx)
                     && let Ok((name, args)) = a.command()
@@ -3498,8 +3524,17 @@ impl Render for TerminalView {
                         (grid.frame_for_padding(), content, foreign)
                     },
                     move |bounds, (frame, content, foreign), window, cx| {
+                        let mut corner_radii = grid_paint.borrow().corner_radii;
+                        if content.right() < bounds.right() {
+                            corner_radii.top_right = px(0.);
+                            corner_radii.bottom_right = px(0.);
+                        }
+                        if content.bottom() < bounds.bottom() {
+                            corner_radii.bottom_left = px(0.);
+                            corner_radii.bottom_right = px(0.);
+                        }
                         window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
-                            paint_grid(content, &grid_paint, focused, frame, window, cx);
+                            paint_grid(content, &grid_paint, focused, frame, corner_radii, window, cx);
                         });
                         if foreign {
                             paint_size_hatch(bounds, content, window);
@@ -5024,7 +5059,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let grid = self.0.clone();
                 canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-                    paint_grid(bounds, &grid, false, None, window, cx);
+                    paint_grid(bounds, &grid, false, None, Corners::default(), window, cx);
                 }).size_full()
             }
         }

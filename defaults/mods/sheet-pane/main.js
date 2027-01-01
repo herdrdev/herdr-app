@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home } from "herdr";
+import { panes, props, run, settings, theme, home } from "herdr";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -69,7 +69,7 @@ export default class Pane extends View {
       .px(14)
       .gap(8)
       .items_center()
-      .when(!background, el => el.bg(t.background))
+      .when(!background && !settings().window_acrylic, el => el.bg(t.background))
       .text_size(12.5)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))

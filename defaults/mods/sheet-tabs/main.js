@@ -268,7 +268,15 @@ export default class Tabs extends View {
     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
-    const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
+    const s = settings();
+    const withAlpha = (hex, alpha) => {
+      if (typeof hex !== "string" || !hex.startsWith("#") || hex.length < 7) return hex;
+      const baseAlpha = hex.length >= 9 ? parseInt(hex.slice(7, 9), 16) / 255 : 1;
+      const a = Math.round(Math.max(0, Math.min(1, baseAlpha * alpha)) * 255).toString(16).padStart(2, "0");
+      return hex.slice(0, 7) + a;
+    };
+    const activeTabBg = sheetColor ?? (s.window_acrylic ? withAlpha(t.background, s.window_opacity ?? 0.7) : t.background);
+    const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(activeTabBg);
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
       const program = lead?.program;
@@ -277,7 +285,7 @@ export default class Tabs extends View {
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
       const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
-        .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
+        .when(c.active, el => el.bg(activeTabBg).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
         .text_color(ink)

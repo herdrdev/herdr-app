@@ -62,14 +62,22 @@ impl AppWindow {
         });
     }
 
-    /// The root's `window_blur`: frosted glass behind the window, else opaque.
+    /// The root's `window_blur` or `settings.window_acrylic`: frosted glass behind the window, else opaque.
     pub(super) fn apply_blur(&mut self, window: &mut Window) {
-        let want = self.chrome.window_blur;
-        if self.blur_applied == want {
-            return;
+        let s = settings::get();
+        let want = self.chrome.window_blur || s.window_acrylic;
+        if self.blur_applied != want {
+            self.blur_applied = want;
+            window.set_background_appearance(if want { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque });
         }
-        self.blur_applied = want;
-        window.set_background_appearance(if want { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque });
+        #[cfg(windows)]
+        {
+            let dark = s.dark;
+            if self.dwm_dark_applied != Some(dark) {
+                self.dwm_dark_applied = Some(dark);
+                win::sync_dark_mode(window, dark);
+            }
+        }
     }
 
     /// What mods know about the window: `window()`.
@@ -258,6 +266,12 @@ mod win {
         }
     }
 
+    /// Syncs Windows' DWM dark-mode flag with Herdr's theme so Win11 Acrylic matches dark/light themes.
+    pub(super) fn sync_dark_mode(window: &Window, dark: bool) {
+        let Some(h) = hwnd(window) else { return };
+        gpui_windows::set_window_dark_mode(h as isize, dark);
+    }
+
     /// The `system` title bar: a strip in the theme, Windows' buttons on the
     /// right. Windows itself handles the areas (drag, snap layouts, double-click).
     pub(super) fn strip(maximized: bool, _cx: &mut Context<AppWindow>) -> AnyElement {
@@ -276,11 +290,17 @@ mod win {
                     .group_hover(id, move |s| s.text_color(hover_text)))
         };
         let red: Hsla = rgb(0xc42b1c).into();
+        let s = settings::get();
+        let strip_bg = s.window_acrylic.then(|| {
+            let col = c("chrome");
+            col.opacity(col.a * s.window_opacity)
+        });
         div()
             .flex_none()
             .h(settings::z(WIN_STRIP))
             .w_full()
             .flex()
+            .when_some(strip_bg, |d, bg| d.bg(bg))
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
             .child(button("win-min", include_bytes!("../../defaults/mods/tabs/win-min.svg"), WindowControlArea::Min, c("raised"), c("foreground")))
             .child(button("win-max", if maximized { include_bytes!("../../defaults/mods/tabs/win-restore.svg") } else { include_bytes!("../../defaults/mods/tabs/win-max.svg") }, WindowControlArea::Max, c("raised"), c("foreground")))
