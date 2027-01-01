@@ -317,7 +317,7 @@ export function layout(): unknown;
  *  Live, without reloading the mod. */
 export function layoutOptions(): Record<string, boolean | string>;
 
-/** The names of every layout in layouts/ (main first). */
+/** The names of every layout in layouts/ (main first), except settings.json's `hidden_layouts`. */
 export function layouts(): string[];
 
 /** Every command the app runs: its name, arguments and what it does (as `herdr-app commands`).

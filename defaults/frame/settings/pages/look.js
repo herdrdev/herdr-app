@@ -236,7 +236,7 @@ export const lookPage = {
       .children(
         // A theme named like a layout (themes/win98.json) is that layout's own.
         themes()
-          .filter((x) => Boolean(x.light) === light && (x.name === shared("layout") || !layouts().includes(x.name)))
+          .filter((x) => Boolean(x.light) === light && (x.name === shared("layout") || !(layouts().includes(x.name) || s.hidden_layouts?.includes(x.name))))
           .map(({ name, colors: c }) => {
           const on = name === current;
           const label = name.replace(/[-_]+/g, " ").replace(/(^|\s)\p{L}/gu, (initial) => initial.toUpperCase());
