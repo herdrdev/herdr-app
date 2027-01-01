@@ -3592,10 +3592,37 @@ impl AppWindow {
             Ok(None) => {}
             Err(error) => return json!({"error": error}),
         }
+        if reply.is_some()
+            && let Some(address) = Self::owned(&args, "terminal").filter(|t| !self.live.contains_key(t))
+        {
+            self.run_once_listed(address, name.to_owned(), args, reply.take(), window, cx);
+            return json!({ "ok": true });
+        }
         self.reply = None;
         self.dispatch(name, &args, person, window, cx);
         self.flush_documents(false, window, cx);
         self.reply.take().unwrap_or_else(|| json!({ "ok": true }))
+    }
+
+    /// A terminal `hc run` started a moment ago is in the core before it is in this
+    /// window's list: `herdr-app do` waits for it. One that isn't running fails at once.
+    fn run_once_listed(&self, address: String, name: String, args: Value, reply: Option<std::sync::mpsc::Sender<Value>>, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let clock = cx.background_executor().clone();
+            let until = clock.now() + LISTED_WITHIN;
+            let asked = json!({ "terminal": address });
+            let running = clock.spawn(async move { core.call_timeout("terminal.get", asked, LISTED_WITHIN).is_ok_and(|t| t["state"] == "live") }).await;
+            while running && clock.now() < until && this.read_with(cx, |this, _| !this.live.contains_key(&address)).unwrap_or(false) {
+                clock.timer(Duration::from_millis(50)).await;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                let value = this.run_command(&name, args, false, &mut None, window, cx);
+                if let Some(reply) = reply {
+                    let _ = reply.send(value);
+                }
+            });
+        }).detach();
     }
 
     fn split_axis(args: &Value) -> Result<Axis, String> {
@@ -6122,6 +6149,10 @@ struct FolderCheck {
     /// A repo, or git couldn't say (a machine unreachable): worth a look again.
     repo: bool,
 }
+
+/// How long `herdr-app do` waits for a running terminal to be listed: less than
+/// the 5 s its caller waits for an answer.
+const LISTED_WITHIN: Duration = Duration::from_secs(3);
 
 /// Changes made outside Herdr (a commit in another app): looked for this often,
 /// in repos, while the window is in front.
@@ -10780,6 +10811,53 @@ export default class Probe extends View { render() { return div().child("probe")
         for name in ["pane.focus", "terminal.copy", "terminal.paste", "terminal.paste_image", "terminal.right_click"] {
             assert!(!super::needs_model_pane(name, &json!({})), "{name}");
         }
+    }
+
+    #[test]
+    fn do_waits_for_a_terminal_that_was_just_started() {
+        in_own_process("do_before_listed");
+    }
+
+    #[gpui::test]
+    fn do_before_listed(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("do_before_listed") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "main", "type": "block", "content": { "tab": "active" } }));
+        let core = crate::hc::with_test_rpc(|request| Some(match (request["method"].as_str(), request["params"]["terminal"].as_str()) {
+            (Some("terminal.get"), Some("gone")) => Err(json!({ "kind": "not_found", "message": "no terminal gone" })),
+            (Some("terminal.get"), Some("ended")) => Ok(json!({ "address": "ended", "state": "finished" })),
+            (Some("terminal.get"), Some(t)) => Ok(json!({ "address": t, "state": "live" })),
+            _ => Ok(json!({})),
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.core = core;
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.sync(window, cx);
+        });
+        let keep = |terminal: &str, cx: &mut gpui::VisualTestContext| {
+            let (reply, answer) = std::sync::mpsc::channel();
+            let cmd = json!({ "do": "terminal.keep", "args": { "terminal": terminal, "place": "right" } });
+            view.update_in(cx, |this, window, cx| this.handle(super::Request::Control { cmd, reply }, window, cx));
+            cx.run_until_parked();
+            answer
+        };
+        for terminal in ["gone", "ended"] {
+            assert_eq!(keep(terminal, cx).try_recv().unwrap()["error"], format!("no running terminal {terminal:?}"), "answered without a wait");
+        }
+
+        let answer = keep("t9", cx);
+        assert!(answer.try_recv().is_err(), "running, not listed yet");
+        view.update_in(cx, |this, _, _| { this.live.insert("t9".into(), json!({ "address": "t9" })); });
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        let kept = answer.try_recv().unwrap();
+        assert_eq!((&kept["terminal"], &kept["error"]), (&json!("t9"), &json!(null)), "{kept}");
+
+        let answer = keep("never", cx);
+        cx.executor().advance_clock(super::LISTED_WITHIN);
+        cx.run_until_parked();
+        assert_eq!(answer.try_recv().unwrap()["error"], "no running terminal \"never\"", "it doesn't wait for good");
     }
 
     #[test]
