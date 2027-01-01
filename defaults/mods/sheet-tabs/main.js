@@ -1,6 +1,6 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -63,6 +63,11 @@ export default class Tabs extends View {
     this.shown = [];
     this.widths = new Map();
     this.edges = { left: [], right: [] };
+    // A key reaches the sidebar's button: "sheet-tabs.toggle_sidebar" in keys.json.
+    // The tab bar listens, not the sidebar: it is one copy, and shown while the sidebar is hidden.
+    cx.spawn(async () => {
+      for (;;) if (await nextCommand() === "toggle_sidebar") toggleSidebar();
+    });
   }
 
   // The scroll position only settles after layout: look once things have moved.

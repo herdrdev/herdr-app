@@ -207,6 +207,8 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
   const cx = {
     focus_handle: () => ({ focus() {} }),
     notify() {}, stop_propagation() {},
+    // The listener for the sidebar key: no key comes here.
+    spawn() {},
     timer: { after(_ms: number, callback: (context: unknown) => void) {
       const fire = () => { pending.delete(fire); callback(cx); };
       pending.add(fire);
