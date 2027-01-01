@@ -3536,10 +3536,17 @@ impl AppWindow {
         }
         let Some(command) = crate::commands::find(name) else {
             // `<mod>.<command>` goes to that mod's nextCommand().
-            if let Some((m, c)) = name.split_once('.')
-                && mods::send_command(m, c)
-            {
-                return json!({ "ok": true });
+            if let Some((m, c)) = name.split_once('.') {
+                if mods::send_command(m, c) {
+                    return json!({ "ok": true });
+                }
+                // A key or click reaching for a mod with no copy on screen is
+                // a no-op, not an error: copies come and go with what the
+                // person is looking at. Scripts and mods that are not installed
+                // still error — there it is a mistake, not a circumstance.
+                if person && self.view_mod(m).is_some() {
+                    return json!({ "ok": true });
+                }
             }
             tracing::warn!("unknown command {name:?}");
             return json!({ "error": format!("unknown command {name:?}: see `herdr-app commands`; a mod's are <mod>.<command> and need the mod loaded") });
@@ -9393,6 +9400,36 @@ export default class extends View {
         cx.update(|window, cx| view.update(cx, |this, _| {
             assert!(this.pane_term("pa").unwrap().focus.is_focused(window));
         }));
+    }
+
+    #[test]
+    fn a_mod_command_nobody_listens_for_is_quiet_for_the_person() {
+        in_own_process("unheard_mod_command");
+    }
+
+    /// Keys and clicks reach for mods whether or not a copy is on screen to
+    /// listen: an installed mod answers with a no-op, not an error toast.
+    /// Scripts, and names no installed mod owns, still hear about it.
+    #[gpui::test]
+    fn unheard_mod_command(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("unheard_mod_command") {
+            return;
+        }
+        // probe is installed but nothing shows it: no copy exists to listen.
+        let probe = "import { View, div } from \"gpui-kit\";\nexport default class Probe extends View { render() { return div(); } }";
+        let (view, cx) = open_window(cx, "probe", probe, json!({ "id": "test", "type": "row", "children": [] }));
+        cx.run_until_parked();
+        let overlays = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |this, _| this.overlays.len());
+        let before = overlays(cx);
+        cx.update(|window, cx| view.update(cx, |this, cx| this.run("probe.nope", json!({}), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(overlays(cx), before, "the person must not be complained at for an unheard mod command");
+        cx.update(|window, cx| view.update(cx, |this, cx| this.run("porbe.nope", json!({}), window, cx)));
+        cx.run_until_parked();
+        assert!(overlays(cx) > before, "a name no installed mod owns is still an error");
+        let reply = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("probe.nope", json!({}), false, window, cx)));
+        assert!(reply.get("error").is_some(), "scripts must hear their command went nowhere");
     }
 
     #[test]
