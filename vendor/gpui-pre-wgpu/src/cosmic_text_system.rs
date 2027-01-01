@@ -869,6 +869,8 @@ impl CosmicTextSystemState {
             is_emoji: true,
             subpixel_rendering: false,
             dilation: 0,
+            // HERDR: thickening is macOS only; this backend takes the field and ignores it.
+            thicken: gpui::GlyphThicken::Auto,
             foreground: [255; 4],
         };
         let index = self
