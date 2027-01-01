@@ -97,15 +97,19 @@ pub struct Resolved {
 /// What a link opens. File paths count only when they exist here; relative
 /// ones need the terminal's folder.
 pub fn resolve(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
+    // A file on another machine isn't this desktop's file at the same path.
+    if remote && (!has_scheme(link) || handler_file_uri(link).is_some()) {
+        return Resolved { raw: link.to_owned(), spelling_end: without_suffix(link, true).len(), remote, native: None, guest: false, guest_file: None };
+    }
     let guest = !remote && crate::wsl::active().is_some();
     if guest && has_scheme(link) {
         return resolve_guest_url(link, crate::wsl::file_link_paths);
     }
     let (native, spelling, guest_file) = if has_scheme(link) {
-        let native = existing_file_url(link, remote)
+        let native = existing_file_url(link)
             .map_or_else(|| Target::Url(link.to_owned()), Target::File);
         (Some(native), link, None)
-    } else if let Some((host, path, spelling)) = local_file(link, cwd, guest, remote) {
+    } else if let Some((host, path, spelling)) = local_file(link, cwd, guest) {
         (Some(Target::File(host)), spelling, guest.then_some(path))
     } else {
         (None, without_suffix(link, true), None)
@@ -113,7 +117,7 @@ pub fn resolve(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
     Resolved { raw: link.to_owned(), spelling_end: spelling.len(), remote, native, guest, guest_file }
 }
 
-fn local_file<'a>(link: &'a str, cwd: Option<&Path>, guest: bool, remote: bool) -> Option<(PathBuf, PathBuf, &'a str)> {
+fn local_file<'a>(link: &'a str, cwd: Option<&Path>, guest: bool) -> Option<(PathBuf, PathBuf, &'a str)> {
     let full = expand_file(link, cwd, guest)?;
     let paths = |path: &Path| {
         if guest { crate::wsl::file_link_paths(path) } else { Ok((path.to_path_buf(), path.to_path_buf())) }
@@ -126,10 +130,10 @@ fn local_file<'a>(link: &'a str, cwd: Option<&Path>, guest: bool, remote: bool) 
     }
     let full = full.to_str()?;
     // Strip punctuation in the original namespace, before converting to Windows.
-    let bare = without_suffix(full, !remote);
+    let bare = without_suffix(full, true);
     if bare == full { return None; }
     let (host, path) = paths(Path::new(bare)).ok()?;
-    host.exists().then(|| (host, path, without_suffix(link, !remote)))
+    host.exists().then(|| (host, path, without_suffix(link, true)))
 }
 
 fn expand_file(link: &str, cwd: Option<&Path>, guest: bool) -> Option<PathBuf> {
@@ -248,7 +252,7 @@ fn is_number(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn existing_file_url(link: &str, remote: bool) -> Option<PathBuf> {
+fn existing_file_url(link: &str) -> Option<PathBuf> {
     let rest = link.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     // Another host's file, or no path.
@@ -259,9 +263,6 @@ fn existing_file_url(link: &str, remote: bool) -> Option<PathBuf> {
     let exact = file_url_path(&decode_file_url_path(path)?);
     if exact.exists() {
         return Some(exact);
-    }
-    if remote {
-        return None;
     }
     // Escaped suffix characters belong to the filename.
     let bare = without_colon_suffix(path);
@@ -433,7 +434,6 @@ impl Resolved {
             return native.map(native_click);
         }
 
-        let native = if remote && file_spelling.is_some() { None } else { native };
         Some(Click { handlers, native })
     }
 }
@@ -643,14 +643,14 @@ mod tests {
             ("--out=$PWD/plot.png", Some("plot.png"), false, Some((File, "$PWD/plot.png")), f("plot.png"), f("plot.png")),
             ("./x.png", Some("x.png"), false, Some((File, "./x.png")), None, None),
             ("./gone.rs:42:7", Some("gone.rs"), false, Some((File, "./gone.rs:42:7")), None, None),
-            ("./plot.png", Some("plot.png"), true, Some((File, "./plot.png")), f("./plot.png"), None),
+            ("./plot.png", Some("plot.png"), true, Some((File, "./plot.png")), None, None),
             ("./x.png", Some("x.png"), true, Some((File, "./x.png")), None, None),
-            (file_uri.as_str(), None, false, Some((File, file_uri.as_str())), uri_file.clone(), uri_file.clone()),
-            (file_uri.as_str(), None, true, Some((File, file_uri.as_str())), uri_file, None),
-            (upper_uri.as_str(), None, true, Some((File, upper_uri.as_str())), u(&upper_uri), None),
-            ("file:C:/Windows/win.ini", Some("win.ini"), true, Some((File, "file:C:/Windows/win.ini")), u("file:C:/Windows/win.ini"), None),
-            ("FiLe:C:/Windows/win.ini", None, true, Some((File, "FiLe:C:/Windows/win.ini")), u("FiLe:C:/Windows/win.ini"), None),
-            (r"file:C:\Windows\win.ini", None, true, Some((File, r"file:C:\Windows\win.ini")), u(r"file:C:\Windows\win.ini"), None),
+            (file_uri.as_str(), None, false, Some((File, file_uri.as_str())), uri_file.clone(), uri_file),
+            (file_uri.as_str(), None, true, Some((File, file_uri.as_str())), None, None),
+            (upper_uri.as_str(), None, true, Some((File, upper_uri.as_str())), None, None),
+            ("file:C:/Windows/win.ini", Some("win.ini"), true, Some((File, "file:C:/Windows/win.ini")), None, None),
+            ("FiLe:C:/Windows/win.ini", None, true, Some((File, "FiLe:C:/Windows/win.ini")), None, None),
+            (r"file:C:\Windows\win.ini", None, true, Some((File, r"file:C:\Windows\win.ini")), None, None),
             (nas, Some("plot.png"), false, Some((Url, nas)), u(nas), u(nas)),
             ("https://example.com/outside", Some("outside"), false, None, u("https://example.com/outside"), u("https://example.com/outside")),
             ("can't open plot.png", Some("plot.png"), false, None, None, None),
@@ -742,11 +742,11 @@ mod tests {
         let root = if cfg!(windows) { "/" } else { "" };
         let anchored_uri = format!("file://{root}{slashed}#L5-L12");
         assert_eq!(native_target(&anchored_uri, None), file);
-        assert_eq!(resolve(&anchored_uri, None, true).native, file);
+        assert_eq!(resolve(&anchored_uri, None, true).native, None);
         for suffix in [":5-12", ":42"] {
             let uri = format!("file://{root}{slashed}{suffix}");
             assert_eq!(native_target(&uri, None), file, "{suffix}");
-            assert_eq!(resolve(&uri, None, true).native, Some(Target::Url(uri.clone())), "{suffix}");
+            assert_eq!(resolve(&uri, None, true).native, None, "{suffix}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -810,7 +810,7 @@ mod tests {
                     assert_eq!(hit.native, native, "{raw}");
                     assert_eq!(
                         resolve(&raw, None, remote).click(&unmatched),
-                        original.clone().map(native_click),
+                        native.map(native_click),
                         "{raw}"
                     );
                 }
