@@ -766,13 +766,13 @@ shortcuts must then be added by hand.
 
 ## Commands
 
-The one way to change anything; keys, mods (`run(name, args)`), menus and
-you use the same list. `herdr-app commands` prints every one with its arguments
-(which are required) and what it does. Unknown argument names are errors and list
-valid names; they never fall back to the current target. For example, closing a
-space uses `herdr-app do space.close --id <id> --confirmed true`, not `--space`.
-Target IDs (`id`, `pane`, `space`, `terminal`) must be strings. Other non-null
-types are rejected before a current-target default applies; null means omitted.
+Keys, mods (`run(name, args)`), menus and the CLI share the same app commands.
+`herdr-app commands` lists the built-ins and marks required arguments.
+If you misspell an argument, Herdr lists the valid names and leaves the
+current target alone. For example, close a space with
+`herdr-app do space.close --id <id> --confirmed true`.
+Target IDs (`id`, `pane`, `space`, `target`, `terminal`) must be strings.
+A null ID counts as omitted. Herdr rejects other types.
 The main ones:
 
 - Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}`
@@ -1179,7 +1179,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   in another tab or behind a zoom): switching back finds it as it was. Its
   timers keep running while hidden, so poll gently. Another layout starts its
   mods fresh (pane mods belong to their tab and stay); a block removed or given
-  another mod or props starts over. `<mod>.<command>` reaches shown copies only.
+  another mod or props starts over.
 - Images and SVGs are referenced from `~/.config/herdr-app`:
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every
@@ -1460,7 +1460,11 @@ All of it is in `herdr.d.ts`. In short:
   For composition navigation: `run("pane.focus", {terminal: nextAddress})`.
   Terminal copy/paste and implicit right-click routing follow the focused block.
 - Floating: `placement()` (null unless this copy floats).
-- Act: `run(command, args)`.
+- Run an app command with `run(command, args)`.
+- To send a mod command to one visible tab pane without selecting it, pass
+  its ID in `pane`. For example, `if (pane) run("markdown.toggle-source", {pane})`
+  sends `"toggle-source"` to that reader's `nextCommand()`. The pane must show
+  the named mod. Omitting `pane` or passing `null` reaches every visible copy.
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
@@ -1529,9 +1533,10 @@ All of it is in `herdr.d.ts`. In short:
   (`app.test_notification`) to request permission the first time.
 - `notify({ ..., action: { name, args } })` runs the command when clicked. System
   notification actions for `notify()` are available in the session that posted them.
-- This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
-  sees it; setting re-renders the copies that read that key), `nextCommand()` (key commands for this
-  mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`).
+- `props()` returns this copy's props. Every mod can read `shared(key)`.
+  `setShared(key, value)` re-renders the copies that read that key.
+- Listen for commands in this copy with
+  `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`.
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,

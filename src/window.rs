@@ -3507,6 +3507,31 @@ impl AppWindow {
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
+    // Layout blocks and overlays also have copy IDs. Only tab panes accept --pane.
+    fn mod_pane_copy(&self, pane: &str, name: &str) -> Option<u64> {
+        let block = self.model.active_tab()?.shown().find(pane)?;
+        let Content::Mod { name: owner, .. } = block.content()? else { return None };
+        let copy = self.copies.get(pane)?;
+        (owner == name && copy.inst.name == name).then_some(copy.id)
+    }
+
+    fn send_mod_command(&self, action: &str, args: &Value) -> Result<(), String> {
+        let Some((name, command)) = action.split_once('.').filter(|(name, _)| self.view_mod(name).is_some()) else {
+            tracing::warn!("unknown command {action:?}");
+            return Err(format!("unknown command {action:?}. See `herdr-app commands` for built-ins or load the mod first."));
+        };
+        crate::commands::validate_mod_args(action, args)?;
+        if let Some(pane) = Self::arg(args, "pane") {
+            let copy = self.mod_pane_copy(pane, name);
+            if !copy.is_some_and(|id| mods::send_command_to(id, command)) {
+                return Err(format!("no shown copy of {name:?} in pane {pane:?}"));
+            }
+        } else if !mods::send_command(name, command) {
+            return Err(format!("no shown copy of {name:?}"));
+        }
+        Ok(())
+    }
+
     /// Runs a command and says what it made or why not. Scripts and agents
     /// (`person: false`) never get a dialog: a missing argument is an error.
     fn run_as(&mut self, name: &str, args: Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Value {
@@ -3535,14 +3560,10 @@ impl AppWindow {
             return self.run_command(n, args, person, reply, window, cx);
         }
         let Some(command) = crate::commands::find(name) else {
-            // `<mod>.<command>` goes to that mod's nextCommand().
-            if let Some((m, c)) = name.split_once('.')
-                && mods::send_command(m, c)
-            {
-                return json!({ "ok": true });
-            }
-            tracing::warn!("unknown command {name:?}");
-            return json!({ "error": format!("unknown command {name:?}: see `herdr-app commands`; a mod's are <mod>.<command> and need the mod loaded") });
+            return match self.send_mod_command(name, &args) {
+                Ok(()) => json!({ "ok": true }),
+                Err(error) => json!({ "error": error }),
+            };
         };
         if let Err(error) = crate::commands::validate_args(command, &args) {
             return json!({ "error": error });
@@ -4697,7 +4718,12 @@ impl AppWindow {
     /// Which copies are on screen, for `<mod>.<command>` (`mods::send_command`).
     fn publish_shown_copies(&self) {
         let (_, shown) = self.visible();
-        mods::set_shown_copies(shown.iter().filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect());
+        // A failed first load has a queue but no view. A failed reload keeps the old view.
+        let mounted = shown.iter().filter_map(|(slot, inst)| {
+            let copy = self.copies.get(slot)?;
+            (copy.root.is_some() && copy.inst == *inst).then_some(copy.id)
+        });
+        mods::set_shown_copies(mounted.collect());
     }
 
     fn take_notification_action(&mut self, id: &str) -> Option<Value> {
@@ -9291,6 +9317,8 @@ export default class extends View {
             assert!(this.overlays.iter().any(|overlay| overlay.kind == super::OverlayKind::Toast));
         });
     }
+
+    include!("window/mod_command_tests.rs");
 
     #[test]
     fn new_tabs_without_focus_leave_the_shown_tab() {

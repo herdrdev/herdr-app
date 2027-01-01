@@ -1034,8 +1034,7 @@ pub fn send_command(name: &str, command: &str) -> bool {
     })
 }
 
-/// Delivers `command` to one shown copy (the block given the keyboard, not
-/// every copy of its mod).
+/// Delivers `command` to one shown copy without changing focus.
 pub fn send_command_to(copy: u64, command: &str) -> bool {
     if !SHOWN_COPIES.with(|s| s.borrow().contains(&copy)) {
         return false;
@@ -1549,8 +1548,12 @@ fn module(inst: Instance, copy: u64, project: Option<String>) -> HostModule {
         .function("run", move |a| {
             let name = a.string(0)?.to_owned();
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);
-            if let Some(command) = crate::commands::find(&name) {
+            let current = crate::keys::current(&name);
+            let base = current.split_once(':').map_or(current.as_str(), |(base, _)| base);
+            if let Some(command) = crate::commands::find(base) {
                 crate::commands::validate_args(command, &args).map_err(HostError::new)?;
+            } else if name.contains('.') {
+                crate::commands::validate_mod_args(&name, &args).map_err(HostError::new)?;
             }
             let final_kill = (name == "terminal.kill").then(|| FINAL_KILLS.with_borrow(Clone::clone)).flatten();
             if let Some((core, deadline)) = final_kill {
