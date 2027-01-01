@@ -301,23 +301,39 @@ export class SpaceList {
         exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
         exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
       );
+      let top = null;
       if (r.code !== 0 || common.code !== 0) {
-        // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
+        const stderr = r.code !== 0 ? r.stderr : common.stderr;
+        // Bare repositories have no work tree, so --show-toplevel exits 128.
+        if (common.code === 0 && /must be run in a work tree/i.test(r.stderr)) {
+          const bare = await exec("git", ["rev-parse", "--is-bare-repository"], { cwd, on });
+          if (bare.code === 0 && bare.stdout.trim() === "true") top = null;
+          else {
+            this.unsure.add(key);
+            this.git[key] ??= null;
+            return;
+          }
+        } else if (!/not a git repository/i.test(stderr)) {
+          // Only git's own "no" is remembered as no repo; anything else is asked again.
           this.unsure.add(key);
           this.git[key] ??= null;
-        } else this.git[key] = null;
-        return;
+          return;
+        } else {
+          this.git[key] = null;
+          return;
+        }
+      } else {
+        top = r.stdout.replace(/\n$/, "");
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
-      const top = r.stdout.replace(/\n$/, ""), repo = common.stdout.replace(/\n$/, "");
+      const repo = common.stdout.replace(/\n$/, "");
       const [branch, counts] = await both(
         exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
         exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
       );
       const name = repoName(repo);
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: top !== null && repo !== `${top}/.git` };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {

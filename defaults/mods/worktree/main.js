@@ -50,13 +50,14 @@ async function checkouts(repo, on) {
   ]);
   if (!list.ok) throw new Error(list.err || "git worktree list failed.");
   const when = new Map(refs.out.split("\n").map((l) => l.split("\t")).map(([b, at]) => [b, Number(at) || 0]));
+  const blocks = list.out.split(/\n\n+/).map((block) => block.split("\n"));
+  const hasBare = blocks.some((lines) => lines.includes("bare"));
   const out = [];
-  for (const block of list.out.split(/\n\n+/)) {
-    const lines = block.split("\n");
+  for (const lines of blocks) {
     const path = lines.find((l) => l.startsWith("worktree "))?.slice(9);
     if (!path || lines.some((l) => l === "bare" || l.startsWith("prunable"))) continue;
     const branch = lines.find((l) => l.startsWith("branch "))?.slice(7).replace(/^refs\/heads\//, "") ?? null;
-    out.push({ path, branch, main: out.length === 0, at: branch ? (when.get(branch) ?? 0) : 0 });
+    out.push({ path, branch, main: !hasBare && out.length === 0, at: branch ? (when.get(branch) ?? 0) : 0 });
   }
   return out.sort((a, b) => b.main - a.main || b.at - a.at);
 }
@@ -112,6 +113,14 @@ async function submodules(top, on) {
   return { mods, unpushed };
 }
 
+// A repo's name from its git folder: the folder holding .git, a bare repo's own
+// name, or the folder holding a hidden bare repo (<project>/.bare).
+function repoName(common) {
+  const parts = common.replace(/\/+$/, "").split("/");
+  const own = parts.at(-1);
+  return own === ".git" || own === ".bare" ? parts.at(-2) : own.replace(/\.git$/, "");
+}
+
 // The repo a folder belongs to: its main checkout and name, and whether
 // the folder is itself a linked worktree. null outside git.
 async function repoOf(folder, on) {
@@ -121,13 +130,18 @@ async function repoOf(folder, on) {
   ]);
   if (!top.ok) {
     if (/^fatal: not a git repository\b/i.test(top.err)) return null;
+    if (common.ok && /must be run in a work tree/i.test(top.err)) {
+      const bare = await git(folder, ["rev-parse", "--is-bare-repository"], on);
+      if (bare.ok && bare.out === "true") {
+        const main = common.out.endsWith("/.git") ? common.out.slice(0, -5) : common.out;
+        return { top: null, main, name: repoName(common.out), linked: false, bare: true };
+      }
+    }
     throw new Error(top.err || "git rev-parse --show-toplevel failed.");
   }
   if (!common.ok) throw new Error(common.err || "git rev-parse --git-common-dir failed.");
   const main = common.out.endsWith("/.git") ? common.out.slice(0, -5) : common.out;
-  // A bare repo hidden beside its worktrees (<project>/.bare) is named after its project.
-  const parts = main.split("/"), name = parts.at(-1) === ".bare" ? parts.at(-2) : parts.at(-1);
-  return { top: top.out, main, name, linked: main !== top.out };
+  return { top: top.out, main, name: repoName(common.out), linked: main !== top.out };
 }
 
 export default class Worktree extends View {
@@ -165,7 +179,7 @@ export default class Worktree extends View {
         this.folder = props()?.folder || place(this.space()) || this.userHome;
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
-        if (repo && props().action === "remove") {
+        if (repo && props().action === "remove" && repo.top) {
           this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
           this.unpushed = (await submodules(repo.top, this.on)).unpushed;
         }
@@ -215,7 +229,7 @@ export default class Worktree extends View {
     const path = `${this.root}/${this.repo.name}/${slug(branch)}`;
     const exists = (await git(this.repo.main, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], this.on)).ok;
     const add = exists ? ["worktree", "add", path, branch] : ["worktree", "add", "-b", branch, path, "HEAD"];
-    const r = await git(this.repo.top, add, this.on, 600_000);
+    const r = await git(this.repo.top ?? this.repo.main, add, this.on, 600_000);
     if (!r.ok) return r.err || "git worktree add failed.";
     const p = props();
     // Leave spaces unnamed so they follow the checkout folder and nest under the repo.
@@ -366,7 +380,9 @@ export default class Worktree extends View {
           ? `${this.folder ? tilde(this.folder, this.userHome) : "This folder"} is not in a git repository.`
           : remove
             ? !r.linked
-              ? "This is the repository's main checkout, not a worktree."
+              ? r.bare
+                ? "This is a bare repository, not a worktree."
+                : "This is the repository's main checkout, not a worktree."
               : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
             : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
     const blocked = !r || (remove && !r.linked);
