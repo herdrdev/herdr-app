@@ -1108,6 +1108,9 @@ fn opt_str(v: Option<&HostValue>, key: &str) -> Option<String> {
 const EXEC_LIMIT: Duration = Duration::from_secs(30);
 const EXEC_MAX: Duration = Duration::from_secs(600);
 const EXEC_OUTPUT: u64 = 8 << 20;
+/// An `hc exec --json` answer: the core keeps 8 MiB of stdout and 1 MiB of
+/// stderr, and base64 makes them a third longer.
+const REMOTE_ANSWER: u64 = 16 << 20;
 
 fn exec_limit(options: Option<&HostValue>) -> Result<Duration, HostError> {
     match options.and_then(|o| o.get("timeout")) {
@@ -1133,6 +1136,11 @@ fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
 }
 
 pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
+    run_keeping(EXEC_OUTPUT, command, args, cwd, limit)
+}
+
+/// `run_blocking`, with the first `keep` bytes of stdout and of stderr.
+fn run_keeping(keep: u64, command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
     use std::io::Read;
     let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
@@ -1162,7 +1170,7 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let mut r = r;
-            let _ = (&mut r).take(EXEC_OUTPUT).read_to_end(&mut buf);
+            let _ = (&mut r).take(keep).read_to_end(&mut buf);
             let _ = std::io::copy(&mut r, &mut std::io::sink());
             exec_output(&buf, wsl_list)
         })
@@ -1200,7 +1208,7 @@ fn run_remote_with_limit(machine: &str, command: &str, args: &[String], cwd: Opt
     hc_args.push(command.into());
     hc_args.extend(args.iter().cloned());
     // Let the remote timeout end the program and deliver its result before the wrapper expires.
-    let (_, out, err) = run_blocking("hc", &hc_args, None, limit + Duration::from_secs(5))?;
+    let (_, out, err) = run_keeping(REMOTE_ANSWER, "hc", &hc_args, None, limit + Duration::from_secs(5))?;
     let v: Value = serde_json::from_str(out.trim()).or_else(|_| serde_json::from_str(err.trim())).map_err(|_| format!("hc exec: {}", err.trim()))?;
     if let Some(e) = v.get("error") {
         return Err(e.get("message").and_then(Value::as_str).unwrap_or("hc exec failed").to_owned());
@@ -2132,6 +2140,35 @@ mod tests {
         crate::core_bin::use_core(core);
         let (code, stdout, stderr) = run_blocking("hc", &["ls".into()], None, Duration::from_secs(5)).unwrap();
         assert_eq!((code, stdout.trim()), (0, "the chosen core: ls"), "{stderr}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_remote_exec_returns_all_the_output_its_core_keeps() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "HERDR_TEST_FULL_REMOTE_EXEC";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "mods::tests::a_remote_exec_returns_all_the_output_its_core_keeps", "--nocapture"])
+                .env(CHILD, "1").output().unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        // Stands in for a core that cut both streams: 8 MiB and 1 MiB of zeros, as base64.
+        let dir = std::env::temp_dir().join(format!("herdr-full-remote-exec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = dir.join("herdr-core");
+        std::fs::write(&core, r#"#!/bin/sh
+a() { head -c "$1" /dev/zero | tr '\0' A; }
+printf '{"code":3,"signal":null,"stdout":"'; a 11184811
+printf '=","stderr":"'; a 1398102
+printf '==","truncated":true,"timed_out":false,"ms":1}\n'
+"#).unwrap();
+        std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core_bin::use_core(core);
+        let (code, stdout, stderr) = run_remote("vps", "git", &["diff".into()], None).unwrap();
+        assert_eq!((code, stdout.len(), stderr.len()), (3, 8 << 20, 1 << 20));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
