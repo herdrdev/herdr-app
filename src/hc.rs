@@ -20,7 +20,7 @@ pub const RESIZE: u8 = 3;
 pub const FOCUS: u8 = 4;
 pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
-const SIZE_CONTROL: u8 = 7;
+pub(crate) const SIZE_CONTROL: u8 = 7;
 
 pub enum Stream {
     Data(Vec<u8>),
@@ -226,13 +226,13 @@ impl EventLines {
 }
 
 #[derive(Default)]
-struct Routes {
-    closed: bool,
-    automatic_input: HashSet<u32>,
-    replies: HashMap<u64, mpsc::Sender<Result<Value, Value>>>,
-    streams: HashMap<u32, async_channel::Sender<Stream>>,
+pub(crate) struct Routes {
+    pub(crate) closed: bool,
+    pub(crate) automatic_input: HashSet<u32>,
+    pub(crate) replies: HashMap<u64, mpsc::Sender<Result<Value, Value>>>,
+    pub(crate) streams: HashMap<u32, async_channel::Sender<Stream>>,
     /// Frames for a channel whose attach reply hasn't been handled yet.
-    early: HashMap<u32, Vec<Stream>>,
+    pub(crate) early: HashMap<u32, Vec<Stream>>,
 }
 
 /// The supported core API generation; a generation change requires a matching app update.
@@ -303,12 +303,12 @@ pub struct Core {
     /// What the core said when we connected (generation, version, methods).
     pub hello: Value,
     /// Frames for the writer thread: a core that stops reading never blocks the caller (the UI).
-    writer: mpsc::Sender<Vec<u8>>,
-    routes: Arc<Mutex<Routes>>,
-    next_id: AtomicU64,
-    child: Mutex<Child>,
+    pub(crate) writer: mpsc::Sender<Vec<u8>>,
+    pub(crate) routes: Arc<Mutex<Routes>>,
+    pub(crate) next_id: AtomicU64,
+    pub(crate) child: Mutex<Child>,
     /// Closes when the connection to the core drops.
-    lost: async_channel::Receiver<()>,
+    pub(crate) lost: async_channel::Receiver<()>,
 }
 
 pub struct Attached {
@@ -318,7 +318,7 @@ pub struct Attached {
     pub terminal: Value,
 }
 
-fn encode(channel: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn encode(channel: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER + payload.len());
     out.extend_from_slice(&channel.to_le_bytes());
     out.push(kind);
@@ -327,7 +327,7 @@ fn encode(channel: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-fn read_frame(r: &mut impl Read) -> Option<(u32, u8, Vec<u8>)> {
+pub(crate) fn read_frame(r: &mut impl Read) -> Option<(u32, u8, Vec<u8>)> {
     let mut h = [0u8; HEADER];
     r.read_exact(&mut h).ok()?;
     let channel = u32::from_le_bytes(h[0..4].try_into().unwrap());

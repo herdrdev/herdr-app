@@ -293,6 +293,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("feedbackPasteImage", Value::Null),
         ("feedbackAttachImages", json!([])),
         ("feedbackClearImages", Value::Null),
+        ("remote.load", json!({ "remotes": [], "docker_remotes": [], "entries": [], "active_remote": null, "remote_errors": [], "active_remote_error": null })),
     ];
 
     let mut module = HostModule::new("herdr").declarations(declarations);
@@ -350,6 +351,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "openOverlay",
         "closeOverlay",
         "notify",
+        "remote.reconnectNow",
     ] {
         let state = state.clone();
         let key = name.to_owned();
@@ -375,6 +377,11 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("sendFeedback", Value::Null),
         ("nextCommand", json!("focus")),
         ("nextSystemNotificationClick", json!({ "tag": "ks" })),
+        ("remote.testConnection", json!({ "ok": true, "version": "0.1.22" })),
+        ("remote.saveRemote", json!({})),
+        ("remote.removeRemote", Value::Null),
+        ("remote.setActiveRemote", Value::Null),
+        ("remote.listDockerContainers", json!([])),
     ];
     for (name, reply) in async_replies {
         let state = state.clone();
@@ -439,13 +446,29 @@ fn parse_events(tree: &str) -> BTreeSet<String> {
 fn declared_herdr_functions() -> BTreeSet<String> {
     let dts = include_str!("../defaults/herdr.d.ts");
     let mut names = BTreeSet::new();
+    let mut ns: Option<String> = None;
     for line in dts.lines() {
         let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("export namespace ")
+            && let Some(name) = rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()
+            && !name.is_empty()
+        {
+            ns = Some(name.to_owned());
+            continue;
+        }
+        if trimmed.starts_with('}') {
+            ns = None;
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("export function ")
             && let Some(name) = rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()
             && !name.is_empty()
         {
-            names.insert(name.to_owned());
+            let full = match &ns {
+                Some(prefix) => format!("{prefix}.{name}"),
+                None => name.to_owned(),
+            };
+            names.insert(full);
         }
     }
     assert!(

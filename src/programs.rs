@@ -108,7 +108,17 @@ pub fn installed(commands: &[String], on: Option<&str>) -> Result<Vec<String>, S
             args.extend(installed_powershell(commands));
             crate::mods::run_blocking(&crate::core_bin::path().to_string_lossy(), &args, None, std::time::Duration::from_secs(30))
         }
-        None => return installed_here(&crate::window::shell(), commands),
+        None => {
+            // Remote POSIX hosts only: use remote shell/env, with fallback for Windows remote
+            if let Ok(choices) = crate::settings::load_connection_choices() {
+                if choices.active_remote.is_some() {
+                    // Remote active: try POSIX shell on remote; Windows remote unsupported falls back with warning
+                    tracing::warn!("program shell detection on remote: using POSIX sh, Windows remote unsupported");
+                    return installed_here("sh", commands);
+                }
+            }
+            return installed_here(&crate::window::shell(), commands);
+        },
     };
     installed_result(commands, result)
 }

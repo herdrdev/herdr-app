@@ -698,27 +698,64 @@ impl HostModule {
             return Ok(());
         };
 
-        let declared: Vec<&str> = declarations
-            .lines()
-            .filter_map(|line| {
-                let line = line.trim_start();
-                let rest = line
-                    .strip_prefix("export function ")
-                    .or_else(|| line.strip_prefix("export declare function "))
-                    .or_else(|| line.strip_prefix("export const "))?;
-                let end =
-                    rest.find(|it: char| !it.is_ascii_alphanumeric() && it != '_' && it != '$');
-                Some(&rest[..end.unwrap_or(rest.len())])
-            })
-            .collect();
+        let mut current_namespace: Option<String> = None;
+        let mut declared: Vec<String> = Vec::new();
+        for line in declarations.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("export namespace ") {
+                let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$').unwrap_or(rest.len());
+                if end > 0 {
+                    let ns = &rest[..end];
+                    // Check if it's a one-line namespace like `export namespace Types {}`
+                    let after = &rest[end..];
+                    if after.contains('{') && after.contains('}') {
+                        // One-line type-only namespace, don't set current_namespace
+                        continue;
+                    }
+                    current_namespace = Some(ns.to_owned());
+                }
+                continue;
+            }
+            if trimmed.starts_with('}') {
+                // End of namespace - reset. Only reset if line is just `}` (not `} else` or nested)
+                if current_namespace.is_some() {
+                    // Count braces to handle nested: simple reset on single `}`
+                    if trimmed == "}" || trimmed.starts_with("} //") || trimmed.starts_with("} /*") {
+                        current_namespace = None;
+                    } else if !trimmed.contains('{') {
+                        // For multiline namespace, closing brace resets
+                        current_namespace = None;
+                    }
+                }
+                continue;
+            }
+            let rest = trimmed
+                .strip_prefix("export function ")
+                .or_else(|| trimmed.strip_prefix("export declare function "))
+                .or_else(|| trimmed.strip_prefix("export const "));
+            if let Some(rest) = rest {
+                let end = rest.find(|it: char| !it.is_ascii_alphanumeric() && it != '_' && it != '$');
+                let name = &rest[..end.unwrap_or(rest.len())];
+                if name.is_empty() {
+                    continue;
+                }
+                let full = if let Some(ns) = &current_namespace {
+                    format!("{ns}.{name}")
+                } else {
+                    name.to_owned()
+                };
+                declared.push(full);
+            }
+        }
+        let declared_refs: Vec<&str> = declared.iter().map(|s| s.as_str()).collect();
 
         let missing: Vec<&str> = self
             .function_names()
             .into_iter()
             .chain(self.component_names())
-            .filter(|name| !declared.contains(name))
+            .filter(|name| !declared_refs.contains(name))
             .collect();
-        let extra: Vec<&str> = declared
+        let extra: Vec<&str> = declared_refs
             .iter()
             .copied()
             .filter(|name| !self.has_export(name))
