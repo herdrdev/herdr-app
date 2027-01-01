@@ -3658,10 +3658,9 @@ pub(crate) fn anchor_from_name(name: &str) -> Option<gpui::Anchor> {
 /// Reports the styling and the children a component with no surface of its own
 /// cannot take.
 ///
-/// `Popover` and `HoverCard` are behavior, not boxes: neither implements
-/// `Styled` or `ParentElement`, because what is on screen is the trigger and
-/// the content and the script owns both. A style call here is not a style in
-/// the wrong place — it is a style that disappears.
+/// `Popover` is behavior, not a box: it has no `ParentElement`, because what is
+/// on screen is the trigger and the content and the script owns both. A style
+/// call here is not a style in the wrong place — it is a style that disappears.
 fn warn_without_surface(
     component: &str,
     refinement: &StyleRefinement,
@@ -3674,6 +3673,15 @@ fn warn_without_surface(
              you gave to `trigger`, or the one you gave to `content`"
         );
     }
+    warn_without_states_or_children(component, states, children);
+}
+
+/// Reports the state styles and the ordinary children a component cannot take.
+///
+/// `HoverCard` does take ordinary styles — base's `HoverCard` is `Styled` and
+/// refines the trigger container with them — but it is not an interactive
+/// element of its own, and it renders its two slots and nothing else.
+fn warn_without_states_or_children(component: &str, states: &StateStyles, children: &Children) {
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
         tracing::warn!(
             "state styles on a {component} are ignored; put them on the element you gave to \
