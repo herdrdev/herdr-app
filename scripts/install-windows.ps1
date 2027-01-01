@@ -1,47 +1,13 @@
 # Builds this checkout and installs it for the current Windows user.
-function Install-HerdrAppFiles($Binary, $Icon, $Destination) {
-    $ErrorActionPreference = "Stop"
-    $Destination = [IO.Path]::GetFullPath($Destination)
-    $stage = "$Destination.install-$([guid]::NewGuid().ToString('N'))"
-    $backup = "$Destination.old-$([guid]::NewGuid().ToString('N'))"
-    $installed = $false
-    try {
-        New-Item -ItemType Directory -Path $stage -Force | Out-Null
-        Copy-Item -LiteralPath $Binary -Destination "$stage\herdr-app.exe"
-        Copy-Item -LiteralPath $Icon -Destination "$stage\herdr-app.svg"
-        Copy-Item -LiteralPath "$PSScriptRoot\..\distribution\uninstall.ps1" -Destination $stage
-        # Renaming the folder leaves an already running app alive.
-        if (Test-Path -LiteralPath $Destination) {
-            Rename-Item -LiteralPath $Destination -NewName (Split-Path $backup -Leaf)
-        }
-        try {
-            Rename-Item -LiteralPath $stage -NewName (Split-Path $Destination -Leaf)
-        } catch {
-            $installError = $_
-            if (Test-Path -LiteralPath $backup) {
-                try {
-                    Rename-Item -LiteralPath $backup -NewName (Split-Path $Destination -Leaf)
-                } catch {
-                    throw "Installation failed: $installError. Could not restore the previous build at ${backup}: $_"
-                }
-            }
-            throw $installError
-        }
-        $installed = $true
-    } finally {
-        if (Test-Path -LiteralPath $stage) {
-            Remove-Item -LiteralPath $stage -Recurse -Force
-        }
-        if ($installed -and (Test-Path -LiteralPath $backup)) {
-            try { Remove-Item -LiteralPath $backup -Recurse -Force }
-            catch { Write-Warning "Previous build remains at $backup. Remove it after quitting Herdr." }
-        }
-    }
-}
+#
+# The install itself lives in distribution/install.ps1, so a release download
+# and a local build share one implementation. Dot-sourcing this file exposes
+# nothing: the functions come from the shipped installer.
 
-# Dot-sourcing exposes only the file operation for isolated installer tests.
 if ($MyInvocation.InvocationName -eq '.') { return }
 $ErrorActionPreference = "Stop"
+
+. "$PSScriptRoot\..\distribution\install.ps1"
 . "$PSScriptRoot\..\distribution\uninstall.ps1"
 if ($env:OS -ne "Windows_NT") { throw "This installer requires Windows." }
 
@@ -50,7 +16,17 @@ try {
     cargo build --release --locked --target-dir target
     if ($LASTEXITCODE) { throw "Herdr build failed (exit $LASTEXITCODE)." }
     $dir = Join-Path $env:LOCALAPPDATA "Programs\herdr-app"
-    Install-HerdrAppFiles "target\release\herdr-app.exe" "assets\icons\herdr-ui-icon-clean.svg" $dir
+    # Assemble the same shape a release archive has, then install it the same way.
+    $stage = Join-Path ([IO.Path]::GetTempPath()) "herdr-dev-install-$PID"
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    try {
+        Copy-Item "target\release\herdr-app.exe" $stage
+        Copy-Item "assets\icons\herdr-ui-icon-clean.svg" "$stage\herdr-app.svg"
+        Copy-Item "distribution\uninstall.ps1" $stage
+        Install-HerdrAppFolder $stage $dir
+    } finally {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
     $version = cargo pkgid --locked -p herdr-app
     if ($LASTEXITCODE) { throw "Could not read Herdr's package version (exit $LASTEXITCODE)." }
 } finally {
@@ -68,7 +44,7 @@ $link.Save()
 $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
 try {
     $raw = [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-    $listed = $raw -split ";" | Where-Object { $_.Trim().TrimEnd("\") -ieq $dir.TrimEnd("\") }
+    $listed = $raw -split ";" | Where-Object { $_.Trim().TrimEnd("\\") -ieq $dir.TrimEnd("\\") }
     if (-not $listed) {
         $kind = if ($key.GetValueNames() -contains "Path") { $key.GetValueKind("Path") } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
         $key.SetValue("Path", $(if ($raw) { "$($raw.TrimEnd(';'));$dir" } else { $dir }), $kind)
