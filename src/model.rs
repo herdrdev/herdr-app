@@ -459,7 +459,14 @@ impl Model {
         self.recent.insert(0, Recent { name: p.name.clone(), folder: p.folder.clone() });
         self.recent.truncate(20);
         if was_active {
-            self.active = self.spaces.get(pi).or(self.spaces.last()).map(|p| p.id.clone());
+            // Stay on its machine: the space that slides in, else the one before, of the same machine.
+            let same = |s: &&Space| s.machine == p.machine;
+            let next = self.spaces.get(pi).filter(same)
+                .or_else(|| pi.checked_sub(1).and_then(|i| self.spaces.get(i)).filter(same))
+                .or_else(|| self.spaces.iter().find(same))
+                .or(self.spaces.get(pi))
+                .or(self.spaces.last());
+            self.active = next.map(|p| p.id.clone());
         }
         p.tabs.iter().flat_map(|c| addresses(&c.root)).collect()
     }
@@ -745,6 +752,20 @@ mod tests {
         assert_eq!(names.iter().map(String::as_str).collect::<Vec<_>>(), ["1", "review", "3"]);
         m.space_mut("p1").unwrap().name = "api".into();
         assert_eq!(m.space_name(m.space("p1").unwrap(), "/home/me"), "api");
+    }
+
+    #[test]
+    fn closing_a_space_stays_on_its_machine() {
+        let mut m = Model::default();
+        m.add_space("a", "", "/", Tab::new("ca", "", "xa", "ta"));
+        m.add_space("b", "", "/", Tab::new("cb", "", "xb", "tb"));
+        m.add_space("v", "", "/", Tab::new("cv", "", "xv", "tv"));
+        m.space_mut("v").unwrap().machine = Some("vps".into());
+        m.active = Some("b".into());
+        m.remove_space("b");
+        assert_eq!(m.active.as_deref(), Some("a"));
+        m.remove_space("a");
+        assert_eq!(m.active.as_deref(), Some("v"));
     }
 
     #[test]
