@@ -4985,41 +4985,103 @@ mod tests {
         }
 
         #[gpui::test]
-        fn multi_click_drag_leaves_selection_unchanged_and_shift_click_matches_master(
+        fn double_click_drag_extends_the_selection_by_words(cx: &mut TestAppContext) {
+            let (first, second) = ("alpha beta gamma", "delta epsilon zeta");
+            let (state, cx) = setup(&format!("{first}\n\n{second}"), cx);
+
+            press(position(&state, first, 7, cx), 2, false, cx);
+            assert_eq!(selected(&state, cx), "beta");
+            drag(position(&state, first, 8, cx), cx);
+            assert_eq!(selected(&state, cx), "beta");
+            drag(position(&state, first, 13, cx), cx);
+            assert_eq!(selected(&state, cx), "beta gamma");
+            // Backward, the whole of the word the drag started from stays.
+            drag(position(&state, first, 1, cx), cx);
+            assert_eq!(selected(&state, cx), "alpha beta");
+            let end = position(&state, second, 8, cx);
+            drag(end, cx);
+            assert_eq!(selected(&state, cx), "beta gamma\ndelta epsilon");
+            release(end, 2, cx);
+            assert_eq!(selected(&state, cx), "beta gamma\ndelta epsilon");
+        }
+
+        #[gpui::test]
+        fn triple_click_drag_extends_the_selection_by_paragraphs(cx: &mut TestAppContext) {
+            let (state, cx) = setup("first one\n\nsecond one\n\nthird one", cx);
+
+            press(position(&state, "second one", 2, cx), 3, false, cx);
+            assert_eq!(selected(&state, cx), "second one");
+            drag(position(&state, "third one", 2, cx), cx);
+            assert_eq!(selected(&state, cx), "second one\nthird one");
+            let end = position(&state, "first one", 2, cx);
+            drag(end, cx);
+            assert_eq!(selected(&state, cx), "first one\nsecond one");
+            release(end, 3, cx);
+            assert_eq!(selected(&state, cx), "first one\nsecond one");
+        }
+
+        /// A hard break adds a line to a paragraph without ending that paragraph.
+        #[gpui::test]
+        fn triple_click_drag_and_shift_click_keep_hard_break_paragraphs_whole(
             cx: &mut TestAppContext,
         ) {
-            // HERDR (B20): measured 1ccf011 behavior in TextView — dragging before
-            // releasing a double/triple-click leaves the word/paragraph selected,
-            // and Shift-click afterwards clears the local multi-click selection.
-            let first = "alpha beta gamma";
-            let (state, cx) = setup(first, cx);
+            let first = "first top\nfirst bottom";
+            let last = "last top\nlast bottom";
+            let (state, cx) = setup(
+                "first top  \nfirst bottom\n\nmiddle\n\nlast top  \nlast bottom",
+                cx,
+            );
 
-            let word = position(&state, first, 7, cx);
+            press(position(&state, "middle", 2, cx), 3, false, cx);
+            assert_eq!(selected(&state, cx), "middle");
+            let after = position(&state, last, 2, cx);
+            drag(after, cx);
+            assert_eq!(selected(&state, cx), format!("middle\n{last}"));
+            let before = position(&state, first, "first top\n".len() + 2, cx);
+            drag(before, cx);
+            assert_eq!(selected(&state, cx), format!("{first}\nmiddle"));
+            release(before, 3, cx);
+
+            press(after, 1, true, cx);
+            release(after, 1, cx);
+            assert_eq!(selected(&state, cx), format!("middle\n{last}"));
+            press(before, 1, true, cx);
+            release(before, 1, cx);
+            assert_eq!(selected(&state, cx), format!("{first}\nmiddle"));
+        }
+
+        /// Inline code lays a paragraph out in pieces; the drag snaps the same.
+        #[gpui::test]
+        fn multi_click_drag_snaps_across_inline_code(cx: &mut TestAppContext) {
+            let (state, cx) = setup("plain words\n\nuse `code` in here", cx);
+
+            press(position(&state, "plain words", 8, cx), 2, false, cx);
+            drag(position(&state, " in here", 6, cx), cx);
+            assert_eq!(selected(&state, cx), "words\nuse code in here");
+            release(position(&state, " in here", 6, cx), 2, cx);
+
+            press(position(&state, "plain words", 2, cx), 3, false, cx);
+            assert_eq!(selected(&state, cx), "plain words");
+            drag(position(&state, "use ", 1, cx), cx);
+            assert_eq!(selected(&state, cx), "plain words\nuse code in here");
+        }
+
+        #[gpui::test]
+        fn shift_click_after_a_double_click_extends_by_words(cx: &mut TestAppContext) {
+            let text = "alpha beta gamma";
+            let (state, cx) = setup(text, cx);
+
+            let word = position(&state, text, 7, cx);
             press(word, 2, false, cx);
-            assert_eq!(selected(&state, cx), "beta");
-            let wiggle = position(&state, first, 8, cx);
-            drag(wiggle, cx);
-            assert_eq!(selected(&state, cx), "beta");
-            let mid_next = position(&state, first, 13, cx);
-            drag(mid_next, cx);
-            assert_eq!(selected(&state, cx), "beta");
-            release(mid_next, 2, cx);
-            assert_eq!(selected(&state, cx), "beta");
-
-            press(mid_next, 1, true, cx);
-            release(mid_next, 1, cx);
-            assert_eq!(selected(&state, cx), "");
-
-            // Triple-click drag also leaves the paragraph selected.
-            let (p_state, p_cx) = setup("first one\n\nsecond one\n\nthird one", cx);
-            let p2 = position(&p_state, "second one", 2, p_cx);
-            let p3 = position(&p_state, "third one", 2, p_cx);
-            press(p2, 3, false, p_cx);
-            assert_eq!(selected(&p_state, p_cx), "second one");
-            drag(p3, p_cx);
-            assert_eq!(selected(&p_state, p_cx), "second one");
-            release(p3, 3, p_cx);
-            assert_eq!(selected(&p_state, p_cx), "second one");
+            release(word, 2, cx);
+            let after = position(&state, text, 13, cx);
+            press(after, 1, true, cx);
+            release(after, 1, cx);
+            assert_eq!(selected(&state, cx), "beta gamma");
+            let before = position(&state, text, 1, cx);
+            press(before, 1, true, cx);
+            release(before, 1, cx);
+            assert_eq!(selected(&state, cx), "alpha beta");
         }
     }
 
@@ -5626,6 +5688,81 @@ mod herdr_selection_and_highlights {
         let reported = reports.borrow().clone();
         assert_eq!(reported.len(), 2);
         assert_eq!(reported[1], None);
+    }
+
+    #[gpui::test]
+    fn selection_change_reports_a_multi_click_drag_once_released(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let text = "alpha beta gamma";
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let (view, vcx) = cx.add_window_view({
+            let reports = reports.clone();
+            move |_, cx| Harness {
+                state: cx.new(|cx| TextViewState::markdown(text, cx)),
+                highlights: Vec::new(),
+                reports,
+            }
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = view.read_with(vcx, |h, _| h.state.clone());
+        let at = |index: usize, vcx: &mut gpui::VisualTestContext| {
+            state.read_with(vcx, |s, _| s.selection_adapter.text_position(text, index))
+        };
+        fn mouse<E: gpui::InputEvent>(event: E, vcx: &mut gpui::VisualTestContext) {
+            vcx.simulate_event(event);
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.run_until_parked();
+        }
+        let press = |position, click_count| gpui::MouseDownEvent {
+            position,
+            modifiers: gpui::Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        };
+        let drag = |position| gpui::MouseMoveEvent {
+            position,
+            pressed_button: Some(gpui::MouseButton::Left),
+            modifiers: gpui::Modifiers::default(),
+        };
+        let release = |position, click_count| gpui::MouseUpEvent {
+            position,
+            modifiers: gpui::Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count,
+        };
+        let texts = |reports: &Rc<RefCell<Vec<Option<TextViewSelection>>>>| {
+            reports
+                .borrow()
+                .iter()
+                .map(|sel| sel.as_ref().map(|sel| sel.text.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        let beta = at(7, vcx);
+        mouse(press(beta, 2), vcx);
+        assert_eq!(texts(&reports), [Some("beta".into())]);
+        let gamma = at(13, vcx);
+        mouse(drag(gamma), vcx);
+        assert_eq!(texts(&reports), [Some("beta".into())]);
+        mouse(release(gamma, 2), vcx);
+        assert_eq!(
+            texts(&reports),
+            [Some("beta".into()), Some("beta gamma".into())]
+        );
+
+        let alpha = at(2, vcx);
+        mouse(press(alpha, 2), vcx);
+        mouse(release(alpha, 2), vcx);
+        assert_eq!(
+            texts(&reports),
+            [
+                Some("beta".into()),
+                Some("beta gamma".into()),
+                Some("alpha".into())
+            ]
+        );
     }
 
     #[gpui::test]
