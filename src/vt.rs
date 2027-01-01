@@ -1197,6 +1197,12 @@ impl Vt {
         unsafe { ghostty_selection_gesture_reset(self.gesture, self.term) };
     }
 
+    /// Whether the next drag steps of `select` make a rectangle (Alt+drag): the
+    /// same columns on every row. Kept on the drag event until changed.
+    pub fn set_rectangle_select(&mut self, on: bool) {
+        unsafe { ghostty_selection_gesture_event_set(self.drag, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE, &on as *const bool as *const c_void) };
+    }
+
     /// Moves the selection's end to a viewport cell, keeping its start (Shift+click).
     /// Returns false when there is no selection to extend.
     pub fn extend_selection(&mut self, col: u16, row: u16) -> bool {
@@ -2722,6 +2728,29 @@ mod tests {
         }
         vt.select(Select::Drag, 2, 1, 25.0, 25.0, 10.0, 20.0);
         assert_eq!(highlighted(&vt.frame()), [true, true, false, false, false, false], "back up to row 1");
+    }
+
+    #[test]
+    fn a_rectangle_drag_selects_the_same_columns_on_every_row() {
+        let mut vt = Vt::new(20, 3);
+        vt.write(b"abcdef\r\nghijkl\r\nmnopqr");
+        let drag = |vt: &mut Vt, rectangle: bool| {
+            vt.set_rectangle_select(rectangle);
+            vt.select(Select::Press, 1, 0, 11.0, 5.0, 10.0, 60.0);
+            vt.select(Select::Drag, 3, 2, 36.0, 45.0, 10.0, 60.0);
+            vt.select(Select::Release, 3, 2, 36.0, 45.0, 10.0, 60.0);
+        };
+        drag(&mut vt, true);
+        assert_eq!(vt.selection_text().as_deref(), Some("bcd\nhij\nnop"));
+        let highlighted = |f: &Frame| f.rows.iter()
+            .map(|r| r.iter().enumerate().filter(|(_, c)| c.painted_bg() == Some(theme().selection_bg)).map(|(i, _)| i).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(highlighted(&vt.frame()), [vec![1, 2, 3], vec![1, 2, 3], vec![1, 2, 3]]);
+
+        // A new press at the same cell would be a double-click.
+        vt.reset_selection_gesture();
+        drag(&mut vt, false);
+        assert_eq!(vt.selection_text().as_deref(), Some("bcdef\nghijkl\nmnop"), "without Alt the drag stays linear");
     }
 
     #[test]
