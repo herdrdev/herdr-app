@@ -218,6 +218,25 @@ test("a change writes settings.json, keeping what else it holds", async () => {
   expect(toasts).toEqual([]);
 });
 
+test("the cursor rows write cursor_style and cursor_blink, and drop them at the default", async () => {
+  resetDisk('{"font_size": 15}');
+  const view: any = new Settings();
+  view.person = { font_size: 15 };
+  for (const part of ["layoutPicker", "themePicker", "fontButton", "stepper", "button", "row", "group"]) view[part] = () => element;
+  const pick: Record<string, (value: unknown, cx: unknown) => void> = {};
+  view.segmented = (_t: unknown, id: string, _options: unknown, _current: unknown, select: (value: unknown, cx: unknown) => void) => {
+    pick[id] = select;
+    return element;
+  };
+  view.look({}, null);
+  await settled((cx) => pick["st-cursor"]("bar", cx));
+  await settled((cx) => pick["st-cursor-blink"](true, cx));
+  expect(JSON.parse(disk.raw!)).toEqual({ font_size: 15, cursor_style: "bar", cursor_blink: true });
+  await settled((cx) => pick["st-cursor"]("block", cx));
+  await settled((cx) => pick["st-cursor-blink"](false, cx));
+  expect(JSON.parse(disk.raw!)).toEqual({ font_size: 15 });
+});
+
 type Choice = (value: string, cx: unknown) => void;
 
 function captureChoice(view: InstanceType<typeof Settings>, render: () => void) {
