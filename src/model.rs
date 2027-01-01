@@ -409,6 +409,55 @@ impl Model {
         Ok(())
     }
 
+    /// Whether `pane_to_tab` would move this pane to a tab of its own in
+    /// `space`, and why not. The drag asks before it offers a place to drop.
+    pub fn pane_can_take_tab(&self, pane: &str, space: &str) -> Result<(), String> {
+        let (Some(from), Some(tab)) = (self.space_of(pane), self.tab_of(pane)) else { return Err(format!("no pane {pane:?}")) };
+        if !tab.root.find(pane).is_some_and(Node::is_pane) {
+            return Err(format!("no pane {pane:?}"));
+        }
+        let Some(to) = self.space(space) else { return Err(format!("no space {space:?}")) };
+        if to.machine != from.machine {
+            return Err("A pane must stay on its own machine.".into());
+        }
+        let alone = tab.root.panes().len() < 2;
+        if alone && from.id == to.id {
+            return Err("The pane already has its tab to itself.".into());
+        }
+        if alone && from.tabs.len() < 2 {
+            return Err("Moving its last pane would close the space.".into());
+        }
+        Ok(())
+    }
+
+    /// Takes a pane out of its tab and gives it a tab of its own (`tab`, a
+    /// fresh id) in `space`: its own space, or another on the same machine.
+    /// The pane keeps its id and what it shows, so its terminal keeps running.
+    /// In its own space the tab goes right after the one it left. In another
+    /// it goes after that space's selected tab when shown, else at the end.
+    /// `show` selects the tab and its space. Refused, with nothing changed,
+    /// when there is nothing to do (the pane already has its tab to itself)
+    /// or when it would close the space the pane leaves.
+    pub fn pane_to_tab(&mut self, pane: &str, space: &str, tab: &str, show: bool) -> Result<(), String> {
+        self.pane_can_take_tab(pane, space)?;
+        let left = self.tab_of(pane).expect("checked above");
+        let same = self.space_of(pane).is_some_and(|p| p.id == space);
+        let mut node = left.root.find(pane).expect("checked above").clone();
+        node.size = None;
+        let left = left.id.clone();
+        // Out of its tab first: a pane id is in one place at a time.
+        self.remove_pane(pane);
+        let p = self.space_mut(space).expect("the checks keep both spaces");
+        let after = if same { Some(left) } else if show { p.active.clone() } else { None };
+        let at = after.and_then(|id| p.tabs.iter().position(|c| c.id == id)).map_or(p.tabs.len(), |i| i + 1);
+        p.tabs.insert(at, Tab::with_pane(tab, "", node));
+        if show {
+            p.active = Some(tab.to_owned());
+            self.active = Some(space.to_owned());
+        }
+        Ok(())
+    }
+
     /// Removes a pane. Returns what else closed: the tab, and the space if it was its last.
     pub fn remove_pane(&mut self, pane_id: &str) -> (bool, bool) {
         let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
@@ -944,6 +993,85 @@ mod tests {
             assert_eq!(parent.children()[0].size, None);
             assert_eq!(parent.children()[1].size, None);
         }
+    }
+
+    /// Space p1 on this computer: tab c1 (x1 | x2 | x3), then tab c2 (y1). Space p2: tab d1 (z1), then tab d2 (z2).
+    fn model_with_splits() -> Model {
+        let mut m = Model::default();
+        let mut c1 = Tab::new("c1", "work", "x1", "t1");
+        c1.root.split("x1", Axis::Row, pane("x2", "t2"), "s1".into());
+        c1.root.split("x2", Axis::Row, pane("x3", "t3"), "s2".into());
+        m.add_space("p1", "api", "/src/api", c1);
+        m.add_tab_unselected("p1", Tab::new("c2", "", "y1", "t4"));
+        m.add_space_unshown("p2", "web", "/src/web", Tab::new("d1", "", "z1", "t5"));
+        m.add_tab_unselected("p2", Tab::new("d2", "", "z2", "t6"));
+        m
+    }
+
+    fn tab_ids(m: &Model, space: &str) -> Vec<String> {
+        m.space(space).unwrap().tabs.iter().map(|c| c.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_pane_gets_its_own_tab_right_after_the_one_it_left() {
+        let mut m = model_with_splits();
+        m.focus_pane("x2");
+        m.tab_mut("c1").unwrap().zoomed = Some("x2".into());
+        m.tab_mut("c1").unwrap().root.find_mut("x2").unwrap().size = Some(crate::layout::Size::Px { px: 300.0 });
+        assert_eq!(m.pane_to_tab("x2", "p1", "n1", true), Ok(()));
+        assert_eq!(tab_ids(&m, "p1"), ["c1", "n1", "c2"]);
+        let new = m.tab("n1").unwrap();
+        assert_eq!(addresses(&new.root), ["t2"], "the same terminal, still running");
+        assert_eq!(new.root.panes()[0].id, "x2", "the pane keeps its id");
+        assert_eq!(new.root.panes()[0].size, None, "its old slot's size stays behind");
+        assert_eq!(new.focused.as_deref(), Some("x2"));
+        assert_eq!((m.active.as_deref(), m.space("p1").unwrap().active.as_deref()), (Some("p1"), Some("n1")));
+        let left = m.tab("c1").unwrap();
+        assert_eq!(addresses(&left.root), ["t1", "t3"]);
+        assert_eq!(left.zoomed, None);
+        assert!(left.focused.as_deref().is_some_and(|f| f != "x2"));
+
+        // Not shown: beside the tab it left, with the selection where it was.
+        assert_eq!(m.pane_to_tab("x3", "p1", "n2", false), Ok(()));
+        assert_eq!(tab_ids(&m, "p1"), ["c1", "n2", "n1", "c2"]);
+        assert_eq!(m.space("p1").unwrap().active.as_deref(), Some("n1"));
+    }
+
+    #[test]
+    fn a_pane_moves_to_a_tab_of_its_own_in_another_space() {
+        let mut m = model_with_splits();
+        // Not shown: at the end, and nothing that is shown changes.
+        assert_eq!(m.pane_to_tab("x2", "p2", "n1", false), Ok(()));
+        assert_eq!(tab_ids(&m, "p2"), ["d1", "d2", "n1"]);
+        assert_eq!((m.active.as_deref(), m.space("p2").unwrap().active.as_deref()), (Some("p1"), Some("d1")));
+        assert_eq!(addresses(&m.tab("c1").unwrap().root), ["t1", "t3"]);
+        assert_eq!(m.space_of("x2").map(|s| s.id.as_str()), Some("p2"));
+
+        // Shown: after that space's selected tab, and the window goes there.
+        assert_eq!(m.pane_to_tab("x3", "p2", "n2", true), Ok(()));
+        assert_eq!(tab_ids(&m, "p2"), ["d1", "n2", "d2", "n1"]);
+        assert_eq!((m.active.as_deref(), m.space("p2").unwrap().active.as_deref()), (Some("p2"), Some("n2")));
+
+        // A tab's only pane takes the tab with it, while its space has another.
+        assert_eq!(m.pane_to_tab("y1", "p2", "n3", false), Ok(()));
+        assert_eq!(tab_ids(&m, "p1"), ["c1"]);
+        assert_eq!(addresses(&m.tab("n3").unwrap().root), ["t4"]);
+    }
+
+    #[test]
+    fn a_refused_pane_to_tab_leaves_the_model_alone() {
+        let mut m = model_with_splits();
+        m.space_mut("p2").unwrap().machine = Some("vps".into());
+        m.add_space_unshown("p3", "solo", "/solo", Tab::new("e1", "", "w1", "t7"));
+        let before = format!("{:?} {:?}", m.spaces, m.active);
+        assert!(m.pane_to_tab("nope", "p1", "n1", true).unwrap_err().contains("no pane"));
+        assert!(m.pane_to_tab("s1", "p1", "n1", true).unwrap_err().contains("no pane"), "a split is not a pane");
+        assert!(m.pane_to_tab("x1", "nope", "n1", true).unwrap_err().contains("no space"));
+        assert_eq!(m.pane_to_tab("x1", "p2", "n1", true).unwrap_err(), "A pane must stay on its own machine.");
+        assert_eq!(m.pane_to_tab("y1", "p1", "n1", true).unwrap_err(), "The pane already has its tab to itself.");
+        assert_eq!(m.pane_to_tab("w1", "p1", "n1", true).unwrap_err(), "Moving its last pane would close the space.");
+        assert_eq!(format!("{:?} {:?}", m.spaces, m.active), before);
+        assert!(m.recent.is_empty(), "no space closed");
     }
 
     #[test]

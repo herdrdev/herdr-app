@@ -1,4 +1,8 @@
 //! App-owned pane grips and drag gestures, independent of header mods.
+//!
+//! A pane dropped on another pane of its tab goes beside it or swaps with it.
+//! Dropped on a place a mod marked with `.pane_drop()` (a tab bar, a space's
+//! row) it gets a tab of its own: `pane.to_tab`.
 use super::*;
 use crate::layout::Edge;
 
@@ -105,6 +109,18 @@ impl AppWindow {
             .find_map(|n| Some((n.id.clone(), drop_zone(*bounds.get(&n.id)?, at)?)))
     }
 
+    /// The place a mod marked that the dragged pane is over, if the pane may
+    /// take a tab there: the space, and the part of the window to light up.
+    /// Mods learn of a mouse move after this window does, so this is as of the
+    /// last move: right when drawing, and on release wherever that move was.
+    fn pane_tab_target(&self, window: &Window) -> Option<(String, Bounds<Pixels>)> {
+        let d = self.pane_drag.as_ref().filter(|d| d.moving)?;
+        let (place, over) = herdr_shell::pane_drop_under(window.window_handle().window_id())?;
+        let space = place.space.clone().or_else(|| self.model.space_of(&d.pane).map(|p| p.id.clone()))?;
+        self.model.pane_can_take_tab(&d.pane, &space).ok()?;
+        Some((space, over))
+    }
+
     fn pane_move(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
         let Some(d) = self.pane_drag.as_mut() else { return };
         if !pressed {
@@ -128,24 +144,32 @@ impl AppWindow {
 
     fn pane_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let target = self.pane_target(at);
+        let tab = self.pane_tab_target(window).filter(|(_, over)| over.contains(&at));
         let Some(d) = self.pane_drag.take() else { return false };
         if !d.moving {
             cx.notify();
             return true;
         }
-        if self.pane_movable(&d.pane)
-            && let Some((target, edge)) = target
-            && self.model.move_pane(&d.pane, &target, edge)
-        {
-            self.sync(window, cx);
+        if self.pane_movable(&d.pane) {
+            if let Some((space, _)) = tab {
+                // Onto its own space (a tab bar, that space's row) the new tab is
+                // shown. Onto another space the person stays where they are.
+                let own = self.model.space_of(&d.pane).is_some_and(|p| p.id == space);
+                self.run("pane.to_tab", json!({ "pane": d.pane, "space": space, "focus": own }), window, cx);
+            } else if let Some((target, edge)) = target
+                && self.model.move_pane(&d.pane, &target, edge)
+            {
+                self.sync(window, cx);
+            }
         }
         cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
         cx.notify();
         true
     }
 
-    pub(super) fn pane_drag_layer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let preview = self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).and_then(|(id, edge)| {
+    pub(super) fn pane_drag_layer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.pane_tab_target(window).map(|(_, over)| over);
+        let pane = || self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).and_then(|(id, edge)| {
             let mut b = *self.bounds.borrow().get(id)?;
             match edge {
                 Some(Edge::Left) => b.size.width /= 2.,
@@ -154,9 +178,10 @@ impl AppWindow {
                 Some(Edge::Bottom) => { b.size.height /= 2.; b.origin.y += b.size.height; }
                 None => {}
             }
-            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
-                .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
+            Some(b)
         });
+        let preview = tab.or_else(pane).map(|b| div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
+            .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element());
         let this = cx.entity().downgrade();
         div().id("pane-drag-layer").absolute().inset_0()
             .when(self.pane_drag.is_some(), |d| d.occlude().cursor(CursorStyle::ClosedHand))
@@ -166,6 +191,8 @@ impl AppWindow {
                 let t = this.clone();
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
+                        // The marked places see this move next and say which one it is over.
+                        herdr_shell::forget_pane_drop();
                         let _ = t.update(cx, |this, cx| {
                             this.pane_hover(ev.position, cx);
                             this.pane_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx);

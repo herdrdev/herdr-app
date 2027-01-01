@@ -531,6 +531,8 @@ export class SpaceList {
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
+      // A pane dragged here by its grip gets a tab of its own in this space.
+      .pane_drop({ space: w.id })
       .px(8)
       .h(tree ? 28 : 30)
       .flex_none()

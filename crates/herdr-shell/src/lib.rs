@@ -69,6 +69,8 @@ pub(crate) mod dependencies;
 pub mod dock;
 mod drag_paths;
 pub use drag_paths::DraggedPaths;
+mod pane_drop;
+pub use pane_drop::{PaneDrop, forget_pane_drop, pane_drop_under};
 pub(crate) mod engine;
 pub(crate) mod entities;
 pub(crate) mod error;

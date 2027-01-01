@@ -387,6 +387,8 @@ struct Behavior {
     on_mouse_down_out: Option<CallbackId>,
     on_drop: Option<CallbackId>,
     drag_paths: Option<crate::DraggedPaths>,
+    /// HERDR: a place to drop a dragged pane (`crate::pane_drop`).
+    pane_drop: Option<Rc<crate::PaneDrop>>,
     /// Wheel and trackpad scrolling over this element.
     on_scroll_wheel: Option<CallbackId>,
     /// A trackpad pinch over this element, on platforms that report one.
@@ -2374,12 +2376,22 @@ where
 fn with_window_mouse(element: gpui::Div, behavior: &Behavior, runtime: &Rc<ShellRuntime>) -> gpui::Div {
     let moves = behavior.on_window_mouse_move;
     let ups = &behavior.on_window_mouse_up;
-    if moves.is_none() && ups.is_empty() {
+    let pane_drop = behavior.pane_drop.clone();
+    if moves.is_none() && ups.is_empty() && pane_drop.is_none() {
         return element;
     }
     let ups = ups.clone();
     let runtime = Rc::downgrade(runtime);
     element.on_paint(move |bounds, window, _| {
+        if let Some(target) = pane_drop {
+            // Only what shows: a row scrolled out of its list is not under the pointer.
+            let shown = bounds.intersect(&window.content_mask().bounds);
+            window.observe_mouse_event(move |event: &gpui::MouseMoveEvent, window, _| {
+                if shown.contains(&event.position) {
+                    crate::pane_drop::pointer_over(window.window_handle().window_id(), target.clone(), shown);
+                }
+            });
+        }
         if let Some(callback) = moves {
             let runtime = runtime.clone();
             window.observe_mouse_event(move |event: &gpui::MouseMoveEvent, window, cx| {
@@ -3837,6 +3849,10 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "drag_paths" => {
             behavior.drag_paths = args.first().and_then(|v| v.as_str().ok())
                 .and_then(|v| serde_json::from_str(v).ok());
+        }
+        "pane_drop" => {
+            behavior.pane_drop = args.first().and_then(|v| v.as_str().ok())
+                .and_then(|v| serde_json::from_str(v).ok()).map(Rc::new);
         }
         "href" => {
             behavior.href = args

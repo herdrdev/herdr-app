@@ -121,6 +121,16 @@ Close a pane and end its terminal.
 |---|---|
 | `pane` | no |
 
+## `pane.to_tab`
+
+Give a pane (default: the focused one) a tab of its own, with its terminal still running: in its space, right after the tab it leaves, or in another space on the same machine (space). It is shown at once; focus false leaves what is shown as it is. Fails if the pane already has its tab to itself, or if the move would close the space it leaves.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `space` | no |
+| `focus` | no |
+
 ## `terminal.open`
 
 Start a terminal: as a new tab (place "tab", default), or "right"/"down" of the focused pane.

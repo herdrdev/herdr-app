@@ -404,6 +404,50 @@ export default class extends View {{
 }
 
 #[gpui::test]
+fn a_marked_element_under_the_pointer_is_a_place_to_drop_a_pane(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+    cx.update(herdr_shell::init);
+    let fixture = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+export default class extends View {
+  render() {
+    for (const bad of [null, "sp1", [], { space: "" }, { space: 7 }]) {
+      let refused = false;
+      try { div().pane_drop(bad); } catch (e) { refused = e instanceof TypeError; }
+      if (!refused) throw new Error(`pane_drop accepted ${JSON.stringify(bad)}`);
+    }
+    return v_flex().size_full()
+      .child(div().id("bar").w(300).h(30).flex_none().pane_drop()
+        .child(div().id("row").w(100).h(30).pane_drop({ space: "sp2" })))
+      .child(div().id("list").w(300).h(40).flex_none().overflow_hidden()
+        .child(div().id("cut").w(300).h(90).flex_none().pane_drop({ space: "sp3" })))
+      .child(div().id("rest").flex_1());
+  }
+}"#);
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+    let id = window.deref().window_id();
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    visual.simulate_resize(gpui::size(px(400.), px(400.)));
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.run_until_parked();
+    // The host forgets the last place as each move begins, then asks after it.
+    let mut under = |x: f32, y: f32| {
+        herdr_shell::forget_pane_drop();
+        visual.simulate_mouse_move(point(px(x), px(y)), None, Default::default());
+        herdr_shell::pane_drop_under(id).map(|(target, bounds)| (target.space.clone(), f32::from(bounds.size.width), f32::from(bounds.size.height)))
+    };
+    assert_eq!(under(200., 15.), Some((None, 300., 30.)), "the bar: the pane's own space");
+    assert_eq!(under(50., 15.), Some((Some("sp2".into()), 100., 30.)), "of nested places, the innermost");
+    assert_eq!(under(200., 50.), Some((Some("sp3".into()), 300., 40.)), "only the part that shows");
+    assert_eq!(under(200., 100.), None, "clipped away: not under the pointer");
+    assert_eq!(under(350., 15.), None);
+    assert_eq!(under(200., 15.).map(|u| u.0), Some(None));
+    assert_eq!(herdr_shell::pane_drop_under(gpui::WindowId::from(u64::MAX)), None, "another window's place is not this one's");
+}
+
+#[gpui::test]
 fn file_tree_native_drags_keep_origin_and_do_not_click_on_drop_or_cancel(cx: &mut TestAppContext) {
     use gpui::{MouseButton, point, px};
     cx.update(herdr_shell::init);
