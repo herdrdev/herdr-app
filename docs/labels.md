@@ -33,8 +33,9 @@ Writing it:
   only to raise it, and also when it's missing (so terminals started
   elsewhere join).
 - "Looking" means really in front of someone: the window or app in the
-  foreground and that agent drawn on screen (a peek or a floating view
-  counts; a pane covered by another terminal doesn't). A screen left on in an empty room
+  foreground and that agent in the pane holding the keyboard, in an open
+  peek or in an agent block. A split drawn beside the focused pane doesn't
+  count, nor does a pane covered by another terminal. A screen left on in an empty room
   shouldn't clear everyone's "done".
 - Write once per turn while it stays on screen, not on every update: then
   a "mark unread" from another client isn't overruled by a screen nobody
