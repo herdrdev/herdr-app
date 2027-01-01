@@ -1,7 +1,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { theme, settings, updates, props, run, closeOverlay, nextCommand, window } from "herdr";
-import { MONO, palette, ui } from "./ui.js";
+import { MONO, alpha, palette, ui } from "./ui.js";
 import { store } from "./store.js";
 import { lookPage } from "./pages/look.js";
 import { keyboardPage } from "./pages/keyboard.js";
@@ -195,7 +195,7 @@ export default class Settings extends View {
           .child(div().id(scrollId).size_full().overflow_y_scroll().track_scroll(detail ? this.detailScroll : this.rootScroll)
             .child(v_flex().w_full().max_w(736).mx_auto().px(padding).py(20).gap(14)
               .when(this.broken || Boolean(this.readError), el => el.child(div().px(12).py(8).rounded(8)
-                .border_1().border_color(t.blocked + "45").bg(t.blocked + "12")
+                .border_1().border_color(alpha(t.blocked, "45")).bg(alpha(t.blocked, "12"))
                 .child(this.notice(t, this.broken ? "settings.json has errors. Check settings.error before making changes." : this.readError))))
               .child(page)))
           .child(Scrollbar.vertical(scrollId).mode("always").absolute().inset_0())));

@@ -2,6 +2,13 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
 
+// A theme color (#rrggbb or #rrggbbaa) with its alpha scaled by `aa` (two hex digits).
+// The same in every shipped mod and frame that tints a theme color.
+function alpha(color, aa) {
+  const own = parseInt(color.slice(7) || "ff", 16);
+  return color.slice(0, 7) + Math.round(own * parseInt(aa, 16) / 255).toString(16).padStart(2, "0");
+}
+
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
 
@@ -288,7 +295,7 @@ export default class Changes extends View {
   diffRow({ kind, number, text }, t, size) {
     const height = rowHeight(size);
     if (kind === "@") return div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
-    return h_flex().w_full().h(height).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
+    return h_flex().w_full().h(height).flex_none().gap(10).when(kind === "+", (e) => e.bg(alpha(t.ansi2, "18"))).when(kind === "-", (e) => e.bg(alpha(t.ansi1, "18")))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
       .child(div().flex_1().min_w(0).truncate().child(text));
   }
