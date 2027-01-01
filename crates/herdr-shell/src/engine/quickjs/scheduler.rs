@@ -351,21 +351,7 @@ pub fn drain_after_render(
 #[allow(dead_code)]
 pub fn shutdown(runtime: &ShellRuntime) {
     let runtime = runtime as *const ShellRuntime;
-    TASKS.with_borrow_mut(|tasks| {
-        let owned: Vec<_> = tasks
-            .values()
-            .filter(|task| task.runtime.as_ptr() == runtime)
-            .cloned()
-            .collect();
-        for task in &owned {
-            task.cancelled.set(true);
-            task.cancel_work();
-            task.callback.replace(None);
-            task.rejection.replace(None);
-            task.policy.replace(None);
-        }
-        tasks.retain(|_, task| task.runtime.as_ptr() != runtime);
-    });
+    cancel_where(|task| task.runtime.as_ptr() == runtime);
 }
 
 /// Cancels every pending task created under one application policy.
@@ -373,25 +359,11 @@ pub fn shutdown(runtime: &ShellRuntime) {
 /// Plugin unload uses this before dropping its view so owner-less timers and
 /// host operations cannot retain or exercise the unloaded plugin's authority.
 pub(crate) fn cancel_policy(policy: &Rc<Policy>) {
-    TASKS.with_borrow_mut(|tasks| {
-        let owned: Vec<_> = tasks
-            .values()
-            .filter(|task| {
-                task.policy
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|candidate| Rc::ptr_eq(candidate, policy))
-            })
-            .cloned()
-            .collect();
-        tasks.retain(|_, task| !owned.iter().any(|owned| owned.id == task.id));
-        for task in &owned {
-            task.cancelled.set(true);
-            task.cancel_work();
-            task.callback.replace(None);
-            task.rejection.replace(None);
-            task.policy.replace(None);
-        }
+    cancel_where(|task| {
+        task.policy
+            .borrow()
+            .as_ref()
+            .is_some_and(|candidate| Rc::ptr_eq(candidate, policy))
     });
 }
 
@@ -466,21 +438,24 @@ pub(super) fn rollback_runtime_tasks(checkpoint: TaskCheckpoint) {
 }
 
 fn cancel_where(mut predicate: impl FnMut(&TaskState) -> bool) {
-    TASKS.with_borrow_mut(|tasks| {
+    let cancelled: Vec<_> = TASKS.with_borrow_mut(|tasks| {
         let cancelled: Vec<_> = tasks
             .values()
             .filter(|task| predicate(task))
             .cloned()
             .collect();
-        tasks.retain(|_, task| !cancelled.iter().any(|cancelled| cancelled.id == task.id));
         for task in &cancelled {
-            task.cancelled.set(true);
-            task.cancel_work();
-            task.callback.replace(None);
-            task.rejection.replace(None);
-            task.policy.replace(None);
+            tasks.remove(&task.id);
         }
+        cancelled
     });
+    for task in &cancelled {
+        task.cancelled.set(true);
+        task.cancel_work();
+        task.callback.replace(None);
+        task.rejection.replace(None);
+        task.policy.replace(None);
+    }
 }
 
 #[cfg(test)]
@@ -731,21 +706,33 @@ fn handle_object<'js>(ctx: &Ctx<'js>, id: TaskId) -> JsResult<Object<'js>> {
     Ok(handle)
 }
 
+/// Finishes a spawned task if its promise handlers are dropped without settling.
+struct AdoptionGuard(Rc<TaskState>);
+
+impl Drop for AdoptionGuard {
+    fn drop(&mut self) {
+        if !self.0.done.get() {
+            finish(&self.0);
+        }
+    }
+}
+
 /// Attaches the reporting handlers to a spawned task's promise.
 fn adopt<'js>(promise: &Promise<'js>, task: &Rc<TaskState>) -> JsResult<()> {
-    let settled = task.clone();
-    let failed = task.clone();
+    let guard = Rc::new(AdoptionGuard(task.clone()));
+    let settled = guard.clone();
+    let failed = guard;
 
     // `then` rather than `catch` so success also marks the task done; the
     // success handler takes no arguments because the resolved value is not ours.
     promise.then()?.call::<_, ()>((
         This(promise.clone()),
-        Func::from(move || finish(&settled)),
+        Func::from(move || finish(&settled.0)),
         Func::from(move |failure: ScriptFailure| {
-            if !failed.cancelled.get() {
+            if !failed.0.cancelled.get() {
                 tracing::error!("unhandled rejection in gpui.spawn: {}", failure.0);
             }
-            finish(&failed);
+            finish(&failed.0);
         }),
     ))
 }
@@ -1592,7 +1579,7 @@ fn finish(task: &Rc<TaskState>) {
     task.callback.replace(None);
     task.cancellation.replace(None);
     task.policy.replace(None);
-    TASKS.with_borrow_mut(|tasks| tasks.remove(&task.id));
+    let _ = TASKS.try_with(|tasks| tasks.borrow_mut().remove(&task.id));
 }
 
 /// `handle.cancel()`.

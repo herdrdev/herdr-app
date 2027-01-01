@@ -12131,6 +12131,261 @@ export default class BrokenChild extends View {
 
         assert!(runtime.entities().release(application_focus));
     }
+
+    #[gpui::test]
+    fn spawn_cut_off_after_await_releases_its_task_while_view_is_open(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let view_type = child_type(
+            &runtime,
+            r#"
+import { View } from "gpui-kit";
+globalThis.cutoff_handle = null;
+globalThis.start_cutoff_spawn = (cx) => {
+  globalThis.cutoff_handle = cx.spawn(async () => {
+    await Promise.resolve();
+    while (true) {}
+  });
+};
+export default class CutoffChild extends View {
+  render() { return "cutoff"; }
+}
+"#,
+        );
+        let application = view_type.application.clone();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        let tasks_before = task_count();
+        let handle = context
+            .update(|window, cx| {
+                runtime.instantiate_nested_view(
+                    &view_type,
+                    crate::policy::default(),
+                    None,
+                    window,
+                    cx,
+                )
+            })
+            .expect("child");
+        let view = runtime.entities().view(handle).expect("child entity");
+
+        context.update(|window, cx| {
+            let (_scope, _) = scope::enter_with_application(
+                &runtime,
+                window,
+                cx,
+                ScopePhase::Task,
+                Some(view.clone()),
+                crate::policy::default(),
+                application.clone(),
+            );
+            runtime
+                .with_js(|ctx| {
+                    ctx.globals()
+                        .get::<_, Function>("start_cutoff_spawn")?
+                        .call::<_, ()>((context_object(ctx, ContextBinding::Ambient)?,))
+                })
+                .expect("start cutoff spawn");
+            assert_eq!(
+                task_count(),
+                tasks_before + 1,
+                "the spawned task must be counted while its continuation is queued"
+            );
+            scheduler::drain_runtime_jobs(&runtime, window, cx);
+        });
+
+        assert!(
+            runtime.entities().view(handle).is_some(),
+            "the view must still be open when checking task release"
+        );
+        assert_eq!(
+            task_count(),
+            tasks_before,
+            "a spawn cut off after await must release its task while the view is open"
+        );
+        let done = runtime
+            .with_js(|ctx| {
+                ctx.globals()
+                    .get::<_, Object>("cutoff_handle")?
+                    .get::<_, Function>("is_done")?
+                    .call::<_, bool>(())
+            })
+            .expect("read is_done");
+        assert!(done, "a cut-off spawn handle must report itself done");
+
+        assert!(context.update(|_, cx| runtime.release_view_handle(handle, cx)));
+        drop(view);
+        context.update(|_, _| {});
+    }
+
+    #[gpui::test]
+    fn waiting_spawn_stays_counted_until_it_settles_normally(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let view_type = child_type(
+            &runtime,
+            r#"
+import { View } from "gpui-kit";
+globalThis.settle_waiting_spawn = null;
+globalThis.waiting_spawn_handle = null;
+export default class WaitingChild extends View {
+  init(_props, cx) {
+    const gate = new Promise((resolve) => {
+      globalThis.settle_waiting_spawn = resolve;
+    });
+    globalThis.waiting_spawn_handle = cx.spawn(async () => {
+      await gate;
+    });
+  }
+  render() { return "waiting"; }
+}
+"#,
+        );
+        let application = view_type.application.clone();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        let tasks_before = task_count();
+        let handle = context
+            .update(|window, cx| {
+                runtime.instantiate_nested_view(
+                    &view_type,
+                    crate::policy::default(),
+                    None,
+                    window,
+                    cx,
+                )
+            })
+            .expect("child");
+        let view = runtime.entities().view(handle).expect("child entity");
+
+        runtime.js_runtime.run_gc();
+        assert_eq!(
+            task_count(),
+            tasks_before + 1,
+            "a spawn that is still waiting must remain counted"
+        );
+        let done_before = runtime
+            .with_js(|ctx| {
+                ctx.globals()
+                    .get::<_, Object>("waiting_spawn_handle")?
+                    .get::<_, Function>("is_done")?
+                    .call::<_, bool>(())
+            })
+            .expect("read is_done before settle");
+        assert!(!done_before, "a waiting spawn must not report itself done");
+
+        context.update(|window, cx| {
+            let (_scope, _) = scope::enter_with_application(
+                &runtime,
+                window,
+                cx,
+                ScopePhase::Task,
+                Some(view.clone()),
+                crate::policy::default(),
+                application.clone(),
+            );
+            runtime
+                .with_js(|ctx| {
+                    ctx.globals()
+                        .get::<_, Function>("settle_waiting_spawn")?
+                        .call::<_, ()>(())
+                })
+                .expect("settle waiting spawn");
+            scheduler::drain_runtime_jobs(&runtime, window, cx);
+        });
+
+        assert_eq!(
+            task_count(),
+            tasks_before,
+            "a spawn that settles normally must release its task"
+        );
+        let done_after = runtime
+            .with_js(|ctx| {
+                ctx.globals()
+                    .get::<_, Object>("waiting_spawn_handle")?
+                    .get::<_, Function>("is_done")?
+                    .call::<_, bool>(())
+            })
+            .expect("read is_done after settle");
+        assert!(done_after, "a settled spawn handle must report itself done");
+
+        runtime
+            .with_js(|ctx| {
+                ctx.globals().set("settle_waiting_spawn", rquickjs::Null)?;
+                ctx.globals().set("waiting_spawn_handle", rquickjs::Null)?;
+                Ok(())
+            })
+            .expect("clear globals");
+        runtime.js_runtime.run_gc();
+        assert_eq!(
+            task_count(),
+            tasks_before,
+            "collecting settled promise handlers must release the task only once"
+        );
+
+        assert!(context.update(|_, cx| runtime.release_view_handle(handle, cx)));
+        drop(view);
+        context.update(|_, _| {});
+    }
+
+    #[gpui::test]
+    fn cancelling_view_sleep_awaited_by_unowned_spawn_releases_both(cx: &mut TestAppContext) {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let view_type = child_type(
+            &runtime,
+            r#"
+import { View } from "gpui-kit";
+globalThis.unowned_spawn_handle = null;
+export default class SleepOwnerChild extends View {
+  init(_props, cx) {
+    globalThis.unowned_spawn_handle = cx.spawn(async (task_cx) => {
+      await task_cx.sleep(60_000);
+    }, { owner: null });
+  }
+  render() { return "sleep-owner"; }
+}
+"#,
+        );
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window, cx);
+        let tasks_before = task_count();
+        let handle = context
+            .update(|window, cx| {
+                runtime.instantiate_nested_view(
+                    &view_type,
+                    crate::policy::default(),
+                    None,
+                    window,
+                    cx,
+                )
+            })
+            .expect("child");
+
+        assert_eq!(
+            task_count(),
+            tasks_before + 2,
+            "both the view-owned sleep and the unowned spawn must be registered"
+        );
+
+        assert!(context.update(|_, cx| runtime.release_view_handle(handle, cx)));
+        assert_eq!(
+            task_count(),
+            tasks_before,
+            "cancelling the sleep's view must release both the sleep and the unowned spawn without panicking"
+        );
+        let done = runtime
+            .with_js(|ctx| {
+                ctx.globals()
+                    .get::<_, Object>("unowned_spawn_handle")?
+                    .get::<_, Function>("is_done")?
+                    .call::<_, bool>(())
+            })
+            .expect("read is_done");
+        assert!(
+            done,
+            "the unowned spawn handle must report itself done once its awaited sleep is cancelled"
+        );
+
+        context.update(|_, _| {});
+    }
 }
 
 #[cfg(test)]
