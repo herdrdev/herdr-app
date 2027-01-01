@@ -91,6 +91,8 @@ fn cached_path(
 #[derive(Clone)]
 struct Env {
     home: PathBuf,
+    /// `home` as Windows opens it, when it can.
+    host_home: Option<PathBuf>,
     shell: String,
     path: String,
 }
@@ -136,12 +138,15 @@ fn env() -> Option<Env> {
 }
 
 fn query_env(distro: &str) -> Result<Env, String> {
-    let script = r#"s=${SHELL:-/bin/sh}; printf '%s\n%s\n' "$HOME" "$s"; "$s" -lic 'printf "\nherdr-path:%s\n" "$PATH"' 2>/dev/null || "$s" -lc 'printf "\nherdr-path:%s\n" "$PATH"' 2>/dev/null || printf '\nherdr-path:%s\n' "$PATH""#;
+    let script = r#"s=${SHELL:-/bin/sh}; printf '%s\n%s\n%s\n' "$HOME" "$s" "$(wslpath -a -w "$HOME" 2>/dev/null)"; "$s" -lic 'printf "\nherdr-path:%s\n" "$PATH"' 2>/dev/null || "$s" -lc 'printf "\nherdr-path:%s\n" "$PATH"' 2>/dev/null || printf '\nherdr-path:%s\n' "$PATH""#;
     let mut command = host_command();
     command.args(["-d", distro, "--cd", "~", "-e", "sh", "-c", script]);
     let out = run_wsl_timed(command, WSL_TIMEOUT)?;
     require_success(&out, &format!("Cannot reach WSL ({distro})"))?;
-    let text = decode_output(&out.stdout);
+    parse_env(&decode_output(&out.stdout), distro)
+}
+
+fn parse_env(text: &str, distro: &str) -> Result<Env, String> {
     let mut lines = text.lines();
     let home = lines.next().filter(|s| s.starts_with('/')).ok_or_else(|| {
         format!(
@@ -154,6 +159,11 @@ fn query_env(distro: &str) -> Result<Env, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or("/bin/sh")
         .to_owned();
+    let host_home = host_path_with(Path::new(home), |home| {
+        converted_path(lines.next().unwrap_or_default().as_bytes(), home, "-w")
+    })
+    .inspect_err(|error| tracing::warn!("mods cannot read the WSL home: {error}"))
+    .ok();
     let login_path = lines
         .filter_map(|line| line.strip_prefix("herdr-path:"))
         .last()
@@ -161,6 +171,7 @@ fn query_env(distro: &str) -> Result<Env, String> {
     let path = merge_linux_path(home, login_path);
     Ok(Env {
         home: PathBuf::from(home),
+        host_home,
         shell,
         path,
     })
@@ -340,6 +351,11 @@ fn merge_linux_path(home: &str, login_path: &str) -> String {
 /// The person's `$HOME` inside the active WSL distribution.
 pub fn home() -> Option<PathBuf> {
     env().map(|e| e.home)
+}
+
+/// [`home`] as a path Windows can open. Asked together with it, so this starts no process.
+pub fn host_home() -> Option<PathBuf> {
+    env().and_then(|e| e.host_home)
 }
 
 /// The person's login `$SHELL` inside the active WSL distribution.
@@ -872,6 +888,7 @@ mod tests {
             .get(at + ENV_BACKOFF, || {
                 Ok(Env {
                     home: "/home/test".into(),
+                    host_home: None,
                     shell: "/bin/bash".into(),
                     path: "/usr/bin".into(),
                 })
@@ -908,6 +925,25 @@ mod tests {
             Ok(Some("/home/test/hc".into()))
         );
         assert!(core_probe_result(&output(0, b"")).is_err());
+    }
+
+    #[test]
+    fn environment_survives_a_home_windows_cannot_open() {
+        let env = |home: &str, host: &str| {
+            parse_env(&format!("{home}\n/bin/zsh\n{host}\nwelcome\n\nherdr-path:/opt/bin\n"), "Ubuntu").unwrap()
+        };
+        let host = r"\\wsl.localhost\Ubuntu\home\José 日本";
+        let found = env("/home/José 日本", host);
+        assert_eq!(found.home, Path::new("/home/José 日本"));
+        assert_eq!(found.host_home.as_deref(), Some(Path::new(host)));
+        // `wslpath` failed; and a name Windows would open as another folder.
+        for (home, host) in [("/home/me", ""), ("/home/me.", r"\\wsl.localhost\Ubuntu\home\me.")] {
+            let found = env(home, host);
+            assert_eq!(found.home, Path::new(home));
+            assert_eq!(found.host_home, None);
+            assert_eq!(found.shell, "/bin/zsh");
+            assert!(found.path.starts_with("/opt/bin"), "{}", found.path);
+        }
     }
 
     #[cfg(unix)]
