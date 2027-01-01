@@ -467,11 +467,56 @@ pub fn open(target: &Target) {
         Target::Url(u) => std::ffi::OsStr::new(u),
         Target::File(p) => p.as_os_str(),
     };
-    open_system(arg);
+    if let Err(e) = open_system(arg) {
+        tracing::warn!("{e}");
+    }
+}
+
+/// Opens the folder a terminal on this computer is in with the system's file
+/// manager (Explorer, Finder, the desktop's). Returns the folder it handed over.
+pub fn open_folder(cwd: &str) -> Result<PathBuf, String> {
+    let dir = folder_target(cwd, crate::wsl::active().is_some(), crate::wsl::host_path_if_active)?;
+    open_system(dir.as_os_str())?;
+    Ok(dir)
+}
+
+/// The folder to hand the file manager for a terminal's `cwd`, or why not.
+///
+/// Only folders: the opener opens a file with its default handler, which runs
+/// an `.exe` or an `.app`. With WSL (`guest`), `cwd` is a path in the distro
+/// and may come from the program itself (OSC 7, where the core can't read the
+/// process's folder), so only a distro path is converted: `//host/share` would
+/// reach Windows unchanged as a network share, which it connects to (and sends
+/// credentials to) just to check that it exists.
+pub fn folder_target(cwd: &str, guest: bool, to_host: impl FnOnce(&Path) -> Result<PathBuf, String>) -> Result<PathBuf, String> {
+    if cwd.is_empty() {
+        return Err("this terminal's folder isn't known".into());
+    }
+    // Control characters cut command lines; direction marks make the path in
+    // the error toast read backwards.
+    if cwd.chars().any(|c| c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
+        return Err("the folder's name has characters that can't be opened".into());
+    }
+    let path = if guest {
+        if !cwd.starts_with('/') || cwd.starts_with("//") {
+            return Err(format!("{cwd} isn't a folder in WSL"));
+        }
+        to_host(Path::new(cwd))?
+    } else {
+        PathBuf::from(cwd)
+    };
+    // Relative to what? Herdr's own folder isn't the terminal's.
+    if !path.is_absolute() {
+        return Err(format!("{cwd} isn't a full path"));
+    }
+    if !path.is_dir() {
+        return Err(format!("{} isn't a folder on this computer", path.display()));
+    }
+    Ok(path)
 }
 
 #[cfg(windows)]
-fn open_system(arg: &std::ffi::OsStr) {
+fn open_system(arg: &std::ffi::OsStr) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{
         System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize},
@@ -480,8 +525,7 @@ fn open_system(arg: &std::ffi::OsStr) {
 
     let mut wide: Vec<u16> = arg.encode_wide().collect();
     if wide.contains(&0) {
-        tracing::warn!("cannot open a link containing a NUL");
-        return;
+        return Err("cannot open a link containing a NUL".into());
     }
     wide.push(0);
     // ShellExecuteW can pump messages; never reenter GPUI while it handles a click.
@@ -498,10 +542,11 @@ fn open_system(arg: &std::ffi::OsStr) {
             unsafe { CoUninitialize() };
         }
     });
+    Ok(())
 }
 
 #[cfg(not(windows))]
-fn open_system(arg: &std::ffi::OsStr) {
+fn open_system(arg: &std::ffi::OsStr) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let spawned = std::process::Command::new(opener)
         .arg(arg)
@@ -511,8 +556,11 @@ fn open_system(arg: &std::ffi::OsStr) {
         .spawn();
     match spawned {
         // Reaped off the UI thread so it never lingers as a zombie.
-        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(e) => tracing::warn!("cannot run {opener}: {e}"),
+        Ok(mut child) => {
+            drop(std::thread::spawn(move || child.wait()));
+            Ok(())
+        }
+        Err(e) => Err(format!("cannot run {opener}: {e}")),
     }
 }
 
@@ -1115,5 +1163,43 @@ mod tests {
             assert_eq!(native_target(&url, None), Some(Target::Url(url.clone())), "{url}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_full_path_to_an_existing_folder_opens() {
+        let dir = std::env::temp_dir().join(format!("herdr-open-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tool.exe");
+        std::fs::write(&file, "").unwrap();
+        let unused = |_: &Path| -> Result<PathBuf, String> { panic!("not a WSL folder") };
+        let path = dir.to_str().unwrap();
+        assert_eq!(folder_target(path, false, unused), Ok(dir.clone()));
+        // A file would be run by its default handler, not shown.
+        assert!(folder_target(file.to_str().unwrap(), false, unused).is_err());
+        assert!(folder_target(dir.join("gone").to_str().unwrap(), false, unused).is_err());
+        for relative in ["", "src", ".", "~"] {
+            assert!(folder_target(relative, false, unused).is_err(), "{relative:?}");
+        }
+        for odd in ["\n", "\r\nX", "\0", "\u{202e}", "\u{2066}"] {
+            assert!(folder_target(&format!("{path}{odd}"), false, unused).is_err(), "{odd:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wsl_folders_convert_only_distro_paths() {
+        let dir = std::env::temp_dir();
+        let host = |guest: &Path| -> Result<PathBuf, String> {
+            assert_eq!(guest, Path::new("/home/test"));
+            Ok(std::env::temp_dir())
+        };
+        assert_eq!(folder_target("/home/test", true, host), Ok(dir));
+        // Never handed to Windows: it would connect to the share just to look.
+        let unused = |_: &Path| -> Result<PathBuf, String> { panic!("must be refused before converting") };
+        for spelling in ["//evil.example/share", r"\\evil.example\share", r"C:\Users", "home/test", ""] {
+            assert!(folder_target(spelling, true, unused).is_err(), "{spelling:?}");
+        }
+        let refused = |_: &Path| -> Result<PathBuf, String> { Err("Cannot access a WSL path containing '..'".into()) };
+        assert_eq!(folder_target("/home/../etc", true, refused), Err("Cannot access a WSL path containing '..'".into()));
     }
 }
