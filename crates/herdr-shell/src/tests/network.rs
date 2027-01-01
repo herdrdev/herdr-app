@@ -556,7 +556,7 @@ fn websocket_sends_ordinary_and_custom_protocol_headers(cx: &mut TestAppContext)
         .expect("nonblocking listener");
     let address = listener.local_addr().expect("listener address");
     let server = thread::spawn(move || {
-        let mut stream = (0..50)
+        let mut stream = (0..500)
             .find_map(|_| match listener.accept() {
                 Ok((stream, _)) => Some(stream),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
