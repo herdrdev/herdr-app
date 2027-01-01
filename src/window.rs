@@ -3323,6 +3323,34 @@ impl AppWindow {
         Ok(reply)
     }
 
+    /// Moved panes' terminals get their new space and tab labels, so they return there.
+    fn relabel(&self, panes: &[String], cx: &mut Context<Self>) {
+        let work: Vec<_> = panes.iter().filter_map(|pane| {
+            let (addr, space, tab) = (self.model.address_of(pane)?, self.model.space_of(pane)?, self.model.tab_of(pane)?);
+            let on = addr.split_once('/').map(|(m, _)| m);
+            let labels = json!({ "herdr.space": crate::mirror::local(&space.id, on), "herdr.tab": crate::mirror::local(&tab.id, on) });
+            Some(json!({ "terminal": addr, "labels": labels }))
+        }).collect();
+        let core = self.core.clone();
+        cx.background_executor()
+            .spawn(async move {
+                for params in work {
+                    if let Err(e) = core.call("terminal.label", params) {
+                        tracing::warn!("moved pane label: {e:#}");
+                    }
+                }
+            })
+            .detach();
+    }
+
+    /// A pane whose terminal is being kept or parked can't move until that ends.
+    fn movable(&self, panes: &[&Node]) -> Result<(), String> {
+        if panes.iter().filter_map(|n| n.terminal()).any(|a| self.changing_terminals.contains(a)) {
+            return Err("This terminal already has a pane change in progress.".into());
+        }
+        Ok(())
+    }
+
     /// Parking changes labels/keep in the background; only a successful reply removes the pane.
     fn park_terminal(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         self.require_document(addr.split_once('/').map(|(m, _)| m))?;
@@ -3569,7 +3597,7 @@ impl AppWindow {
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
+        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "tab.join" | "pane.split" | "pane.detach" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
@@ -3768,6 +3796,29 @@ impl AppWindow {
                     _ => return self.fail("tab.move needs index or by"),
                 };
                 if !moved { return self.fail(format!("no tab {id:?}")); }
+            }
+            "tab.join" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("tab.join needs id") };
+                let Some(into) = Self::owned(a, "into").or(active_ctx) else { return self.fail("no tab to join") };
+                let movable = self.model.tab(&id).map_or(Ok(()), |t| self.movable(&t.root.panes()));
+                match movable.and_then(|()| self.model.join_tab(&id, &into)) {
+                    Ok(panes) => {
+                        self.relabel(&panes, cx);
+                        self.reply = Some(json!({ "ok": true, "tab": into, "panes": panes }));
+                    }
+                    Err(e) => return self.fail(e),
+                }
+            }
+            "pane.detach" => {
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to detach") };
+                let machine = self.model.space_of(&pane).and_then(|s| s.machine.clone());
+                let tab = self.model.fresh_id_on("tb", machine.as_deref());
+                let movable = self.model.tab_of(&pane).and_then(|t| t.root.find(&pane)).map_or(Ok(()), |n| self.movable(&[n]));
+                if let Err(e) = movable.and_then(|()| self.model.detach_pane(&pane, &tab)) {
+                    return self.fail(e);
+                }
+                self.relabel(std::slice::from_ref(&pane), cx);
+                self.reply = Some(json!({ "ok": true, "tab": tab, "pane": pane }));
             }
             "pane.rename" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to rename") };
@@ -6220,7 +6271,7 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
 
 fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
-        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
+        "pane.split" | "pane.detach" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,
@@ -9976,6 +10027,39 @@ export default class Probe extends View {
                 assert!(out.get("error").is_some(), "{args}: {out}");
                 assert_eq!(order(this), ["t1", "t2", "t3"]);
             }
+        });
+    }
+
+    #[test]
+    fn tab_join_and_pane_detach_move_running_panes() {
+        in_own_process("tab_join_and_detach");
+    }
+
+    #[gpui::test]
+    fn tab_join_and_detach(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_join_and_detach") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("space", "test", "/", super::Tab::new("t1", "", "a", "term-a"));
+            this.model.add_tab_unselected("space", super::Tab::new("t2", "build", "b", "term-b"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            this.changing_terminals.insert("term-b".into());
+            let out = this.run_as("tab.join", json!({ "id": "t2" }), false, window, cx);
+            assert!(out.get("error").is_some(), "{out}");
+            this.changing_terminals.clear();
+            let out = this.run_as("tab.join", json!({ "id": "t2" }), false, window, cx);
+            assert_eq!(out, json!({ "ok": true, "tab": "t1", "panes": ["b"] }));
+            assert_eq!(this.model.tabs().count(), 1);
+            let out = this.run_as("pane.detach", json!({ "pane": "b" }), false, window, cx);
+            assert_eq!(out["pane"], "b", "{out}");
+            assert_eq!(out["tab"], this.model.tab_of("b").unwrap().id.as_str());
+            assert_eq!(this.model.active_tab().unwrap().name, "build");
+            let out = this.run_as("pane.detach", json!({ "pane": "b" }), false, window, cx);
+            assert!(out.get("error").is_some(), "{out}");
         });
     }
 
