@@ -22,7 +22,10 @@
 //! materialization cost proportional to application activity rather than frame
 //! rate.
 
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{AnyElement, Context, EntityId, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 
@@ -67,7 +70,7 @@ pub struct ScriptView {
     /// Held rather than re-derived so a script that throws is not re-run on
     /// every frame: a broken render is exactly as frame-coupled as a working one
     /// if the failure re-triggers the build.
-    error: Option<String>,
+    error: Option<BuildError>,
     /// Whose authority this view's script runs under.
     ///
     /// Captured when the view is constructed rather than read when it is used:
@@ -76,6 +79,26 @@ pub struct ScriptView {
     policy: Rc<Policy>,
     ownership: ViewOwnership,
     runtime: Rc<ShellRuntime>,
+}
+
+struct BuildError {
+    message: String,
+    // Only another failed build can end the grace period. Repainting a
+    // single interrupted frame later must never reveal a banner.
+    hidden_since: Option<Instant>,
+}
+
+impl BuildError {
+    fn new(message: String, defer: bool, previous: Option<&Self>, now: Instant) -> Self {
+        let hidden_since = match previous {
+            None if defer => Some(now),
+            Some(error) if defer => error.hidden_since.filter(|start| {
+                now.duration_since(*start) <= Duration::from_secs(1)
+            }),
+            _ => None,
+        };
+        Self { message, hidden_since }
+    }
 }
 
 /// Which cleanup boundary this view owns.
@@ -185,7 +208,12 @@ impl ScriptView {
     /// finds `snapshot()` empty should report this rather than the absence,
     /// because the absence is the symptom and this is the cause.
     pub fn build_error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.error.as_ref().map(|error| error.message.as_str())
+    }
+
+    pub(crate) fn visible_error(&self) -> Option<&str> {
+        self.error.as_ref().filter(|error| error.hidden_since.is_none())
+            .map(|error| error.message.as_str())
     }
 
     pub fn snapshot(&self) -> Option<&RenderSnapshot> {
@@ -260,7 +288,14 @@ impl ScriptView {
                 self.previous = self.current.replace(snapshot);
                 self.error = None;
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => {
+                self.error = Some(BuildError::new(
+                    error.to_string(),
+                    self.current.is_some() && ShellRuntime::is_interrupt(&error),
+                    self.error.as_ref(),
+                    cx.background_executor().now(),
+                ));
+            }
         }
     }
 }
@@ -303,7 +338,7 @@ impl Render for ScriptView {
 
 impl ScriptView {
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match (self.error.as_deref(), self.current.as_ref()) {
+        match (self.visible_error(), self.current.as_ref()) {
             (None, Some(snapshot)) => materialize(&self.runtime, snapshot, window, cx),
             // A build that failed left the last good snapshot in place, so the
             // interface is still there to show. Reporting over it beats
