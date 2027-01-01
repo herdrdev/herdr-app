@@ -1270,6 +1270,75 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         }),
     )?;
 
+    // `LiveImage` feeds, held like a scroll handle: the record owns the feed, so `release()`,
+    // the view going or a reload ends it.
+    let create_live = runtime.clone();
+    globals.set(
+        "__live_image_new",
+        Func::from(move |ctx: Ctx<'_>| -> JsResult<EntityHandle> {
+            refuse_creation_in_render(&ctx, "LiveImage.new()")?;
+            alive(&ctx, &create_live)?
+                .entities()
+                .create_live_image(scope::current_application_generation())
+                .map_err(|_| entity_limit_reached(&ctx))
+        }),
+    )?;
+    let put_live = runtime.clone();
+    globals.set(
+        "__live_image_put",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, bytes: rquickjs::TypedArray<'_, u8>, width: f64, height: f64, format: String| -> JsResult<()> {
+                let feed = live_feed(&ctx, &put_live, handle)?;
+                let data = bytes
+                    .as_bytes()
+                    .ok_or_else(|| Exception::throw_type(&ctx, "LiveImage.put received a detached Uint8Array"))?;
+                let result = match format.as_str() {
+                    "bgra" | "rgba" => crate::live_image::put_raw(feed, data, width as u32, height as u32, format == "rgba"),
+                    "encoded" | "png" | "jpeg" => crate::live_image::put_encoded(feed, data.to_vec()),
+                    other => Err(format!("unknown LiveImage format `{other}`; expected bgra, rgba or encoded")),
+                };
+                result.map_err(|e| Exception::throw_type(&ctx, &e))
+            },
+        ),
+    )?;
+    let connect_live = runtime.clone();
+    globals.set(
+        "__live_image_connect",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, path: String| -> JsResult<()> {
+            // A local socket counts as network access to this machine.
+            if !super::host::capabilities().may_reach("localhost") {
+                return Err(Exception::throw_type(
+                    &ctx,
+                    "LiveImage.connect() reads a local socket, which needs network access to `localhost`; add it to capabilities.network.hosts",
+                ));
+            }
+            let feed = live_feed(&ctx, &connect_live, handle)?;
+            crate::live_image::connect(feed, path).map_err(|e| Exception::throw_type(&ctx, &e))
+        }),
+    )?;
+    let disconnect_live = runtime.clone();
+    globals.set(
+        "__live_image_disconnect",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<()> {
+            crate::live_image::disconnect(live_feed(&ctx, &disconnect_live, handle)?);
+            Ok(())
+        }),
+    )?;
+    let stats_live = runtime.clone();
+    globals.set(
+        "__live_image_stats",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
+            Ok(crate::live_image::stats(live_feed(&ctx, &stats_live, handle)?))
+        }),
+    )?;
+    let release_live = runtime.clone();
+    globals.set(
+        "__live_image_release",
+        Func::from(move |handle: EntityHandle| {
+            release_live.upgrade().is_some_and(|runtime| runtime.entities().release(handle))
+        }),
+    )?;
+
     // A virtualized list's scroll position, held for the same reason a focus
     // handle is: what the script holds is *where a request is left*.
     // `scroll_to_item` records an index the list consumes during its next
@@ -2026,6 +2095,13 @@ fn subscribe_calendar(
         ));
     }
     Ok(subscribed)
+}
+
+fn live_feed(ctx: &Ctx<'_>, runtime: &Weak<ShellRuntime>, handle: EntityHandle) -> JsResult<u64> {
+    alive(ctx, runtime)?
+        .entities()
+        .live_image(handle)
+        .ok_or_else(|| Exception::throw_type(ctx, "this LiveImage has been released"))
 }
 
 fn alive(ctx: &Ctx<'_>, runtime: &Weak<ShellRuntime>) -> JsResult<std::rc::Rc<ShellRuntime>> {

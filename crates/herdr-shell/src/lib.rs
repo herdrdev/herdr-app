@@ -74,6 +74,7 @@ pub(crate) mod entities;
 pub(crate) mod error;
 pub mod host;
 pub mod host_modules;
+pub(crate) mod live_image;
 pub(crate) mod materialize;
 pub mod metrics;
 pub(crate) mod path;

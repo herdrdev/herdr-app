@@ -11,6 +11,7 @@ mod dock;
 mod fs;
 mod host_api;
 mod http_request;
+mod live_image;
 mod network;
 mod process;
 mod reload_tasks;
