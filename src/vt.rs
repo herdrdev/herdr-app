@@ -85,6 +85,7 @@ pub struct Theme {
     pub bg: Rgb,
     pub cursor: Rgb,
     pub selection_bg: Rgb,
+    pub selection_foreground: Option<Rgb>,
     pub palette16: [Rgb; 16],
     pub minimum_contrast: f32,
 }
@@ -98,7 +99,15 @@ pub fn theme() -> Theme {
     for (i, c) in palette16.iter_mut().enumerate() {
         *c = get(&format!("ansi{i}"));
     }
-    Theme { fg: get("terminal_foreground"), bg: get("background"), cursor: get("cursor"), selection_bg: get("selection"), palette16, minimum_contrast: crate::settings::get().minimum_contrast }
+    Theme {
+        fg: get("terminal_foreground"),
+        bg: get("background"),
+        cursor: get("cursor"),
+        selection_bg: get("selection"),
+        selection_foreground: t.get("selection_foreground").map(|v| rgb(v)),
+        palette16,
+        minimum_contrast: crate::settings::get().minimum_contrast,
+    }
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -1999,6 +2008,9 @@ impl Vt {
             if self.theme.minimum_contrast > 1.0 && !preserves_graphics_color(&text) {
                 fg = readable(fg, selection_bg.or(bg).unwrap_or(self.theme.bg), self.theme.minimum_contrast);
             }
+            if selected && let Some(selection_foreground) = self.theme.selection_foreground {
+                fg = selection_foreground;
+            }
 
             let underline = match style.underline as GhosttySgrUnderline {
                 GHOSTTY_SGR_UNDERLINE_NONE => None,
@@ -2378,6 +2390,46 @@ mod tests {
         vt.select_at(None, None, "cell").unwrap();
         vt.adjust_selection("home").unwrap();
         assert_eq!(vt.selection_positions().unwrap().end.row, 0);
+    }
+
+    #[test]
+    fn selection_foreground_only_recolors_selected_cells_when_configured() {
+        let mut vt = Vt::new(8, 3);
+        vt.write(b"\x1b[31mR\x1b[32mG\x1b[0m\r\nplain");
+        let original = vt.theme.clone();
+        let (red, green) = (original.palette16[1], original.palette16[2]);
+        vt.select_at(Some(CellPosition { row: 0, col: 0 }), Some(CellPosition { row: 0, col: 1 }), "cell").unwrap();
+        let before = vt.frame();
+        assert_eq!(before.rows[0][0].fg, red);
+        assert_eq!(before.rows[0][1].fg, green);
+
+        let white = Rgb(255, 255, 255);
+        vt.set_theme(Theme { selection_foreground: Some(white), minimum_contrast: 1.6, ..original.clone() });
+        let framed = vt.frame();
+        assert_eq!(framed.rows[0][0].fg, white);
+        assert_eq!(framed.rows[0][1].fg, white);
+        assert_eq!(framed.rows[0][0].painted_bg(), Some(original.selection_bg));
+        assert_eq!(framed.rows[1][0].fg, original.fg);
+
+        vt.clear_selection();
+        assert_eq!(vt.frame().rows[0][0].fg, red);
+        vt.select_at(Some(CellPosition { row: 0, col: 0 }), Some(CellPosition { row: 0, col: 1 }), "cell").unwrap();
+        vt.set_theme(Theme { selection_foreground: None, ..original });
+        let restored = vt.frame();
+        assert_eq!(restored.rows[0][0].fg, red);
+        assert_eq!(restored.rows[0][1].fg, green);
+    }
+
+    #[test]
+    fn selection_foreground_reaches_vt_theme_from_settings_colors() {
+        use crate::settings::{Person, Settings, set};
+        let person = Person {
+            colors: [("selection_foreground".into(), "#00ff00".into())].into(),
+            ..Person::default()
+        };
+        set(Settings::compose(&person, &crate::layout::Look::default(), true));
+        assert_eq!(theme().selection_foreground, Some(Rgb(0, 255, 0)));
+        set(Settings::compose(&Person::default(), &crate::layout::Look::default(), true));
     }
 
     fn finish_search(vt: &mut Vt) {
