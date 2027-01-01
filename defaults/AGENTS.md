@@ -75,6 +75,18 @@ screen-recording permission is needed. Herdr must be running; before its
 first frame or during GPU recovery it reports an error instead of a PNG.
 `HERDR_APP_HOME` selects which running window to ask, as with `status`.
 
+On macOS, to run a second window with separate settings and terminals, start
+a new instance with its own app home and core session. For example, if the
+app is in Applications:
+
+```sh
+HERDR_APP_HOME="$HOME/.config/herdr-work" HC_SESSION=work open -n /Applications/Herdr.app
+```
+
+Use the same `HERDR_APP_HOME` for `herdr-app status` and `herdr-app do`, and
+`HC_SESSION=work` for `hc`. Restarting that window keeps its home and session
+even when another Herdr window is open.
+
 ## The files
 
 | File | What it decides | Applied |
