@@ -9,6 +9,7 @@ mod control;
 mod core_bin;
 mod files;
 mod hc;
+mod input_source;
 mod keys;
 mod layout;
 mod layout_sync;
