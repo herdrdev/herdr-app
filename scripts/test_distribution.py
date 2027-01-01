@@ -97,12 +97,13 @@ exit 97''')
         log.unlink(missing_ok=True)
         manifest = Path(self.work.name) / "latest.json"
         manifest.write_text('{"version":"1.0.0","targets":{"linux-x86_64":{"url":"%s","sha256":"x"}}}' % url)
-        self.stub("curl", f'''out=; url=; prev=
+        self.stub("curl", f'''out=; url=; prev=; proto=
 for a; do
+  if [ "$prev" = --proto ]; then proto=$a; fi
   if [ "$prev" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi
   prev=$a
 done
-echo "$url" >> "{log}"
+echo "$proto $url" >> "{log}"
 case $url in */latest.json) cp "{manifest}" "$out"; exit 0 ;; esac
 exit 22''')
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TEST_OS="Linux", TEST_ARCH="x86_64",
@@ -110,7 +111,12 @@ exit 22''')
         result = subprocess.run([str(ROOT / "distribution/install.sh")], cwd=ROOT, env=env,
                                 capture_output=True, text=True, check=False)
         self.assertIn("download failed", result.stderr)
-        return log.read_text().splitlines()[-1]
+        manifest, archive = log.read_text().splitlines()
+        proto = "=https" if releases.startswith("https://") else ""
+        self.assertEqual(manifest, f"{proto} {releases}/app/latest.json")
+        archive_proto, archive_url = archive.split(" ", 1)
+        self.assertEqual(archive_proto, proto)
+        return archive_url
 
     def test_installer_marks_plain_release_downloads_for_the_counter(self):
         r = "https://releases.example"
@@ -127,10 +133,11 @@ exit 22''')
         local = "http://127.0.0.1:8000/e2e"
         self.assertEqual(self.download_url(f"{local}/app/1.0.0/a.tar.gz", releases=local), f"{local}/app/1.0.0/a.tar.gz?src=install")
 
-    def mac_installer(self, signature, status, verify_status=0):
+    def mac_installer(self, signature, status, verify_status=0, have_core=True):
         home = self.bin / "home"
         (home / ".local/bin").mkdir(parents=True)
-        (home / ".local/bin/herdr-core").touch()
+        if have_core:
+            (home / ".local/bin/herdr-core").touch()
         source = self.bin / "source/Herdr.app/Contents"
         source.mkdir(parents=True)
         plist = b"signed release plist must stay unchanged"
@@ -146,7 +153,15 @@ for a; do
   if [ "$prev" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi
   prev=$a
 done
-case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$out" ;; *) exit 97 ;; esac''')
+case $url in
+  */latest.json) cp "{manifest}" "$out" ;;
+  release) cp "{archive}" "$out" ;;
+  */core/install.sh)
+    echo "$*" >&2
+    echo "echo running-incomplete-script" > "${{out:-/dev/stdout}}"
+    exit 18 ;;
+  *) exit 97 ;;
+esac''')
         installed = home / "Applications/Herdr.app/Contents/Info.plist"
         installed.parent.mkdir(parents=True)
         installed.write_bytes(b"previous installed app")
@@ -170,8 +185,8 @@ printf 'dev PATH added' >> "$3"''')
         script = script.replace("/usr/libexec/PlistBuddy", str(self.bin / "PlistBuddy"))
         installer = self.bin / "install.sh"
         installer.write_text(script)
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TEST_OS="Darwin",
-                   TEST_ARCH="arm64", HOME=str(home))
+        env = dict(os.environ, PATH=f"{self.bin}:/usr/bin:/bin", TEST_OS="Darwin",
+                   TEST_ARCH="arm64", HOME=str(home), HERDR_RELEASES_URL="")
         result = subprocess.run(["sh", str(installer)], cwd=ROOT, env=env,
                                 capture_output=True, text=True, check=False)
         return result, installed.read_bytes(), log.read_text().splitlines(), plist_log.exists(), plist
@@ -185,6 +200,15 @@ printf 'dev PATH added' >> "$3"''')
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[0].startswith("-dvv "))
         self.assertTrue(calls[1].startswith("--verify --deep --strict "))
+
+    def test_installer_skips_incomplete_core_download(self):
+        fixture = (ROOT / "scripts/fixtures/codesign/developer-id.txt").read_text()
+        result, installed, _, _, plist = self.mac_installer(fixture, 0, have_core=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(installed, plist)
+        self.assertIn("--proto =https", result.stderr)
+        self.assertIn("herdr-core didn't install", result.stdout)
+        self.assertNotIn("running-incomplete-script", result.stdout)
 
     def test_mac_installer_prepares_adhoc_bundle(self):
         self.check_dev_installer("adhoc", 0)
