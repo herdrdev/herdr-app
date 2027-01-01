@@ -344,3 +344,33 @@ test("a title's leading emoji stays, a status glyph before it goes", () => {
   expect(row("🔴")).toBe("🔴");
   expect(row("🔴 claude")).toBe("🔴 claude");
 });
+
+for (const sort of ["priority", "grouped"]) for (const named of [false, true]) test(`${sort}: sheet-side agent rows use the pane name set by pane.rename (${named ? "named" : "numbered"} tab)`, async () => {
+  const source = (await readFile(new URL("../defaults/mods/sheet-side/agents.js", import.meta.url), "utf8"))
+    .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  const program = { name: "Claude", key: "claude", agent: true };
+  const agent = {
+    address: "t1", pane: "p1", tab: "tab1", space: "s1", space_name: "Project", program,
+    title: "Terminal title", pane_name: "server", status: "working", seq: 1, pinned: false, focused: false,
+  };
+  const storage = new Map<string, string>();
+  const globals = {
+    agents: () => [agent],
+    terminals: () => [{ address: "t1", state: "live", status: "working", program, labels: {} }],
+    panes: () => [{ pane: "p1", terminal: "t1", tab: "tab1", program, title: "Terminal title", name: "server", focused: false }],
+    focused: () => null,
+    spaces: () => [{ tabs: [{ id: "tab1", name: named ? "Named tab" : "1", named }] }],
+    shared: () => sort,
+    layoutOptions: () => ({ helpers: "shown" }),
+    localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => { storage.set(key, value); }, removeItem: (key: string) => { storage.delete(key); } },
+    setAgentOrder() {},
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  };
+  const AgentList = new Function(...Object.keys(globals), `${source}; return AgentList;`)(...Object.values(globals));
+  const list = new AgentList({ timer: { every() {} } }, false);
+  const theme = new Proxy({}, { get: () => "#000000" });
+  const text = list.rows(theme, false).map((el: any) => textOf(el?.node)).join(" ");
+  expect(text).toContain("server");
+  expect(text).not.toContain("Terminal title");
+  expect(text).not.toContain("Named tab");
+});
