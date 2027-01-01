@@ -228,7 +228,8 @@ those files or the generated guide. The app rewrites them on start.
   callback receives its own. Native animations, not redraw timers, keep
   the window cheap to run. Root `on_size_change((size, cx) => …)` reports
   logical pixels after layout, including resizes without pointer movement.
-  For a drag that leaves its element, use `on_window_mouse_move` and
+  `window()?.scale_factor` is device pixels per logical pixel on the window's
+  screen; read it in `render` to round to whole device pixels. For a drag that leaves its element, use `on_window_mouse_move` and
   `on_window_mouse_up` on a plain layout element. The installed guide covers
   cancellation when the pointer returns without the held button.
   Optional `View.close(cx)` gets one bounded final call; start cleanup there,
