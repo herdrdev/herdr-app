@@ -64,7 +64,7 @@ export function playSound(sound: string): null;
  * Tabs: tab.new {name?, space?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
  *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
  *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
- *   tab.next, tab.prev.
+ *   tab.next, tab.prev, tab.back, tab.forward, tab.history {index?, id?}.
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
  * space, selected tab and keyboard focus; background tabs are appended in creation order.
  * With no space shown, a new space is shown even with focus: false.
@@ -300,6 +300,26 @@ export interface TerminalSelectionState {
  *  `terminal` is null for mod panes. Selection describes the terminal that receives
  *  terminal commands (including a shown replacement or peek). Live. */
 export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null } & TerminalSelectionState) | null;
+
+export interface TabHistoryEntry {
+  /** Index in the history stack (0 = oldest). */
+  index: number;
+  tab: string;
+  space: string;
+  machine: string | null;
+}
+
+export interface TabHistoryState {
+  /** Current index in the history stack, or -1 when empty. */
+  index: number;
+  /** Live back targets, most recent first. */
+  back: TabHistoryEntry[];
+  /** Live forward targets, nearest first. */
+  forward: TabHistoryEntry[];
+}
+
+/** Browser-style tab visit history for this screen. Live. */
+export function tabHistory(): TabHistoryState;
 
 /** The layout as written with saved clicks. Option sets affect the window, not this tree.
  *  Its name is shared("layout").
@@ -541,10 +561,11 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
-/** Reads a value every mod can see (persisted). */
+/** Reads a value every mod can see (persisted). Live: a copy that read a key
+ *  (in render, a callback or a child) re-renders when that key changes. */
 export function shared(key: string): unknown;
 
-/** Sets a shared value; every mod re-renders so it can react. */
+/** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
 
 /**

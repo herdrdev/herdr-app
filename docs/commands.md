@@ -233,6 +233,27 @@ Show the previous tab.
 
 No arguments.
 
+## `tab.back`
+
+Show the previously visited tab.
+
+No arguments.
+
+## `tab.forward`
+
+Show the next visited tab in history.
+
+No arguments.
+
+## `tab.history`
+
+Return tab visit history, or jump to a history entry without truncating forward history (by index, optionally checking id).
+
+| Argument | Required |
+|---|---|
+| `index` | no |
+| `id` | no |
+
 ## `pane.zoom`
 
 Show only this pane of its tab, or all again.

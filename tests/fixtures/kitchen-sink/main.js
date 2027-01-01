@@ -113,6 +113,7 @@ import {
   terminals,
   terminalRows,
   focused,
+  tabHistory,
   layout,
   layoutOptions,
   layouts,
@@ -444,6 +445,10 @@ export default class KitchenSink extends View {
     void terminals();
     void terminalRows("t1", 0, 5);
     void focused();
+    const th = tabHistory();
+    void th.index;
+    void th.back;
+    void th.forward;
     void layout();
     void layoutOptions();
     void layouts();

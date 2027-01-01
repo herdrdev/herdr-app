@@ -750,6 +750,7 @@ pub struct Snapshot {
     program_backgrounds: HashMap<String, crate::vt::Rgb>,
     pub terminals: Value,
     pub focused: Value,
+    pub tab_history: Value,
     /// Floating blocks by id: { edge, align, vertical }.
     pub floats: Value,
     /// { platform, titlebar, buttons, maximized, fullscreen, active, visible }.
@@ -759,7 +760,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, tab_history: json!({ "index": -1, "back": [], "forward": [] }), floats: json!({}), window: Value::Null }
     }
 }
 
@@ -914,6 +915,9 @@ pub fn publish_focused(mut v: Value) -> bool {
         }
         (std::mem::replace(&mut s.focused, v.clone()), v)
     })
+}
+pub fn publish_tab_history(v: Value) -> bool {
+    publish("tabHistory", |s| (std::mem::replace(&mut s.tab_history, v.clone()), v))
 }
 
 #[derive(Default)]
@@ -1603,6 +1607,7 @@ fn module(inst: Instance, copy: u64, project: Option<String>) -> HostModule {
         .function("terminals", reader(reads.clone(), "terminals", |s| &s.terminals))
         .function("terminalRows", terminal_rows)
         .function("focused", reader(reads.clone(), "focused", |s| &s.focused))
+        .function("tabHistory", reader(reads.clone(), "tabHistory", |s| &s.tab_history))
         .function("layout", reader(reads.clone(), "layout", |s| &s.layout))
         .function("layoutOptions", reader(reads.clone(), "layoutOptions", |s| &s.layout_options))
         .function("layouts", |_| Ok(to_host(&json!(crate::window::layout_names()))))

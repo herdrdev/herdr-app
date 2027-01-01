@@ -604,6 +604,8 @@ pub struct AppWindow {
     /// Each machine owns a document; the empty key is this core.
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
     initial_view: Option<crate::mirror::View>,
+    tab_history: crate::tab_history::TabHistory,
+    explicit_tab_visit: bool,
     pointer: Point<Pixels>,
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
@@ -656,6 +658,8 @@ impl AppWindow {
         }
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let initial_view: Option<crate::mirror::View> = std::fs::read_to_string(file("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok());
+        let tab_history = initial_view.as_ref().map(|v| v.tab_history.clone()).unwrap_or_default().normalized();
         let mut w = AppWindow {
             core,
             runtime,
@@ -733,7 +737,9 @@ impl AppWindow {
                 local.connection(true, None, None);
                 [(String::new(), local)].into()
             },
-            initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok()),
+            initial_view,
+            tab_history,
+            explicit_tab_visit: false,
             pointer: Point::default(),
             drag_from: None,
             titlebar_applied: None,
@@ -1467,6 +1473,7 @@ impl AppWindow {
         if let Some(saved) = &self.initial_view {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
         }
+        view.tab_history = self.tab_history.clone();
         let view = serde_json::to_string_pretty(&view).unwrap_or_default() + "\n";
         if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view && write_atomic(&file("view.json"), &view) {
             self.written_view = view;
@@ -1742,6 +1749,7 @@ impl AppWindow {
     fn focus_agent(&mut self, addr: &str) {
         if let Some(p) = self.model.pane_of(addr) {
             self.model.focus_pane(&p);
+            self.explicit_tab_visit = true;
         }
         self.focused_pane = None;
         self.agent = Some(addr.to_owned());
@@ -2238,6 +2246,25 @@ impl AppWindow {
             self.track_launch_view();
         }
         self.sync_terminal_padding(cx);
+        let tab_history = {
+            let live_ids: HashSet<&str> = self.model.tabs().map(|t| t.id.as_str()).collect();
+            let ready_machines: HashSet<&str> = self
+                .documents
+                .iter()
+                .filter(|(_, s)| s.available)
+                .map(|(k, _)| k.as_str())
+                .collect();
+            let active_entry = self.model.active_space().and_then(|s| {
+                s.active_tab().map(|t| (t.id.as_str(), s.id.as_str(), s.machine.as_deref()))
+            });
+            let active_tab_id = active_entry.map(|(tab, _, _)| tab);
+            if std::mem::take(&mut self.explicit_tab_visit) {
+                self.tab_history.record_explicit(active_entry, &live_ids, &ready_machines);
+            } else {
+                self.tab_history.sync(active_entry, &live_ids, &ready_machines);
+            }
+            self.tab_history.snapshot(&live_ids, active_tab_id)
+        };
         let m = &self.model;
         let home = home();
         let spaces: Vec<Value> = m
@@ -2312,6 +2339,7 @@ impl AppWindow {
         changed |= mods::publish_panes(Value::Array(panes));
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
+        changed |= mods::publish_tab_history(tab_history);
         if changed {
             self.refresh_snapshot_mods(cx);
         }
@@ -3109,6 +3137,9 @@ impl AppWindow {
         if !cwd.is_empty() {
             self.cwds.insert(address.to_owned(), cwd);
         }
+        if focus {
+            self.explicit_tab_visit = true;
+        }
         Ok(result)
     }
 
@@ -3202,6 +3233,9 @@ impl AppWindow {
         self.require_document(machine.as_deref())?;
         let (ctx, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
         self.add_new_tab(&space, Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Mod { name: m, props })), focus);
+        if focus {
+            self.explicit_tab_visit = true;
+        }
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
@@ -3299,6 +3333,7 @@ impl AppWindow {
     fn keep_terminal(&mut self, addr: &str, place: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         if let Some(p) = self.model.pane_of(addr) {
             self.model.focus_pane(&p);
+            self.explicit_tab_visit = true;
             return Ok(json!({ "pane": p }));
         }
         if !self.live.contains_key(addr) { return Err(format!("no running terminal {addr:?}")); }
@@ -3389,7 +3424,10 @@ impl AppWindow {
                         self.model.add_tab(&space, Tab::new(&tab, &name, &pane, &address));
                     }
                 }
-                if let Some(pane) = self.model.pane_of(&address) { self.model.focus_pane(&pane); }
+                if let Some(pane) = self.model.pane_of(&address) {
+                    self.model.focus_pane(&pane);
+                    self.explicit_tab_visit = true;
+                }
             }
             TerminalChange::Park => {
                 if let Some(pane) = self.model.pane_of(&address) { self.model.remove_pane(&pane); }
@@ -3723,7 +3761,10 @@ impl AppWindow {
                     self.model.spaces.get(i.checked_sub(1)?).map(|p| p.id.clone())
                 });
                 match id.filter(|id| self.model.space(id).is_some()) {
-                    Some(id) => self.model.active = Some(id),
+                    Some(id) => {
+                        self.model.active = Some(id);
+                        self.explicit_tab_visit = true;
+                    }
                     None => return self.fail("no such space"),
                 }
             }
@@ -3731,7 +3772,10 @@ impl AppWindow {
                 let n = self.model.spaces.len();
                 if let Some(i) = self.model.active_index().filter(|_| n > 0) {
                     let j = if name == "space.next" { (i + 1) % n } else { (i + n - 1) % n };
-                    self.model.active = Some(self.model.spaces[j].id.clone());
+                    if j != i {
+                        self.model.active = Some(self.model.spaces[j].id.clone());
+                        self.explicit_tab_visit = true;
+                    }
                 }
             }
             // ---- tabs
@@ -3795,6 +3839,7 @@ impl AppWindow {
                 if !id.is_some_and(|id| self.model.select_tab(&id)) {
                     return self.fail("no such tab");
                 }
+                self.explicit_tab_visit = true;
             }
             "tab.next" | "tab.prev" => {
                 if let Some(p) = self.model.active_space()
@@ -3804,6 +3849,40 @@ impl AppWindow {
                     let step = |k: usize| if name == "tab.next" { (i + k) % n } else { (i + n * k - k) % n };
                     if let Some(id) = (1..n).map(|k| &p.tabs[step(k)]).find(|c| c.settled.is_none()).map(|c| c.id.clone()) {
                         self.model.select_tab(&id);
+                        self.explicit_tab_visit = true;
+                    }
+                }
+            }
+            "tab.back" | "tab.forward" => {
+                let live_ids: HashSet<&str> = self.model.tabs().map(|t| t.id.as_str()).collect();
+                let target = if name == "tab.back" {
+                    self.tab_history.back(&live_ids, active_ctx.as_deref())
+                } else {
+                    self.tab_history.forward(&live_ids, active_ctx.as_deref())
+                };
+                let Some(id) = target else { return };
+                self.model.select_tab(&id);
+            }
+            "tab.history" => {
+                let live_ids: HashSet<&str> = self.model.tabs().map(|t| t.id.as_str()).collect();
+                match a.get("index") {
+                    None | Some(Value::Null) => {
+                        if a.get("id").is_some_and(|v| !v.is_null()) {
+                            return self.fail("tab.history: id requires index");
+                        }
+                        self.reply = Some(self.tab_history.snapshot(&live_ids, active_ctx.as_deref()));
+                        return;
+                    }
+                    Some(raw) => {
+                        let Some(index) = raw.as_u64().and_then(|i| usize::try_from(i).ok()) else {
+                            return self.fail("tab.history: index must be a non-negative integer");
+                        };
+                        match self.tab_history.jump_to(index, Self::arg(a, "id"), &live_ids) {
+                            Ok(id) => {
+                                self.model.select_tab(&id);
+                            }
+                            Err(msg) => return self.fail(msg),
+                        }
                     }
                 }
             }
@@ -3856,6 +3935,7 @@ impl AppWindow {
                 let Some(p) = pane.filter(|p| self.model.tab_of(p).is_some()) else { return self.fail("no such pane") };
                 self.focused_block = None;
                 self.model.focus_pane(&p);
+                self.explicit_tab_visit = true;
                 self.focused_pane = None;
                 self.agent = self.model.address_of(&p);
                 self.swapped.remove(&p);
@@ -3962,6 +4042,7 @@ impl AppWindow {
                         Some(t) if let Some(own) = self.model.pane_of(&t) => {
                             self.swapped.remove(&p);
                             self.model.focus_pane(&own);
+                            self.explicit_tab_visit = true;
                         }
                         Some(t) => {
                             self.swapped.insert(p.clone(), t);
@@ -5438,11 +5519,17 @@ impl AppWindow {
                     let id = n.id.clone();
                     div()
                         .size_full()
-                        .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                        .on_any_mouse_down(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            if matches!(ev.button, MouseButton::Navigate(_)) {
+                                return;
+                            }
                             // Overlay terminals keep their own focus; chrome blocks share the pane focus API.
                             if this.focused_pane.as_deref() != Some(id.as_str())
                                 && (this.model.tab_of(&id).is_some() || terminal_block(this.shown_chrome(), Some(&id)).is_some())
                             {
+                                if this.model.tab_of(&id).is_some() {
+                                    this.explicit_tab_visit = true;
+                                }
                                 this.model.focus_pane(&id);
                                 this.focused_pane = Some(id.clone());
                                 this.synced_model_pane = this.model.focused_pane();
@@ -5527,8 +5614,12 @@ impl AppWindow {
                 .key_context(key_context("Mod", "mod", &inst.name))
                 .when(in_pane, |d| {
                     let id = slot.to_owned();
-                    d.on_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                    d.on_any_mouse_down(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        if matches!(ev.button, MouseButton::Navigate(_)) {
+                            return;
+                        }
                         if this.focused_pane.as_deref() != Some(id.as_str()) {
+                            this.explicit_tab_visit = true;
                             this.model.focus_pane(&id);
                             this.focused_pane = Some(id.clone());
                             this.publish(cx);
@@ -6537,6 +6628,9 @@ impl Render for AppWindow {
             && self.focused_pane.as_deref() != Some(id.as_str())
             && (self.model.tab_of(&id).is_some() || terminal_block(self.shown_chrome(), Some(&id)).is_some())
         {
+            if self.model.tab_of(&id).is_some() {
+                self.explicit_tab_visit = true;
+            }
             self.model.focus_pane(&id);
             self.focused_pane = Some(id);
             self.synced_model_pane = self.model.focused_pane();
@@ -6627,6 +6721,16 @@ impl Render for AppWindow {
                 }
             }))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _, window, cx| {
+                if this.shown_overlays().any(|o| o.kind.modal_keys()) { return; }
+                this.run("tab.back", json!({}), window, cx);
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, _, window, cx| {
+                if this.shown_overlays().any(|o| o.kind.modal_keys()) { return; }
+                this.run("tab.forward", json!({}), window, cx);
+                cx.stop_propagation();
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -10954,5 +11058,287 @@ export default class Probe extends View { render() { return div().child("probe")
             "popup lost its left margin: left = {:?}",
             bounds.left(),
         );
+    }
+
+    #[test]
+    fn tab_history_back_forward_cross_space_and_bursts_test() {
+        in_own_process("tab_history_navigation");
+    }
+
+    #[gpui::test]
+    fn tab_history_navigation(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_history_navigation") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        let active_tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read_with(cx, |this, _| {
+                (
+                    this.model.active.clone().unwrap_or_default(),
+                    this.model.active_tab().map(|t| t.id.clone()).unwrap_or_default(),
+                )
+            }))
+        };
+        let run = |name: &str, args: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |this, cx| this.run_as(name, args, true, window, cx)))
+        };
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "c", "pc", "t3"));
+            this.model.add_tab("s2", crate::model::Tab::new("d", "d", "pd", "t4"));
+            this.model.select_tab("a");
+            this.sync(window, cx);
+        }));
+
+        // Silent no-op at stack ends (single initial entry).
+        assert_eq!(run("tab.back", json!({}), cx), json!({ "ok": true }));
+        assert_eq!(run("tab.forward", json!({}), cx), json!({ "ok": true }));
+        assert_eq!(active_tab(cx), ("s1".into(), "a".into()));
+
+        // Cross-space visits: a -> b -> c -> d.
+        assert_eq!(run("tab.select", json!({ "id": "b" }), cx), json!({ "ok": true }));
+        assert_eq!(run("tab.select", json!({ "id": "c" }), cx), json!({ "ok": true }));
+        assert_eq!(run("tab.select", json!({ "id": "d" }), cx), json!({ "ok": true }));
+        assert_eq!(active_tab(cx), ("s2".into(), "d".into()));
+
+        let snap = run("tab.history", json!({}), cx);
+        assert_eq!(snap["index"], 3);
+        assert_eq!(snap["back"].as_array().unwrap().iter().map(|e| e["tab"].as_str().unwrap()).collect::<Vec<_>>(), ["c", "b", "a"]);
+        assert_eq!(snap["forward"], json!([]));
+
+        // Rapid consecutive burst: back, back, forward preserves forward history.
+        assert_eq!(run("tab.back", json!({}), cx), json!({ "ok": true }));
+        assert_eq!(run("tab.back", json!({}), cx), json!({ "ok": true }));
+        assert_eq!(active_tab(cx), ("s1".into(), "b".into()));
+        assert_eq!(run("tab.forward", json!({}), cx), json!({ "ok": true }));
+        assert_eq!(active_tab(cx), ("s2".into(), "c".into()));
+
+        let snap = run("tab.history", json!({}), cx);
+        assert_eq!(snap["index"], 2);
+        assert_eq!(snap["back"].as_array().unwrap().iter().map(|e| e["tab"].as_str().unwrap()).collect::<Vec<_>>(), ["b", "a"]);
+        assert_eq!(snap["forward"].as_array().unwrap().iter().map(|e| e["tab"].as_str().unwrap()).collect::<Vec<_>>(), ["d"]);
+
+        // Jump via tab.history without truncating forward history.
+        assert_eq!(run("tab.history", json!({ "index": 0, "id": "a" }), cx), json!({ "ok": true }));
+        assert_eq!(active_tab(cx), ("s1".into(), "a".into()));
+        let snap = run("tab.history", json!({}), cx);
+        assert_eq!(snap["index"], 0);
+        assert_eq!(snap["forward"].as_array().unwrap().iter().map(|e| e["tab"].as_str().unwrap()).collect::<Vec<_>>(), ["b", "c", "d"]);
+
+        // Back at start is a silent no-op.
+        assert_eq!(run("tab.back", json!({}), cx), json!({ "ok": true }));
+        assert_eq!(active_tab(cx), ("s1".into(), "a".into()));
+
+        // Validation errors.
+        assert!(run("tab.history", json!({ "id": "a" }), cx)["error"].as_str().is_some_and(|e| e.contains("id requires index")));
+        for bad in [json!(-1), json!(1.5), json!("0"), json!(true)] {
+            assert!(run("tab.history", json!({ "index": bad }), cx)["error"].as_str().is_some_and(|e| e.contains("non-negative integer")), "{bad}");
+        }
+        assert!(run("tab.history", json!({ "index": 99 }), cx)["error"].is_string());
+        assert!(run("tab.history", json!({ "index": 3, "id": "missing" }), cx)["error"].is_string());
+        assert!(run("tab.history", json!({ "index": 0, "id": "a" }), cx)["error"].is_string());
+    }
+
+    #[test]
+    fn tab_history_readiness_pruning_and_deferral_test() {
+        in_own_process("tab_history_readiness");
+    }
+
+    #[gpui::test]
+    fn tab_history_readiness(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_history_readiness") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            let mut vps = crate::mirror_sync::Slot::default();
+            vps.connection(true, None, None); // loading: connected && !read_attempted
+            this.documents.insert("vps".into(), vps);
+
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.add_tab("s1", crate::model::Tab::new("c", "c", "pc", "t3"));
+            this.model.select_tab("c");
+
+            this.tab_history = serde_json::from_value(json!({
+                "stack": [
+                    { "tab": "a", "space": "s1", "machine": null },
+                    { "tab": "gone/x", "space": "gone/s1", "machine": "gone" },
+                    { "tab": "vps/r1", "space": "vps/s1", "machine": "vps" },
+                    { "tab": "b", "space": "s1", "machine": null }
+                ],
+                "index": 2
+            })).unwrap();
+
+            // Passive sync while current entry's machine ("vps") is loading:
+            // must not push fallback tab "c" or truncate forward entry "b".
+            this.sync(window, cx);
+            assert_eq!(this.tab_history.index(), 2);
+            assert_eq!(this.tab_history.current().unwrap().tab, "vps/r1");
+            assert_eq!(this.tab_history.len(), 4);
+
+            // Closing "b" on ready local machine prunes "b", while loading "vps/r1"
+            // and absent "gone/x" remain preserved.
+            this.model.remove_tab("b");
+            this.sync(window, cx);
+            assert_eq!(this.tab_history.len(), 3);
+            assert_eq!(this.tab_history.index(), 2);
+            assert_eq!(this.tab_history.current().unwrap().tab, "vps/r1");
+
+            // Unavailable machine also preserves its entry.
+            this.documents.get_mut("vps").unwrap().connection(false, None, Some("offline".into()));
+            this.sync(window, cx);
+            assert_eq!(this.tab_history.len(), 3);
+            assert_eq!(this.tab_history.current().unwrap().tab, "vps/r1");
+
+            // No-op space.next with a single space must not override deferral.
+            assert_eq!(this.run_as("space.next", json!({}), true, window, cx), json!({ "ok": true }));
+            assert_eq!(this.tab_history.len(), 3);
+            assert_eq!(this.tab_history.index(), 2);
+            assert_eq!(this.tab_history.current().unwrap().tab, "vps/r1");
+
+            // agent.focus on a pane-less running terminal must not override deferral.
+            this.live.insert("paneless".into(), json!({ "address": "paneless" }));
+            assert_eq!(this.run_as("agent.focus", json!({ "terminal": "paneless" }), true, window, cx), json!({ "ok": true }));
+            assert_eq!(this.tab_history.len(), 3);
+            assert_eq!(this.tab_history.index(), 2);
+            assert_eq!(this.tab_history.current().unwrap().tab, "vps/r1");
+
+            // Explicit user tab switch overrides deferral and records immediately.
+            assert_eq!(this.run_as("tab.select", json!({ "id": "c" }), true, window, cx), json!({ "ok": true }));
+            assert_eq!(this.tab_history.len(), 4);
+            assert_eq!(this.tab_history.index(), 3);
+            assert_eq!(this.tab_history.current().unwrap().tab, "c");
+
+            // Once "vps" becomes ready without "vps/r1", "vps/r1" is pruned; absent "gone/x" stays.
+            let vps = this.documents.get_mut("vps").unwrap();
+            vps.available = true;
+            vps.read_attempted = true;
+            this.sync(window, cx);
+            assert_eq!(this.tab_history.len(), 3);
+            assert_eq!(this.tab_history.index(), 2);
+            let snap = this.tab_history.snapshot(&["a", "c"].into_iter().collect(), Some("c"));
+            assert_eq!(snap["back"].as_array().unwrap().iter().map(|e| e["tab"].as_str().unwrap()).collect::<Vec<_>>(), ["a"]);
+        }));
+    }
+
+    #[test]
+    fn tab_history_persists_across_view_json_round_trip_test() {
+        in_own_process("tab_history_persistence");
+    }
+
+    #[gpui::test]
+    fn tab_history_persistence(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_history_persistence") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.add_tab("s1", crate::model::Tab::new("c", "c", "pc", "t3"));
+            this.model.select_tab("a");
+            let slot = this.documents.entry(String::new()).or_default();
+            slot.available = true;
+            slot.document = Some(crate::mirror::Document::capture(&this.model, None));
+            this.sync(window, cx);
+            assert_eq!(this.run_as("tab.select", json!({ "id": "b" }), true, window, cx), json!({ "ok": true }));
+            assert_eq!(this.run_as("tab.select", json!({ "id": "c" }), true, window, cx), json!({ "ok": true }));
+            assert_eq!(this.run_as("tab.back", json!({}), true, window, cx), json!({ "ok": true }));
+        }));
+
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(crate::mods::app_dir().join("view.json")).unwrap()).unwrap();
+        assert_eq!(saved["tab_history"]["index"], 1);
+        assert_eq!(
+            saved["tab_history"]["stack"].as_array().unwrap().iter().map(|e| e["tab"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+
+        cx.update(|window, cx| {
+            let second = cx.new(|cx| super::AppWindow::with_file_events(crate::hc::offline(), async_channel::unbounded().1, None, window, cx));
+            second.update(cx, |this, cx| {
+                this.documents.entry(String::new()).or_default().available = true;
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+                this.model.add_tab("s1", crate::model::Tab::new("c", "c", "pc", "t3"));
+                this.model.select_tab("b");
+                this.sync(window, cx);
+                assert_eq!(this.tab_history.index(), 1);
+                assert_eq!(this.run_as("tab.back", json!({}), true, window, cx), json!({ "ok": true }));
+                assert_eq!(this.model.active_tab().map(|t| t.id.as_str()), Some("a"));
+                assert_eq!(this.run_as("tab.forward", json!({}), true, window, cx), json!({ "ok": true }));
+                assert_eq!(this.model.active_tab().map(|t| t.id.as_str()), Some("b"));
+                assert_eq!(this.run_as("tab.forward", json!({}), true, window, cx), json!({ "ok": true }));
+                assert_eq!(this.model.active_tab().map(|t| t.id.as_str()), Some("c"));
+            });
+        });
+    }
+
+    #[test]
+    fn mouse_navigate_buttons_and_modal_suppression_test() {
+        in_own_process("tab_history_mouse");
+    }
+
+    #[gpui::test]
+    fn tab_history_mouse(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_history_mouse") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        let active_tab = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read_with(cx, |this, _| this.model.active_tab().map(|t| t.id.clone())))
+        };
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.select_tab("a");
+            this.sync(window, cx);
+            assert_eq!(this.run_as("tab.select", json!({ "id": "b" }), true, window, cx), json!({ "ok": true }));
+        }));
+        cx.run_until_parked();
+
+        let pos = gpui::point(gpui::px(200.), gpui::px(200.));
+        cx.simulate_mouse_down(pos, gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(active_tab(cx).as_deref(), Some("a"));
+
+        cx.simulate_mouse_down(pos, gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(active_tab(cx).as_deref(), Some("b"));
+
+        // Modal dialog overlay suppresses mouse side-button navigation.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.open_overlay("dialog".into(), json!({ "kind": "dialog" }), window, cx);
+        }));
+        cx.run_until_parked();
+        cx.simulate_mouse_down(pos, gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(active_tab(cx).as_deref(), Some("b"));
+
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.close_overlay("dialog", window, cx);
+        }));
+        cx.run_until_parked();
+        cx.simulate_mouse_down(pos, gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(active_tab(cx).as_deref(), Some("a"));
     }
 }

@@ -1,6 +1,6 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, keys, tabHistory } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -49,11 +49,100 @@ function savedPanels() {
   return {};
 }
 
+function formatShortcut(rawKeys, mac) {
+  const labels = mac
+    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
+    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
+  const modifier = new Map([
+    ["ctrl", "control"], ["alt", "alt"], ["shift", "shift"], ["fn", "function"],
+    ["cmd", "platform"], ["super", "platform"], ["win", "platform"],
+    ["secondary", mac ? "platform" : "control"],
+  ]);
+  const keyLabels = new Map([
+    ...Object.entries(labels),
+    ["escape", "Esc"], ["pageup", "Page Up"], ["pagedown", "Page Down"],
+    ["left", "←"], ["right", "→"], ["up", "↑"], ["down", "↓"],
+  ]);
+  const lowerAscii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
+
+  return (rawKeys ?? "").split(/\p{White_Space}+/u).filter(Boolean).map(stroke => {
+    const parts = stroke.split("-");
+    const held = new Set();
+    let key;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const lower = lowerAscii(part);
+      const mod = modifier.get(lower);
+      if (mod) {
+        held.add(mod);
+      } else if (i === parts.length - 1) {
+        if (/^[A-Z]$/.test(part)) held.add("shift");
+        key = lower;
+      } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
+        key = "-";
+        break;
+      } else if (parts[i + 1].length > 1 && parts[i + 1].startsWith(">")) {
+        key = part;
+        i++;
+      } else {
+        return stroke;
+      }
+    }
+    if (key === undefined) {
+      key = ["shift", "control", "alt", "platform", "function"].find(mod => held.has(mod));
+      if (key === undefined) return stroke;
+      held.delete(key);
+    }
+    const first = [...key][0] ?? "";
+    const keyText = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
+    return [...Object.keys(labels).filter(mod => held.has(mod)).map(mod => labels[mod]), keyText].join(mac ? "" : " ");
+  }).join(", ");
+}
+
+function shortcutFor(action, mac, allKeys) {
+  const binding = allKeys.find(k => k.section === "global" && k.action === action);
+  return binding ? formatShortcut(binding.keys, mac) : "";
+}
+
+function describeHistoryEntry(entry, allSpaces, allPanes) {
+  let foundSpace = null;
+  let foundTab = null;
+  for (const s of allSpaces) {
+    const tab = s.tabs?.find(item => item.id === entry.tab);
+    if (tab) {
+      foundSpace = s;
+      foundTab = tab;
+      break;
+    }
+  }
+  if (!foundTab || !foundSpace) return null;
+  const lead = allPanes.find(p => p.tab === foundTab.id && p.program?.agent) ?? allPanes.find(p => p.tab === foundTab.id);
+  const tabName = label(foundTab, lead);
+  const spaceName = foundSpace.name || "";
+  const program = lead?.program ? { icon: lead.program.icon, tint: lead.program.tint } : null;
+  return {
+    index: entry.index,
+    tab: entry.tab,
+    space: foundSpace.id,
+    spaceName,
+    tabName,
+    program,
+    status: foundTab.status ?? null,
+    title: spaceName ? `${spaceName} · ${tabName}` : tabName,
+  };
+}
+
 export default class Tabs extends View {
   init(_props, cx) {
+    const p = props();
+    if (p?.historyMenu === "back" || p?.historyMenu === "forward") {
+      this.historyMenu = { side: p.historyMenu, at: 0, focus: cx.focus_handle(), scroll: ScrollHandle.new() };
+      this.historyMenu.focus.focus();
+      return;
+    }
     // Opened as the popup listing tabs scrolled out of view.
-    if (props()?.hidden) {
-      this.menu = { ids: props().hidden, at: 0, focus: cx.focus_handle(), scroll: ScrollHandle.new() };
+    if (p?.hidden) {
+      this.menu = { ids: p.hidden, at: 0, focus: cx.focus_handle(), scroll: ScrollHandle.new() };
       this.menu.focus.focus();
       return;
     }
@@ -216,10 +305,57 @@ export default class Tabs extends View {
       }));
   }
 
+  renderHistoryMenu(t) {
+    const close = () => closeOverlay(props().overlay);
+    const allSpaces = spaces();
+    const allPanes = panes();
+    const side = this.historyMenu.side;
+    const entries = (tabHistory()?.[side] ?? [])
+      .map(entry => describeHistoryEntry(entry, allSpaces, allPanes))
+      .filter(Boolean);
+    if (this.historyMenu.at >= entries.length) {
+      this.historyMenu.at = Math.max(0, entries.length - 1);
+    }
+    const pick = entry => {
+      if (!entry) return;
+      close();
+      run("tab.history", { index: entry.index, id: entry.tab });
+    };
+    const heading = side === "back" ? "Back history" : "Forward history";
+    return v_flex().id("history-menu").track_focus(this.historyMenu.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.5)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") close();
+        else if ((e.key === "up" || e.key === "down") && entries.length) {
+          this.historyMenu.at = (this.historyMenu.at + (e.key === "down" ? 1 : entries.length - 1)) % entries.length;
+          if (entries.length > 9) this.historyMenu.scroll.scroll_to_item(this.historyMenu.at);
+        }
+        else if (e.key === "enter") { if (entries[this.historyMenu.at]) pick(entries[this.historyMenu.at]); }
+        else return;
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .child(div().px(8).pt(3).pb(4).text_size(11).font_medium().text_color(t.dim).child(heading))
+      .child(v_flex().id("history-menu-list").w_full().min_h(0)
+        .when(entries.length > 9, el => el.h(288).overflow_y_scrollbar().mode("hover").track_scroll(this.historyMenu.scroll))
+        .children(entries.map((entry, i) => {
+          const program = entry.program;
+          return h_flex().id(`hist-${entry.index}-${entry.tab}`).h(30).px(8).gap(8).rounded(7).items_center().flex_none()
+            .text_color(t.foreground).when(i === this.historyMenu.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+            .on_click(() => pick(entry))
+            .child(div().size(14).flex_none().when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))))
+            .child(div().min_w(0).max_w(140).truncate().child(entry.tabName))
+            .when(Boolean(entry.spaceName), el => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(entry.spaceName)))
+            .when(entry.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+            .when(entry.status === "blocked" || entry.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[entry.status])));
+        })));
+  }
+
   render(cx) {
     const t = theme();
+    if (this.historyMenu) return this.renderHistoryMenu(t);
     if (this.menu) return this.renderMenu(t);
-    const space = spaces().find(p => p.active);
+    const allSpaces = spaces();
+    const space = allSpaces.find(p => p.active);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
@@ -249,16 +385,62 @@ export default class Tabs extends View {
     const left = Math.max(compact ? 4 : 11, lightsPadding);
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
-    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
+    const baseRoom = rowWidth - left - right - restore - captionWidth - 28;
     // Keep room for the active tab before giving any of it to the panels.
     const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
     const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
+    const showNav = !compact && baseRoom >= 110 + iconWidths + 54;
+    const navWidth = showNav ? 54 : 0;
+    const tabRoom = baseRoom - navWidth;
     const panelLabels = tabRoom >= 110 + panelWidths;
     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
     const narrowTab = tabWidth < 145;
 
+    const mac = w?.platform === "macos";
+    const hist = tabHistory();
+    const backDesc = (hist?.back ?? []).map(e => describeHistoryEntry(e, allSpaces, allPanes)).find(Boolean) ?? null;
+    const forwardDesc = (hist?.forward ?? []).map(e => describeHistoryEntry(e, allSpaces, allPanes)).find(Boolean) ?? null;
+    const allKeys = keys();
+    const backKey = shortcutFor("tab.back", mac, allKeys);
+    const forwardKey = shortcutFor("tab.forward", mac, allKeys);
+
     const stop = (_e, cx) => cx.stop_propagation();
+    const navButton = (side, desc, shortcut) => {
+      const isBack = side === "back";
+      const enabled = Boolean(desc);
+      const iconPath = isBack ? "mods/workspace-chrome/chevron-left.svg" : "mods/workspace-chrome/chevron-right.svg";
+      const targetTitle = enabled
+        ? (desc.space !== space?.id && desc.spaceName ? `${desc.spaceName} · ${desc.tabName}` : desc.tabName)
+        : "";
+      const tip = enabled
+        ? `${isBack ? "Back" : "Forward"}: ${targetTitle}${shortcut ? ` (${shortcut})` : ""}`
+        : isBack ? "No previous tab" : "No next tab";
+      const openMenu = (_e, cx) => {
+        cx.stop_propagation();
+        const curSpaces = spaces();
+        const curPanes = panes();
+        const list = (tabHistory()?.[side] ?? [])
+          .map(entry => describeHistoryEntry(entry, curSpaces, curPanes))
+          .filter(Boolean);
+        if (!list.length) return;
+        openOverlay({
+          mod: "sheet-tabs",
+          kind: "popup",
+          width: 260,
+          height: Math.min(340, list.length * 30 + 34),
+          props: { historyMenu: side },
+        });
+      };
+      return div().id(`history-${side}`).size(24).flex_none().flex().items_center().justify_center().rounded(6)
+        .accessibility_label(tip).tooltip(tip)
+        .on_mouse_down("left", stop)
+        .on_mouse_down("right", enabled ? openMenu : stop)
+        .when(enabled, el => el.text_color(t.muted).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+          .on_click(() => run(isBack ? "tab.back" : "tab.forward")))
+        .when(!enabled, el => el.text_color(t.dim).opacity(0.35))
+        .child(svg(iconPath).size(14));
+    };
     const button = (id, icon, label, action, round = false, size = round ? 22 : 28) => div().id(id).size(size).flex_none().flex().items_center().justify_center()
       .rounded(round ? size / 2 : 6).when(round, el => el.bg(t.raised)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon);
@@ -357,6 +539,9 @@ export default class Tabs extends View {
           .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.bg(t.selected))
           .accessibility_label("Show sidebar").tooltip("Show sidebar").on_mouse_down("left", stop)
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
+      .when(showNav, el => el.child(h_flex().id("history-nav").h(TAB_HEIGHT).self_end().flex_none().items_center().gap(2).mr(4)
+        .child(navButton("back", backDesc, backKey))
+        .child(navButton("forward", forwardDesc, forwardKey))))
       .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft)))
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)

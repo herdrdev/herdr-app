@@ -121,6 +121,8 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Go to Tab…", "mod.open:picker"),
             command("Next Tab", "tab.next"),
             command("Previous Tab", "tab.prev"),
+            command("Back", "tab.back"),
+            command("Forward", "tab.forward"),
             command("Next Space", "space.next"),
             command("Previous Space", "space.prev"),
             command("Next Agent", "agent.next"),
@@ -192,6 +194,8 @@ mod tests {
         assert_eq!(key("Copy").as_deref(), Some("cmd-c"));
         assert_eq!(key("Toggle Sidebar").as_deref(), Some("cmd-b"));
         assert_eq!(key("Minimize").as_deref(), Some("cmd-m"));
+        assert_eq!(key("Back").as_deref(), Some("ctrl-cmd-left"));
+        assert_eq!(key("Forward").as_deref(), Some("ctrl-cmd-right"));
     }
 
     #[gpui::test]
