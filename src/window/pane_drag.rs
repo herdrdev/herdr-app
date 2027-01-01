@@ -8,6 +8,47 @@ pub(super) struct PaneDrag {
     down: Point<Pixels>,
     moving: bool,
     target: Option<(String, Option<Edge>)>,
+    /// Held at the middle of one of the tab's own edges: dropped there, the pane runs the
+    /// whole length of that edge, with the rest of the tab beside it.
+    edge: Option<Edge>,
+}
+
+/// How deep the band along each edge of the tab is.
+const TAB_EDGE: f32 = 56.;
+
+/// The middle half of each edge of the tab, a band this deep, is the drop for "along this
+/// whole edge". Nearer a corner, or further in, the pointer is over a pane as before.
+fn tab_edge(area: Bounds<Pixels>, at: Point<Pixels>, band: Pixels) -> Option<Edge> {
+    if !area.contains(&at) {
+        return None;
+    }
+    let x = f32::from(at.x - area.origin.x) / f32::from(area.size.width).max(1.);
+    let y = f32::from(at.y - area.origin.y) / f32::from(area.size.height).max(1.);
+    let (left, right) = (at.x - area.origin.x, area.origin.x + area.size.width - at.x);
+    let (top, bottom) = (at.y - area.origin.y, area.origin.y + area.size.height - at.y);
+    let mid = |v: f32| (0.25..=0.75).contains(&v);
+    if mid(y) && left <= band {
+        Some(Edge::Left)
+    } else if mid(y) && right <= band {
+        Some(Edge::Right)
+    } else if mid(x) && top <= band {
+        Some(Edge::Top)
+    } else if mid(x) && bottom <= band {
+        Some(Edge::Bottom)
+    } else {
+        None
+    }
+}
+
+/// The part of the tab a pane dropped on `edge` takes.
+fn edge_strip(mut b: Bounds<Pixels>, edge: Edge) -> Bounds<Pixels> {
+    match edge {
+        Edge::Left => b.size.width /= 3.,
+        Edge::Right => { b.origin.x += b.size.width * (2. / 3.); b.size.width /= 3.; }
+        Edge::Top => b.size.height /= 3.,
+        Edge::Bottom => { b.origin.y += b.size.height * (2. / 3.); b.size.height /= 3.; }
+    }
+    b
 }
 
 /// The outer quarter of a pane chooses its nearest edge; the middle swaps.
@@ -91,7 +132,7 @@ impl AppWindow {
         if self.pane_movable(pane) {
             self.pane_drag = Some(PaneDrag {
                 pane: pane.to_owned(), tab: self.model.active_tab().unwrap().id.clone(),
-                down: at, moving: false, target: None,
+                down: at, moving: false, target: None, edge: None,
             });
             cx.notify();
         }
@@ -115,9 +156,20 @@ impl AppWindow {
             return;
         }
         d.moving = true;
-        let target = self.pane_target(at);
-        self.pane_drag.as_mut().unwrap().target = target;
+        let edge = self.tab_area().and_then(|area| tab_edge(area, at, settings::z(TAB_EDGE)));
+        let target = if edge.is_some() { None } else { self.pane_target(at) };
+        let d = self.pane_drag.as_mut().unwrap();
+        d.target = target;
+        d.edge = edge;
         cx.notify();
+    }
+
+    /// The area the dragged pane's tab covers, while that tab is in view and not zoomed.
+    fn tab_area(&self) -> Option<Bounds<Pixels>> {
+        let d = self.pane_drag.as_ref()?;
+        let tab = self.model.active_tab().filter(|t| t.id == d.tab && t.zoomed.is_none())?;
+        let bounds = self.bounds.borrow();
+        tab.shown().visible_blocks().into_iter().filter_map(|n| bounds.get(&n.id).copied()).reduce(|a, b| a.union(&b))
     }
 
     pub(super) fn cancel_pane_drag(&mut self, cx: &mut Context<Self>) {
@@ -130,6 +182,14 @@ impl AppWindow {
         let target = self.pane_target(at);
         let Some(d) = self.pane_drag.take() else { return false };
         if !d.moving {
+            cx.notify();
+            return true;
+        }
+        if let Some(edge) = d.edge {
+            if self.pane_movable(&d.pane) && self.model.edge_pane(&d.pane, edge) {
+                self.sync(window, cx);
+            }
+            cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
             cx.notify();
             return true;
         }
@@ -154,6 +214,12 @@ impl AppWindow {
                 Some(Edge::Bottom) => { b.size.height /= 2.; b.origin.y += b.size.height; }
                 None => {}
             }
+            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
+                .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
+        });
+        // Held at the middle of one of the tab's edges: the strip the pane would fill.
+        let preview = preview.or_else(|| {
+            let b = edge_strip(self.tab_area()?, self.pane_drag.as_ref()?.edge?);
             Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
                 .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
         });
@@ -185,7 +251,7 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{STRIP, drop_zone, inherited_movable, top_strip};
+    use super::{STRIP, drop_zone, edge_strip, inherited_movable, tab_edge, top_strip};
     use crate::layout::{Axis, Content, Edge, Node};
     use gpui::{Bounds, point, px, size};
     #[test]
@@ -196,6 +262,25 @@ mod tests {
             (500., 590., Some(Some(Edge::Bottom))), (99., 400., None)] {
             assert_eq!(drop_zone(b, point(px(x), px(y))), expected);
         }
+    }
+    #[test]
+    fn the_middle_of_each_tab_edge_is_its_own_drop() {
+        let b = Bounds::new(point(px(100.), px(200.)), size(px(800.), px(400.)));
+        let band = px(56.);
+        for (x, y, expected) in [(110., 400., Some(Edge::Left)), (890., 400., Some(Edge::Right)),
+            (500., 210., Some(Edge::Top)), (500., 590., Some(Edge::Bottom)),
+            // A corner, the middle, just past the band and off the tab are a pane's as before.
+            (110., 210., None), (500., 400., None), (160., 400., None), (99., 400., None)] {
+            assert_eq!(tab_edge(b, point(px(x), px(y)), band), expected, "at {x},{y}");
+        }
+    }
+    #[test]
+    fn an_edge_drop_previews_a_third_of_the_tab() {
+        let b = Bounds::new(point(px(100.), px(200.)), size(px(900.), px(300.)));
+        assert_eq!(edge_strip(b, Edge::Left), Bounds::new(point(px(100.), px(200.)), size(px(300.), px(300.))));
+        assert_eq!(edge_strip(b, Edge::Right), Bounds::new(point(px(700.), px(200.)), size(px(300.), px(300.))));
+        assert_eq!(edge_strip(b, Edge::Top), Bounds::new(point(px(100.), px(200.)), size(px(900.), px(100.))));
+        assert_eq!(edge_strip(b, Edge::Bottom), Bounds::new(point(px(100.), px(400.)), size(px(900.), px(100.))));
     }
     #[test]
     fn hover_strip_is_only_the_panes_top_edge() {

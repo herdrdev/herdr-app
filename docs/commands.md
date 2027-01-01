@@ -287,6 +287,15 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 | `pane` | no |
 | `target` | no |
 
+## `pane.edge`
+
+Put a pane (default: the focused one) along a whole edge of its tab: "left", "right", "top" or "bottom". The rest of the tab sits beside it.
+
+| Argument | Required |
+|---|---|
+| `edge` | yes |
+| `pane` | no |
+
 ## `terminal.peek`
 
 Peek at a running terminal over the tab, with keep-as-tab and close controls.
