@@ -587,6 +587,8 @@ impl TerminalView {
                 g.channel = Some(attached.channel);
                 g.size_control = attached.size_control;
                 g.vt.set_core_size_reports(attached.size_control);
+                // Programs detect Kitty graphics by XTVERSION: answer as the core does.
+                g.vt.set_xtversion(attached.terminal["identity"].as_str().unwrap_or(""));
                 if !attached.size_control {
                     g.resize_vt(attached_size.0, attached_size.1);
                 }
