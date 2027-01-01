@@ -1191,7 +1191,6 @@ pub fn run_remote(machine: &str, command: &str, args: &[String], cwd: Option<Str
 }
 
 fn run_remote_with_limit(machine: &str, command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
-    use base64::Engine;
     let mut hc_args: Vec<String> = vec!["exec".into(), "--json".into(), "--on".into(), machine.into(), "--timeout".into(), limit.as_secs_f64().to_string()];
     if let Some(c) = cwd {
         hc_args.extend(["--cwd".into(), c]);
@@ -1208,9 +1207,26 @@ fn run_remote_with_limit(machine: &str, command: &str, args: &[String], cwd: Opt
     if v.get("timed_out").and_then(Value::as_bool) == Some(true) {
         return Err(format!("{command} took longer than {} s on {machine} and was stopped", limit.as_secs_f64()));
     }
+    exec_result(&v)
+}
+
+fn exec_result(v: &Value) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    use base64::Engine;
     let bytes = |k: &str| base64::engine::general_purpose::STANDARD.decode(v.get(k).and_then(Value::as_str).unwrap_or_default()).map_err(|e| e.to_string());
     let code = v.get("code").and_then(Value::as_i64).map_or(-1, |c| c as i32);
     Ok((code, bytes("stdout")?, bytes("stderr")?))
+}
+
+/// Runs a program where the core runs, over the app's connection to it: no
+/// process on this side. In the C locale, so its messages can be matched.
+pub fn run_in_core(core: &crate::hc::Core, command: &str, args: &[String]) -> anyhow::Result<(i32, Vec<u8>, Vec<u8>)> {
+    let argv: Vec<&str> = std::iter::once(command).chain(args.iter().map(String::as_str)).collect();
+    let params = json!({ "argv": argv, "env": { "LC_ALL": "C" }, "timeout": EXEC_LIMIT.as_secs_f64() });
+    let v = core.call_timeout("machine.exec", params, EXEC_LIMIT + Duration::from_secs(5))?;
+    if v["timed_out"] == true {
+        anyhow::bail!("{command} took longer than {} s and was stopped", EXEC_LIMIT.as_secs_f64());
+    }
+    exec_result(&v).map_err(anyhow::Error::msg)
 }
 
 /// The agents a machine can start (`knownAgents()`), asked at most once a minute.
