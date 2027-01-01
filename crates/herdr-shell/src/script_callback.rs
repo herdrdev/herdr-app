@@ -51,16 +51,25 @@ impl ScriptCallbackRoute {
     }
 
     pub(crate) fn emit(&self, payload: HostValue, window: &mut Window, cx: &mut App) {
-        let target = ROUTES.with_borrow(|routes| {
+        if let Some((runtime, callback)) = self.target() {
+            runtime.dispatch_host_event(callback, payload, window, cx);
+        }
+    }
+
+    /// Delivers a link followed inside a virtual list row to the list's
+    /// `on_item_link_click`: the row's key, then the link.
+    pub(crate) fn emit_item_link(&self, key: &str, url: &str, window: &mut Window, cx: &mut App) {
+        if let Some((runtime, callback)) = self.target() {
+            runtime.dispatch_item_link(callback, key, url, window, cx);
+        }
+    }
+
+    fn target(&self) -> Option<(std::rc::Rc<ShellRuntime>, CallbackId)> {
+        let (runtime, callback) = ROUTES.with_borrow(|routes| {
             routes
                 .get(&self.0.0)
                 .map(|target| (target.runtime.clone(), target.callback))
-        });
-        let Some((runtime, callback)) = target else {
-            return;
-        };
-        if let Some(runtime) = runtime.upgrade() {
-            runtime.dispatch_host_event(callback, payload, window, cx);
-        }
+        })?;
+        Some((runtime.upgrade()?, callback))
     }
 }
