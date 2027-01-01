@@ -7029,6 +7029,39 @@ mod tests {
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&image, 0)));
     }
 
+    // vendor/PATCHES.md G14: on macOS a frame waits here while no Metal drawable is ready.
+    #[gpui::test]
+    fn a_deferred_frame_is_presented_on_the_next_tick(cx: &mut gpui::TestAppContext) {
+        struct Blank;
+        impl gpui::Render for Blank {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                gpui::Empty
+            }
+        }
+
+        // The window is inactive, so the retry also has to get past this throttle.
+        let options = gpui::WindowOptions {
+            focus: false,
+            inactive_frame_interval: Some(std::time::Duration::from_secs(3600)),
+            ..Default::default()
+        };
+        let window = cx.update(|cx| cx.open_window(options, |_, cx| cx.new(|_| Blank))).unwrap();
+        let platform = cx.test_window(window.into());
+        let frame = |require_presentation| platform.simulate_frame_request(gpui::RequestFrameOptions { require_presentation, ..Default::default() });
+        frame(true);
+
+        let (draws, wakes) = (platform.draw_count(), platform.frame_wake_count());
+        platform.defer_next_draw();
+        frame(true);
+        assert_eq!(platform.draw_count(), draws + 1);
+        assert!(platform.frame_wake_count() > wakes, "a deferred frame asks for another tick");
+
+        frame(false);
+        assert_eq!(platform.draw_count(), draws + 2, "the next tick presents it");
+        frame(false);
+        assert_eq!(platform.draw_count(), draws + 2, "then nothing is pending");
+    }
+
     #[gpui::test]
     fn background_images_stay_warm_and_release_animations(cx: &mut TestAppContext) {
         use gpui::{AssetSource as _, ImgResourceLoader, Resource, img};

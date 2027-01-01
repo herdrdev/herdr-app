@@ -137,6 +137,10 @@ default-features = false
 [target.'cfg(target_os = "macos")'.dependencies.itertools]
 version = "0.14.0"
 
+# HERDR: from gpui #728 (drawable worker thread priority).
+[target.'cfg(target_os = "macos")'.dependencies.libc]
+version = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies.log]
 version = "0.4"
 features = ["std"]
@@ -237,6 +241,30 @@ features = [
     "NSValue",
     "objc2-core-foundation",
     "std",
+]
+default-features = false
+
+# HERDR: from gpui #728 (CAMetalDrawable textures).
+[target.'cfg(target_os = "macos")'.dependencies.objc2-metal]
+version = "0.3.2"
+features = [
+    "std",
+    "MTLAllocation",
+    "MTLDrawable",
+    "MTLResource",
+    "MTLTexture",
+]
+default-features = false
+
+# HERDR: from gpui #728 (CAMetalLayer drawables).
+[target.'cfg(target_os = "macos")'.dependencies.objc2-quartz-core]
+version = "0.3.2"
+features = [
+    "std",
+    "CALayer",
+    "CAMetalLayer",
+    "objc2-metal",
+    "objc2-core-foundation",
 ]
 default-features = false
 

@@ -1996,7 +1996,11 @@ impl Window {
                 let has_frame_demand =
                     has_demand_besides_animation || scene_animation_interval.get().is_some();
 
-                let should_throttle = !request_frame_options.require_presentation;
+                // HERDR: from gpui #731. A scene already built but not yet presented
+                // (deferred while waiting for a drawable) bypasses throttling so it
+                // reaches the screen as soon as the platform can present it.
+                let should_throttle =
+                    !request_frame_options.require_presentation && !needs_present.get();
                 let inactive_without_high_rate_input =
                     should_throttle && !active.get() && !high_rate_input;
                 let (thermal_state, power_mode) =
@@ -2077,7 +2081,7 @@ impl Window {
                 }
 
                 let should_draw = invalidator.is_dirty() || force_render;
-                let needs_present = request_frame_options.require_presentation
+                let should_present = request_frame_options.require_presentation
                     || needs_present.get()
                     || scene_animation_interval.get().is_some()
                     || high_rate_input;
@@ -2107,7 +2111,7 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if should_present {
                     handle
                         .update(&mut cx, |_, window, cx| {
                             window.advance_scene_animations(cx);
@@ -2124,6 +2128,7 @@ impl Window {
                         if window.invalidator.is_dirty()
                             || !window.next_frame_callbacks.borrow().is_empty()
                             || window.scene_animation_interval.get().is_some()
+                            || window.needs_present.get()
                         {
                             window.platform_window.schedule_frame();
                         }
@@ -2138,17 +2143,18 @@ impl Window {
 
                 // Platforms that stop requesting frames for idle windows only
                 // deliver another request after a wakeup. If demand remains
-                // after this frame (the window was re-invalidated mid-draw, or
-                // animations scheduled next-frame callbacks), re-arm the frame
-                // source explicitly.
+                // after this frame (the window was re-invalidated mid-draw,
+                // presentation was deferred, or animations scheduled next-frame
+                // callbacks), re-arm the frame source explicitly.
                 if invalidator.is_dirty()
                     || !next_frame_callbacks.borrow().is_empty()
                     || scene_animation_interval.get().is_some()
+                    || needs_present.get()
                 {
                     invalidator.wake_platform();
                 }
                 #[cfg(feature = "profiler")]
-                if !should_draw {
+                if !should_draw && !needs_present.get() {
                     profiler::journal::record_frame_skipped(
                         window_id,
                         Instant::now(),
@@ -4157,7 +4163,14 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
-        self.platform_window.draw(&self.rendered_frame.scene);
+        // HERDR: from gpui #731.
+        let outcome = self
+            .platform_window
+            .draw_with_outcome(&self.rendered_frame.scene);
+        if outcome == crate::DrawOutcome::Deferred {
+            self.needs_present.set(true);
+            return;
+        }
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(
             present_start,

@@ -6,6 +6,7 @@
 
 mod display;
 mod display_link;
+mod drawable_request;
 mod events;
 mod keyboard;
 mod pasteboard;
