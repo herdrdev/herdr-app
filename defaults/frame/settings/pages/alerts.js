@@ -33,6 +33,8 @@ export const alertsPage = {
           }, cx, "notifications")),
           "notifications",
         ),
+        this.agentNotificationRow(t, "blocked", "An agent needs you", "Notify when an agent asks for you."),
+        this.agentNotificationRow(t, "done", "An agent finished", "Notify when an agent finishes while you're not looking."),
         this.row(
           t,
           "Send a test notification",
@@ -42,5 +44,23 @@ export const alertsPage = {
           this.button(t, "st-test-notification", "Send", () => run("app.test_notification")),
         ),
       ]));
+  },
+
+  // Each is on unless settings.json says false, so only what's off is written.
+  agentNotificationRow(t, kind, title, about) {
+    const control = "agent_notifications." + kind;
+    return this.row(
+      t,
+      title,
+      about,
+      this.toggle(t, `st-notify-${kind}`, this.person.agent_notifications?.[kind] !== false, (_e, cx) => this.change((p) => {
+        const next = { ...(p.agent_notifications ?? {}) };
+        if (next[kind] === false) delete next[kind];
+        else next[kind] = false;
+        if (Object.keys(next).length) p.agent_notifications = next;
+        else delete p.agent_notifications;
+      }, cx, control)),
+      control,
+    );
   },
 };
