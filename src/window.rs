@@ -197,6 +197,19 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Use the host and port as a fallback label, omitting credentials and paths.
+fn address_label(address: &str) -> String {
+    if let Some((scheme, rest)) = address.split_once("://")
+        && matches!(scheme, "http" | "https")
+    {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if let Some(host) = authority.rsplit('@').next().filter(|s| !s.is_empty()) {
+            return host.chars().take(120).collect();
+        }
+    }
+    "Browser".into()
+}
+
 /// The host part of a URL, for a short tab label (e.g. `https://a.b/c` -> `a.b`).
 fn web_host(url: &str) -> Option<String> {
     let u = url.trim();
@@ -903,6 +916,8 @@ pub struct AppWindow {
     /// Only explicit previews may load sibling assets. Never infer this grant from a URL.
     #[cfg(target_os = "macos")]
     html_previews: HashMap<String, String>,
+    /// The title each browser pane last showed in the mod snapshot.
+    browser_titles: HashMap<String, String>,
     /// Current URL per web pane for this session, overriding the layout block's
     /// URL once the person navigates (via the toolbar). An empty or absent entry
     /// means the pane shows the start screen with no native view yet.
@@ -1030,6 +1045,7 @@ impl AppWindow {
             webviews: HashMap::new(),
             #[cfg(target_os = "macos")]
             html_previews: HashMap::new(),
+            browser_titles: HashMap::new(),
             web_urls: Rc::new(RefCell::new(HashMap::new())),
             web_inputs: HashMap::new(),
             web_tabs: HashMap::new(),
@@ -1440,6 +1456,11 @@ impl AppWindow {
                     match listed {
                         Some(v) => this.terminals_listed(v, window, cx),
                         None => this.tend_terminals(false, window, cx),
+                    }
+                    let titles = this.web_tabs.keys().map(|pane| (pane.clone(), this.browser_title(pane))).collect();
+                    if titles != this.browser_titles {
+                        this.browser_titles = titles;
+                        if !changed { this.publish_model(cx); }
                     }
                     if changed { this.sync(window, cx); }
                     this.fit_hidden_tabs(window, cx);
@@ -2741,7 +2762,7 @@ impl AppWindow {
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A web pane: a browser, no terminal; give its tab a globe icon.
                     if let Some(Content::Web { url }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "web": url, "tab": ctx.id, "title": "", "name": p.title,
+                        panes.push(json!({ "pane": p.id, "terminal": null, "web": url, "tab": ctx.id, "title": self.browser_title(&p.id), "name": p.title,
                             "program": { "icon": "icons/globe.svg", "tint": true },
                             "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         continue;
@@ -3731,6 +3752,21 @@ impl AppWindow {
         self.publish(cx);
         self.save();
         cx.notify();
+    }
+
+    /// The title of a browser pane's selected page, else its host and port.
+    fn browser_title(&self, pane: &str) -> String {
+        let Some(page) = self.web_active.get(pane) else { return address_label("") };
+        #[cfg(target_os = "macos")]
+        let (title, live) = self.webviews.get(page).map_or((None, None), |wv| (wv.title(), wv.current_url()));
+        #[cfg(not(target_os = "macos"))]
+        let (title, live): (Option<String>, Option<String>) = (None, None);
+        let title = title.unwrap_or_default();
+        let title = title.trim();
+        if title.is_empty() || title.contains("://") || title.starts_with("about:") {
+            return address_label(&live.or_else(|| self.web_urls.borrow().get(page).cloned()).unwrap_or_default());
+        }
+        title.chars().filter(|c| !c.is_control()).take(120).collect()
     }
 
     fn split_machine(&self, address: Option<&str>, space: &str) -> Option<String> {

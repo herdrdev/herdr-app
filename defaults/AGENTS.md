@@ -805,6 +805,7 @@ The main ones:
   page. Pass a terminal address to split that terminal even in a background tab.
   `web.html {path, title?}` opens an absolute local HTML path in a fresh tab.
   Use only trusted files in a dedicated directory. The page can read that directory.
+  For web panes in a tab, `panes()` reports the selected page title or host as `title`.
   `web.back {id?}`, `web.forward {id?}`, `web.reload {id?}` walk history / reload.
   Tabs live in the pane: `web.tab.new {pane}`, `web.tab.select {pane, tab}`,
   `web.tab.close {pane, tab}`. While a web pane is focused: ⌘L address bar,
