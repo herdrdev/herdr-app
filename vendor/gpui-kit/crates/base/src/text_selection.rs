@@ -2899,6 +2899,17 @@ fn pop_text_selection_scope(window_id: gpui::WindowId, cx: &mut App) {
     }
 }
 
+struct TextSelectionScopeGuard<'a> {
+    window_id: gpui::WindowId,
+    cx: &'a mut App,
+}
+
+impl Drop for TextSelectionScopeGuard<'_> {
+    fn drop(&mut self) {
+        pop_text_selection_scope(self.window_id, self.cx);
+    }
+}
+
 fn current_text_selection_scope(
     window_id: gpui::WindowId,
     cx: &App,
@@ -2949,12 +2960,8 @@ fn with_text_selection_context<T>(
     callback: impl FnOnce(&mut App) -> T,
 ) -> T {
     push_text_selection_context(window_id, context, cx);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(cx)));
-    pop_text_selection_scope(window_id, cx);
-    match result {
-        Ok(result) => result,
-        Err(payload) => std::panic::resume_unwind(payload),
-    }
+    let guard = TextSelectionScopeGuard { window_id, cx };
+    callback(&mut *guard.cx)
 }
 
 /// Window-level operations for text selection.
@@ -3966,6 +3973,21 @@ mod tests {
             TextSelectionEndpoint::new(None, cursor),
         )
         .with_window_points(Some(TextSelectionWindowPoints { anchor, cursor }))
+    }
+
+    #[gpui::test]
+    fn scope_stack_is_cleaned_after_normal_subtree(cx: &mut TestAppContext) {
+        let window_id = {
+            let (_, window_cx) = cx.add_window_view(|_, _| SelectionElementOnlyView);
+            window_cx.update(|window, _| window.window_handle().window_id())
+        };
+        let scope = TextSelectionScopeId::from_raw(40);
+        cx.update(|cx| {
+            with_text_selection_scope(window_id, scope, cx, |cx| {
+                assert_eq!(current_text_selection_scope(window_id, cx), Some(scope));
+            });
+            assert_eq!(current_text_selection_scope(window_id, cx), None);
+        });
     }
 
     #[gpui::test]
