@@ -132,6 +132,15 @@ Start a terminal: as a new tab (place "tab", default), or "right"/"down" of the 
 | `place` | no |
 | `name` | no |
 
+## `web.beside`
+
+Show an HTTP(S) page to the right of a terminal or the focused pane (macOS).
+
+| Argument | Required |
+|---|---|
+| `url` | yes |
+| `terminal` | no |
+
 ## `web.open`
 
 Open a web page in a new browser tab, named `title` (macOS). Asks for the URL when none is given; the prompt returns it as `name`.
@@ -142,6 +151,15 @@ Open a web page in a new browser tab, named `title` (macOS). Asks for the URL wh
 | `title` | no |
 | `space` | no |
 | `name` | no |
+
+## `web.html`
+
+Preview a trusted local HTML file with access to its directory (macOS).
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
+| `title` | no |
 
 ## `web.go`
 
