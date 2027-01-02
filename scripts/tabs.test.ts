@@ -30,12 +30,13 @@ const source = await readFile(new URL("../defaults/mods/tabs/main.js", import.me
 const element = () => new Element();
 const commands: string[] = [];
 const store: Record<string, string> = {};
+let sharedPanels: unknown = null;
 const values: Record<string, unknown> = {
   View: class {}, div: element, svg: element, image: element, h_flex: element,
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
   panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
-  window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
+  window: () => null, shared: () => sharedPanels, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
 };
 const Tabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(values));
@@ -52,7 +53,7 @@ function wheel() {
     handler({ delta: { x: 0, y }, delta_lines: lines === undefined ? undefined : { x: 0, y: lines }, touch_phase });
   };
 }
-beforeEach(() => { commands.length = 0; });
+beforeEach(() => { commands.length = 0; sharedPanels = null; });
 // Bun runs every test file in one process: give the later ones the real clock.
 afterAll(() => setSystemTime());
 
@@ -106,6 +107,28 @@ test("each wheel notch switches one tab", () => {
   send(-20, "moved", -1);
   send(2, "moved", 0.1);
   expect(commands).toEqual(["tab.next", "tab.next", "tab.prev"]);
+});
+
+// The welcome's panels page stores "nothing is picked yet" as an empty list.
+// The tab bar buttons are the only way back to the panels, so they must stay.
+function bar() {
+  const view = new Tabs();
+  view.init();
+  return view.render() as Element;
+}
+
+test("an empty panels choice keeps both panel buttons", () => {
+  sharedPanels = [];
+  const root = bar();
+  expect(root.findById("panel-files")).toBeDefined();
+  expect(root.findById("panel-changes")).toBeDefined();
+});
+
+test("a picked panels list decides which buttons the bar keeps", () => {
+  sharedPanels = ["files"];
+  const root = bar();
+  expect(root.findById("panel-files")).toBeDefined();
+  expect(root.findById("panel-changes")).toBeUndefined();
 });
 
 const label = new Function("View", `${source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "class Tabs")}; return label;`)(class {});

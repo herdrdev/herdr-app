@@ -129,7 +129,11 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    // An empty choice is the welcome's "nothing is picked yet", not "none
+    // ever": fall back to both, so the bar always keeps the buttons that
+    // reopen the panels (they are the only way back).
+    const picked = shared("workspace.panels");
+    const enabled = picked?.length ? picked : ["files", "changes"];
     this.syncPanel(space, panel, body, enabled);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
