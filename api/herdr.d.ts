@@ -10,8 +10,9 @@ export interface ExecResult {
 /** Runs a program with the user's real environment (HOME, PATH, auth). 8 MiB output.
  *  `timeout`: milliseconds, defaults to 30,000, capped at 600,000 (10 minutes).
  *  `on`: on that machine (a space's `machine`) through herdr-core, its home by default.
+ *  `stdin`: written to the program's standard input, which then closes; without it the program reads nothing.
  *  Rejects when it can't start (not installed, no such folder, the machine is unreachable). */
-export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>;
+export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number; stdin?: string }): Promise<ExecResult>;
 
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
