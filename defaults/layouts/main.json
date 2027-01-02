@@ -154,6 +154,21 @@
         }
       }
     },
+    "vertical_terminal_padding": {
+      "kind": "choice",
+      "label": "Vertical terminal padding",
+      "description": "Space above and below the terminal grid, in pixels at zoom 1.",
+      "default": "0",
+      "choices": [
+        { "value": "0", "label": "0" },
+        { "value": "6", "label": "6" },
+        { "value": "18", "label": "18" }
+      ],
+      "set": {
+        "6": { "root": { "terminal_padding": [6, 6] } },
+        "18": { "root": { "terminal_padding": [6, 18] } }
+      }
+    },
     "sidebar_button": {
       "kind": "choice",
       "label": "Sidebar button",
@@ -212,7 +227,7 @@
   "background": "chrome",
   "terminal_padding": [
     6,
-    18
+    0
   ],
   "children": [
     {
