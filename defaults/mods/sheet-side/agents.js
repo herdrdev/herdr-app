@@ -10,14 +10,18 @@ export const groupedBySpace = () => shared("agents.sort") === "grouped";
 // Keep the same title rules as the shipped Agents list.
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
 
-function labelsFor(list) {
+// Each tab's lead pane and the tabs by id: read once per render, every host read copies the list.
+function readTabs() {
   const leads = new Map();
   for (const pane of panes()) {
     if (!pane.terminal) continue;
     const lead = leads.get(pane.tab);
     if (!lead || (!lead.program?.agent && (pane.program?.agent || (!lead.focused && pane.focused)))) leads.set(pane.tab, pane);
   }
-  const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+  return { leads, tabs: new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab])) };
+}
+
+function labelsFor(list, { leads, tabs } = readTabs()) {
   const counts = new Map();
   for (const a of list) counts.set(a.tab, (counts.get(a.tab) ?? 0) + 1);
   const labels = new Map();
@@ -234,6 +238,19 @@ export class AgentList {
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
     const pic = appIcon(k.program, 14, t);
+    const text = k.address === shown ? t.foreground : t.muted;
+    // A kept helper that isn't beside its parent (the nearest one with a pane) says where it lives:
+    // another space (a worker in its own worktree, cut from the start: worktrees of one run share
+    // their beginning) or its own tab, named by the same rules as a row.
+    const kept = this.placed?.get(k.address);
+    const home = kept && this.homeOf(k);
+    const away = Boolean(home) && kept.tab !== home.tab;
+    const start = away && kept.space !== home.space;
+    const tabLabel = this.kidTitles?.get(k.address)?.label;
+    let where = null;
+    if (start) where = kept.space_name;
+    else if (away && tabLabel && !/^\d+$/.test(tabLabel)) where = tabLabel;
+    const own = k.name || k.template;
     return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(28).pr(8).rounded(7).flex_none().items_center()
       .when(k.address === shown, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
       .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
@@ -241,7 +258,12 @@ export class AgentList {
         .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
         .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
+      .when(!where, el => el.child(div().flex_1().min_w(0).truncate().text_color(text).child(own || k.program?.name || k.address)))
+      .when(Boolean(where), el => el.tooltip(where).child(h_flex().flex_1().min_w(0).gap(5).items_center()
+        .when(Boolean(own), el => el.child(div().min_w(0).max_w(120).truncate().text_color(text).child(own)))
+        .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap()
+          .when(start, e => e.text_ellipsis_start()).when(!start, e => e.text_ellipsis())
+          .text_color(own ? t.dim : text).child(where))))
       .child(mark(t, status, byPriority));
   }
 
@@ -258,6 +280,7 @@ export class AgentList {
       return { ...agent, pinned: request.pinned };
     });
     const listed = new Map(list.map(a => [a.address, a.status]));
+    this.placed = new Map(list.map(a => [a.address, a]));
     const families = new Map();
     for (const k of all) {
       if (!k.parent || k.state !== "live") continue;
@@ -295,7 +318,17 @@ export class AgentList {
       .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
       .child(mark(t, a.status, true))));
 
-    const titles = labelsFor(ordered.map(({ agent }) => agent));
+    const snapshot = readTabs();
+    const titles = labelsFor(ordered.map(({ agent }) => agent), snapshot);
+    this.kidTitles = labelsFor(list, snapshot);
+    const byAddress = new Map(all.map(k => [k.address, k]));
+    this.homeOf = (k) => {
+      let at = byAddress.get(k.parent);
+      for (let hops = 0; at && hops < 32; hops++, at = byAddress.get(at.parent)) {
+        if (this.placed.has(at.address)) return this.placed.get(at.address);
+      }
+      return null;
+    };
     const shown = focused()?.agent;
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
     for (const item of rest) {

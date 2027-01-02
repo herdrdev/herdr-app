@@ -210,18 +210,18 @@ for (const sort of ["priority", "grouped"]) for (const named of [false, true]) t
 });
 
 // A kept sub-agent: started by t1 (`hc run`), then given a pane (`terminal.keep`).
-function keptRender(sort: string, { width = 268, kept = [{ address: "t3", parent: "t1" }], paneless = [] as { address: string; parent: string }[], pinned = [] as string[], statuses = {} as Record<string, string>, others = [] as string[] } = {}) {
+function keptRender(sort: string, { width = 268, kept = [{ address: "t3", parent: "t1" }] as { address: string; parent: string; at?: object }[], tabs = [] as object[], paneless = [] as { address: string; parent: string }[], pinned = [] as string[], statuses = {} as Record<string, string>, others = [] as string[] } = {}) {
   const program = { name: "Claude", key: "claude", agent: true };
   const status = (address: string) => statuses[address] ?? "working";
   const row = (address: string, seq: number) => ({ address, pane: `p-${address}`, tab: "tab1", space: "s1", space_name: "Project", program, title: `Task ${address}`, status: status(address), seq, pinned: pinned.includes(address) });
-  const list = [row("t1", 1), ...kept.map((k, i) => row(k.address, i + 2)), ...others.map((a, i) => row(a, i + 10))];
+  const list = [row("t1", 1), ...kept.map((k, i) => ({ ...row(k.address, i + 2), ...k.at })), ...others.map((a, i) => row(a, i + 10))];
   const live = (address: string, parent: string | null) => ({ address, parent, state: "live", status: status(address), program, labels: {} });
   const orders: string[][] = [];
   const { agents, writes } = harness([], {
     agents: () => list,
     terminals: () => [live("t1", null), ...others.map(a => live(a, null)), ...paneless.map(k => live(k.address, k.parent)), ...kept.map(k => live(k.address, k.parent))],
     panes: () => list.map(a => ({ tab: a.tab, terminal: a.address, program, title: a.title })), focused: () => null,
-    spaces: () => [{ tabs: [{ id: "tab1", name: "Project", named: true }] }],
+    spaces: () => [{ tabs: [{ id: "tab1", name: "Project", named: true }, ...tabs] }],
     layout: () => ({ id: "sidebar", size: { px: width } }), shared: () => sort,
     theme: () => ({}), setAgentOrder: (order: string[]) => orders.push(order),
     div: element, v_flex: element, h_flex: element, svg: element, image: element,
@@ -265,6 +265,25 @@ for (const sort of ["priority", "grouped"]) test(`${sort}: a kept sub-agent keep
   expect(pinned.texts.get("ag-t1")).toContain("Task t1");
   expect(pinned.texts.get("ag-t3")).toContain("Task t3");
   expect(keptRender(sort, { kept: [{ address: "t3", parent: "t9" }] }).ids).toContain("ag-t3"); // its parent ended
+});
+
+for (const sort of ["priority", "grouped"]) test(`${sort}: a kept sub-agent away from its parent says where it lives`, () => {
+  const sub = (at: object, tabs: object[] = [], more = {}) =>
+    keptRender(sort, { kept: [{ address: "t3", parent: "t1", at }], tabs, ...more }).texts.get("sub-t3");
+  // Another space: its name, also when the parent itself has no pane (the nearest one with a pane counts).
+  const worktree = { tab: "tab2", space: "s2", space_name: "run-impl-engine" };
+  expect(sub(worktree)).toContain("run-impl-engine");
+  const { texts } = keptRender(sort, { paneless: [{ address: "t4", parent: "t1" }], kept: [{ address: "t3", parent: "t4", at: worktree }] });
+  expect(texts.get("sub-t3")).toContain("run-impl-engine");
+  // Another tab of the same space: the tab's label.
+  expect(sub({ tab: "tab2" }, [{ id: "tab2", name: "Review", named: true }])).toContain("Review");
+  // A bare tab number says nothing: the program's name stays.
+  const numbered = sub({ tab: "tab2", title: "" }, [{ id: "tab2", name: "2", named: false }]);
+  expect(numbered).toContain("Claude");
+  expect(numbered).not.toContain("2");
+  // Beside its parent: as before.
+  expect(sub({})).toContain("Claude");
+  expect(sub({})).not.toContain("Project");
 });
 
 test("a kept sub-agent's done doesn't pull its working parent above other working agents", () => {
