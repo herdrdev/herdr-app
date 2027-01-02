@@ -414,7 +414,7 @@ impl Model {
         let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
         c.root.remove(pane_id);
         // One pane left is all there is to show: the zoom ends with the split.
-        if c.zoomed.as_deref() == Some(pane_id) || c.root.panes().len() < 2 {
+        if c.zoomed.as_deref() == Some(pane_id) || c.root.shown_panes().len() < 2 {
             c.zoomed = None;
         }
         if !c.root.panes().is_empty() {
@@ -503,11 +503,11 @@ impl Model {
     /// the pane that has the keyboard. Returns whether the pane is now zoomed.
     pub fn toggle_zoom(&mut self, pane_id: &str) -> bool {
         let Some(c) = self.tab_of_mut(pane_id) else { return false };
-        if c.root.panes().len() < 2 {
-            return false;
-        }
         if c.zoomed.as_deref() == Some(pane_id) {
             c.zoomed = None;
+            return false;
+        }
+        if c.root.shown_panes().len() < 2 {
             return false;
         }
         c.zoomed = Some(pane_id.to_owned());
@@ -1137,6 +1137,31 @@ mod tests {
         assert_eq!(m.tab("c1").unwrap().zoomed.as_deref(), Some("x1"));
         // The last hidden pane closes: x1 is the tab's only pane, with nothing to unzoom to.
         m.remove_pane("x2");
+        assert_eq!(m.tab("c1").unwrap().zoomed, None);
+    }
+
+    #[test]
+    fn a_hidden_pane_leaves_its_tab_unsplit() {
+        let mut m = model_with_one();
+        // A mod's helper terminal beside its pane, hidden in the layout (#1251).
+        assert!(m.split("x1", Axis::Row, "x2", "t2"));
+        m.tab_mut("c1").unwrap().root.find_mut("x2").unwrap().hidden = true;
+        let c = m.tab("c1").unwrap();
+        assert_eq!(c.root.panes().len(), 2);
+        assert_eq!(c.root.shown_panes().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["x1"]);
+        // It zooms no more than a one-pane tab.
+        assert!(!m.toggle_zoom("x1"));
+        assert_eq!(m.tab("c1").unwrap().zoomed, None);
+        // A zoom ends when the hidden pane is all that is left beside it.
+        assert!(m.split("x1", Axis::Row, "x3", "t3"));
+        assert!(m.toggle_zoom("x1"));
+        m.remove_pane("x3");
+        assert_eq!(m.tab("c1").unwrap().zoomed, None);
+        // A zoomed pane whose neighbour is hidden meanwhile can still be unzoomed.
+        assert!(m.split("x1", Axis::Row, "x4", "t4"));
+        assert!(m.toggle_zoom("x1"));
+        m.tab_mut("c1").unwrap().root.find_mut("x4").unwrap().hidden = true;
+        assert!(!m.toggle_zoom("x1"));
         assert_eq!(m.tab("c1").unwrap().zoomed, None);
     }
 
