@@ -5,7 +5,7 @@ use rquickjs::Promise;
 use std::time::{Duration, Instant};
 
 struct Closing {
-    root: Entity<ShellRoot>,
+    _root: Entity<ShellRoot>,
     view: Entity<ScriptView>,
     policy: Rc<Policy>,
     application: Rc<ApplicationGeneration>,
@@ -37,6 +37,19 @@ impl Closing {
                 false
             }
         }
+    }
+}
+
+/// Keeps `closing` (and its `Persistent<Promise>`) dropping before `runtime`,
+/// including on early task cancellation, timeout, or app shutdown.
+struct CloseTask {
+    closing: Option<Closing>,
+    runtime: Rc<ShellRuntime>,
+}
+
+impl Drop for CloseTask {
+    fn drop(&mut self) {
+        self.closing.take();
     }
 }
 
@@ -74,7 +87,7 @@ impl ShellRuntime {
             tracing::warn!("error in View.close: {error}");
         }
         scheduler::drain_runtime_jobs(self, window, cx);
-        Some(Closing { root: root.clone(), view, policy, application, promise: promise.ok().flatten() })
+        Some(Closing { _root: root.clone(), view, policy, application, promise: promise.ok().flatten() })
     }
 
     /// Gives this copy its optional final call, once. Detach or await the task.
@@ -86,16 +99,22 @@ impl ShellRuntime {
         let Some(closing) = self.start_close(root, deadline, window, cx) else {
             return gpui::Task::ready(());
         };
-        let runtime = self.clone();
+        let mut task = CloseTask { closing: Some(closing), runtime: self.clone() };
         let handle = window.window_handle();
         cx.spawn(async move |cx| {
             while Instant::now() < deadline {
-                let pending = cx.update_window(handle, |_, window, cx| closing.pending(&runtime, window, cx));
+                let pending = cx.update_window(handle, |_, window, cx| {
+                    task.closing
+                        .as_ref()
+                        .is_some_and(|closing| closing.pending(&task.runtime, window, cx))
+                });
                 if !matches!(pending, Ok(true)) { break; }
                 cx.background_executor().timer(Duration::from_millis(5)).await;
             }
-            let _ = cx.update(|cx| runtime.release_application_generation(&closing.application, cx));
-            drop(closing.root);
+            if let Some(closing) = task.closing.take() {
+                let _ = cx.update(|cx| task.runtime.release_application_generation(&closing.application, cx));
+                drop(closing);
+            }
         })
     }
 
@@ -111,5 +130,70 @@ impl ShellRuntime {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.release_application_generation(&closing.application, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Empty, TestAppContext, VisualTestContext};
+    use std::ops::Deref as _;
+
+    #[gpui::test]
+    fn close_with_pending_promise_drops_runtime_cleanly(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let dir = tempfile::Builder::new()
+            .prefix("shell-close-task-")
+            .tempdir()
+            .expect("tempdir");
+        std::fs::write(
+            dir.path().join("main.js"),
+            r#"import { View } from "gpui-kit";
+               export default class PendingClose extends View {
+                 close() { return new Promise(() => {}); }
+                 render() { return "hi"; }
+               }"#,
+        )
+        .expect("write main.js");
+
+        let window = cx.add_window(|_, _| Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+
+        // Early cancel while close()'s promise is still pending.
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let weak = Rc::downgrade(&runtime);
+        let root = context
+            .update(|window, cx| runtime.try_load(dir.path(), window, cx))
+            .expect("try_load");
+        let task = context.update(|window, cx| {
+            runtime.close(&root, Instant::now() + Duration::from_secs(10), window, cx)
+        });
+        drop(root);
+        drop(runtime);
+        drop(task);
+        context.run_until_parked();
+        context.update(|_, _| {});
+        context.update(|_, _| {});
+        assert!(weak.upgrade().is_none(), "runtime must drop cleanly after early cancel");
+
+        // Timeout while close()'s promise is still pending.
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let weak = Rc::downgrade(&runtime);
+        let root = context
+            .update(|window, cx| runtime.try_load(dir.path(), window, cx))
+            .expect("try_load");
+        let deadline = Instant::now() + Duration::from_millis(15);
+        let task = context.update(|window, cx| runtime.close(&root, deadline, window, cx));
+        drop(root);
+        drop(runtime);
+        task.detach();
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        context.executor().advance_clock(Duration::from_millis(20));
+        context.run_until_parked();
+        context.update(|_, _| {});
+        context.update(|_, _| {});
+        assert!(weak.upgrade().is_none(), "runtime must drop cleanly after close timeout");
     }
 }

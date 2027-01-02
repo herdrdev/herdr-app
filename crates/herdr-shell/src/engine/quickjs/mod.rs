@@ -1416,6 +1416,10 @@ pub struct ShellRuntime {
     /// pending-job removal, so terminal quarantine is the only way to prevent
     /// the unfinished wave from later running under another view.
     terminal_job_error: RefCell<Option<String>>,
+    /// Sticky signal set when QuickJS reports OOM (including the `JS_NULL`
+    /// fallback under an exhausted heap) so the host can replace the VM and
+    /// pending jobs stop pumping into a zero-headroom heap.
+    oom_observed: Cell<bool>,
     /// What the runtime is spending. See [`Self::metrics`].
     metrics: Metrics,
     /// An HTTP client supplied by tests that exercise a loopback server.
@@ -1444,6 +1448,8 @@ pub struct ShellRuntime {
     active_context: Cell<Option<std::ptr::NonNull<rquickjs::qjs::JSContext>>>,
     // Cached exports must drop before the context, without retaining a copy's policy.
     code_cache: RefCell<BTreeMap<[u8; 32], Vec<Rc<code_cache::CachedCode>>>>,
+    /// WeakSet-backed tracker deduplicating timer rejection observers per Promise.
+    observed_timer_promises: RefCell<Option<Persistent<Function<'static>>>>,
     source_revision: RefCell<Option<Box<dyn Fn(&Path) -> Option<u64>>>>,
     context: JsContext,
     /// Resolver leases for evaluated code versions, shared across copies.
@@ -1874,8 +1880,10 @@ impl ShellRuntime {
             panel_scripts: RefCell::new(HashMap::new()),
             active_context: Cell::new(None),
             code_cache: RefCell::new(BTreeMap::new()),
+            observed_timer_promises: RefCell::new(None),
             source_revision: RefCell::new(None),
             terminal_job_error: RefCell::new(None),
+            oom_observed: Cell::new(false),
             metrics: Metrics::default(),
             #[cfg(test)]
             test_http_client: RefCell::new(None),
@@ -2165,6 +2173,45 @@ impl ShellRuntime {
         used / sandbox::memory_limit_bytes() as f64
     }
 
+    /// Whether this VM has observed an out-of-memory failure.
+    pub fn oom_observed(&self) -> bool {
+        self.oom_observed.get()
+    }
+
+    pub(super) fn note_oom(&self) {
+        self.oom_observed.set(true);
+    }
+
+    pub(super) fn observe_oom_value(&self, value: &Value<'_>) -> bool {
+        let oom = is_oom_value(value, self.oom_observed.get());
+        if oom {
+            self.oom_observed.set(true);
+        }
+        oom
+    }
+
+    pub(super) fn is_timer_promise_observed<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        promise: &rquickjs::Promise<'js>,
+    ) -> JsResult<bool> {
+        let Some(tracker) = self.observed_timer_promises.borrow().clone() else {
+            return Ok(false);
+        };
+        tracker.restore(ctx)?.call((promise.clone(), false))
+    }
+
+    pub(super) fn mark_timer_promise_observed<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        promise: &rquickjs::Promise<'js>,
+    ) -> JsResult<()> {
+        if let Some(tracker) = self.observed_timer_promises.borrow().clone() {
+            tracker.restore(ctx)?.call::<_, ()>((promise.clone(), true))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn global(cx: &App) -> Option<Rc<Self>> {
         cx.try_global::<RuntimeGlobal>()
             .and_then(|global| global.0.upgrade())
@@ -2320,14 +2367,23 @@ impl ShellRuntime {
 
     /// Permanently quarantines a runtime with an opaque unfinished job wave.
     fn fail_job_queue(&self) -> anyhow::Error {
-        let message = "the QuickJS job queue exceeded gpui-shell's transactional limit; the \
-                       script runtime was disabled so pending work cannot cross view authority"
-            .to_owned();
+        self.fail_job_queue_with(
+            "the QuickJS job queue exceeded gpui-shell's transactional limit; the \
+             script runtime was disabled so pending work cannot cross view authority",
+        )
+    }
+
+    pub(super) fn fail_job_queue_with(&self, message: &str) -> anyhow::Error {
         if self.terminal_job_error.borrow().is_none() {
-            *self.terminal_job_error.borrow_mut() = Some(message.clone());
+            *self.terminal_job_error.borrow_mut() = Some(message.to_owned());
             scheduler::shutdown(self);
         }
-        anyhow!(message)
+        anyhow!(
+            self.terminal_job_error
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| message.to_owned())
+        )
     }
 
     /// Loads `main.js` from an application directory.
@@ -5290,7 +5346,7 @@ impl ShellRuntime {
             let outer = self.active_context.replace(Some(ctx.as_raw()));
             let produced = match body(&ctx) {
                 Ok(value) => Ok(value),
-                Err(error) => Err(CodeError::capture(&ctx, error).into()),
+                Err(error) => Err(CodeError::capture_for(Some(self), &ctx, error).into()),
             };
             self.active_context.set(outer);
             produced
@@ -5326,7 +5382,7 @@ impl ShellRuntime {
         let ctx = unsafe { Ctx::from_raw(raw) };
         match body(&ctx) {
             Ok(value) => Ok(value),
-            Err(error) => Err(anyhow!("{}", describe(&ctx, error))),
+            Err(error) => Err(CodeError::capture_for(Some(self), &ctx, error).into()),
         }
     }
 
@@ -8174,6 +8230,17 @@ impl ShellRuntime {
             entity_api::install(ctx, &module, runtime.clone())?;
             dock_api::install(ctx, &module, runtime.clone())?;
             scheduler::install(ctx, &module)?;
+            if let Some(runtime) = runtime.upgrade() {
+                let tracker: Function = ctx.eval(
+                    "(() => { \
+                       const seen = new WeakSet(); \
+                       const has = WeakSet.prototype.has; \
+                       const add = WeakSet.prototype.add; \
+                       return (p, mark) => { if (mark) { add.call(seen, p); return true; } return has.call(seen, p); }; \
+                     })()",
+                )?;
+                *runtime.observed_timer_promises.borrow_mut() = Some(Persistent::save(ctx, tracker));
+            }
             // Standard Runtime constructors and prototypes must exist before
             // the sandbox freezes built-ins, or they would remain mutable.
             standard::install(ctx)?;
@@ -10674,32 +10741,64 @@ impl std::fmt::Display for CodeError {
 
 impl std::error::Error for CodeError {}
 
+fn is_oom_message(message: &str) -> bool {
+    message.contains("out of memory")
+        || message.contains("Allocation failed while creating object")
+}
+
+fn is_oom_exception(value: &Value<'_>) -> bool {
+    value.as_exception().is_some_and(|error| {
+        error.message().as_deref() == Some("out of memory")
+            && error
+                .as_object()
+                .get::<_, String>("name")
+                .map_or(true, |name| name == "InternalError")
+    })
+}
+
+pub(super) fn is_oom_value(value: &Value<'_>, already_oom: bool) -> bool {
+    is_oom_exception(value) || (value.is_null() && already_oom)
+}
+
 impl CodeError {
     fn capture(ctx: &Ctx<'_>, error: JsError) -> Self {
+        Self::capture_for(scope::current_runtime().as_deref(), ctx, error)
+    }
+
+    fn capture_for(runtime: Option<&ShellRuntime>, ctx: &Ctx<'_>, error: JsError) -> Self {
         if !matches!(error, JsError::Exception) {
+            let message = error.to_string();
+            if let Some(runtime) = runtime
+                && is_oom_message(&message)
+            {
+                runtime.note_oom();
+            }
             return Self {
                 cacheable: matches!(error, JsError::Resolving { .. } | JsError::DuplicateExports | JsError::InvalidExport),
-                message: error.to_string(),
+                message,
             };
         }
         let value = ctx.catch();
         // The engine marks interrupts uncatchable. Its OOM exception has no
-        // distinct class; inspect that native InternalError before formatting.
+        // distinct class; inspect that native InternalError (and any JS_NULL
+        // fallback once OOM has already been observed on this runtime).
         let interrupted = unsafe { rquickjs::qjs::JS_IsUncatchableError(value.as_raw()) };
-        let out_of_memory = value.as_exception().is_some_and(|error| {
-            error.message().as_deref() == Some("out of memory")
-                && error.as_object().get::<_, String>("name").is_ok_and(|name| name == "InternalError")
-        });
+        let out_of_memory = match runtime {
+            Some(runtime) => runtime.observe_oom_value(&value),
+            None => is_oom_value(&value, false),
+        };
         let cacheable = !value.is_null() && !interrupted && !out_of_memory;
-        Self { message: describe_exception(&value), cacheable }
+        let message = if out_of_memory && value.is_null() {
+            "out of memory".to_owned()
+        } else {
+            describe_exception(&value)
+        };
+        Self { message, cacheable }
     }
 }
 
 fn describe(ctx: &Ctx<'_>, error: JsError) -> String {
-    if !matches!(error, JsError::Exception) {
-        return error.to_string();
-    }
-    describe_exception(&ctx.catch())
+    CodeError::capture(ctx, error).message
 }
 
 fn describe_exception(value: &Value<'_>) -> String {
