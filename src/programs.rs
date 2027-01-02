@@ -443,6 +443,9 @@ mod tests {
         assert_eq!(key(None, &["node", "/x/node_modules/.bin/vite", "dev"]), "vite");
         assert_eq!(key(None, &["npx", "vitest"]), "vitest");
         assert_eq!(key(None, &["node", "server.js"]), "node");
+        assert_eq!(key(None, &["node-MainThread", "/usr/bin/gemini"]), "gemini");
+        assert_eq!(key(None, &["gemini-cli"]), "gemini");
+        assert_eq!(key(Some("gemini-cli"), &[]), "gemini");
         assert_eq!(key(None, &["python3", "-m", "http.server", "8799"]), "python");
         assert_eq!(key(None, &["uv", "run", "pytest"]), "pytest");
         assert_eq!(key(None, &["mytool"]), "program");
