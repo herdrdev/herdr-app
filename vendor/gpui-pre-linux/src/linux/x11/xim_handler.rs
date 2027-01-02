@@ -16,6 +16,7 @@ pub struct XimHandler {
     // HERDR: defer set_focus until handle_create_ic completes.
     pub focused: bool,
     pub window: xproto::Window,
+    pub last_spot: Option<(i16, i16)>,
     pub last_callback_event: Option<XimCallbackEvent>,
 }
 
@@ -27,6 +28,7 @@ impl XimHandler {
             connected: false,
             focused: false,
             window: Default::default(),
+            last_spot: None,
             last_callback_event: None,
         }
     }

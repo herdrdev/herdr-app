@@ -13,7 +13,7 @@ use x11rb::protocol::xproto::EventMask;
 
 #[cfg(feature = "x11rb-client")]
 use crate::client::{
-    handle_request as client_handle_request, ClientCore, ClientError, ClientHandler,
+    handle_request as client_handle_request, Client, ClientCore, ClientError, ClientHandler,
 };
 #[cfg(feature = "x11rb-server")]
 use crate::server::{ServerCore, ServerError, ServerHandler, XimConnection, XimConnections};
@@ -393,6 +393,9 @@ pub struct X11rbClient<C: HasConnection> {
     ic_attributes: AHashMap<AttributeName, u16>,
     sequence: u16,
     buf: Vec<u8>,
+    spot_atom: Atom,
+    spot_in_flight: bool,
+    pending_spot: Option<Request>,
 }
 
 #[cfg(feature = "x11rb-client")]
@@ -454,6 +457,7 @@ impl<C: HasConnection> X11rbClient<C> {
 
                 if let Some(name) = name.strip_prefix("@server=") {
                     if name == im_name {
+                        let spot_atom = conn.intern_atom(false, b"_clientHerdrSpot")?.reply()?.atom;
                         conn.convert_selection(
                             client_window,
                             server_atom,
@@ -476,6 +480,9 @@ impl<C: HasConnection> X11rbClient<C> {
                             client_window,
                             sequence: 0,
                             buf: Vec::with_capacity(1024),
+                            spot_atom,
+                            spot_in_flight: false,
+                            pending_spot: None,
                         });
                     }
                 }
@@ -483,6 +490,54 @@ impl<C: HasConnection> X11rbClient<C> {
 
             Err(ClientError::NoXimServer)
         }
+    }
+
+    pub fn set_spot_location(
+        &mut self,
+        input_method_id: u16,
+        input_context_id: u16,
+        spot: xim_parser::Point,
+    ) -> Result<(), ClientError> {
+        if !self.ic_attributes.contains_key(&AttributeName::PreeditAttributes)
+            || !self.ic_attributes.contains_key(&AttributeName::SpotLocation)
+        {
+            return Ok(());
+        }
+        let ic_attributes = self
+            .build_ic_attributes()
+            .nested_list(AttributeName::PreeditAttributes, |b| {
+                b.push(AttributeName::SpotLocation, spot);
+            })
+            .build();
+        let req = Request::SetIcValues {
+            input_method_id,
+            input_context_id,
+            ic_attributes,
+        };
+        self.send_spot(req)
+    }
+
+    fn send_spot(&mut self, req: Request) -> Result<(), ClientError> {
+        // Older XIM servers read the entire property. Reuse it only after
+        // the server deletes it, keeping the latest position in the meantime.
+        if self.spot_in_flight {
+            self.pending_spot = Some(req);
+            return Ok(());
+        }
+        log::trace!("->: {:?}", req);
+        self.buf.resize(req.size(), 0);
+        xim_parser::write(&req, &mut self.buf);
+        send_property(
+            self.has_conn.conn(),
+            self.atoms.XIM_PROTOCOL,
+            self.im_window,
+            self.spot_atom,
+            &self.buf,
+        )?;
+        self.buf.clear();
+        self.spot_in_flight = true;
+        self.conn().flush()?;
+        Ok(())
     }
 
     pub fn filter_event(
@@ -553,6 +608,11 @@ impl<C: HasConnection> X11rbClient<C> {
                     );
                     self.im_window = im_window;
                     self.transport_max = max as usize;
+                    self.conn().change_window_attributes(
+                        im_window,
+                        &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
+                            .event_mask(EventMask::PROPERTY_CHANGE),
+                    )?;
                     self.send_req(Request::Connect {
                         client_major_protocol_version: 1,
                         client_minor_protocol_version: 0,
@@ -566,6 +626,17 @@ impl<C: HasConnection> X11rbClient<C> {
                 } else {
                     Ok(false)
                 }
+            }
+            Event::PropertyNotify(event)
+                if event.window == self.im_window && event.atom == self.spot_atom =>
+            {
+                if event.state == x11rb::protocol::xproto::Property::DELETE {
+                    self.spot_in_flight = false;
+                    if let Some(req) = self.pending_spot.take() {
+                        self.send_spot(req)?;
+                    }
+                }
+                Ok(true)
             }
             Event::Error(ref err)
                 if err.error_kind == x11rb::protocol::ErrorKind::Window
@@ -675,6 +746,12 @@ impl<C: HasConnection> ClientCore for X11rbClient<C> {
 
     #[inline]
     fn send_req(&mut self, req: Request) -> Result<(), ClientError> {
+        if matches!(
+            req,
+            Request::SetIcFocus { .. } | Request::UnsetIcFocus { .. } | Request::ResetIc { .. }
+        ) {
+            self.pending_spot = None;
+        }
         send_req_impl(
             &self.has_conn,
             &self.atoms,
@@ -758,31 +835,35 @@ fn send_req_impl<C: HasConnection, E: From<ConnectionError> + From<ReplyError>>(
             .reply()?
             .atom;
         *sequence = sequence.wrapping_add(1);
-        c.conn().change_property(
-            PropMode::APPEND,
-            target,
-            prop,
-            AtomEnum::STRING,
-            8,
-            buf.len() as u32,
-            buf,
-        )?;
-        c.conn().send_event(
-            false,
-            target,
-            EventMask::NO_EVENT,
-            ClientMessageEvent {
-                data: [buf.len() as u32, prop, 0, 0, 0].into(),
-                format: 32,
-                sequence: 0,
-                response_type: CLIENT_MESSAGE_EVENT,
-                type_: atoms.XIM_PROTOCOL,
-                window: target,
-            },
-        )?;
+        send_property(c.conn(), atoms.XIM_PROTOCOL, target, prop, buf)?;
     }
     buf.clear();
     c.conn().flush()?;
+    Ok(())
+}
+
+fn send_property(
+    conn: &impl Connection,
+    protocol: Atom,
+    target: Window,
+    property: Atom,
+    payload: &[u8],
+) -> Result<(), ConnectionError> {
+    let length = payload.len() as u32;
+    conn.change_property8(PropMode::APPEND, target, property, AtomEnum::STRING, payload)?;
+    conn.send_event(
+        false,
+        target,
+        EventMask::NO_EVENT,
+        ClientMessageEvent {
+            data: [length, property, 0, 0, 0].into(),
+            format: 32,
+            sequence: 0,
+            response_type: CLIENT_MESSAGE_EVENT,
+            type_: protocol,
+            window: target,
+        },
+    )?;
     Ok(())
 }
 
