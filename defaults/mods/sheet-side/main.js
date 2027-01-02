@@ -17,7 +17,7 @@ export default class SheetSide extends View {
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
-      if (persist && !shared("herd.discoveryDismissed")) {
+      if (shared("herd.enabled") && persist && !shared("herd.discoveryDismissed")) {
         const refresh = cx => {
           if (!window()?.visible || this.loadingHerd || this.herdUnsupported || shared("herd.discoveryDismissed")) return;
           this.loadingHerd = true;

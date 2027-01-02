@@ -1,7 +1,7 @@
 // Add a device to your herd or connect a machine over SSH.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { hc, exec, home, readTextFile, theme, props, closeOverlay } from "herdr";
+import { hc, exec, home, readTextFile, shared, theme, props, closeOverlay, run } from "herdr";
 import { HerdAdd } from "./herd.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -50,10 +50,74 @@ async function parseConfig(text, hosts = [], depth = 0) {
   return hosts;
 }
 
+function rgb(hex) {
+  const value = hex.slice(1, 7);
+  return [0, 2, 4].map(offset => parseInt(value.slice(offset, offset + 2), 16));
+}
+
+function mix(from, to, amount) {
+  const end = rgb(to);
+  return "#" + rgb(from).map((value, i) =>
+    Math.round(value + (end[i] - value) * amount).toString(16).padStart(2, "0")
+  ).join("");
+}
+
+function luminance(color) {
+  const [r, g, b] = rgb(color).map(value => {
+    const channel = value / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a, b) {
+  const light = Math.max(a, b);
+  const dark = Math.min(a, b);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+// Keep the surface and text colors in sync with Settings, which loads separately.
+export function surfaces(t) {
+  // Some layouts use a terminal background that cannot carry chrome text.
+  const foregroundLuminance = luminance(t.foreground);
+  const base = [t.background, t.popover, t.surface].find(color =>
+    color && contrast(foregroundLuminance, luminance(color)) >= 4.5
+  ) ?? t.background;
+  const dark = luminance(base) < 0.179;
+  const tintInk = contrast(foregroundLuminance, luminance(base)) >= 4.5
+    ? t.foreground : dark ? "#ffffff" : "#000000";
+  const tint = amount => mix(base, tintInk, amount);
+  const canvas = dark ? base : tint(0.033);
+  const card = dark ? tint(0.055) : base;
+  const canvasLuminance = luminance(canvas);
+  const cardLuminance = luminance(card);
+  const ink = cardLuminance < 0.179 ? "#ffffff" : "#000000";
+  const readable = color => {
+    if (!color) return ink;
+    for (let step = 0; step < 10; step++) {
+      const candidate = step === 0 ? color : mix(color, ink, step / 10);
+      const light = luminance(candidate);
+      if (contrast(light, canvasLuminance) >= 4.5 && contrast(light, cardLuminance) >= 4.5) return candidate;
+    }
+    return ink;
+  };
+  const foreground = readable(t.foreground);
+  const muted = readable(t.muted);
+  const dim = readable(tint(dark ? 0.55 : 0.61));
+  const danger = readable(t.blocked);
+  const control = tint(dark ? 0.11 : 0.055);
+  const controlHover = tint(dark ? 0.17 : 0.095);
+  return { canvas, card, control, controlHover, foreground, muted, dim, danger };
+}
+
+const herdEnabled = () => Boolean(shared("herd.enabled"));
+
 export default class MachineAdd extends View {
   init(_props, cx) {
     const options = props();
-    this.tab = options?.tab === "ssh" ? "ssh" : "herd";
+    this.fromSettings = options?.from === "settings";
+    this.herdOn = herdEnabled();
+    this.tab = !this.herdOn || options?.tab === "ssh" ? "ssh" : "herd";
     this.hosts = null;
     this.added = [];
     this.state = {}; // target -> "adding" | error text
@@ -166,8 +230,8 @@ export default class MachineAdd extends View {
       .child(div().text_size(12.5).text_color(t.muted).child(`Run this on ${m.name} once:`))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(command))
-        .child(div().id(`ma-logout-copy-${m.name}`).px(10).py(4).rounded(6).bg(t.raised).text_color(t.foreground)
-          .text_size(12).cursor_pointer().hover(s => s.bg(t.hover))
+        .child(div().id(`ma-logout-copy-${m.name}`).px(10).py(4).rounded(6).bg(t.control).text_color(t.foreground)
+          .text_size(12).cursor_pointer().hover(s => s.bg(t.controlHover))
           .on_click((_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); })
           .child(this.copiedCommand === command ? "Copied" : "Copy")));
   }
@@ -191,7 +255,7 @@ export default class MachineAdd extends View {
           .text_color(t.muted)
           .child("macOS asks on the Mac's own screen before an agent reads Desktop, Documents or Downloads, and waits until someone answers. Give herdr-core Full Disk Access there and it never asks again: in the list, press + and pick this file:"),
       )
-      .child(div().px(8).py(4).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(12).text_color(t.foreground).child(mac.core))
+      .child(div().px(8).py(4).rounded(6).bg(t.canvas).border_1().border_color(t.border).text_size(12).text_color(t.foreground).child(mac.core))
       .child(
         h_flex()
           .gap(8)
@@ -204,8 +268,8 @@ export default class MachineAdd extends View {
               .flex()
               .items_center()
               .rounded(7)
-              .bg(t.solid)
-              .text_color(t.solid_foreground)
+              .bg(t.accent)
+              .text_color(t.accent_foreground)
               .text_size(12)
               .font_medium()
               .cursor_pointer()
@@ -224,11 +288,15 @@ export default class MachineAdd extends View {
   dismiss(cx) {
     if (this.dismissing) return;
     const id = props().overlay;
-    if (!this.herd) { closeOverlay(id); return; }
+    const finish = () => {
+      closeOverlay(id);
+      if (this.fromSettings) run("app.settings", { section: "machines" });
+    };
     this.dismissing = true;
+    if (!this.herd) { finish(); return; }
     cx.spawn(async () => {
       await this.herd.close();
-      closeOverlay(id);
+      finish();
     });
     cx.notify();
   }
@@ -250,15 +318,15 @@ export default class MachineAdd extends View {
   }
 
   tabs(t) {
-    return h_flex().gap(3).p(3).rounded(8).bg(t.background)
+    return h_flex().gap(3).p(3).rounded(8).bg(t.canvas)
       .children([["herd", "Your herd"], ["ssh", "Over SSH"]].map(([tab, label]) =>
         h_flex().id("ma-tab-" + tab).flex_1().h(29).gap(7).items_center().justify_center().rounded(6)
-          .cursor_pointer().hover(s => s.bg(t.hover))
-          .when(this.tab === tab, el => el.bg(t.raised).text_color(t.foreground))
+          .cursor_pointer().hover(s => s.bg(t.controlHover))
+          .when(this.tab === tab, el => el.bg(t.control).text_color(t.foreground))
           .when(this.tab !== tab, el => el.text_color(t.muted))
           .on_click((_e, cx) => this.selectTab(tab, cx))
           .child(div().text_size(13).font_medium().child(label))
-          .when(tab === "herd", el => el.child(div().px(5).rounded(4).bg(t.accent + "24")
+          .when(tab === "herd" && this.herd?.status?.joined === false, el => el.child(div().px(5).rounded(4).bg(t.accent + "24")
             .text_color(t.accent).text_size(10).child("Recommended")))));
   }
 
@@ -270,10 +338,10 @@ export default class MachineAdd extends View {
     const text = String(this.state[target]).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const command = `hc machine add ${shellArg(target)}`;
     return v_flex().gap(5)
-      .child(div().text_size(12).text_color(t.blocked).child(TextView.html(`ma-message-${target}`, `<span>${text}</span>`).selectable(true)))
+      .child(div().text_size(12).text_color(t.danger).child(TextView.html(`ma-message-${target}`, `<span>${text}</span>`).selectable(true)))
       .when(this.pending.has(target), (el) => el.child(h_flex().child(div()
-        .id(`ma-copy-${target}`).px(10).py(4).rounded(6).bg(t.raised).text_color(t.foreground)
-        .text_size(12).cursor_pointer().hover(s => s.bg(t.hover))
+        .id(`ma-copy-${target}`).px(10).py(4).rounded(6).bg(t.control).text_color(t.foreground)
+        .text_size(12).cursor_pointer().hover(s => s.bg(t.controlHover))
         .on_click((_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); })
         .child(this.copiedCommand === command ? "Copied" : "Copy"))));
   }
@@ -295,11 +363,11 @@ export default class MachineAdd extends View {
               .rounded(7)
               .border_1()
               .border_color(t.input)
-              .bg(t.raised)
+              .bg(t.control)
               .text_size(12)
               .font_medium()
               .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
+              .hover((s) => s.bg(t.controlHover))
               .on_click((_e, cx) => this.add(target, cx))
               .child("Add");
     const idle = !done && !st;
@@ -313,8 +381,7 @@ export default class MachineAdd extends View {
           .gap(10)
           .items_center()
           .rounded(8)
-          .hover((s) => s.bg(t.hover))
-          .when(idle, (el) => el.cursor_pointer().on_click((_e, cx) => this.add(target, cx)))
+          .when(idle, (el) => el.cursor_pointer().hover(s => s.bg(t.controlHover)).on_click((_e, cx) => this.add(target, cx)))
           .child(svg(I("server")).size(15).text_color(t.muted))
           .child(div().flex_none().text_size(13).text_color(t.foreground).child(label))
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(sub ?? ""))
@@ -358,7 +425,7 @@ export default class MachineAdd extends View {
               .rounded(8)
               .border_1()
               .border_color(this.inputFocused ? t.accent : t.input)
-              .bg(t.background)
+              .bg(t.canvas)
               .text_size(13)
               .text_color(t.foreground),
           )
@@ -370,12 +437,12 @@ export default class MachineAdd extends View {
               .flex()
               .items_center()
               .rounded(8)
-              .bg(t.solid)
-              .text_color(t.solid_foreground)
+              .bg(t.accent)
+              .text_color(t.accent_foreground)
               .text_size(12.5)
               .font_medium()
               .when(!this.typed.trim(), (el) => el.opacity(0.4))
-              .cursor_pointer()
+              .cursor_pointer().hover(s => s.opacity(0.9))
               .on_click((_e, cx) => this.add(this.typed, cx))
               .child("Add"),
           ),
@@ -384,19 +451,26 @@ export default class MachineAdd extends View {
   }
 
   render() {
-    const t = theme();
-    const sheet = this.tab === "herd" && this.herd?.inSheet;
+    const colors = theme();
+    const t = { ...colors, ...surfaces(colors) };
     const title = this.tab === "ssh" ? "Add a machine" : this.herd?.title ?? "Add a machine";
     return v_flex().id("machine-add").track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_action("overlay.close", (_e, cx) => { this.dismiss(cx); cx.stop_propagation(); }).w_full().min_h(0)
-      .max_h(620).overflow_y_scroll().p(16).gap(10).bg(t.popover).text_color(t.foreground)
-      .child(h_flex().items_center()
-        .child(div().flex_1().text_size(16).font_semibold().child(title))
-        .child(div().id("ma-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim)
-          .cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.dismiss(cx)).child("Esc")))
+      .max_h(620)
+      .overflow_y_scroll().p(16).gap(10).bg(t.canvas).text_color(t.foreground)
+      .child(h_flex().gap(10).items_center()
+        .when(this.fromSettings, el => el.child(div().id("ma-settings-back").px(8).py(4).rounded(6)
+          .text_size(12.5).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.controlHover).text_color(t.foreground))
+          .on_click((_e, cx) => this.dismiss(cx)).child(this.herdOn ? "‹ Your herd" : "‹ Machines")))
+        .when(this.fromSettings, el => el.child(div().text_size(13).text_color(t.dim).child("/")))
+        .child(div().flex_1().min_w(0).truncate().text_size(this.fromSettings ? 16 : 20).font_semibold().child(title))
+        .child(div().id("ma-esc").size(28).min_w(28).rounded(7).flex().items_center().justify_center().text_color(t.dim)
+          .cursor_pointer().role("button").accessibility_label("Close Add a machine")
+          .hover(s => s.bg(t.controlHover).text_color(t.foreground)).on_click((_e, cx) => this.dismiss(cx))
+          .child(svg(I("x")).size(15))))
       .when(this.dismissing, el => el.child(div().text_size(12).text_color(t.muted).child("Closing…")))
-      .when(!this.dismissing, el => el.when(!sheet, row => row.child(this.tabs(t)))
+      .when(!this.dismissing, el => el.when(this.herdOn, row => row.child(this.tabs(t)))
         .child(this.tab === "ssh" ? this.ssh(t) : this.herd.render(t)));
   }
 }

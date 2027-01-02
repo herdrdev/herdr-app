@@ -54,6 +54,8 @@ export function icon(name, size) {
   return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 }
 
+const herdEnabled = () => Boolean(shared("herd.enabled"));
+
 export class SidebarMenu {
   constructor(options, cx) {
     this.options = options;
@@ -64,10 +66,7 @@ export class SidebarMenu {
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
-        await Promise.allSettled([
-          coreMachines().then(list => { this.coreMachines = list; }),
-          hc(["--json", "network", "status"]).then(r => { if (r.code === 0) this.herd = JSON.parse(r.stdout); }),
-        ]);
+        await coreMachines().then(list => { this.coreMachines = list; }).catch(() => null);
         cx.notify();
       });
       return;
@@ -107,18 +106,16 @@ export class SidebarMenu {
           else run("space.new", { machine: name ?? "" });
         },
       })),
-      ...(this.herd?.admin || this.herd?.joined === false ? [{
-        label: this.herd.admin ? "Invite a device…" : "Set up your herd…", icon: "plus", separated: true,
-        action: () => {
+      ...(herdEnabled() ? [
+        { label: "Add a machine…", icon: "plus", separated: true, action: () => {
           close();
-          openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: this.herd.admin ? "invite" : "herd" } });
-        },
-      }] : []),
-      { label: "Add SSH machine", icon: "terminal", action: () => {
-        close();
-        openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: "ssh" } });
-      } },
-      { label: "Your herd settings", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
+          openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: "herd" } });
+        } },
+        { label: "Your herd settings", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
+      ] : [
+        { label: "Add a machine", icon: "plus", separated: true, action: () => { close(); run("mod.open", { name: "machine-add" }); } },
+        { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
+      ]),
     ];
   }
 

@@ -146,6 +146,18 @@ function entryId(name, args) {
 }
 
 // Every entry for the state we're in now.
+function projectEntries(projects) {
+  const known = new Map(commands().map((c) => [c.name, c]));
+  return projects.flatMap(({ id, name, palette, open }) => {
+    const entries = Array.isArray(palette) ? palette.filter(isObject).map(p => ({ ...p, mod: id })) : [];
+    const opens = p => (p.command === "mod.open" && p.args?.name === id) || p.args?.mod === id;
+    if (!entries.some(p => opens(p) && modEntry(p, known))) {
+      entries.push({ title: `${open ? "Close" : "Open"} ${name}`, group: "Project", command: "mod.open", args: { name: id }, mod: id });
+    }
+    return entries;
+  });
+}
+
 function entries(mods = []) {
   const known = new Map(commands().map((c) => [c.name, c]));
   const mac = win()?.platform === "macos";
@@ -290,11 +302,11 @@ export default class Palette extends View {
     this.scroll = 0;
     this.recent = JSON.parse(localStorage.getItem("recent") ?? "[]");
     this.handle = cx.focus_handle();
-    this.mods = [];
+    this.mods = projectEntries(props().projects ?? []);
     cx.spawn(async (cx) => {
       const mods = await modPalettes(appHome());
       if (!mods.length) return;
-      this.mods = mods;
+      this.mods.push(...mods);
       cx.notify();
     });
   }
