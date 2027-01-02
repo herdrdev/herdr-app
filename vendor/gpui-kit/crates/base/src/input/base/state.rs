@@ -1189,6 +1189,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.mode.ensure_highlighter_factory(factory);
     }
 
+    /// The style painting uses now, with unset colours resolved from the palette.
+    pub fn editor_style(&self) -> &InputEditorStyle {
+        &self.editor_style
+    }
+
     pub fn set_editor_style(&mut self, style: InputEditorStyle) {
         self.editor_style = style.clone();
         self.projected_editor_style = style;
@@ -1279,6 +1284,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.mode.diagnostics_mut()
     }
 
+    fn adjust_diagnostics(&mut self, edited: &Range<usize>, inserted_len: usize) {
+        let text = self.text.clone();
+        if let Some(diagnostics) = self.mode.diagnostics_mut() {
+            diagnostics.adjust_for_edit(edited, inserted_len, &text);
+        }
+    }
+
     /// Set placeholder
     pub fn set_placeholder(
         &mut self,
@@ -1353,7 +1365,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.emit_events = true;
 
         self.reset_selection();
-        self.reset_lsp_state();
+        self.reset_lsp_state(cx);
         self.reset_scroll_to_start();
 
         self.undo_manager.clear();
@@ -1377,7 +1389,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.replace_text(text, window, cx);
         self.reset_selection();
-        self.reset_lsp_state();
+        self.reset_lsp_state(cx);
         self.reset_scroll_to_start();
 
         cx.notify();
@@ -1460,11 +1472,30 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    fn reset_lsp_state(&mut self) {
+    fn reset_lsp_state(&mut self, cx: &mut Context<Self>) {
         if self.is_code_editor() {
             self._pending_update = true;
             M::reset_language_features(self);
+            // HERDR: whole-document replacement (`set_value`/`replace_all`) drops
+            // prior diagnostics and popovers rather than sliding them onto the new file.
+            if let Some(diagnostics) = self.mode.diagnostics_mut() {
+                diagnostics.reset(&self.text);
+            }
+            self.diagnostic_popover = None;
+            M::clear_hover_state(self, cx);
         }
+    }
+
+    /// Monotonic counter bumped on every document mutation.
+    pub fn document_revision(&self) -> u64 {
+        self.document_revision
+    }
+
+    pub(crate) fn selection_ranges(&self) -> Vec<(Range<usize>, bool)> {
+        self.selections
+            .iter()
+            .map(|sel| (sel.start..sel.end, sel.reversed))
+            .collect()
     }
 
     fn reset_scroll_to_start(&mut self) {
@@ -4303,10 +4334,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_mouse_gesture(cx);
         self.revealed_viewport = None;
-        if M::is_context_menu_open(self, cx) {
-            return;
-        }
-
+        // HERDR: no early return for an open menu, which assumed the menu takes
+        // the keyboard. Herdr's popups never do, so a blur means the person left.
         M::hide_context_menu(self, cx);
         self.undo_manager.break_transaction_coalescing();
 
@@ -4631,6 +4660,47 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Every edit invalidates provider responses for the previous document,
         // including deletion and indentation which do not trigger completion.
         M::hide_context_menu(self, cx);
+        self.apply_text_edits_with_selections(edits, None, window, cx);
+    }
+
+    /// HERDR: like [`Self::replace_text_in_ranges`], but sets explicit post-edit
+    /// selections before recording undo history and emitting `Change`.
+    pub(crate) fn replace_text_in_ranges_with_selections(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        selections: &[(Range<usize>, bool)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_editable() || edits.is_empty() {
+            return;
+        }
+
+        M::hide_context_menu(self, cx);
+        self.apply_text_edits_with_selections(edits, Some(selections), window, cx);
+    }
+
+    /// HERDR: [`Self::replace_text_in_ranges`] without closing the context
+    /// menu, for a keystroke that extends or trims the completion menu's word.
+    fn apply_text_edits(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_text_edits_with_selections(edits, None, window, cx);
+    }
+
+    fn apply_text_edits_with_selections(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        override_selections: Option<&[(Range<usize>, bool)]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_editable() || edits.is_empty() {
+            return;
+        }
         M::clear_inline_completion(self, cx);
 
         // Sort descending by start so applying front-of-vec first edits the
@@ -4707,6 +4777,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.text.replace(range.clone(), new_text);
 
             M::adjust_annotations(self, range, new_text.len());
+            self.adjust_diagnostics(range, new_text.len());
             recorded |= self.push_history(
                 &old_text,
                 range,
@@ -4770,52 +4841,72 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         // One observable update per batch instead of one per edit.
-        if let Some(diagnostics) = self.mode.diagnostics_mut() {
-            diagnostics.reset(&self.text)
-        }
         M::refresh_language_features(self, window, cx);
         self.update_search(cx);
 
         // Compute the resulting cursors.
-        // One collapsed cursor per edit, at the end of its inserted text.
-        let mut ascending: Vec<(Range<usize>, &str)> = sorted.clone();
-        ascending.sort_by_key(|edit| edit.0.start);
         let text_len = self.text.len();
-        let mut delta: isize = 0;
-        let mut edit_results = Vec::with_capacity(ascending.len());
-        for (range, new_text) in &ascending {
-            let offset = ((range.start as isize + delta) as usize + new_text.len()).min(text_len);
-            edit_results.push((range.clone(), offset));
-            delta += new_text.len() as isize - (range.end as isize - range.start as isize);
-        }
-
-        let mut used = vec![false; edit_results.len()];
-        let mut new_selections: Vec<CursorSelection> = Vec::with_capacity(ascending.len());
-        for selection in original_selections {
-            if let Ok(index) = edit_results
-                .binary_search_by_key(&(selection.start, selection.end), |(range, _)| {
-                    (range.start, range.end)
+        let new_selections: Vec<CursorSelection> = if let Some(overrides) = override_selections {
+            overrides
+                .iter()
+                .map(|(range, reversed)| {
+                    let start = self
+                        .text
+                        .clip_offset(range.start.min(text_len), Bias::Left);
+                    let end = self.text.clip_offset(range.end.min(text_len), Bias::Right);
+                    let mut selection = CursorSelection::new(
+                        self.selections.generate_id(),
+                        start.min(end),
+                        start.max(end),
+                    );
+                    selection.reversed = *reversed && !selection.is_empty();
+                    selection
                 })
-                && !used[index]
-            {
-                let offset = edit_results[index].1;
-                used[index] = true;
-                let mut selection = selection;
-                selection.place_at(offset, None);
-                new_selections.push(selection);
+                .collect()
+        } else {
+            // One collapsed cursor per edit, at the end of its inserted text.
+            let mut ascending: Vec<(Range<usize>, &str)> = sorted.clone();
+            ascending.sort_by_key(|edit| edit.0.start);
+            let mut delta: isize = 0;
+            let mut edit_results = Vec::with_capacity(ascending.len());
+            for (range, new_text) in &ascending {
+                let offset =
+                    ((range.start as isize + delta) as usize + new_text.len()).min(text_len);
+                edit_results.push((range.clone(), offset));
+                delta += new_text.len() as isize - (range.end as isize - range.start as isize);
             }
-        }
-        for (index, (_, offset)) in edit_results.into_iter().enumerate() {
-            if !used[index] {
-                new_selections.push(CursorSelection::new(
-                    self.selections.generate_id(),
-                    offset,
-                    offset,
-                ));
+
+            let mut used = vec![false; edit_results.len()];
+            let mut new_selections: Vec<CursorSelection> = Vec::with_capacity(ascending.len());
+            for selection in original_selections {
+                if let Ok(index) = edit_results
+                    .binary_search_by_key(&(selection.start, selection.end), |(range, _)| {
+                        (range.start, range.end)
+                    })
+                    && !used[index]
+                {
+                    let offset = edit_results[index].1;
+                    used[index] = true;
+                    let mut selection = selection;
+                    selection.place_at(offset, None);
+                    new_selections.push(selection);
+                }
             }
+            for (index, (_, offset)) in edit_results.into_iter().enumerate() {
+                if !used[index] {
+                    new_selections.push(CursorSelection::new(
+                        self.selections.generate_id(),
+                        offset,
+                        offset,
+                    ));
+                }
+            }
+            new_selections
+        };
+        if !new_selections.is_empty() {
+            self.selections.replace_all(new_selections);
+            self.selections.merge_overlapping();
         }
-        self.selections.replace_all(new_selections);
-        self.selections.merge_overlapping();
 
         // Record the cursor snapshots for undo/redo restore.
         let selections_after: Vec<CursorSelection> = self.selections.iter().copied().collect();
@@ -5117,6 +5208,10 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                         vec![selection_before],
                         self.selections.iter().copied().collect(),
                     );
+                } else if !self.silent_replace_text
+                    && M::typing_extends_completion(self, &range, new_text)
+                {
+                    self.apply_text_edits(&[(range.clone(), new_text.to_string())], window, cx);
                 } else {
                     self.replace_text_in_ranges(
                         &[(range.clone(), new_text.to_string())],
@@ -5183,8 +5278,12 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             // Masking rewrites the whole document, so ranges recorded against
             // the old text no longer point at anything.
             M::reset_annotations(self);
+            if let Some(diagnostics) = self.mode.diagnostics_mut() {
+                diagnostics.reset(&self.text)
+            }
         } else {
             M::adjust_annotations(self, &range, new_text.len());
+            self.adjust_diagnostics(&range, new_text.len());
         }
         if mask_changed {
             // A segment-based history entry no longer matches the masked
@@ -5207,9 +5306,6 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 selection_before,
                 None,
             );
-        }
-        if let Some(diagnostics) = self.mode.diagnostics_mut() {
-            diagnostics.reset(&self.text)
         }
         // Adjust folds before updating wrap map: remove overlapping folds and shift others
         self.display_map
@@ -5342,9 +5438,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.ime_original_text = Some(old_text.clone());
         }
         M::adjust_annotations(self, &range, new_text.len());
-        if let Some(diagnostics) = self.mode.diagnostics_mut() {
-            diagnostics.reset(&self.text)
-        }
+        self.adjust_diagnostics(&range, new_text.len());
         // Adjust folds before updating wrap map: remove overlapping folds and shift others
         self.display_map
             .adjust_folds_for_edit(&old_text, &range, new_text);

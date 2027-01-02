@@ -52,6 +52,15 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
   ["fs/promises::mkdir", "touches the filesystem; covered by herdr-shell fs tests"],
   ["fs/promises::Dirent.name", "readdir({ withFileTypes: true }) entry; covered by herdr-shell fs tests"],
   ["fs/promises::Dirent.isDirectory", "readdir({ withFileTypes: true }) entry; covered by herdr-shell fs tests"],
+  // The mod implements these and the editor calls them; the guard only counts the fixture's own calls and reads.
+  ["gpui-base::EditorLsp.hover", "supplied by the mod, used by the editor; covered by herdr-shell editor_lsp tests"],
+  ["gpui-base::EditorLsp.completion", "supplied by the mod, used by the editor; covered by herdr-shell editor_lsp tests"],
+  ["gpui-base::EditorLsp.completion_triggers", "supplied by the mod, used by the editor; covered by herdr-shell editor_lsp tests"],
+  ["gpui-base::EditorLsp.completion_accepted", "supplied by the mod, used by the editor; covered by herdr-shell editor_lsp tests"],
+  ["gpui-base::EditorLsp.definition", "supplied by the mod, used by the editor; covered by herdr-shell editor_lsp tests"],
+  ["gpui-base::EditorLsp.code_actions", "supplied by the mod, used by the editor; covered by herdr-shell editor_lsp tests"],
+  ["gpui-base::EditorLsp.perform_code_action", "supplied by the mod, used by the editor; covered by herdr-shell editor_lsp tests"],
+  ["gpui-base::EditorLsp.show_document", "supplied by the mod, used by the editor; covered by herdr-shell editor_lsp tests"],
 ]);
 
 describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
