@@ -108,7 +108,7 @@
     "sqlite3": {"name":"SQLite","icon":"icons/sqlite3.svg","match":["sqlite"],"tint":true,"tile":"#003b57","color":"#ffffff"},
     "redis-cli": {"name":"Redis","icon":"icons/redis-cli.svg","match":["redis-server"],"tint":true,"tile":"#ff4438","color":"#ffffff"},
     "mongosh": {"name":"MongoDB","icon":"icons/mongosh.svg","match":["mongo"],"tint":true,"tile":"#47a248","color":"#ffffff"},
-    "docker": {"name":"Docker","icon":"icons/docker.svg","match":["docker-compose","lazydocker"],"tint":true,"tile":"#2496ed","color":"#ffffff"},
+    "docker": {"name":"Docker","icon":"icons/docker.svg","match":["docker-compose","lazydocker","dive"],"tint":true,"tile":"#2496ed","color":"#ffffff"},
     "podman": {"name":"Podman","icon":"icons/podman.svg","tint":true,"tile":"#892ca0","color":"#ffffff"},
     "kubectl": {"name":"Kubernetes","icon":"icons/kubectl.svg","match":["k9s","minikube","kind"],"tint":true,"tile":"#326ce5","color":"#ffffff"},
     "helm": {"name":"Helm","icon":"icons/helm.svg","tint":true,"tile":"#0f1689","color":"#ffffff"},
