@@ -81,7 +81,7 @@ export default class Tabs extends View {
     const off = this.scroll.offset().x, view = this.scroll.viewport_size().width;
     const left = [], right = [];
     if (view <= 0) return { left, right };
-    let x = 0;
+    let x = this.footRoom ?? 0;
     for (const { id } of this.shown) {
       const w = this.widths.get(id);
       if (w === undefined) return this.edges;
@@ -268,6 +268,7 @@ export default class Tabs extends View {
     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
+    const footRoom = this.footRoom = compact ? 0 : 9;
     const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
     const item = (c, i) => {
       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
@@ -276,10 +277,25 @@ export default class Tabs extends View {
       const programSheet = c.active && sheetColor;
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
+      const busy = c.status === "working" || c.status === "blocked" || c.status === "done";
+      const showClose = this.hovered === c.id || (c.active && !busy);
+      const closeButton = () => div().id(`close-${c.id}`).flex_none().text_color(c.active ? closeInk ?? t.dim : t.dim).hover(s => s.text_color(ink))
+        .accessibility_label("Close tab").tooltip("Close tab")
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12));
+      const statusSlot = div().size(12).flex_none().flex().items_center().justify_center()
+        .when(showClose, el => el.child(closeButton()))
+        .when(!showClose && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
+        .when(!showClose && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])));
       const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
+        .on_hover((hovered, cx) => {
+          if (hovered) this.hovered = c.id;
+          else if (this.hovered === c.id) this.hovered = null;
+          else return;
+          cx.notify();
+        })
         .text_color(ink)
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
@@ -292,13 +308,8 @@ export default class Tabs extends View {
           .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
-        .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-        .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])))
-        .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
-          .accessibility_label("Close tab").tooltip("Close tab")
-          .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
+        .when(!squeeze, el => el.child(statusSlot));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
-        .when(c.active && !compact, el => el.px(9))
         // A rename or status dot on this or an earlier tab can push the active one out.
         .on_size_change((size, cx) => {
           this.widths.set(c.id, size.width / settings().zoom);
@@ -306,8 +317,8 @@ export default class Tabs extends View {
           this.measure(cx);
         })
         .child(tab)
-        .when(c.active && !compact, el => el.child(foot("left").left(0)))
-        .when(c.active && !compact, el => el.child(foot("right").right(0)));
+        .when(c.active && !compact, el => el.child(foot("left").left(-9)))
+        .when(c.active && !compact, el => el.child(foot("right").right(-9)));
     };
     this.shown = shown;
     const ids = new Set(shown.map(tab => tab.id));
@@ -359,7 +370,7 @@ export default class Tabs extends View {
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
       .when(hiddenLeft.length > 0, el => el.child(more("left", hiddenLeft)))
       .child(div().relative().flex_initial().min_w(0).h_full()
-        .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
+        .child(h_flex().id("tab-scroll").h_full().items_end().px(footRoom).overflow_x_scroll().track_scroll(this.scroll)
           .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.measure(cx); })
           .children(shown.map(item)))
         .when(hiddenLeft.length > 0, el => el.child(fade("left")))

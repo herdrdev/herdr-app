@@ -234,13 +234,13 @@ test("closing and moving tabs keeps overflow counts and popup targets tied to ea
   };
   const root = sheet.render();
   for (const [id, width] of [["a", 90], ["b", 70], ["c", 25], ["d", 35]] as const) size(root, `tab-slot-${id}`, width);
-  Object.assign(sheet.viewport, { x: 120, width: 100 });
+  Object.assign(sheet.viewport, { x: 129, width: 100 });
   sheet.measureOnce();
   clickMore(sheet.render(), "left", 2);
   expect(sheet.overlays.at(-1)).toEqual(["b", "a"]);
 
   sheet.render(["b", "c", "d"]);
-  sheet.viewport.x = 30;
+  sheet.viewport.x = 39;
   sheet.measureOnce();
   const closed = sheet.render();
   expect(closed.findById("more-right")).toBeUndefined();
