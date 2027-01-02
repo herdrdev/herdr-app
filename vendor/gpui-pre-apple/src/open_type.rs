@@ -10,20 +10,59 @@ use core_foundation::{
     string::CFString,
 };
 use core_foundation_sys::locale::CFLocaleCopyPreferredLanguages;
+use core_graphics::geometry::CGAffineTransform;
 use core_text::font_descriptor::{
     TraitAccessors, kCTFontFamilyNameAttribute, kCTFontItalicTrait, kCTFontSlantTrait,
     kCTFontTraitsAttribute, kCTFontWeightTrait,
 };
 use core_text::{
-    font::{CTFont, cascade_list_for_languages},
+    font::{CTFont, CTFontRef, cascade_list_for_languages},
     font_descriptor::{
-        CTFontDescriptor, CTFontDescriptorCreateWithAttributes, kCTFontCascadeListAttribute,
-        kCTFontFeatureSettingsAttribute,
+        CTFontDescriptor, CTFontDescriptorCreateWithAttributes, CTFontDescriptorRef,
+        kCTFontCascadeListAttribute, kCTFontFeatureSettingsAttribute,
     },
 };
 use font_kit::font::Font as FontKitFont;
 use gpui::{FontFallbacks, FontFeatures};
 use objc2_core_text::{kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue};
+
+/// The shear Ghostty applies to a regular face when a family has no italic.
+const ITALIC_SKEW: CGAffineTransform = CGAffineTransform {
+    a: 1.0,
+    b: 0.0,
+    c: 0.267949,
+    d: 1.0,
+    tx: 0.0,
+    ty: 0.0,
+};
+
+/// The face at `size`, with the synthetic italic shear when `skew` is set.
+pub fn font_at_size(font: &FontKitFont, size: f32, skew: bool) -> CTFont {
+    let native = font.native_font();
+    if !skew {
+        return native.clone_with_font_size(size as f64);
+    }
+    unsafe {
+        let font = CTFontCreateCopyWithAttributes(
+            native.as_concrete_TypeRef(),
+            size as f64,
+            &ITALIC_SKEW,
+            std::ptr::null(),
+        );
+        CTFont::wrap_under_create_rule(font)
+    }
+}
+
+/// A copy of `font` that draws with the synthetic italic shear.
+pub fn with_italic_skew(font: &FontKitFont) -> FontKitFont {
+    let skewed = font_at_size(font, 0.0, true);
+    unsafe { FontKitFont::from_native_font(&skewed) }
+}
+
+/// Whether `font` carries the synthetic italic shear.
+pub fn has_italic_skew(font: &CTFont) -> bool {
+    font.get_matrix().c != 0.0
+}
 
 pub fn apply_features_and_fallbacks(
     font: &mut FontKitFont,
@@ -168,4 +207,14 @@ fn append_system_fallbacks(fallback_array: CFMutableArrayRef, font: &CTFont) {
             CFArrayAppendValue(fallback_array, desc.as_concrete_TypeRef() as _);
         }
     }
+}
+
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C" {
+    fn CTFontCreateCopyWithAttributes(
+        font: CTFontRef,
+        size: f64,
+        matrix: *const CGAffineTransform,
+        attributes: CTFontDescriptorRef,
+    ) -> CTFontRef;
 }
