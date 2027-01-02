@@ -662,6 +662,12 @@ pub fn offline() -> Arc<Core> {
     test_core(true).0
 }
 
+/// `offline`, with the frames the core would send handed back.
+#[cfg(test)]
+pub fn offline_tapped() -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
+    test_core(true)
+}
+
 #[cfg(test)]
 fn test_core(closed: bool) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
     let (writer, frames) = mpsc::channel();
