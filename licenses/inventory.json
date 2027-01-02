@@ -160,6 +160,13 @@
       ]
     },
     {
+      "name": "DSH neat agent icon",
+      "source": "https://github.com/ynjmxn/dsh-neat",
+      "files": [
+        "defaults/icons/LICENSE-dsh-neat.txt"
+      ]
+    },
+    {
       "name": "Simple Icons brand icons",
       "source": "https://simpleicons.org; brands remain their owners' trademarks.",
       "files": [

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="1em" height="1em">
+<title>DSH neat</title>
+<!-- 9x6 half-cell brand mark; cells are 11:12 (w:h) to match the terminal font, one merged path per color. -->
+<path fill="#5684FF" d="M5.333333 3.272727 L13.333333 3.272727 L13.333333 6.181818 L16 6.181818 L16 9.090909 L21.333333 9.090909 L21.333333 6.181818 L24 6.181818 L24 12 L0 12 L0 9.090909 L2.666667 9.090909 L2.666667 6.181818 L5.333333 6.181818 Z"/>
+<path fill="#B6DEFF" d="M2.666667 14.909091 L21.333333 14.909091 L21.333333 17.818182 L10.666667 17.818182 L10.666667 20.727273 L5.333333 20.727273 L5.333333 17.818182 L2.666667 17.818182 Z"/>
+</svg>
