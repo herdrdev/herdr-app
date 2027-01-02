@@ -56,7 +56,8 @@ export default class TerminalsPane extends View {
       .child(div().flex_1().truncate().text_color("#8b8f95").child(dir))
       .child(this.button(`th-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
       .child(this.button(`th-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
-      .child(this.button(`th-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
+      // A tab with one pane doesn't zoom: no button that would do nothing.
+      .when(p.zoomed || panes().filter(o => o.tab === p.tab).length > 1, el => el.child(this.button(`th-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane })))
       .child(this.button(`th-x-${pane}`, "close", "pane.close", { pane }));
   }
 }
