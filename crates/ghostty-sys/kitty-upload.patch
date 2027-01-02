@@ -1,0 +1,68 @@
+Backport of ghostty-org/ghostty 7e87c995ddfc67c57adbb91c9a8ac77696c9dafc
+and dd63f6986ebfa7e4c9fc9de0673f0df7fdd79b5f. This pin already deletes
+replaced images at the start of a load, so abort only frees the pending data.
+
+--- a/src/terminal/kitty/graphics_exec.zig
++++ b/src/terminal/kitty/graphics_exec.zig
+@@ -462,6 +462,10 @@
+         // Not the first frame, so continue loading similar to transmit
+         // but this is for a subsequent frame.
+         var result = loading.response;
++        checkLoadLimit(alloc, terminal, cmd.data) catch |err| {
++            encodeError(&result, err);
++            return result;
++        };
+         loading.addData(alloc, cmd.data) catch |err| {
+             encodeError(&result, err);
+             return result;
+@@ -530,6 +534,11 @@
+     // frame parameters above are saved with it; continuation chunks
+     // contribute only payload bytes.
+     if (t.more_chunks) {
++        if (loading.data.items.len > storage.total_limit) {
++            loading.deinit(alloc);
++            encodeError(&result, error.OutOfMemory);
++            return result;
++        }
+         const loading_ptr = alloc.create(LoadingImage) catch |err| {
+             loading.deinit(alloc);
+             encodeError(&result, err);
+@@ -983,6 +992,20 @@
+     return .{};
+ }
+
++/// Drop an unfinished upload as soon as its next chunk would exceed the limit.
++fn checkLoadLimit(
++    alloc: Allocator,
++    terminal: *Terminal,
++    data: []const u8,
++) error{OutOfMemory}!void {
++    const storage = &terminal.screens.active.kitty_images;
++    const loading = storage.loading orelse return;
++    if (loading.data.items.len + data.len <= storage.total_limit) return;
++    loading.destroy(alloc);
++    storage.loading = null;
++    return error.OutOfMemory;
++}
++
+ fn loadAndAddImage(
+     io: std.Io,
+     alloc: Allocator,
+@@ -996,6 +1019,8 @@
+     const t = cmd.transmission().?;
+     const storage = &terminal.screens.active.kitty_images;
+
++    try checkLoadLimit(alloc, terminal, cmd.data);
++
+     // Determine our image. This also handles chunking and early exit.
+     var loading: LoadingImage = if (storage.loading) |loading| loading: {
+         // Note: we do NOT want to call "cmd.toOwnedData" here because
+@@ -1045,6 +1070,8 @@
+     // If this is chunked, this is the beginning of a new chunked transmission.
+     // (We checked for an in-progress chunk above.)
+     if (t.more_chunks) {
++        if (loading.data.items.len > storage.total_limit) return error.OutOfMemory;
++
+         // We allocate the pointer on the heap because its rare and we
+         // don't want to always pay the memory cost to keep it around.
+         const loading_ptr = try alloc.create(LoadingImage);

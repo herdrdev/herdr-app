@@ -16,6 +16,16 @@ function accessLabel(member) {
   return member.outbound === "everyone" && !member.expires_at ? "Full access" : "Limited access";
 }
 
+const leaveKey = "danger:network:leave";
+
+function leaveDescription({ admin, members = [] }) {
+  if (!admin) return "This computer will lose access to your herd. An admin will still need to remove it from the herd.";
+  const others = members.filter(m => !m.is_self);
+  if (others.some(m => m.admin)) return "This computer will remove itself from your herd and need a new invite to rejoin.";
+  if (others.length) return "This computer is the last admin. Make another device an admin first, or leave locally.";
+  return "This computer will lose access to your herd and need a new invite to rejoin.";
+}
+
 function herdAddAction(status) {
   if (!status || status.error || status.equivocated || ["removed", "equivocated"].includes(status.sync_state)) return null;
   if (status.joined === false) return "setup";
@@ -59,6 +69,7 @@ export const herdPage = {
   },
 
   leaveHerd() {
+    this.cancelHerdEdit();
     this.machinePoll?.cancel();
     this.machinePoll = null;
     this.copyReset?.cancel();
@@ -67,7 +78,10 @@ export const herdPage = {
   },
 
   cancelHerdEdit() {
-    if (!this.machineEdit && !this.herdConfirm) return false;
+    // Detach a pending leave so a late failure can't re-arm local removal.
+    if (this.herdBusy === leaveKey) this.herdErrors = { ...this.herdErrors };
+    if (!this.machineEdit && !this.herdConfirm && !this.herdErrors?.[leaveKey]) return false;
+    delete this.herdErrors?.[leaveKey];
     this.machineEdit = null;
     this.herdConfirm = null;
     return true;
@@ -415,7 +429,7 @@ export const herdPage = {
     if (this.herdBusy) return;
     const errors = this.herdErrors ??= {};
     delete errors[key];
-    this.herdBusy = true;
+    this.herdBusy = key;
     cx.notify();
     cx.spawn(async cx => {
       try {
@@ -528,7 +542,7 @@ export const herdPage = {
     const error = this.herdErrors?.[key];
     const controls = confirming
       ? this.confirmStrip(t, "st-herd-confirm", null,
-          (_e, cx) => { this.herdConfirm = null; cx.notify(); },
+          (_e, cx) => { this.cancelHerdEdit(); cx.notify(); },
           (_e, cx) => {
             if (this.herdConfirm !== key) return;
             this.herdConfirm = null;
@@ -538,7 +552,13 @@ export const herdPage = {
           ? undefined : (_e, cx) => { this.herdConfirm = key; cx.notify(); }, "danger");
     return this.card(t, [
       this.row(t, title, about, controls),
-      ...(error ? [div().px(14).py(8).child(this.notice(t, error))] : []),
+      ...(error ? [v_flex().px(14).py(8).gap(8)
+        .child(this.notice(t, error))
+        .when(key === leaveKey && !confirming, el => el.child(h_flex()
+          .child(this.button(t, "st-herd-leave-local", "Remove from this computer anyway",
+            this.herdBusy ? undefined : (_e, cx) => {
+              if (this.herdErrors?.[key] === error) this.herdAction([...args, "--local-only"], cx, key);
+            }, "danger"))))] : []),
     ]);
   },
 
@@ -614,6 +634,6 @@ export const herdPage = {
       .when(devices.length > 0, el => el.child(this.group(t, "Other devices",
         devices.map(m => this.memberRow(t, m, allMachines, true)), null, "Not shown in sidebar")))
       .when(this.herd?.joined, el => el.child(this.herdDanger(t, "Leave this herd",
-        "This computer will lose access to your herd and need a new invite to rejoin.", ["network", "leave"])));
+        leaveDescription(this.herd), ["network", "leave"])));
   },
 };

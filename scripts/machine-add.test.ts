@@ -227,7 +227,7 @@ function herdSetup(respond: (args: string[], options: { on?: string }) => unknow
   };
 }
 
-const fullInvite = { id: "full", token: "herdr-invite/2:full", expires_at: 4_000_000_000, admin: true };
+const fullInvite = { id: "full", token: "herdr-invite/1:full", expires_at: 4_000_000_000, admin: true };
 const herdTheme = { muted: "#ccc", accent: "#abc", foreground: "#eee" };
 
 test("dismissing waits for a slow invite to be created and cancels it before closing", async () => {
@@ -288,7 +288,7 @@ test("failed SSH joining removes the temporary route and retains a copyable fall
   let copied = "";
   screen.cx.write_to_clipboard = (value: string) => { copied = value; };
   screen.buttons.get("herd-copy")?.();
-  expect(copied).toBe("hc join herdr-invite/2:full --name lab");
+  expect(copied).toBe("hc join herdr-invite/1:full --name lab");
 });
 
 test("a limited invite replaces the old code and pauses polling while hidden", async () => {

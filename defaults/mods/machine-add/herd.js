@@ -67,7 +67,7 @@ export class HerdAdd {
     this.ssh = options?.herdSsh;
     this.startName = InputState.new();
     this.joinName = InputState.new();
-    this.code = InputState.new({ placeholder: "herdr-invite/2:…" });
+    this.code = InputState.new({ placeholder: "herdr-invite/1:…" });
     this.code.on("submit", (_e, cx) => this.join(cx));
     this.code.on("change", (_e, cx) => cx.notify());
     this.scope = new Set();
@@ -191,7 +191,7 @@ export class HerdAdd {
   }
 
   join(cx) {
-    const token = this.code.value().trim().match(/^(?:hc join\s+)?(herdr-invite\/2:[^\s]+)(?:\s+--name\s+.+)?$/)?.[1];
+    const token = this.code.value().trim().match(/^(?:hc join\s+)?(herdr-invite\/1:[^\s]+)(?:\s+--name\s+.+)?$/)?.[1];
     if (!token && this.code.value().trim()) {
       this.error = "Paste the invite code or hc join command from another device.";
       cx.notify();
