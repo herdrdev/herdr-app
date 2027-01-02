@@ -108,6 +108,23 @@ test("each wheel notch switches one tab", () => {
   expect(commands).toEqual(["tab.next", "tab.next", "tab.prev"]);
 });
 
+test("hovering an inactive tab fills it up to its edge", () => {
+  const colors = { chrome: "chrome", hover: "hover", border: "border", raised: "raised", foreground: "foreground", muted: "muted" };
+  const themed = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values({ ...values, theme: () => colors }));
+  const view = new themed();
+  view.init();
+  const root = view.render() as Element;
+  for (const [id, active] of [["t1", false], ["t2", true], ["t3", false]]) {
+    const tab = root.findById(`tab-${id}`)!;
+    expect(tab.calls.border_color[0]).toBe(active ? colors.border : colors.chrome);
+    const hovered = element();
+    (tab.calls.hover[0] as (s: Element) => void)(hovered);
+    expect(hovered.calls.bg[0]).toBe(colors.hover);
+    // The active tab keeps its outline; an inactive one takes the fill's color all the way out.
+    expect(hovered.calls.border_color?.[0]).toBe(active ? undefined : colors.hover);
+  }
+});
+
 const label = new Function("View", `${source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "class Tabs")}; return label;`)(class {});
 
 const claude = { program: { name: "Claude Code", key: "claude", agent: true }, title: "my-task" };
