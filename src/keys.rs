@@ -17,6 +17,7 @@
 //! applies).
 
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, NoAction};
+use std::cell::RefCell;
 use std::rc::Rc;
 use herdr_shell::action::ShellAction;
 use std::collections::BTreeMap;
@@ -106,6 +107,46 @@ pub fn listing() -> Vec<(String, String, String)> {
     }
     out.push(("global".into(), ESCAPE_HATCH.into(), "app.reset".into()));
     out
+}
+
+/// The modifiers that turn a terminal drag into a rectangular (block) selection,
+/// from the `terminal.block_select` binding's key (e.g. `cmd-alt-drag`, where
+/// `drag` is not a real key but marks the gesture). None when unbound. Cached by
+/// the file's mtime: a drag re-reads it on every mouse move.
+pub fn block_select_modifiers() -> Option<gpui::Modifiers> {
+    thread_local! {
+        static CACHE: RefCell<(std::time::SystemTime, Option<gpui::Modifiers>)> = RefCell::new((std::time::UNIX_EPOCH, None));
+    }
+    let mtime = std::fs::metadata(path()).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 == mtime { return c.1; }
+        let modifiers = parse_block_select_modifiers();
+        *c = (mtime, modifiers);
+        modifiers
+    })
+}
+
+fn parse_block_select_modifiers() -> Option<gpui::Modifiers> {
+    let text = std::fs::read_to_string(path()).unwrap_or_default();
+    let sections: Sections = serde_json::from_str(&text).ok()?;
+    let terminal = sections.get("terminal")?;
+    for (keys, action) in terminal {
+        let action = match action {
+            Binding::String(action) => current(action),
+            Binding::Object(_) => continue,
+        };
+        if action != "terminal.block_select" { continue; }
+        let os = if cfg!(target_os = "macos") {
+            gpui::OperatingSystem::Mac
+        } else if cfg!(target_os = "windows") {
+            gpui::OperatingSystem::Windows
+        } else {
+            gpui::OperatingSystem::Linux
+        };
+        return gpui::Keystroke::parse_with_os(keys, os).ok().map(|k| k.modifiers);
+    }
+    None
 }
 
 /// Display a binding using the native platform's modifier labels.
