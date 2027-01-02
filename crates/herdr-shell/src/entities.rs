@@ -1175,6 +1175,16 @@ impl EntityStore {
             .collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn first_textarea(&self) -> Option<Entity<TextareaState>> {
+        self.records
+            .values()
+            .find_map(|stored| match &stored.record {
+                Record::Textarea { state, .. } => Some(state.clone()),
+                _ => None,
+            })
+    }
+
     /// The first slider state this store holds.
     ///
     /// For the test that changes a value from Rust and asserts the frame that
