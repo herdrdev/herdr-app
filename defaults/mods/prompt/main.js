@@ -21,6 +21,8 @@ export default class Prompt extends View {
   submit() {
     const p = props();
     closeOverlay(p.overlay);
+    // An automatic name saved as it is stays automatic.
+    if (p.automatic && this.text === p.value) return;
     run(p.command.name, { ...(p.command.args ?? {}), name: this.text });
   }
 
