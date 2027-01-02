@@ -300,14 +300,17 @@ fn require_success(out: &Output, context: &str) -> Result<(), String> {
     if out.status.success() {
         return Ok(());
     }
-    let detail = decode_output(&out.stderr);
+    // wsl.exe reports its own errors (e.g. Wsl/Service/E_INVALIDARG) on stdout.
+    let detail = [&out.stderr, &out.stdout]
+        .into_iter()
+        .map(|bytes| decode_output(bytes).trim().to_owned())
+        .find(|text| !text.is_empty());
     Err(format!(
         "{context}: {}",
-        if detail.trim().is_empty() {
-            "WSL command failed"
-        } else {
-            detail.trim()
-        }
+        detail.unwrap_or_else(|| match out.status.code() {
+            Some(code) => format!("WSL command failed (exit code {code})"),
+            None => "WSL command failed".into(),
+        })
     ))
 }
 
@@ -498,9 +501,15 @@ pub fn find_core(configured: Option<&str>) -> Result<Option<PathBuf>, String> {
 fn probe_core(candidate: &OsStr, mode: &str) -> Result<Option<String>, String> {
     environment()?;
     let mut cmd = command("sh", None);
-    cmd.args(["-c", find_core_script(), "sh"]).arg(candidate).arg(mode);
+    cmd.args(["-c", find_core_script(), "sh"]).arg(probe_candidate(candidate)).arg(mode);
     let out = run_wsl_timed(cmd, WSL_TIMEOUT)?;
     core_probe_result(&out)
+}
+
+/// Some wsl.exe versions reject an empty argument with Wsl/Service/E_INVALIDARG,
+/// so "no configured core" travels as `-`, which find-core.sh reads as unset.
+fn probe_candidate(candidate: &OsStr) -> &OsStr {
+    if candidate.is_empty() { OsStr::new("-") } else { candidate }
 }
 
 fn core_probe_result(out: &Output) -> Result<Option<String>, String> {
@@ -910,6 +919,35 @@ mod tests {
         assert!(core_probe_result(&output(0, b"")).is_err());
     }
 
+    #[test]
+    fn core_probe_never_passes_an_empty_argument() {
+        assert_eq!(probe_candidate(OsStr::new("")), OsStr::new("-"));
+        assert_eq!(probe_candidate(OsStr::new("~/.local/bin/hc")), OsStr::new("~/.local/bin/hc"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_failures_show_errors_wsl_exe_prints_on_stdout() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = |stdout: &[u8], stderr: &[u8]| Output {
+            status: std::process::ExitStatus::from_raw(1 << 8),
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        };
+        let stdout = b"The parameter is incorrect.\r\nError code: Wsl/Service/E_INVALIDARG\r\n";
+        assert!(require_success(&output(stdout, b""), "Cannot reach WSL")
+            .unwrap_err()
+            .ends_with("Wsl/Service/E_INVALIDARG"));
+        assert_eq!(
+            require_success(&output(stdout, b"guest error\n"), "Cannot reach WSL").unwrap_err(),
+            "Cannot reach WSL: guest error"
+        );
+        assert_eq!(
+            require_success(&output(b"", b""), "Cannot reach WSL").unwrap_err(),
+            "Cannot reach WSL: WSL command failed (exit code 1)"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn environment_capture_handles_chatty_shell_timeout_and_output_limit() {
@@ -1016,7 +1054,7 @@ mod tests {
                 .output()
                 .unwrap()
         };
-        for configured in [core.to_str().unwrap(), "~/.local/bin/hc", ""] {
+        for configured in [core.to_str().unwrap(), "~/.local/bin/hc", "", "-"] {
             let out = probe(configured, Path::new("/bin/false"));
             assert!(
                 out.status.success(),
@@ -1086,10 +1124,12 @@ mod tests {
         // Install must return the freshly installed binary, not the first hc on PATH.
         let installed = root.join("herdr-core");
         std::os::unix::fs::symlink(&core, &installed).unwrap();
-        let out = Command::new("/bin/sh").args(["-c", find_core_script(), "sh", "", "installed"])
-            .env("HC_INSTALL_DIR", &root).env("PATH", &bin).output().unwrap();
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), installed.to_str().unwrap());
+        for unset in ["", "-"] {
+            let out = Command::new("/bin/sh").args(["-c", find_core_script(), "sh", unset, "installed"])
+                .env("HC_INSTALL_DIR", &root).env("PATH", &bin).output().unwrap();
+            assert!(out.status.success());
+            assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), installed.to_str().unwrap());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
