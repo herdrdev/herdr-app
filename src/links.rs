@@ -256,8 +256,9 @@ fn existing_file_url(link: &str, remote: bool) -> Option<PathBuf> {
         return None;
     }
     let path = rest.split(['?', '#']).next()?;
+    // `file:////server/share` decodes to a network path: checking it would contact that host.
     let exact = file_url_path(&decode_file_url_path(path)?);
-    if exact.exists() {
+    if can_verify_handler_path(&exact) && exact.exists() {
         return Some(exact);
     }
     if remote {
@@ -269,7 +270,7 @@ fn existing_file_url(link: &str, remote: bool) -> Option<PathBuf> {
         return None;
     }
     let file = file_url_path(&decode_file_url_path(bare)?);
-    file.exists().then_some(file)
+    (can_verify_handler_path(&file) && file.exists()).then_some(file)
 }
 
 /// File rules see all file URIs. Only an empty authority or localhost
@@ -749,6 +750,20 @@ mod tests {
             assert_eq!(resolve(&uri, None, true).native, Some(Target::Url(uri.clone())), "{suffix}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn file_urls_naming_network_or_device_paths_are_not_checked() {
+        // On Windows these name `\\localhost\C$\...` and `\\.\C:\...`, which do exist;
+        // checking a network path on a click contacts its host.
+        for raw in [
+            "file:////localhost/C$/Windows/win.ini",
+            "file://localhost//localhost/C$/Windows/win.ini",
+            "file:////./C:/Windows/win.ini",
+        ] {
+            assert_eq!(existing_file_url(raw, false), None, "{raw}");
+            assert_eq!(resolve(raw, None, false).native, Some(Target::Url(raw.to_owned())), "{raw}");
+        }
     }
 
     #[test]
