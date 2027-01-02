@@ -272,11 +272,18 @@ impl Model {
         if !p.name.is_empty() {
             return p.name.clone();
         }
+        folder_name(&self.space_folder(p), home)
+    }
+
+    /// The folder a Space is actually rooted at: its first terminal's working
+    /// folder (its git top, or that terminal's cwd), falling back to the Space's
+    /// stored `folder`. This is the live path the sidebar names it by — unlike
+    /// the static `folder` field, which can lag at the home default.
+    pub fn space_folder(&self, p: &Space) -> String {
         let first = p.tabs.iter().flat_map(|c| c.root.terminals()).next();
-        let folder = first
+        first
             .and_then(|n| n.terminal().and_then(|a| self.folder_info.get(a)).map(|f| f.top.clone()).or_else(|| self.pane_folders.get(&n.id).cloned()))
-            .unwrap_or_else(|| p.folder.clone());
-        folder_name(&folder, home)
+            .unwrap_or_else(|| p.folder.clone())
     }
 
     /// What a tab is called: its name, else its place in its space (1, 2, ...).

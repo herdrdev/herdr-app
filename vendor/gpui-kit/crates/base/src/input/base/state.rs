@@ -1360,6 +1360,23 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// HERDR: Set the text and select the range `[select_from, end)`, for inline
+    /// autocomplete — the completed suffix is highlighted so typing replaces it and
+    /// Enter accepts the whole value. Like `set_value`, this emits no change event.
+    pub fn set_value_with_selection(
+        &mut self,
+        value: impl Into<super::InputContent>,
+        select_from: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_value(value, window, cx);
+        let end = self.text.len();
+        self.selections.remove_all_but_active();
+        self.set_selection(select_from.min(end), end);
+        cx.notify();
+    }
+
     /// Replace the entire text content while preserving undo history.
     ///
     /// Unlike [`set_value`](Self::set_value), this method records the

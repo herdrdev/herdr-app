@@ -32,7 +32,7 @@ pub const DEFAULTS: &str = include_str!("../defaults/keys.json");
 #[cfg(target_os = "macos")]
 pub const DEFAULTS: &str = include_str!("../defaults/keys.macos.json");
 
-// Exact originals from release tags, deduplicated across v0.1.4–v0.1.15.
+// Exact originals from release tags, deduplicated across v0.1.4–v0.1.20.
 // Keep these when defaults change: only untouched shipped files may migrate.
 #[cfg(any(not(target_os = "macos"), test))]
 const SHIPPED_KEYS: &[&str] = &[
@@ -45,6 +45,7 @@ const SHIPPED_MACOS_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.4-keys.macos.json"),
     include_str!("keys/shipped/v0.1.5-keys.macos.json"),
     include_str!("keys/shipped/v0.1.15-keys.macos.json"),
+    include_str!("keys/shipped/v0.1.20-keys.macos.json"),
 ];
 
 #[derive(serde::Deserialize)]
@@ -332,6 +333,42 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(ESCAPE_HATCH, ShellAction::new("app.reset"), None),
         KeyBinding::new("escape", ShellAction::new("overlay.close"), Some("Overlay")),
+        // Browser shortcuts, active only in a focused web pane ("HerdrWeb" context).
+        KeyBinding::new("cmd-l", crate::window::WebFocusAddress, Some("HerdrWeb")),
+        KeyBinding::new("cmd-r", crate::window::WebReloadPage, Some("HerdrWeb")),
+        KeyBinding::new("cmd-f", crate::window::WebFindPage, Some("HerdrWeb")),
+        // A web view leaves these to the Edit menu, which a global binding such
+        // as terminal.copy keeps them from. Not reserved: the page sees them first.
+        KeyBinding::new("cmd-a", gpui_base::input::SelectAll, Some("HerdrWeb")),
+        KeyBinding::new("cmd-c", gpui_base::input::Copy, Some("HerdrWeb")),
+        KeyBinding::new("cmd-x", gpui_base::input::Cut, Some("HerdrWeb")),
+        KeyBinding::new("cmd-v", gpui_base::input::Paste, Some("HerdrWeb")),
+        KeyBinding::new("cmd-z", gpui_base::input::Undo, Some("HerdrWeb")),
+        KeyBinding::new("cmd-shift-z", gpui_base::input::Redo, Some("HerdrWeb")),
+        // History back / forward (Chrome/Safari ⌘[ ⌘]). Not ⌘← / ⌘→: those move the
+        // caret to line start/end while typing in the address bar.
+        KeyBinding::new("cmd-[", crate::window::WebBack, Some("HerdrWeb")),
+        KeyBinding::new("cmd-]", crate::window::WebForward, Some("HerdrWeb")),
+        KeyBinding::new("escape", crate::window::WebEscape, Some("HerdrWeb")),
+        // Browser tab shortcuts (only while a web pane is focused): new / close /
+        // reopen-closed, and ⌘1–⌘9 to jump to a tab (9 = last, like Chrome).
+        KeyBinding::new("cmd-t", crate::window::WebNewTab, Some("HerdrWeb")),
+        KeyBinding::new("cmd-w", crate::window::WebCloseTab, Some("HerdrWeb")),
+        KeyBinding::new("cmd-shift-t", crate::window::WebReopenTab, Some("HerdrWeb")),
+        KeyBinding::new("cmd-1", crate::window::WebSelectTab { index: 1 }, Some("HerdrWeb")),
+        KeyBinding::new("cmd-2", crate::window::WebSelectTab { index: 2 }, Some("HerdrWeb")),
+        KeyBinding::new("cmd-3", crate::window::WebSelectTab { index: 3 }, Some("HerdrWeb")),
+        KeyBinding::new("cmd-4", crate::window::WebSelectTab { index: 4 }, Some("HerdrWeb")),
+        KeyBinding::new("cmd-5", crate::window::WebSelectTab { index: 5 }, Some("HerdrWeb")),
+        KeyBinding::new("cmd-6", crate::window::WebSelectTab { index: 6 }, Some("HerdrWeb")),
+        KeyBinding::new("cmd-7", crate::window::WebSelectTab { index: 7 }, Some("HerdrWeb")),
+        KeyBinding::new("cmd-8", crate::window::WebSelectTab { index: 8 }, Some("HerdrWeb")),
+        KeyBinding::new("cmd-9", crate::window::WebSelectTab { index: 9 }, Some("HerdrWeb")),
+        // Page zoom (Chrome ⌘+ / ⌘- / ⌘0). Bind both "+" and "=" so Shift isn't needed.
+        KeyBinding::new("cmd-=", crate::window::WebZoomIn, Some("HerdrWeb")),
+        KeyBinding::new("cmd-+", crate::window::WebZoomIn, Some("HerdrWeb")),
+        KeyBinding::new("cmd--", crate::window::WebZoomOut, Some("HerdrWeb")),
+        KeyBinding::new("cmd-0", crate::window::WebZoomReset, Some("HerdrWeb")),
     ]);
     // The menu bar shows the keys it finds when it's built.
     #[cfg(target_os = "macos")]
