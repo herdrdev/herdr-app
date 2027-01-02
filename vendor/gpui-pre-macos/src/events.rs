@@ -423,7 +423,13 @@ fn parse_keystroke(native_event: &NSEvent) -> Keystroke {
     };
     let mut key_char = None;
     let mut unshifted_key = None;
-    let first_char = characters.chars().next().map(|ch| u32::from(ch as u16));
+    // Text expanders can post a whole chunk that starts with a named key.
+    // Only a single character should take the named-key path.
+    let mut characters = characters.chars();
+    let named_key = match (characters.next(), characters.next()) {
+        (Some(ch), None) => Some(u32::from(ch)),
+        _ => None,
+    };
     let modifiers = native_event.modifierFlags();
 
     let control = modifiers.contains(NSEventModifierFlags::Control);
@@ -431,11 +437,11 @@ fn parse_keystroke(native_event: &NSEvent) -> Keystroke {
     let mut shift = modifiers.contains(NSEventModifierFlags::Shift);
     let command = modifiers.contains(NSEventModifierFlags::Command);
     let function = modifiers.contains(NSEventModifierFlags::Function)
-        && first_char
+        && named_key
             .is_none_or(|ch| !(NSUpArrowFunctionKey..=NSModeSwitchFunctionKey).contains(&ch));
 
     #[allow(non_upper_case_globals)]
-    let key = match first_char {
+    let key = match named_key {
         Some(SPACE_KEY) => {
             key_char = Some(" ".to_string());
             "space".to_string()
@@ -927,6 +933,36 @@ mod tests {
             None
         );
         assert_eq!(native_key_with_text(0x00, none, "ường").key_char, None);
+    }
+
+    #[test]
+    fn posted_text_starting_with_space_reaches_text_input() {
+        use core_graphics::{
+            event::CGEvent,
+            event_source::{CGEventSource, CGEventSourceStateID},
+        };
+        use foreign_types::ForeignType;
+        use objc2::rc::autoreleasepool;
+
+        let _guard = NATIVE_KEY_TEST.lock().unwrap();
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        let event = CGEvent::new_keyboard_event(source, 0x31, true).unwrap();
+        event.set_string(" -> ");
+
+        autoreleasepool(|_| {
+            // SAFETY: Both bindings refer to the same Core Graphics event,
+            // which remains owned by `event` throughout the AppKit conversion.
+            let cg_event = unsafe { &*event.as_ptr().cast::<objc2_core_graphics::CGEvent>() };
+            let native_event =
+                NSEvent::eventWithCGEvent(cg_event).expect("AppKit event for Core Graphics key-down");
+
+            assert_eq!(native_event.characters().unwrap().to_string(), " -> ");
+            assert_eq!(parse_keystroke(&native_event).key_char, None);
+        });
+
+        let space = native_key_with_text(0x31, NSEventModifierFlags::empty(), " ");
+        assert_eq!(space.key, "space");
+        assert_eq!(space.key_char.as_deref(), Some(" "));
     }
 
     #[test]
