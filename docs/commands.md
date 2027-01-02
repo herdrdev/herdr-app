@@ -205,6 +205,14 @@ Show a tab (by position in the space, or id).
 | `index` | no |
 | `id` | no |
 
+## `tab.select_or_create`
+
+Show a tab by position (1 = first, 1 to 9, skipping settled tabs), creating any missing tabs in the focused space with tab.new defaults first.
+
+| Argument | Required |
+|---|---|
+| `index` | yes |
+
 ## `tab.settle`
 
 Put a tab away on this screen (default: the shown one): out of the lists, still running. It comes back when shown or when an agent in it needs you.
