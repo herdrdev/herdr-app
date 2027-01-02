@@ -245,6 +245,8 @@ export interface PaneInfo {
   movable: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
+  /** The find bar (terminal.search) is open in a terminal pane's attached view. Absent for mod panes. Live. */
+  search?: boolean;
   /** Solid program background as #rrggbb under an opted-in header, including
    *  the pane's veil. Null when the app draws the usual header. Live. */
   program_background: string | null;
