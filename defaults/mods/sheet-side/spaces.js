@@ -17,18 +17,37 @@ export function place(s, ps) {
 function spaceLocations(sp, ps) {
   const spaceByTab = new Map();
   const cwdBySpace = new Map();
+  const firstBySpace = new Map();
   for (const s of sp) for (const tab of s.tabs ?? []) spaceByTab.set(tab.id, s.id);
   // Pane order decides the first live folder, even for a space with multiple tabs.
   for (const pane of ps) {
     const id = spaceByTab.get(pane.tab);
-    if (id && pane.cwd && !cwdBySpace.has(id)) cwdBySpace.set(id, pane.cwd);
+    if (!id) continue;
+    if (pane.cwd && !cwdBySpace.has(id)) cwdBySpace.set(id, pane.cwd);
+    if (pane.terminal && !firstBySpace.has(id)) firstBySpace.set(id, pane);
   }
   const locations = sp.map(s => {
     const machine = s.machine ?? null;
     const cwd = cwdBySpace.get(s.id) ?? s.folder;
-    return { machine, cwd, key: JSON.stringify([machine, cwd]) };
+    return { machine, cwd, key: JSON.stringify([machine, cwd]), first: firstBySpace.get(s.id) };
   });
   return { spaceByTab, locations };
+}
+
+// Keep the same title rules as the shipped Agents list (agents.js).
+const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
+
+// What the list calls a space. A space nobody named is called after where its first
+// terminal is, and "~" (home, outside a repo) says nothing about it: an agent there
+// shows its live session title instead, by the Agents list's title rule.
+// A name someone gave, a repo or folder name, and a shell's "~" stay.
+function shownName(s, first) {
+  if (s.named || s.name !== "~" || !first?.program?.agent) return s.name;
+  const live = clean(first.title);
+  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
+  const path = /^[~/]|^[A-Za-z]:\\/.test((first.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const telling = live && live !== first.terminal && live !== first.program.name && !path && !live.includes("@") && live.toLowerCase() !== first.program.key;
+  return telling ? live : s.name;
 }
 const RAIL_CELL = 32;
 // A space's name and its git tail never shrink below this, so a short one ("api")
@@ -362,7 +381,8 @@ export class SpaceList {
   ordered(sp, ms) {
     const { locations } = spaceLocations(sp, panes());
     const now = Date.now();
-    const list = sp.map((w, i) => {
+    const list = sp.map((s, i) => {
+      const w = { ...s, name: shownName(s, locations[i].first) };
       const key = locations[i].key;
       if (!this.shown.has(w.id) && (key in this.git || now - (this.born[w.id] ??= now) > 1500))
         this.shown.add(w.id);
