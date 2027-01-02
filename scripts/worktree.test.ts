@@ -189,6 +189,69 @@ test("a bare repo hidden beside its worktrees is named after its project", async
   });
 });
 
+test("bare repositories are detected cleanly and do not label a worktree as main checkout", async () => {
+  const folder = await mkdtemp(join(process.platform === "linux" ? "/var/tmp" : tmpdir(), "herdr-bare-worktree-"));
+  try {
+    const root = await realpath(folder);
+    const seed = join(root, "seed");
+    const demo = join(root, "demo");
+    const bareGit = join(demo, ".git");
+    const mainTree = join(demo, "main");
+    const topicTree = join(demo, "topic");
+    fixtureGit(root, "init", "--initial-branch=main", seed);
+    fixtureGit(seed, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--no-gpg-sign", "--allow-empty", "-m", "fixture");
+    fixtureGit(root, "clone", "--bare", seed, bareGit);
+    fixtureGit(bareGit, "worktree", "add", mainTree, "main");
+    fixtureGit(bareGit, "worktree", "add", "-b", "topic", topicTree, "main");
+
+    const globals = {
+      View: class {}, div: element, v_flex: element, h_flex: element,
+      Input: { new: element }, Scrollbar: { vertical: element }, theme: () => ({}),
+      exec: execute,
+    };
+    const { repoOf, checkouts } = new Function(...Object.keys(globals), `${source}; return { repoOf, checkouts };`)(...Object.values(globals));
+
+    const bareRepo = await repoOf(demo, null);
+    expect(bareRepo).toEqual({ top: null, main: demo, name: "demo", linked: false, bare: true });
+
+    const list = await checkouts(bareRepo, null);
+    expect(list.map((c: any) => c.branch).sort()).toEqual(["main", "topic"]);
+    expect(list.every((c: any) => c.main === false)).toBe(true);
+
+    const treeRepo = await repoOf(topicTree, null);
+    expect(treeRepo).toEqual({ top: topicTree, main: demo, name: "demo", linked: true });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("create works from a bare repo folder without a work tree", async () => {
+  const folder = await mkdtemp(join(process.platform === "linux" ? "/var/tmp" : tmpdir(), "herdr-bare-create-"));
+  try {
+    const root = await realpath(folder);
+    const seed = join(root, "seed");
+    const demo = join(root, "demo");
+    const bareGit = join(demo, ".git");
+    const wtRoot = join(root, "wt");
+    fixtureGit(root, "init", "--initial-branch=main", seed);
+    fixtureGit(seed, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--no-gpg-sign", "--allow-empty", "-m", "fixture");
+    fixtureGit(root, "clone", "--bare", seed, bareGit);
+
+    const { worktree, writes } = harness(null, null, { exec: execute });
+    Object.assign(worktree, {
+      opening: false,
+      text: "feature/bare",
+      root: wtRoot,
+      repo: { top: null, main: demo, name: "demo", linked: false, bare: true },
+    });
+    expect(await worktree.create()).toBe("");
+    expect(existsSync(join(wtRoot, "demo", "feature-bare"))).toBe(true);
+    expect(writes[0]).toEqual(["space.new", { folder: join(wtRoot, "demo", "feature-bare"), machine: "", tab: undefined, argv: undefined }]);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 test("configured roots drive both the checkout and its space, expanding the target home", async () => {
   for (const [directory, userHome, on, expected] of [
     [undefined, "/home/user", null, "/home/user/.herdr/worktrees"],

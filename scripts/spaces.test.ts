@@ -94,9 +94,18 @@ test("git grouping reads refs for normal, detached, unborn and bare worktrees", 
     expect(h.view.unsure.has(JSON.stringify([null, root]))).toBe(false);
     const bare = join(root, "bare.git"), bareTree = join(root, "bare-tree");
     git(root, "clone", "--bare", repo, bare);
-    expect(await check(bare)).toBeNull();
+    expect(await check(bare)).toMatchObject({ name: "bare", branch: "main", linked: false, repo: JSON.stringify([null, bare]) });
+    expect(h.view.unsure.has(JSON.stringify([null, bare]))).toBe(false);
     git(bare, "worktree", "add", "-b", "bare-topic", bareTree);
     expect(await check(bareTree)).toMatchObject({ name: "bare", branch: "bare-topic", linked: true, repo: JSON.stringify([null, bare]) });
+    // A bare repo inside <demo>/.git with sibling worktrees (<demo>/main, <demo>/topic)
+    // is recognized as the repo root so its worktree spaces can nest under it.
+    const demo = join(root, "demo"), demoGit = join(demo, ".git"), demoMain = join(demo, "main");
+    git(root, "clone", "--bare", repo, demoGit);
+    expect(await check(demo)).toMatchObject({ name: "demo", branch: "main", linked: false, repo: JSON.stringify([null, demoGit]) });
+    expect(h.view.unsure.has(JSON.stringify([null, demo]))).toBe(false);
+    git(demoGit, "worktree", "add", demoMain, "main");
+    expect(await check(demoMain)).toMatchObject({ name: "demo", branch: "main", linked: true, repo: JSON.stringify([null, demoGit]) });
     // A bare repo hidden beside its worktrees (<project>/.bare) is named after its project.
     const project = join(root, "project"), hidden = join(project, ".bare"), projectTree = join(project, "topic");
     git(root, "clone", "--bare", repo, hidden);
