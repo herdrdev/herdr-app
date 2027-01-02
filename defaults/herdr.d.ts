@@ -76,7 +76,7 @@ export function playSound(sound: string): null;
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
  *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
- *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own), terminal.copy, terminal.paste,
+ *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own), terminal.copy {terminal?}, terminal.paste,
  *   terminal.send_key {keys: string, terminal?} (one key in keys.json syntax, default: focused terminal, encoded in its current keyboard mode).
  *   terminal.select {terminal?, at?: {row, col} | "cursor", to?: {row, col}, mode?: "cell" | "word" | "line"} (replaces the selection; defaults to cursor and cell).
  *     With to, the view follows the exact moving end. Line mode with to covers whole screen rows,
