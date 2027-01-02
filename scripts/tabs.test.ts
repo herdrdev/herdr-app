@@ -194,7 +194,7 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     ...values, v_flex: element,
     spaces: () => ids.length ? [{ active: true, tabs: ids.map(id => ({ id, named: true, name: id })) }] : [],
     props: () => ({ hidden }), closeOverlay() {},
-    run: (_command: string, { id }: { id: string }) => picked.push(id),
+    run: (command: string, args?: { id: string }) => { if (args) picked.push(args.id); else commands.push(command); },
     openOverlay: ({ props }: { props: { hidden: string[] } }) => overlays.push(props.hidden),
     ScrollHandle: { new: () => scroll },
     PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
@@ -292,4 +292,48 @@ test("a long overflow menu scrolls to the keyboard selection in both directions"
   for (const key of ["up", "down", "down", "up", "up", "enter"]) press({ key }, sheet.cx);
   expect(sheet.scrolledTo).toEqual([11, 0, 1, 0, 11]);
   expect(sheet.picked).toEqual(["tab-11"]);
+});
+
+// The default layout's tab row: a scroll that reaches it from a terminal.
+function sheetWheel() {
+  const sheet = sheetTabs(["a", "b", "c"]);
+  const root = sheet.render();
+  const handler = root.calls.on_scroll_wheel[0] as (event: unknown, cx: unknown) => void;
+  const send = (y: number, touch_phase = "moved", lines?: number, ms = 8) => {
+    now += ms;
+    setSystemTime(new Date(now));
+    handler({ delta: { x: 0, y }, delta_lines: lines === undefined ? undefined : { x: 0, y: lines }, touch_phase }, sheet.cx);
+  };
+  // The pointer moves onto the row.
+  send.enter = () => { setSystemTime(new Date(now)); (root.calls.on_hover[0] as Handler)(true); };
+  return send;
+}
+
+test("the default tab row switches nothing for a terminal's scroll until it pauses", () => {
+  const send = sheetWheel();
+  send.enter();
+  // A terminal's up-and-down momentum, still arriving.
+  for (let i = 0; i < 20; i++) send(i % 6 < 3 ? 15 : -15, "moved", undefined, 16);
+  expect(commands).toEqual([]);
+  // After a pause, a swipe on the row is the tabs' again.
+  send(-6, "moved", undefined, 400);
+  for (let i = 0; i < 11; i++) send(-6);
+  expect(commands).toEqual(["tab.next"]);
+});
+
+test("the default tab row takes a new touch even right after a carried scroll", () => {
+  const send = sheetWheel();
+  send.enter();
+  for (let i = 0; i < 5; i++) send(15);
+  send(-6, "started");
+  for (let i = 0; i < 11; i++) send(-6);
+  expect(commands).toEqual(["tab.next"]);
+});
+
+test("the default tab row still switches on a swipe that starts on it", () => {
+  const send = sheetWheel();
+  for (let i = 0; i < 12; i++) send(-6);
+  expect(commands).toEqual(["tab.next"]);
+  send(0, "moved", 1, 400);
+  expect(commands).toEqual(["tab.next", "tab.prev"]);
 });
