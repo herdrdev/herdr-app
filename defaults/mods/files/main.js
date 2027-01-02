@@ -83,8 +83,30 @@ async function directory(path, on) {
   return out;
 }
 
+// A preview's editor, read-only and colored by the file's extension.
+function preview(path, text) {
+  const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
+  return EditorState.new({ language: LANG[ext] ?? ext, readonly: true,
+    value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
+    syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
+}
+
+// Where 1-based `line` starts in `text`, in the UTF-16 offsets editors count.
+function lineStart(text, line) {
+  let pos = 0;
+  for (let n = 1; n < line; n++) {
+    const next = text.indexOf("\n", pos);
+    if (next < 0) break;
+    pos = next + 1;
+  }
+  return pos;
+}
+
 export default class Files extends View {
   init(_props, cx) {
+    // A tab opened by a click on a file in a terminal (link.js) shows just that file.
+    const given = props();
+    if (given?.file) return this.open(given.file, given.line, given.on ?? null, cx);
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
@@ -241,11 +263,35 @@ export default class Files extends View {
         if (this.file !== path || !this.current(context)) return;
         if (text === null) { this.fileError = "This file is no longer available"; return; }
         if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
-        const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
-        this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: true,
-          value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
-          syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
+        this.code = preview(path, text);
       } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
+      finally { cx.notify(); }
+    });
+  }
+
+  open(file, line, on, cx) {
+    this.pinned = file;
+    cx.spawn(async cx => {
+      try {
+        const text = await readTextFile(file, { on });
+        if (text === null) { this.fileError = "This file is no longer available"; return; }
+        if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
+        this.code = preview(file, text);
+        if (line > 1) {
+          // Put the caret on the clicked line. The editor scrolls to the caret only once
+          // it has been laid out, so wait for it to be drawn (and once more for a slow
+          // frame). It scrolls just enough to show the caret: going 10 lines past first
+          // leaves the line above the bottom edge instead of on it.
+          const code = this.code, below = lineStart(text, line + 10), pos = lineStart(text, line);
+          cx.notify();
+          for (const ms of [50, 300]) {
+            await cx.sleep(ms);
+            if (this.code !== code) return;
+            code.set_selected_range({ start: below, end: below });
+            code.set_selected_range({ start: pos, end: pos });
+          }
+        }
+      } catch { this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
       finally { cx.notify(); }
     });
   }
@@ -267,6 +313,7 @@ export default class Files extends View {
   }
 
   render(cx) {
+    if (this.pinned) return this.renderPinned();
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme();
@@ -286,5 +333,16 @@ export default class Files extends View {
       .when(Boolean(this.file), el => el.child(this.code
         ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
         : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
+  }
+
+  renderPinned() {
+    const t = theme(), font = settings();
+    return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13).bg(t.background)
+      .child(h_flex().h(32).flex_none().px(14).gap(8).items_center().text_size(12.5)
+        .child(div().font_medium().child(this.pinned.split(/[\\/]/).pop()))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.pinned)))
+      .child(this.code
+        ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
+        : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…"));
   }
 }

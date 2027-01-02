@@ -205,6 +205,9 @@
   },
   "preview": "mods/sheet-tabs/preview.svg",
   "titlebar": "none",
+  "link_handlers": [
+    "files"
+  ],
   "traffic_lights": [
     12,
     16
