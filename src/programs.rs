@@ -421,6 +421,11 @@ mod tests {
         assert_eq!(key(Some("grok-build"), &["/bin/zsh"]), "grok");
         assert_eq!(key(Some("dsh-tui"), &["/bin/zsh"]), "dsh-tui");
         assert_eq!(key(None, &["dsh-tui"]), "dsh-tui");
+        assert_eq!(key(Some("dsh-neat"), &["/bin/zsh"]), "dsh-neat");
+        assert_eq!(key(None, &["dsh-neat"]), "dsh-neat");
+        assert_eq!(key(None, &["dn"]), "dsh-neat");
+        assert_eq!(key(Some("dn"), &[]), "dsh-neat");
+        assert!(startable().iter().any(|a| a["key"] == "dsh-neat" && a["run"] == json!(["dn"]) && a["tint"] == json!(false)));
         assert_eq!(key(Some("goose"), &["/bin/zsh"]), "goose");
         assert_eq!(key(None, &["goose"]), "goose");
         assert_eq!(key(None, &["agent"]), "cursor");
