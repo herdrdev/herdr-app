@@ -2,7 +2,7 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: c87f472de523808f70827a730886cef884128336ae57744b250c4a15af144b8f Cargo.lock
+Input-SHA256: 383491bdc4b460a7e2a6fcbfe0b2ed0f79cc043e39e53ebd6f72262d7119e57b Cargo.lock
 Input-SHA256: 80728193d71591da6da899b147ce72129ad444392fe897510ec4706ce4873267 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -1887,7 +1887,6 @@ Apache License 2.0 (Apache-2.0)
   windows-sys 0.48.0 — https://github.com/microsoft/windows-rs
   windows-sys 0.52.0 — https://github.com/microsoft/windows-rs
   windows-sys 0.59.0 — https://github.com/microsoft/windows-rs
-  windows-sys 0.60.2 — https://github.com/microsoft/windows-rs
   windows-sys 0.61.2 — https://github.com/microsoft/windows-rs
   windows-targets 0.48.5 — https://github.com/microsoft/windows-rs
   windows-targets 0.52.6 — https://github.com/microsoft/windows-rs
@@ -15902,11 +15901,11 @@ THE SOFTWARE.
 
 ----------------------------------------------------------------------
 MIT License (MIT)
-  zbus 5.19.1 — https://github.com/z-galaxy/zbus/
-  zbus_macros 5.19.1 — https://github.com/z-galaxy/zbus/
+  zbus 5.19.3 — https://github.com/z-galaxy/zbus/
+  zbus_macros 5.19.3 — https://github.com/z-galaxy/zbus/
   zbus_names 4.3.4 — https://github.com/z-galaxy/zbus/
   zbus_xml 5.2.1 — https://github.com/z-galaxy/zbus/
-  zvariant 5.15.0 — https://github.com/z-galaxy/zbus/
+  zvariant 5.15.3 — https://github.com/z-galaxy/zbus/
   zvariant_derive 5.15.0 — https://github.com/z-galaxy/zbus/
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -16889,7 +16888,7 @@ MIT License (MIT)
   zbus-lockstep-macros 0.5.2 — https://github.com/luukvanderduim/zbus-lockstep
   zbus-lockstep 0.5.2 — https://github.com/luukvanderduim/zbus-lockstep
   zmij 1.0.23 — https://github.com/dtolnay/zmij
-  zvariant_utils 4.2.0 — https://github.com/z-galaxy/zbus/
+  zvariant_utils 4.2.2 — https://github.com/z-galaxy/zbus/
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
